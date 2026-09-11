@@ -1,0 +1,130 @@
+{
+  "format": "aetherflow.project",
+  "schemaVersion": 1,
+  "requiredFeatures": [
+    "composition.v1",
+    "solid.v1",
+    "linear-tracks.v1",
+    "normal-over.v1"
+  ],
+  "documentId": "doc-fixture-001",
+  "assets": [],
+  "compositions": [
+    {
+      "id": "comp-001",
+      "name": "First motion study",
+      "width": 640,
+      "height": 360,
+      "fps": {
+        "num": 24,
+        "den": 1
+      },
+      "duration": {
+        "num": 4,
+        "den": 1
+      },
+      "workingSpace": "linear-srgb",
+      "coverage": "pixel-center-point-v1",
+      "layerOrder": [
+        "solid-blue",
+        "solid-red"
+      ],
+      "layers": [
+        {
+          "id": "solid-blue",
+          "type": "solid",
+          "name": "Midnight background",
+          "size": [
+            640,
+            360
+          ],
+          "colorLinear": [
+            0.015,
+            0.025,
+            0.065,
+            1
+          ],
+          "position": [
+            0,
+            0
+          ],
+          "opacity": 1,
+          "visible": true,
+          "blend": "normal",
+          "tracks": []
+        },
+        {
+          "id": "solid-red",
+          "type": "solid",
+          "name": "Moving violet",
+          "size": [
+            180,
+            140
+          ],
+          "colorLinear": [
+            0.43,
+            0.24,
+            0.95,
+            1
+          ],
+          "position": [
+            60,
+            110
+          ],
+          "opacity": 1,
+          "visible": true,
+          "blend": "normal",
+          "tracks": [
+            {
+              "property": "position",
+              "interpolation": "linear",
+              "keys": [
+                {
+                  "time": {
+                    "num": 0,
+                    "den": 1
+                  },
+                  "value": [
+                    60,
+                    110
+                  ]
+                },
+                {
+                  "time": {
+                    "num": 3,
+                    "den": 1
+                  },
+                  "value": [
+                    400,
+                    110
+                  ]
+                }
+              ]
+            },
+            {
+              "property": "opacity",
+              "interpolation": "linear",
+              "keys": [
+                {
+                  "time": {
+                    "num": 0,
+                    "den": 1
+                  },
+                  "value": 0.5
+                },
+                {
+                  "time": {
+                    "num": 1,
+                    "den": 1
+                  },
+                  "value": 1
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "extensions": {}
+}

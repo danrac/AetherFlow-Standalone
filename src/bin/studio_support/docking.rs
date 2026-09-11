@@ -1,0 +1,631 @@
+use super::*;
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+pub enum Node {
+    Stack(Vec<String>),
+    Split {
+        vertical: bool,
+        ratio: f32,
+        a: Box<Node>,
+        b: Box<Node>,
+    },
+}
+impl Default for Node {
+    fn default() -> Self {
+        Self::Split {
+            vertical: true,
+            ratio: 0.68,
+            a: Box::new(Self::Split {
+                vertical: false,
+                ratio: 0.21,
+                a: Box::new(Self::Stack(vec!["Project".into()])),
+                b: Box::new(Self::Split {
+                    vertical: false,
+                    ratio: 0.73,
+                    a: Box::new(Self::Stack(vec!["Composition".into()])),
+                    b: Box::new(Self::Stack(vec![
+                        "Properties".into(),
+                        "Font".into(),
+                        "Effects".into(),
+                        "Item viewer".into(),
+                    ])),
+                }),
+            }),
+            b: Box::new(Self::Stack(vec!["Timeline".into(), "Render Queue".into()])),
+        }
+    }
+}
+impl Node {
+    fn contains(&self, name: &str) -> bool {
+        match self {
+            Self::Stack(names) => names.iter().any(|n| n == name),
+            Self::Split { a, b, .. } => a.contains(name) || b.contains(name),
+        }
+    }
+    fn remove(self, name: &str) -> Option<Self> {
+        match self {
+            Self::Stack(mut names) => {
+                names.retain(|n| n != name);
+                (!names.is_empty()).then_some(Self::Stack(names))
+            }
+            Self::Split {
+                vertical,
+                ratio,
+                a,
+                b,
+            } => match (a.remove(name), b.remove(name)) {
+                (Some(a), Some(b)) => Some(Self::Split {
+                    vertical,
+                    ratio,
+                    a: Box::new(a),
+                    b: Box::new(b),
+                }),
+                (Some(a), None) | (None, Some(a)) => Some(a),
+                _ => None,
+            },
+        }
+    }
+    fn insert(&mut self, target: &str, name: String, edge: u8) -> bool {
+        match self {
+            Self::Stack(names) if names.iter().any(|n| n == target) => {
+                if edge == 4 {
+                    names.push(name);
+                } else {
+                    let previous = self.clone();
+                    let added = Self::Stack(vec![name]);
+                    let (a, b) = if edge == 0 || edge == 2 {
+                        (added, previous)
+                    } else {
+                        (previous, added)
+                    };
+                    *self = Self::Split {
+                        vertical: edge >= 2,
+                        ratio: 0.5,
+                        a: Box::new(a),
+                        b: Box::new(b),
+                    };
+                }
+                true
+            }
+            Self::Split { a, b, .. } => {
+                a.insert(target, name.clone(), edge) || b.insert(target, name, edge)
+            }
+            _ => false,
+        }
+    }
+}
+fn drop_edge(rect: Rect, pos: egui::Pos2) -> u8 {
+    let x = (pos.x - rect.left()) / rect.width();
+    let y = (pos.y - rect.top()) / rect.height();
+    if x < 0.22 {
+        0
+    } else if x > 0.78 {
+        1
+    } else if y < 0.22 {
+        2
+    } else if y > 0.78 {
+        3
+    } else {
+        4
+    }
+}
+fn drop_rect(rect: Rect, edge: u8) -> Rect {
+    match edge {
+        0 => Rect::from_min_max(rect.min, egui::pos2(rect.center().x, rect.bottom())),
+        1 => Rect::from_min_max(egui::pos2(rect.center().x, rect.top()), rect.max),
+        2 => Rect::from_min_max(rect.min, egui::pos2(rect.right(), rect.center().y)),
+        3 => Rect::from_min_max(egui::pos2(rect.left(), rect.center().y), rect.max),
+        _ => rect.shrink(6.),
+    }
+}
+impl Studio {
+    pub(super) fn docked_workspace(
+        &mut self,
+        ui: &mut egui::Ui,
+        ctx: &egui::Context,
+        doc: &Document,
+        frames: i64,
+    ) {
+        self.ux.panel_regions.clear();
+        let mut tree = self.ux.prefs.dock_tree.take().unwrap_or_default();
+        if !tree.contains("Render Queue") && !self.ux.prefs.docks.contains_key("Render Queue") {
+            tree.insert("Timeline", "Render Queue".into(), 4);
+        }
+        let visible: Vec<_> = self
+            .panel_visibility()
+            .into_iter()
+            .filter(|(_, _, v)| *v)
+            .map(|(_, name, _)| name)
+            .collect();
+        let mut targets = vec![];
+        let (rect, _) = ui.allocate_exact_size(ui.available_size(), egui::Sense::hover());
+        self.dock_node(
+            ui,
+            ctx,
+            &mut tree,
+            rect,
+            doc,
+            frames,
+            &visible,
+            &mut targets,
+        );
+        for name in &visible {
+            if tree.contains(name) {
+                continue;
+            }
+            let bounds = self
+                .ux
+                .prefs
+                .floating
+                .get(name)
+                .copied()
+                .unwrap_or([100., 100., 400., 450.]);
+            egui::Window::new(format!("{name} · Floating"))
+                .id(egui::Id::new(("detached", name)))
+                .default_pos([bounds[0], bounds[1]])
+                .default_size([bounds[2], bounds[3]])
+                .show(ctx, |ui| {
+                    let r = ui.max_rect();
+                    self.dock_stack(
+                        ui,
+                        ctx,
+                        std::slice::from_ref(name),
+                        r,
+                        doc,
+                        frames,
+                        &visible,
+                        &mut targets,
+                    );
+                });
+        }
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape) || !i.focused) {
+            self.ux.dock_drag = None;
+        }
+        if let Some((name, start)) = self.ux.dock_drag.clone() {
+            if let Some(pos) = ctx.pointer_hover_pos() {
+                if pos.distance(start) > 5. {
+                    let target = targets
+                        .iter()
+                        .rev()
+                        .find(|(names, r): &&(Vec<String>, Rect)| {
+                            r.shrink(4.).contains(pos)
+                                && names.iter().any(|n| n != &name && tree.contains(n))
+                        });
+                    let painter = ctx.layer_painter(egui::LayerId::new(
+                        egui::Order::Tooltip,
+                        egui::Id::new("dock_preview"),
+                    ));
+                    if let Some((_, r)) = target {
+                        painter.rect_filled(
+                            drop_rect(*r, drop_edge(*r, pos)),
+                            4.,
+                            Color32::from_rgba_unmultiplied(140, 110, 230, 75),
+                        );
+                    }
+                    painter.text(
+                        pos + egui::vec2(16., 16.),
+                        egui::Align2::LEFT_TOP,
+                        format!("Move {name}"),
+                        egui::FontId::proportional(12.),
+                        Color32::WHITE,
+                    );
+                    if ctx.input(|i| i.pointer.primary_released()) {
+                        let destination = target.map(|(names, r)| {
+                            (
+                                names.iter().find(|n| *n != &name).unwrap().clone(),
+                                drop_edge(*r, pos),
+                            )
+                        });
+                        tree = tree
+                            .clone()
+                            .remove(&name)
+                            .unwrap_or_else(|| Node::Stack(vec![]));
+                        if let Some((target, edge)) = destination {
+                            tree.insert(&target, name.clone(), edge);
+                            self.ux.prefs.docks.remove(&name);
+                        } else {
+                            self.ux.prefs.docks.insert(name.clone(), "floating".into());
+                            self.ux
+                                .prefs
+                                .floating
+                                .insert(name.clone(), [pos.x, pos.y, 400., 450.]);
+                        }
+                        self.ux.dock_drag = None;
+                        ctx.request_repaint();
+                    }
+                } else if ctx.input(|i| i.pointer.primary_released()) {
+                    self.ux.dock_drag = None;
+                }
+            }
+        }
+        self.ux.prefs.dock_tree = Some(tree);
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn dock_node(
+        &mut self,
+        ui: &mut egui::Ui,
+        ctx: &egui::Context,
+        node: &mut Node,
+        rect: Rect,
+        doc: &Document,
+        frames: i64,
+        visible: &[String],
+        targets: &mut Vec<(Vec<String>, Rect)>,
+    ) {
+        match node {
+            Node::Stack(names) => {
+                self.dock_stack(ui, ctx, names, rect, doc, frames, visible, targets)
+            }
+            Node::Split {
+                vertical,
+                ratio,
+                a,
+                b,
+            } => {
+                let shown = |n: &Node| visible.iter().any(|name| n.contains(name));
+                let show_a = shown(a);
+                let show_b = shown(b);
+                if !show_a {
+                    self.dock_node(ui, ctx, b, rect, doc, frames, visible, targets);
+                    return;
+                }
+                if !show_b {
+                    self.dock_node(ui, ctx, a, rect, doc, frames, visible, targets);
+                    return;
+                }
+                *ratio = ratio.clamp(0.12, 0.88);
+                let (ra, rb, handle) = if *vertical {
+                    let y = rect.top() + rect.height() * *ratio;
+                    (
+                        Rect::from_min_max(rect.min, egui::pos2(rect.right(), y - 3.)),
+                        Rect::from_min_max(egui::pos2(rect.left(), y + 3.), rect.max),
+                        Rect::from_min_max(
+                            egui::pos2(rect.left(), y - 3.),
+                            egui::pos2(rect.right(), y + 3.),
+                        ),
+                    )
+                } else {
+                    let x = rect.left() + rect.width() * *ratio;
+                    (
+                        Rect::from_min_max(rect.min, egui::pos2(x - 3., rect.bottom())),
+                        Rect::from_min_max(egui::pos2(x + 3., rect.top()), rect.max),
+                        Rect::from_min_max(
+                            egui::pos2(x - 3., rect.top()),
+                            egui::pos2(x + 3., rect.bottom()),
+                        ),
+                    )
+                };
+                let response = ui
+                    .interact(
+                        handle,
+                        egui::Id::new((
+                            "dock_divider",
+                            rect.left().to_bits(),
+                            rect.top().to_bits(),
+                            *vertical,
+                        )),
+                        egui::Sense::drag(),
+                    )
+                    .on_hover_cursor(if *vertical {
+                        egui::CursorIcon::ResizeVertical
+                    } else {
+                        egui::CursorIcon::ResizeHorizontal
+                    });
+                if response.dragged() {
+                    *ratio += if *vertical {
+                        response.drag_delta().y / rect.height()
+                    } else {
+                        response.drag_delta().x / rect.width()
+                    };
+                }
+                ui.painter()
+                    .rect_filled(handle, 0., Color32::from_rgb(17, 19, 25));
+                self.dock_node(ui, ctx, a, ra, doc, frames, visible, targets);
+                self.dock_node(ui, ctx, b, rb, doc, frames, visible, targets);
+            }
+        }
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn dock_stack(
+        &mut self,
+        ui: &mut egui::Ui,
+        ctx: &egui::Context,
+        names: &[String],
+        rect: Rect,
+        doc: &Document,
+        frames: i64,
+        visible: &[String],
+        targets: &mut Vec<(Vec<String>, Rect)>,
+    ) {
+        let names: Vec<_> = names
+            .iter()
+            .filter(|n| visible.contains(n))
+            .cloned()
+            .collect();
+        if names.is_empty() {
+            return;
+        }
+        targets.push((names.clone(), rect));
+        let count = names
+            .iter()
+            .filter(|n| !self.ux.prefs.collapsed_panels.contains(*n))
+            .count()
+            .max(1);
+        let height = ((rect.height() - names.len() as f32 * 30.) / count as f32).max(1.);
+        let mut top = rect.top();
+        for name in names {
+            let collapsed = self.ux.prefs.collapsed_panels.contains(&name);
+            let bottom = (top + 30. + if collapsed { 0. } else { height }).min(rect.bottom());
+            let panel = Rect::from_min_max(
+                egui::pos2(rect.left(), top),
+                egui::pos2(rect.right(), bottom),
+            );
+            let mut child = ui.new_child(
+                egui::UiBuilder::new()
+                    .id_salt(("docked", &name))
+                    .max_rect(panel.shrink(3.))
+                    .layout(egui::Layout::top_down(egui::Align::Min)),
+            );
+            child.set_clip_rect(panel.intersect(ui.clip_rect()));
+            self.ux
+                .panel_regions
+                .insert(name.clone(), (panel, child.layer_id()));
+            child.horizontal(|ui| {
+                if ui.small_button(if collapsed { "▸" } else { "▾" }).clicked() {
+                    if collapsed {
+                        self.ux.prefs.collapsed_panels.remove(&name);
+                    } else {
+                        self.ux.prefs.collapsed_panels.insert(name.clone());
+                    }
+                }
+                let header = ui.add_sized(
+                    [(ui.available_width() - 25.).max(20.), 22.],
+                    egui::Button::new("")
+                        .left_text(&name)
+                        .frame(false)
+                        .sense(egui::Sense::click_and_drag()),
+                );
+                if header.clicked() {
+                    if collapsed {
+                        self.ux.prefs.collapsed_panels.remove(&name);
+                    } else {
+                        self.ux.prefs.collapsed_panels.insert(name.clone());
+                    }
+                }
+                if header.drag_started() {
+                    if let Some(pos) = header.interact_pointer_pos() {
+                        self.ux.dock_drag = Some((name.clone(), pos - header.drag_delta()));
+                    }
+                }
+                header
+                    .on_hover_cursor(egui::CursorIcon::Grab)
+                    .on_hover_text(
+                    "Drag onto a panel edge to split; its center to stack; outside panels to float",
+                );
+                if ui.small_button("×").clicked() {
+                    self.ux.prefs.hidden_panels.insert(name.clone());
+                }
+            });
+            if !collapsed {
+                match name.as_str() {
+                    "Project" => self.project_contents(&mut child, doc),
+                    "Timeline" => self.timeline_panel(&mut child, ctx, doc),
+                    "Composition" => self.composition_contents(&mut child, ctx, doc),
+                    "Item viewer" => self.item_viewer(&mut child, ctx),
+                    "Node Editor" => self.node_editor(&mut child),
+                    _ => {
+                        egui::ScrollArea::vertical()
+                            .id_salt(("dock_scroll", &name))
+                            .show(&mut child, |ui| match name.as_str() {
+                                "Properties" => self.inspector_ui(ui, doc.composition(), frames),
+                                "Font" => self.font_panel(ui),
+                                "Render Queue" => self.queue_contents(ui, ctx),
+                                "Effects" => self.effects_controls(ui),
+                                _ => (),
+                            });
+                    }
+                }
+            }
+            if ctx
+                .pointer_hover_pos()
+                .is_some_and(|p| panel.contains(p) && ctx.layer_id_at(p) == Some(child.layer_id()))
+            {
+                child.painter().rect_stroke(
+                    panel.shrink(1.),
+                    2.,
+                    egui::Stroke::new(1., Color32::from_rgb(126, 108, 180)),
+                    egui::StrokeKind::Inside,
+                );
+            }
+            top = bottom;
+        }
+    }
+}
+impl Studio {
+    pub(super) fn dock_panel_edge(&mut self, name: &str, edge: &str) {
+        let tree = self.ux.prefs.dock_tree.take().unwrap_or_default();
+        let remaining = tree.remove(name).unwrap_or_else(|| Node::Stack(vec![]));
+        if edge == "floating" {
+            self.ux.prefs.dock_tree = Some(remaining);
+            self.ux.prefs.docks.insert(name.into(), edge.into());
+        } else {
+            let added = Node::Stack(vec![name.into()]);
+            let (a, b) = if edge == "left" {
+                (added, remaining)
+            } else {
+                (remaining, added)
+            };
+            self.ux.prefs.dock_tree = Some(Node::Split {
+                vertical: edge == "bottom",
+                ratio: if edge == "left" { 0.25 } else { 0.75 },
+                a: Box::new(a),
+                b: Box::new(b),
+            });
+            self.ux.prefs.docks.remove(name);
+        }
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn render_queue_participates_in_docking_and_survives_float_round_trip() {
+        let (tx, _) = mpsc::sync_channel(1);
+        let (_, rx) = mpsc::sync_channel(1);
+        let mut s = Studio::from_parts(tx, rx, std::env::temp_dir());
+        s.ux.prefs = Default::default();
+        s.alpha.queue_open = true;
+        let ctx = egui::Context::default();
+        let run = |s: &mut Studio| {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1500., 1000.),
+                    )),
+                    ..Default::default()
+                },
+                |ui| {
+                    let doc = s.session.snapshot().document;
+                    s.docked_workspace(ui, &ctx, &doc, 96);
+                },
+            );
+            out.textures_delta.clear();
+        };
+        run(&mut s);
+        run(&mut s);
+        assert!(s.ux.panel_regions.contains_key("Render Queue"));
+        assert!(s
+            .ux
+            .prefs
+            .dock_tree
+            .as_ref()
+            .unwrap()
+            .contains("Render Queue"));
+        s.dock_panel_edge("Render Queue", "floating");
+        run(&mut s);
+        assert!(!s
+            .ux
+            .prefs
+            .dock_tree
+            .as_ref()
+            .unwrap()
+            .contains("Render Queue"));
+        assert!(s.ux.panel_regions.contains_key("Render Queue"));
+        s.dock_panel_edge("Render Queue", "right");
+        run(&mut s);
+        assert!(s
+            .ux
+            .prefs
+            .dock_tree
+            .as_ref()
+            .unwrap()
+            .contains("Render Queue"));
+    }
+    #[test]
+    fn clicking_docked_heading_collapses_and_restores_stack_space() {
+        let (tx, _) = mpsc::sync_channel(1);
+        let (_, rx) = mpsc::sync_channel(1);
+        let mut s = Studio::from_parts(tx, rx, std::env::temp_dir());
+        s.ux.prefs = Default::default();
+        s.ux.prefs.dock_tree = Some(Node::Stack(vec!["Properties".into(), "Font".into()]));
+        s.ux.prefs.font = true;
+        let ctx = egui::Context::default();
+        let run = |s: &mut Studio, events| {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(700., 650.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    let d = s.session.snapshot().document;
+                    s.docked_workspace(ui, &ctx, &d, 96);
+                },
+            );
+            out.textures_delta.clear();
+        };
+        run(&mut s, vec![]);
+        run(&mut s, vec![]);
+        let r = s.ux.panel_regions["Properties"].0;
+        let p = egui::pos2(r.left() + 100., r.top() + 15.);
+        let button = |pressed| egui::Event::PointerButton {
+            pos: p,
+            pressed,
+            button: egui::PointerButton::Primary,
+            modifiers: Default::default(),
+        };
+        run(&mut s, vec![egui::Event::PointerMoved(p), button(true)]);
+        run(&mut s, vec![button(false)]);
+        run(&mut s, vec![]);
+        assert!(s.ux.prefs.collapsed_panels.contains("Properties"));
+        assert!(s.ux.panel_regions["Properties"].0.height() <= 30.);
+        run(&mut s, vec![button(true)]);
+        run(&mut s, vec![button(false)]);
+        assert!(!s.ux.prefs.collapsed_panels.contains("Properties"));
+    }
+    #[test]
+    fn move_split_stack_float_and_restore_preserves_unique_panels() {
+        let mut tree = Node::default().remove("Font").unwrap();
+        assert!(tree.insert("Project", "Font".into(), 3));
+        let mut tree = tree.remove("Effects").unwrap();
+        assert!(tree.insert("Font", "Effects".into(), 4));
+        let saved = serde_json::to_string(&tree).unwrap();
+        let tree: Node = serde_json::from_str(&saved).unwrap();
+        let tree = tree.remove("Composition").unwrap();
+        assert!(!tree.contains("Composition"));
+        for name in [
+            "Project",
+            "Font",
+            "Effects",
+            "Properties",
+            "Timeline",
+            "Item viewer",
+        ] {
+            assert!(tree.contains(name));
+        }
+        assert!(Node::Stack(vec!["Font".into()]).remove("Font").is_none());
+    }
+    #[test]
+    fn real_workspace_panels_have_disjoint_bounds_and_modes_clear_time_lane() {
+        let (tx, _) = mpsc::sync_channel(1);
+        let (_, rx) = mpsc::sync_channel(1);
+        let mut s = Studio::from_parts(tx, rx, std::env::temp_dir());
+        s.ux.prefs = Default::default();
+        s.ux.show_modes = true;
+        s.sync_fields();
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1500., 950.),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                let d = s.session.snapshot().document;
+                let frames = editor::timeline_frames(&d).unwrap();
+                s.docked_workspace(ui, &ctx, &d, frames);
+            },
+        );
+        let panels = &s.ux.panel_regions;
+        for (a, (ra, _)) in panels {
+            for (b, (rb, _)) in panels {
+                if a != b {
+                    assert!(!ra.intersects(*rb), "{a} overlaps {b}");
+                }
+            }
+        }
+        assert!(panels.contains_key("Project"));
+        assert!(panels.contains_key("Composition"));
+        assert!(s.ux.timeline_ruler.unwrap().left() >= panels["Timeline"].0.left() + 340.);
+        assert_eq!(
+            drop_edge(panels["Project"].0, panels["Project"].0.center()),
+            4
+        );
+        out.textures_delta.clear();
+    }
+}

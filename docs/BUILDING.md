@@ -1,0 +1,40 @@
+# Building and validation
+
+## Requirements
+
+The validated desktop platform is Apple Silicon macOS. The bundle targets macOS 13+. Development requires Rust 1.95.0, Python 3, and Xcode command-line tools with Swift and the macOS SDK. Dependencies are pinned in Cargo.lock. Other toolchains and Windows are not validated.
+
+Install those prerequisites with your preferred tooling. Then, from a fresh clone:
+
+```sh
+rustup toolchain install 1.95.0 --profile minimal --component rustfmt --component clippy
+rustup override set 1.95.0
+cargo fetch --locked
+sh tools/cargo.sh build --release --offline --locked
+sh tools/build_movie.sh
+cargo run --offline --locked --bin aetherflow-studio
+```
+
+`tools/cargo.sh` uses the isolated `.tooling` runtime when present, otherwise the installed Cargo on PATH. Build output stays in this checkout’s `target` directory. The app’s Rust package version is currently 0.1.0; desktop releases have separate versions, currently 0.21.0.
+
+The media helper must be beside the studio executable. For development with the release helper, launch `target/release/aetherflow-studio`. A `cargo run` debug launch can omit native video functionality unless `afs-movie` is also copied beside that debug executable.
+
+## Checks
+
+```sh
+python3 tools/validate.py
+python3 tools/validate_gpu.py
+python3 tools/validate_movie.py
+```
+
+The first command runs formatting, clippy, tests, a release build and an independent CPU pixel oracle. GPU checks require real Metal access and include benchmarks/soak; they are not a headless CI substitute. Movie checks require the compiled macOS helper and exercise codec identity, timing, alpha, audio and re-import. Python validation uses the standard library. Reports are written under `out/` and excluded from Git.
+
+## Packaging
+
+The 0.21.0 download was created by `tools/package_alpha.py` from a validated release build. That script also collects historical evidence already present in the original development workspace; it is **not yet a self-contained fresh-clone release pipeline**. Do not run it against missing evidence and imply a new validated release.
+
+For local testing, the executables above are sufficient. To reproduce a published bundle, use the release source-and-evidence attachment, read the packaging script, regenerate the required checks, and update the version/test evidence before packaging. The bundle is ad-hoc signed, not notarized.
+
+## Repository hygiene
+
+Keep build products, toolchains, private working projects, credentials and generated evidence out of Git. Store downloadable binaries and evidence as release attachments. Use small reproducible fixtures for tests. See [Contributing](../CONTRIBUTING.md).

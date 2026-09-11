@@ -1,0 +1,465 @@
+{
+  "format": "aetherflow.project",
+  "schemaVersion": 1,
+  "requiredFeatures": [
+    "composition.v1",
+    "solid.v1",
+    "linear-tracks.v1",
+    "normal-over.v1",
+    "eased-tracks.v1"
+  ],
+  "documentId": "color-rhythms",
+  "assets": [],
+  "compositions": [
+    {
+      "id": "rhythms-comp",
+      "name": "Color rhythms",
+      "width": 960,
+      "height": 540,
+      "fps": {
+        "num": 24,
+        "den": 1
+      },
+      "duration": {
+        "num": 4,
+        "den": 1
+      },
+      "workingSpace": "linear-srgb",
+      "coverage": "pixel-center-point-v1",
+      "layerOrder": [
+        "rhythms-background",
+        "rhythm-0",
+        "rhythm-1",
+        "rhythm-2",
+        "rhythm-3",
+        "rhythm-4"
+      ],
+      "layers": [
+        {
+          "id": "rhythms-background",
+          "type": "solid",
+          "name": "Ink background",
+          "size": [
+            960,
+            540
+          ],
+          "colorLinear": [
+            0.009,
+            0.012,
+            0.026,
+            1
+          ],
+          "position": [
+            0,
+            0
+          ],
+          "opacity": 1,
+          "visible": true,
+          "blend": "normal",
+          "tracks": []
+        },
+        {
+          "id": "rhythm-0",
+          "type": "solid",
+          "name": "Lagoon",
+          "size": [
+            108,
+            150
+          ],
+          "colorLinear": [
+            0.12,
+            0.8,
+            0.85,
+            1
+          ],
+          "position": [
+            174,
+            195.0
+          ],
+          "opacity": 1,
+          "visible": true,
+          "blend": "normal",
+          "tracks": [
+            {
+              "property": "position",
+              "interpolation": "smooth",
+              "keys": [
+                {
+                  "time": {
+                    "num": 0,
+                    "den": 1
+                  },
+                  "value": [
+                    174,
+                    570
+                  ]
+                },
+                {
+                  "time": {
+                    "num": 1,
+                    "den": 10
+                  },
+                  "value": [
+                    174,
+                    570
+                  ]
+                },
+                {
+                  "time": {
+                    "num": 9,
+                    "den": 10
+                  },
+                  "value": [
+                    174,
+                    195.0
+                  ]
+                },
+                {
+                  "time": {
+                    "num": 27,
+                    "den": 10
+                  },
+                  "value": [
+                    174,
+                    195.0
+                  ]
+                },
+                {
+                  "time": {
+                    "num": 69,
+                    "den": 20
+                  },
+                  "value": [
+                    174,
+                    -170
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "rhythm-1",
+          "type": "solid",
+          "name": "Blue hour",
+          "size": [
+            108,
+            205
+          ],
+          "colorLinear": [
+            0.22,
+            0.38,
+            0.95,
+            1
+          ],
+          "position": [
+            300,
+            167.5
+          ],
+          "opacity": 1,
+          "visible": true,
+          "blend": "normal",
+          "tracks": [
+            {
+              "property": "position",
+              "interpolation": "smooth",
+              "keys": [
+                {
+                  "time": {
+                    "num": 0,
+                    "den": 1
+                  },
+                  "value": [
+                    300,
+                    570
+                  ]
+                },
+                {
+                  "time": {
+                    "num": 9,
+                    "den": 50
+                  },
+                  "value": [
+                    300,
+                    570
+                  ]
+                },
+                {
+                  "time": {
+                    "num": 49,
+                    "den": 50
+                  },
+                  "value": [
+                    300,
+                    167.5
+                  ]
+                },
+                {
+                  "time": {
+                    "num": 139,
+                    "den": 50
+                  },
+                  "value": [
+                    300,
+                    167.5
+                  ]
+                },
+                {
+                  "time": {
+                    "num": 353,
+                    "den": 100
+                  },
+                  "value": [
+                    300,
+                    -225
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "rhythm-2",
+          "type": "solid",
+          "name": "Violet",
+          "size": [
+            108,
+            260
+          ],
+          "colorLinear": [
+            0.52,
+            0.17,
+            0.95,
+            1
+          ],
+          "position": [
+            426,
+            140.0
+          ],
+          "opacity": 1,
+          "visible": true,
+          "blend": "normal",
+          "tracks": [
+            {
+              "property": "position",
+              "interpolation": "smooth",
+              "keys": [
+                {
+                  "time": {
+                    "num": 0,
+                    "den": 1
+                  },
+                  "value": [
+                    426,
+                    570
+                  ]
+                },
+                {
+                  "time": {
+                    "num": 13,
+                    "den": 50
+                  },
+                  "value": [
+                    426,
+                    570
+                  ]
+                },
+                {
+                  "time": {
+                    "num": 53,
+                    "den": 50
+                  },
+                  "value": [
+                    426,
+                    140.0
+                  ]
+                },
+                {
+                  "time": {
+                    "num": 143,
+                    "den": 50
+                  },
+                  "value": [
+                    426,
+                    140.0
+                  ]
+                },
+                {
+                  "time": {
+                    "num": 361,
+                    "den": 100
+                  },
+                  "value": [
+                    426,
+                    -280
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "rhythm-3",
+          "type": "solid",
+          "name": "Coral",
+          "size": [
+            108,
+            205
+          ],
+          "colorLinear": [
+            0.91,
+            0.15,
+            0.48,
+            1
+          ],
+          "position": [
+            552,
+            167.5
+          ],
+          "opacity": 1,
+          "visible": true,
+          "blend": "normal",
+          "tracks": [
+            {
+              "property": "position",
+              "interpolation": "smooth",
+              "keys": [
+                {
+                  "time": {
+                    "num": 0,
+                    "den": 1
+                  },
+                  "value": [
+                    552,
+                    570
+                  ]
+                },
+                {
+                  "time": {
+                    "num": 17,
+                    "den": 50
+                  },
+                  "value": [
+                    552,
+                    570
+                  ]
+                },
+                {
+                  "time": {
+                    "num": 57,
+                    "den": 50
+                  },
+                  "value": [
+                    552,
+                    167.5
+                  ]
+                },
+                {
+                  "time": {
+                    "num": 147,
+                    "den": 50
+                  },
+                  "value": [
+                    552,
+                    167.5
+                  ]
+                },
+                {
+                  "time": {
+                    "num": 369,
+                    "den": 100
+                  },
+                  "value": [
+                    552,
+                    -225
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "rhythm-4",
+          "type": "solid",
+          "name": "Amber",
+          "size": [
+            108,
+            150
+          ],
+          "colorLinear": [
+            1,
+            0.43,
+            0.08,
+            1
+          ],
+          "position": [
+            678,
+            195.0
+          ],
+          "opacity": 1,
+          "visible": true,
+          "blend": "normal",
+          "tracks": [
+            {
+              "property": "position",
+              "interpolation": "smooth",
+              "keys": [
+                {
+                  "time": {
+                    "num": 0,
+                    "den": 1
+                  },
+                  "value": [
+                    678,
+                    570
+                  ]
+                },
+                {
+                  "time": {
+                    "num": 21,
+                    "den": 50
+                  },
+                  "value": [
+                    678,
+                    570
+                  ]
+                },
+                {
+                  "time": {
+                    "num": 61,
+                    "den": 50
+                  },
+                  "value": [
+                    678,
+                    195.0
+                  ]
+                },
+                {
+                  "time": {
+                    "num": 151,
+                    "den": 50
+                  },
+                  "value": [
+                    678,
+                    195.0
+                  ]
+                },
+                {
+                  "time": {
+                    "num": 377,
+                    "den": 100
+                  },
+                  "value": [
+                    678,
+                    -170
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "extensions": {}
+}

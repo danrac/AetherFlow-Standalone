@@ -1,0 +1,56 @@
+{
+  "format": "aetherflow.project",
+  "schemaVersion": 1,
+  "requiredFeatures": ["composition.v1", "solid.v1", "linear-tracks.v1", "normal-over.v1"],
+  "documentId": "doc-fixture-001",
+  "assets": [],
+  "compositions": [
+    {
+      "id": "comp-001",
+      "name": "Two solids correctness fixture",
+      "width": 4,
+      "height": 2,
+      "fps": {"num": 24, "den": 1},
+      "duration": {"num": 1, "den": 1},
+      "workingSpace": "linear-srgb",
+      "coverage": "pixel-center-point-v1",
+      "layerOrder": ["solid-blue", "solid-red"],
+      "layers": [
+        {
+          "id": "solid-blue",
+          "type": "solid",
+          "name": "Blue base",
+          "size": [4, 2],
+          "colorLinear": [0, 0, 1, 1],
+          "position": [0, 0],
+          "opacity": 1,
+          "visible": true,
+          "blend": "normal",
+          "tracks": []
+        },
+        {
+          "id": "solid-red",
+          "type": "solid",
+          "name": "Moving red",
+          "size": [2, 2],
+          "colorLinear": [1, 0, 0, 1],
+          "position": [0, 0],
+          "opacity": 0.5,
+          "visible": true,
+          "blend": "normal",
+          "tracks": [
+            {"property": "position", "interpolation": "linear", "keys": [
+              {"time": {"num": 0, "den": 1}, "value": [0, 0]},
+              {"time": {"num": 1, "den": 2}, "value": [2, 0]}
+            ]},
+            {"property": "opacity", "interpolation": "linear", "keys": [
+              {"time": {"num": 0, "den": 1}, "value": 0.5},
+              {"time": {"num": 1, "den": 2}, "value": 1}
+            ]}
+          ]
+        }
+      ]
+    }
+  ],
+  "extensions": {"org.aetherflow.foundation": {"status": "Proposed fixture, no application exists", "packageVersion": "0.1.0"}}
+}

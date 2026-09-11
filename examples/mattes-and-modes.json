@@ -1,0 +1,520 @@
+{
+  "format": "aetherflow.project",
+  "schemaVersion": 1,
+  "requiredFeatures": [
+    "composition-instances.v1",
+    "composition.v1",
+    "solid.v1",
+    "linear-tracks.v1",
+    "normal-over.v1",
+    "blend-mattes.v1",
+    "shape-masks.v1",
+    "color-effects.v1"
+  ],
+  "documentId": "doc-modes-mattes",
+  "assets": [],
+  "compositions": [
+    {
+      "id": "comp-alpha",
+      "name": "Alpha Matte — animated circle",
+      "width": 640,
+      "height": 360,
+      "fps": {
+        "num": 24,
+        "den": 1
+      },
+      "duration": {
+        "num": 4,
+        "den": 1
+      },
+      "workingSpace": "linear-srgb",
+      "coverage": "pixel-center-point-v1",
+      "layerOrder": [
+        "alpha-background",
+        "alpha-fill",
+        "alpha-mask"
+      ],
+      "layers": [
+        {
+          "id": "alpha-background",
+          "type": "solid",
+          "name": "Background",
+          "size": [
+            640,
+            360
+          ],
+          "colorLinear": [
+            0.015,
+            0.025,
+            0.065,
+            1
+          ],
+          "position": [
+            0,
+            0
+          ],
+          "opacity": 1,
+          "visible": true,
+          "blend": "normal",
+          "tracks": []
+        },
+        {
+          "id": "alpha-fill",
+          "type": "solid",
+          "name": "Violet fill — change matte mode",
+          "size": [
+            560,
+            280
+          ],
+          "colorLinear": [
+            0.6,
+            0.12,
+            0.9,
+            1
+          ],
+          "position": [
+            40,
+            40
+          ],
+          "opacity": 1,
+          "visible": true,
+          "blend": "normal",
+          "tracks": [],
+          "matte": {
+            "layer": "alpha-mask",
+            "mode": "alpha"
+          }
+        },
+        {
+          "id": "alpha-mask",
+          "type": "solid",
+          "name": "Circle matte — hidden source",
+          "size": [
+            200,
+            200
+          ],
+          "colorLinear": [
+            1,
+            1,
+            1,
+            1
+          ],
+          "position": [
+            40,
+            80
+          ],
+          "opacity": 1,
+          "visible": false,
+          "blend": "normal",
+          "tracks": [
+            {
+              "property": "position",
+              "interpolation": "linear",
+              "keys": [
+                {
+                  "time": {
+                    "num": 0,
+                    "den": 1
+                  },
+                  "value": [
+                    40,
+                    80
+                  ]
+                },
+                {
+                  "time": {
+                    "num": 3,
+                    "den": 1
+                  },
+                  "value": [
+                    400,
+                    80
+                  ]
+                }
+              ]
+            }
+          ],
+          "shape": {
+            "kind": "ellipse",
+            "points": [
+              [
+                0,
+                0
+              ],
+              [
+                200,
+                200
+              ]
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "comp-luma",
+      "name": "Luma Matte — gray source",
+      "width": 640,
+      "height": 360,
+      "fps": {
+        "num": 24,
+        "den": 1
+      },
+      "duration": {
+        "num": 4,
+        "den": 1
+      },
+      "workingSpace": "linear-srgb",
+      "coverage": "pixel-center-point-v1",
+      "layerOrder": [
+        "luma-background",
+        "luma-fill",
+        "luma-mask"
+      ],
+      "layers": [
+        {
+          "id": "luma-background",
+          "type": "solid",
+          "name": "Background",
+          "size": [
+            640,
+            360
+          ],
+          "colorLinear": [
+            0.015,
+            0.025,
+            0.065,
+            1
+          ],
+          "position": [
+            0,
+            0
+          ],
+          "opacity": 1,
+          "visible": true,
+          "blend": "normal",
+          "tracks": []
+        },
+        {
+          "id": "luma-fill",
+          "type": "solid",
+          "name": "Violet fill — change matte mode",
+          "size": [
+            560,
+            280
+          ],
+          "colorLinear": [
+            0.6,
+            0.12,
+            0.9,
+            1
+          ],
+          "position": [
+            40,
+            40
+          ],
+          "opacity": 1,
+          "visible": true,
+          "blend": "normal",
+          "tracks": [],
+          "matte": {
+            "layer": "luma-mask",
+            "mode": "luma"
+          }
+        },
+        {
+          "id": "luma-mask",
+          "type": "solid",
+          "name": "Circle matte — hidden source",
+          "size": [
+            200,
+            200
+          ],
+          "colorLinear": [
+            0.35,
+            0.35,
+            0.35,
+            1
+          ],
+          "position": [
+            40,
+            80
+          ],
+          "opacity": 1,
+          "visible": false,
+          "blend": "normal",
+          "tracks": [
+            {
+              "property": "position",
+              "interpolation": "linear",
+              "keys": [
+                {
+                  "time": {
+                    "num": 0,
+                    "den": 1
+                  },
+                  "value": [
+                    40,
+                    80
+                  ]
+                },
+                {
+                  "time": {
+                    "num": 3,
+                    "den": 1
+                  },
+                  "value": [
+                    400,
+                    80
+                  ]
+                }
+              ]
+            }
+          ],
+          "shape": {
+            "kind": "ellipse",
+            "points": [
+              [
+                0,
+                0
+              ],
+              [
+                200,
+                200
+              ]
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "comp-inverted",
+      "name": "Inverted Alpha Matte",
+      "width": 640,
+      "height": 360,
+      "fps": {
+        "num": 24,
+        "den": 1
+      },
+      "duration": {
+        "num": 4,
+        "den": 1
+      },
+      "workingSpace": "linear-srgb",
+      "coverage": "pixel-center-point-v1",
+      "layerOrder": [
+        "inverted-background",
+        "inverted-fill",
+        "inverted-mask"
+      ],
+      "layers": [
+        {
+          "id": "inverted-background",
+          "type": "solid",
+          "name": "Background",
+          "size": [
+            640,
+            360
+          ],
+          "colorLinear": [
+            0.015,
+            0.025,
+            0.065,
+            1
+          ],
+          "position": [
+            0,
+            0
+          ],
+          "opacity": 1,
+          "visible": true,
+          "blend": "normal",
+          "tracks": []
+        },
+        {
+          "id": "inverted-fill",
+          "type": "solid",
+          "name": "Violet fill — change matte mode",
+          "size": [
+            560,
+            280
+          ],
+          "colorLinear": [
+            0.6,
+            0.12,
+            0.9,
+            1
+          ],
+          "position": [
+            40,
+            40
+          ],
+          "opacity": 1,
+          "visible": true,
+          "blend": "normal",
+          "tracks": [],
+          "matte": {
+            "layer": "inverted-mask",
+            "mode": "alpha-inverted"
+          }
+        },
+        {
+          "id": "inverted-mask",
+          "type": "solid",
+          "name": "Circle matte — hidden source",
+          "size": [
+            200,
+            200
+          ],
+          "colorLinear": [
+            1,
+            1,
+            1,
+            1
+          ],
+          "position": [
+            40,
+            80
+          ],
+          "opacity": 1,
+          "visible": false,
+          "blend": "normal",
+          "tracks": [
+            {
+              "property": "position",
+              "interpolation": "linear",
+              "keys": [
+                {
+                  "time": {
+                    "num": 0,
+                    "den": 1
+                  },
+                  "value": [
+                    40,
+                    80
+                  ]
+                },
+                {
+                  "time": {
+                    "num": 3,
+                    "den": 1
+                  },
+                  "value": [
+                    400,
+                    80
+                  ]
+                }
+              ]
+            }
+          ],
+          "shape": {
+            "kind": "ellipse",
+            "points": [
+              [
+                0,
+                0
+              ],
+              [
+                200,
+                200
+              ]
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "comp-blends",
+      "name": "Transfer Modes — Screen overlap",
+      "width": 640,
+      "height": 360,
+      "fps": {
+        "num": 24,
+        "den": 1
+      },
+      "duration": {
+        "num": 4,
+        "den": 1
+      },
+      "workingSpace": "linear-srgb",
+      "coverage": "pixel-center-point-v1",
+      "layerOrder": [
+        "blend-bg",
+        "blend-orange",
+        "blend-cyan"
+      ],
+      "layers": [
+        {
+          "id": "blend-bg",
+          "type": "solid",
+          "name": "Background",
+          "size": [
+            640,
+            360
+          ],
+          "colorLinear": [
+            0.015,
+            0.025,
+            0.065,
+            1
+          ],
+          "position": [
+            0,
+            0
+          ],
+          "opacity": 1,
+          "visible": true,
+          "blend": "normal",
+          "tracks": []
+        },
+        {
+          "id": "blend-orange",
+          "type": "solid",
+          "name": "Orange base",
+          "size": [
+            300,
+            220
+          ],
+          "colorLinear": [
+            0.95,
+            0.25,
+            0.04,
+            1
+          ],
+          "position": [
+            80,
+            70
+          ],
+          "opacity": 1,
+          "visible": true,
+          "blend": "normal",
+          "tracks": []
+        },
+        {
+          "id": "blend-cyan",
+          "type": "solid",
+          "name": "Cyan — try different blend modes",
+          "size": [
+            300,
+            220
+          ],
+          "colorLinear": [
+            0.03,
+            0.6,
+            0.85,
+            1
+          ],
+          "position": [
+            240,
+            110
+          ],
+          "opacity": 1,
+          "visible": true,
+          "blend": "screen",
+          "tracks": []
+        }
+      ]
+    }
+  ],
+  "extensions": {},
+  "activeComposition": "comp-alpha"
+}

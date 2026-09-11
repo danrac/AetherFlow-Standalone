@@ -1,0 +1,36 @@
+[package]
+name = "aetherflow-headless"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.95"
+
+[dependencies]
+image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp", "tiff", "bmp"] }
+resvg = { version = "=0.48.1", default-features = false, features = ["text", "raster-images"] }
+serde = { version = "=1.0.228", features = ["derive"] }
+serde_json = "=1.0.145"
+png = "=0.17.16"
+wgpu = { version = "=30.0.1", default-features = false, features = ["std", "parking_lot", "metal", "dx12", "wgsl"] }
+pollster = "=0.4.0"
+rfd = { version = "=0.17.2", default-features = false }
+eframe = { version = "=0.36.2", default-features = false, features = ["default_fonts", "wgpu", "accesskit"] }
+
+[[bin]]
+name = "afs"
+path = "src/main.rs"
+
+[[bin]]
+name = "afs-gpu"
+path = "src/bin/afs-gpu.rs"
+
+[[bin]]
+name = "aetherflow-studio"
+path = "src/bin/studio.rs"
+
+[[bin]]
+name = "afs-bridge"
+path = "src/bin/bridge.rs"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+arboard = { version = "=3.6.1", default-features = false }
+muda = { version = "=0.19.3", default-features = false }

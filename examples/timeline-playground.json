@@ -1,0 +1,515 @@
+{
+  "format": "aetherflow.project",
+  "schemaVersion": 1,
+  "requiredFeatures": [
+    "color-effects.v1",
+    "composition-instances.v1",
+    "composition.v1",
+    "eased-tracks.v1",
+    "linear-tracks.v1",
+    "media-sources.v1",
+    "normal-over.v1",
+    "project-items.v1",
+    "solid.v1",
+    "transform-2d.v1",
+    "layer-timing.v1",
+    "object-transform-3d.v1"
+  ],
+  "documentId": "timeline-playground",
+  "assets": [
+    {
+      "id": "gradient",
+      "name": "Gradient",
+      "type": "image",
+      "size": [
+        320,
+        160
+      ],
+      "colorLinear": [
+        1,
+        1,
+        1,
+        1
+      ],
+      "path": "media/Gradient.png"
+    },
+    {
+      "id": "orbit",
+      "name": "Orbit vector",
+      "type": "vector",
+      "size": [
+        256,
+        256
+      ],
+      "colorLinear": [
+        1,
+        1,
+        1,
+        1
+      ],
+      "path": "media/Orbit.svg"
+    },
+    {
+      "id": "cube",
+      "name": "Cube geometry",
+      "type": "mesh",
+      "size": [
+        512,
+        512
+      ],
+      "colorLinear": [
+        1,
+        1,
+        1,
+        1
+      ],
+      "path": "media/Cube.obj"
+    },
+    {
+      "id": "motion",
+      "name": "Color rhythms footage",
+      "type": "video",
+      "size": [
+        960,
+        540
+      ],
+      "colorLinear": [
+        1,
+        1,
+        1,
+        1
+      ],
+      "path": "media/Motion.mp4",
+      "duration": 4
+    },
+    {
+      "id": "chord",
+      "name": "Soft chord",
+      "type": "audio",
+      "size": [
+        512,
+        512
+      ],
+      "colorLinear": [
+        1,
+        1,
+        1,
+        1
+      ],
+      "path": "media/Soft Chord.wav",
+      "duration": 4
+    }
+  ],
+  "compositions": [
+    {
+      "id": "main",
+      "name": "Timeline playground",
+      "width": 1280,
+      "height": 720,
+      "fps": {
+        "num": 24,
+        "den": 1
+      },
+      "duration": {
+        "num": 4,
+        "den": 1
+      },
+      "workingSpace": "linear-srgb",
+      "coverage": "pixel-center-point-v1",
+      "layerOrder": [
+        "background",
+        "footage",
+        "picture",
+        "logo-instance",
+        "mesh-instance",
+        "audio-instance"
+      ],
+      "layers": [
+        {
+          "id": "background",
+          "type": "solid",
+          "name": "Ink",
+          "size": [
+            1280,
+            720
+          ],
+          "colorLinear": [
+            0.012,
+            0.02,
+            0.04,
+            1
+          ],
+          "position": [
+            0,
+            0
+          ],
+          "opacity": 1,
+          "visible": true,
+          "blend": "normal",
+          "tracks": []
+        },
+        {
+          "id": "footage",
+          "type": "solid",
+          "name": "Video instance",
+          "size": [
+            960,
+            540
+          ],
+          "colorLinear": [
+            1,
+            1,
+            1,
+            1
+          ],
+          "position": [
+            65,
+            65
+          ],
+          "opacity": 1,
+          "visible": true,
+          "blend": "normal",
+          "tracks": [],
+          "source": "motion",
+          "transform": {
+            "rotation": 0,
+            "scale": [
+              0.75,
+              0.75
+            ],
+            "anchor": [
+              0,
+              0
+            ]
+          },
+          "timing": {
+            "start": {
+              "num": 6,
+              "den": 24
+            },
+            "inPoint": {
+              "num": 6,
+              "den": 24
+            },
+            "outPoint": {
+              "num": 92,
+              "den": 24
+            }
+          }
+        },
+        {
+          "id": "picture",
+          "type": "solid",
+          "name": "Image instance",
+          "size": [
+            320,
+            160
+          ],
+          "colorLinear": [
+            1,
+            1,
+            1,
+            1
+          ],
+          "position": [
+            65,
+            505
+          ],
+          "opacity": 1,
+          "visible": true,
+          "blend": "normal",
+          "tracks": [],
+          "source": "gradient",
+          "transform": {
+            "rotation": 0,
+            "scale": [
+              1.35,
+              1.35
+            ],
+            "anchor": [
+              0,
+              0
+            ]
+          },
+          "timing": {
+            "start": {
+              "num": 12,
+              "den": 24
+            },
+            "inPoint": {
+              "num": 12,
+              "den": 24
+            },
+            "outPoint": {
+              "num": 88,
+              "den": 24
+            }
+          }
+        },
+        {
+          "id": "logo-instance",
+          "type": "solid",
+          "name": "Nested composition",
+          "size": [
+            256,
+            256
+          ],
+          "colorLinear": [
+            1,
+            1,
+            1,
+            1
+          ],
+          "position": [
+            945,
+            190
+          ],
+          "opacity": 1,
+          "visible": true,
+          "blend": "normal",
+          "tracks": [],
+          "source": "logo-comp",
+          "transform": {
+            "rotation": 0,
+            "scale": [
+              1,
+              1
+            ],
+            "anchor": [
+              128,
+              128
+            ]
+          },
+          "timing": {
+            "start": {
+              "num": 18,
+              "den": 24
+            },
+            "inPoint": {
+              "num": 18,
+              "den": 24
+            },
+            "outPoint": {
+              "num": 84,
+              "den": 24
+            }
+          }
+        },
+        {
+          "id": "mesh-instance",
+          "type": "solid",
+          "name": "OBJ instance",
+          "size": [
+            512,
+            512
+          ],
+          "colorLinear": [
+            1,
+            1,
+            1,
+            1
+          ],
+          "position": [
+            1010,
+            510
+          ],
+          "opacity": 1,
+          "visible": true,
+          "blend": "normal",
+          "tracks": [
+            {
+              "property": "rotation",
+              "interpolation": "smooth",
+              "keys": [
+                {
+                  "time": {
+                    "num": 0,
+                    "den": 1
+                  },
+                  "value": -10
+                },
+                {
+                  "time": {
+                    "num": 4,
+                    "den": 1
+                  },
+                  "value": 15
+                }
+              ]
+            }
+          ],
+          "source": "cube",
+          "transform": {
+            "rotation": 0,
+            "scale": [
+              0.56,
+              0.56
+            ],
+            "anchor": [
+              256,
+              256
+            ]
+          },
+          "timing": {
+            "start": {
+              "num": 24,
+              "den": 24
+            },
+            "inPoint": {
+              "num": 24,
+              "den": 24
+            },
+            "outPoint": {
+              "num": 80,
+              "den": 24
+            }
+          },
+          "objectTransform": {
+            "position": [
+              0,
+              0,
+              0
+            ],
+            "rotation": [
+              20,
+              35,
+              0
+            ],
+            "scale": [
+              1,
+              1,
+              1
+            ]
+          }
+        },
+        {
+          "id": "audio-instance",
+          "type": "solid",
+          "name": "Audio instance",
+          "size": [
+            512,
+            512
+          ],
+          "colorLinear": [
+            1,
+            1,
+            1,
+            1
+          ],
+          "position": [
+            0,
+            0
+          ],
+          "opacity": 0.5,
+          "visible": true,
+          "blend": "normal",
+          "tracks": [],
+          "source": "chord",
+          "transform": {
+            "rotation": 0,
+            "scale": [
+              1,
+              1
+            ],
+            "anchor": [
+              0,
+              0
+            ]
+          },
+          "timing": {
+            "start": {
+              "num": 24,
+              "den": 24
+            },
+            "inPoint": {
+              "num": 24,
+              "den": 24
+            },
+            "outPoint": {
+              "num": 76,
+              "den": 24
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "logo-comp",
+      "name": "Orbit precomp",
+      "width": 256,
+      "height": 256,
+      "fps": {
+        "num": 24,
+        "den": 1
+      },
+      "duration": {
+        "num": 4,
+        "den": 1
+      },
+      "workingSpace": "linear-srgb",
+      "coverage": "pixel-center-point-v1",
+      "layers": [
+        {
+          "id": "orbit-layer",
+          "type": "solid",
+          "name": "Orbit",
+          "size": [
+            256,
+            256
+          ],
+          "colorLinear": [
+            1,
+            1,
+            1,
+            1
+          ],
+          "position": [
+            128,
+            128
+          ],
+          "opacity": 1,
+          "visible": true,
+          "blend": "normal",
+          "tracks": [
+            {
+              "property": "rotation",
+              "interpolation": "smooth",
+              "keys": [
+                {
+                  "time": {
+                    "num": 0,
+                    "den": 1
+                  },
+                  "value": -25
+                },
+                {
+                  "time": {
+                    "num": 4,
+                    "den": 1
+                  },
+                  "value": 45
+                }
+              ]
+            }
+          ],
+          "source": "orbit",
+          "transform": {
+            "rotation": 0,
+            "scale": [
+              1,
+              1
+            ],
+            "anchor": [
+              128,
+              128
+            ]
+          }
+        }
+      ],
+      "layerOrder": [
+        "orbit-layer"
+      ]
+    }
+  ],
+  "extensions": {}
+}

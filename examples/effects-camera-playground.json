@@ -1,0 +1,384 @@
+{
+  "format": "aetherflow.project",
+  "schemaVersion": 1,
+  "requiredFeatures": [
+    "composition.v1",
+    "solid.v1",
+    "linear-tracks.v1",
+    "normal-over.v1",
+    "color-effects.v1",
+    "image-effects.v1",
+    "eased-tracks.v1",
+    "weighted-tangents.v1",
+    "object-transform-3d.v1",
+    "scene-3d.v1",
+    "camera-layers.v1",
+    "animated-3d.v1",
+    "composition-instances.v1"
+  ],
+  "documentId": "effects-and-camera-0210",
+  "assets": [],
+  "compositions": [
+    {
+      "id": "comp-001",
+      "name": "Effects playground",
+      "width": 640,
+      "height": 360,
+      "fps": {
+        "num": 24,
+        "den": 1
+      },
+      "duration": {
+        "num": 4,
+        "den": 1
+      },
+      "workingSpace": "linear-srgb",
+      "coverage": "pixel-center-point-v1",
+      "layerOrder": [
+        "fx-background",
+        "fx-gradient",
+        "fx-voronoi",
+        "fx-particles"
+      ],
+      "layers": [
+        {
+          "id": "fx-background",
+          "type": "solid",
+          "name": "Turbulence background",
+          "size": [
+            640,
+            360
+          ],
+          "colorLinear": [
+            0.015,
+            0.025,
+            0.065,
+            1
+          ],
+          "position": [
+            0,
+            0
+          ],
+          "opacity": 1,
+          "visible": true,
+          "blend": "normal",
+          "tracks": [],
+          "effects": [
+            {
+              "kind": "turbulence_noise",
+              "enabled": true,
+              "amount": 0.12,
+              "params": {
+                "scale": 100.0,
+                "speed": 0.15,
+                "seed": 4.0
+              }
+            }
+          ]
+        },
+        {
+          "id": "fx-gradient",
+          "type": "solid",
+          "name": "Gradient",
+          "size": [
+            160,
+            160
+          ],
+          "colorLinear": [
+            0.015,
+            0.025,
+            0.065,
+            1
+          ],
+          "position": [
+            40,
+            100
+          ],
+          "opacity": 1,
+          "visible": true,
+          "blend": "normal",
+          "tracks": [],
+          "effects": [
+            {
+              "kind": "gradient",
+              "enabled": true,
+              "amount": 1.0,
+              "params": {}
+            }
+          ]
+        },
+        {
+          "id": "fx-voronoi",
+          "type": "solid",
+          "name": "Voronoi",
+          "size": [
+            160,
+            160
+          ],
+          "colorLinear": [
+            0.015,
+            0.025,
+            0.065,
+            1
+          ],
+          "position": [
+            240,
+            100
+          ],
+          "opacity": 1,
+          "visible": true,
+          "blend": "normal",
+          "tracks": [],
+          "effects": [
+            {
+              "kind": "voronoi",
+              "enabled": true,
+              "amount": 1.0,
+              "params": {}
+            }
+          ]
+        },
+        {
+          "id": "fx-particles",
+          "type": "solid",
+          "name": "Particles",
+          "size": [
+            160,
+            160
+          ],
+          "colorLinear": [
+            0.015,
+            0.025,
+            0.065,
+            1
+          ],
+          "position": [
+            440,
+            100
+          ],
+          "opacity": 1,
+          "visible": true,
+          "blend": "normal",
+          "tracks": [],
+          "effects": [
+            {
+              "kind": "particles",
+              "enabled": true,
+              "amount": 100.0,
+              "params": {}
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "camera-comp",
+      "name": "Camera and 3D planes",
+      "width": 640,
+      "height": 360,
+      "fps": {
+        "num": 24,
+        "den": 1
+      },
+      "duration": {
+        "num": 4,
+        "den": 1
+      },
+      "workingSpace": "linear-srgb",
+      "coverage": "pixel-center-point-v1",
+      "layerOrder": [
+        "plane-0",
+        "plane-1",
+        "camera-1"
+      ],
+      "layers": [
+        {
+          "id": "plane-0",
+          "type": "solid",
+          "name": "3D Plane 1",
+          "size": [
+            160,
+            160
+          ],
+          "colorLinear": [
+            0.015,
+            0.025,
+            0.065,
+            1
+          ],
+          "position": [
+            120,
+            120
+          ],
+          "opacity": 1,
+          "visible": true,
+          "blend": "normal",
+          "tracks": [
+            {
+              "property": "objectRotationY",
+              "interpolation": "weighted",
+              "keys": [
+                {
+                  "time": {
+                    "num": 0,
+                    "den": 1
+                  },
+                  "value": -30
+                },
+                {
+                  "time": {
+                    "num": 3,
+                    "den": 1
+                  },
+                  "value": 35
+                }
+              ]
+            }
+          ],
+          "effects": [
+            {
+              "kind": "gradient",
+              "enabled": true,
+              "amount": 1.0,
+              "params": {}
+            }
+          ],
+          "scene3d": true,
+          "objectTransform": {
+            "position": [
+              0,
+              0,
+              0
+            ],
+            "rotation": [
+              0,
+              0,
+              0
+            ],
+            "scale": [
+              1,
+              1,
+              1
+            ]
+          }
+        },
+        {
+          "id": "plane-1",
+          "type": "solid",
+          "name": "3D Plane 2",
+          "size": [
+            160,
+            160
+          ],
+          "colorLinear": [
+            0.015,
+            0.025,
+            0.065,
+            1
+          ],
+          "position": [
+            340,
+            120
+          ],
+          "opacity": 1,
+          "visible": true,
+          "blend": "normal",
+          "tracks": [
+            {
+              "property": "objectRotationY",
+              "interpolation": "weighted",
+              "keys": [
+                {
+                  "time": {
+                    "num": 0,
+                    "den": 1
+                  },
+                  "value": -30
+                },
+                {
+                  "time": {
+                    "num": 3,
+                    "den": 1
+                  },
+                  "value": 35
+                }
+              ]
+            }
+          ],
+          "effects": [
+            {
+              "kind": "gradient",
+              "enabled": true,
+              "amount": 1.0,
+              "params": {}
+            }
+          ],
+          "scene3d": true,
+          "objectTransform": {
+            "position": [
+              0,
+              0,
+              40
+            ],
+            "rotation": [
+              0,
+              0,
+              0
+            ],
+            "scale": [
+              1,
+              1,
+              1
+            ]
+          }
+        },
+        {
+          "id": "camera-1",
+          "type": "camera",
+          "name": "Camera 1",
+          "size": [
+            1,
+            1
+          ],
+          "colorLinear": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "position": [
+            0,
+            0
+          ],
+          "opacity": 1,
+          "visible": true,
+          "blend": "normal",
+          "tracks": [],
+          "effects": [],
+          "camera": {
+            "zoom": 960
+          },
+          "scene3d": true,
+          "objectTransform": {
+            "position": [
+              320,
+              180,
+              960
+            ],
+            "rotation": [
+              0,
+              0,
+              0
+            ],
+            "scale": [
+              1,
+              1,
+              1
+            ]
+          }
+        }
+      ]
+    }
+  ],
+  "extensions": {}
+}

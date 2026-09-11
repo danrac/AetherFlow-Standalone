@@ -1,0 +1,1176 @@
+{
+  "format": "aetherflow.project",
+  "schemaVersion": 1,
+  "requiredFeatures": [
+    "composition.v1",
+    "solid.v1",
+    "linear-tracks.v1",
+    "normal-over.v1"
+  ],
+  "documentId": "doc-fixture-001",
+  "assets": [],
+  "compositions": [
+    {
+      "id": "comp-001",
+      "name": "Synthetic 16-layer animated solids; no artist acceptance",
+      "width": 1920,
+      "height": 1080,
+      "fps": {
+        "num": 24,
+        "den": 1
+      },
+      "duration": {
+        "num": 1,
+        "den": 1
+      },
+      "workingSpace": "linear-srgb",
+      "coverage": "pixel-center-point-v1",
+      "layerOrder": [
+        "stress-0",
+        "stress-1",
+        "stress-2",
+        "stress-3",
+        "stress-4",
+        "stress-5",
+        "stress-6",
+        "stress-7",
+        "stress-8",
+        "stress-9",
+        "stress-10",
+        "stress-11",
+        "stress-12",
+        "stress-13",
+        "stress-14",
+        "stress-15"
+      ],
+      "layers": [
+        {
+          "id": "stress-0",
+          "type": "solid",
+          "name": "Solid 0",
+          "size": [
+            1920,
+            1080
+          ],
+          "colorLinear": [
+            0.0,
+            0.0,
+            0.0,
+            0.3
+          ],
+          "position": [
+            -80,
+            -40
+          ],
+          "opacity": 0.4,
+          "visible": true,
+          "blend": "normal",
+          "tracks": [
+            {
+              "property": "position",
+              "interpolation": "linear",
+              "keys": [
+                {
+                  "time": {
+                    "num": 0,
+                    "den": 1
+                  },
+                  "value": [
+                    -80,
+                    -40
+                  ]
+                },
+                {
+                  "time": {
+                    "num": 1,
+                    "den": 2
+                  },
+                  "value": [
+                    50,
+                    15
+                  ]
+                }
+              ]
+            },
+            {
+              "property": "opacity",
+              "interpolation": "linear",
+              "keys": [
+                {
+                  "time": {
+                    "num": 0,
+                    "den": 1
+                  },
+                  "value": 0.4
+                },
+                {
+                  "time": {
+                    "num": 1,
+                    "den": 2
+                  },
+                  "value": 0.9
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "stress-1",
+          "type": "solid",
+          "name": "Solid 1",
+          "size": [
+            1877,
+            1057
+          ],
+          "colorLinear": [
+            0.25,
+            0.5,
+            0.7,
+            0.5
+          ],
+          "position": [
+            -63,
+            -29
+          ],
+          "opacity": 0.6000000000000001,
+          "visible": true,
+          "blend": "normal",
+          "tracks": [
+            {
+              "property": "position",
+              "interpolation": "linear",
+              "keys": [
+                {
+                  "time": {
+                    "num": 0,
+                    "den": 1
+                  },
+                  "value": [
+                    -63,
+                    -29
+                  ]
+                },
+                {
+                  "time": {
+                    "num": 1,
+                    "den": 2
+                  },
+                  "value": [
+                    71,
+                    28
+                  ]
+                }
+              ]
+            },
+            {
+              "property": "opacity",
+              "interpolation": "linear",
+              "keys": [
+                {
+                  "time": {
+                    "num": 0,
+                    "den": 1
+                  },
+                  "value": 0.6000000000000001
+                },
+                {
+                  "time": {
+                    "num": 1,
+                    "den": 2
+                  },
+                  "value": 0.8
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "stress-2",
+          "type": "solid",
+          "name": "Solid 2",
+          "size": [
+            1834,
+            1034
+          ],
+          "colorLinear": [
+            0.5,
+            1.0,
+            0.3,
+            0.7
+          ],
+          "position": [
+            -46,
+            -18
+          ],
+          "opacity": 0.8,
+          "visible": true,
+          "blend": "normal",
+          "tracks": [
+            {
+              "property": "position",
+              "interpolation": "linear",
+              "keys": [
+                {
+                  "time": {
+                    "num": 0,
+                    "den": 1
+                  },
+                  "value": [
+                    -46,
+                    -18
+                  ]
+                },
+                {
+                  "time": {
+                    "num": 1,
+                    "den": 2
+                  },
+                  "value": [
+                    92,
+                    41
+                  ]
+                }
+              ]
+            },
+            {
+              "property": "opacity",
+              "interpolation": "linear",
+              "keys": [
+                {
+                  "time": {
+                    "num": 0,
+                    "den": 1
+                  },
+                  "value": 0.8
+                },
+                {
+                  "time": {
+                    "num": 1,
+                    "den": 2
+                  },
+                  "value": 0.7
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "stress-3",
+          "type": "solid",
+          "name": "Solid 3",
+          "size": [
+            1791,
+            1011
+          ],
+          "colorLinear": [
+            0.75,
+            0.3333333333333333,
+            1.0,
+            0.9000000000000001
+          ],
+          "position": [
+            -29,
+            -7
+          ],
+          "opacity": 0.4,
+          "visible": true,
+          "blend": "normal",
+          "tracks": [
+            {
+              "property": "position",
+              "interpolation": "linear",
+              "keys": [
+                {
+                  "time": {
+                    "num": 0,
+                    "den": 1
+                  },
+                  "value": [
+                    -29,
+                    -7
+                  ]
+                },
+                {
+                  "time": {
+                    "num": 1,
+                    "den": 2
+                  },
+                  "value": [
+                    113,
+                    54
+                  ]
+                }
+              ]
+            },
+            {
+              "property": "opacity",
+              "interpolation": "linear",
+              "keys": [
+                {
+                  "time": {
+                    "num": 0,
+                    "den": 1
+                  },
+                  "value": 0.4
+                },
+                {
+                  "time": {
+                    "num": 1,
+                    "den": 2
+                  },
+                  "value": 0.6
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "stress-4",
+          "type": "solid",
+          "name": "Solid 4",
+          "size": [
+            1748,
+            988
+          ],
+          "colorLinear": [
+            1.0,
+            0.8333333333333334,
+            0.6,
+            0.3
+          ],
+          "position": [
+            -12,
+            4
+          ],
+          "opacity": 0.6000000000000001,
+          "visible": true,
+          "blend": "normal",
+          "tracks": [
+            {
+              "property": "position",
+              "interpolation": "linear",
+              "keys": [
+                {
+                  "time": {
+                    "num": 0,
+                    "den": 1
+                  },
+                  "value": [
+                    -12,
+                    4
+                  ]
+                },
+                {
+                  "time": {
+                    "num": 1,
+                    "den": 2
+                  },
+                  "value": [
+                    134,
+                    67
+                  ]
+                }
+              ]
+            },
+            {
+              "property": "opacity",
+              "interpolation": "linear",
+              "keys": [
+                {
+                  "time": {
+                    "num": 0,
+                    "den": 1
+                  },
+                  "value": 0.6000000000000001
+                },
+                {
+                  "time": {
+                    "num": 1,
+                    "den": 2
+                  },
+                  "value": 0.5
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "stress-5",
+          "type": "solid",
+          "name": "Solid 5",
+          "size": [
+            1705,
+            965
+          ],
+          "colorLinear": [
+            0.0,
+            0.16666666666666666,
+            0.2,
+            0.5
+          ],
+          "position": [
+            5,
+            15
+          ],
+          "opacity": 0.8,
+          "visible": true,
+          "blend": "normal",
+          "tracks": [
+            {
+              "property": "position",
+              "interpolation": "linear",
+              "keys": [
+                {
+                  "time": {
+                    "num": 0,
+                    "den": 1
+                  },
+                  "value": [
+                    5,
+                    15
+                  ]
+                },
+                {
+                  "time": {
+                    "num": 1,
+                    "den": 2
+                  },
+                  "value": [
+                    155,
+                    80
+                  ]
+                }
+              ]
+            },
+            {
+              "property": "opacity",
+              "interpolation": "linear",
+              "keys": [
+                {
+                  "time": {
+                    "num": 0,
+                    "den": 1
+                  },
+                  "value": 0.8
+                },
+                {
+                  "time": {
+                    "num": 1,
+                    "den": 2
+                  },
+                  "value": 0.9
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "stress-6",
+          "type": "solid",
+          "name": "Solid 6",
+          "size": [
+            1662,
+            942
+          ],
+          "colorLinear": [
+            0.25,
+            0.6666666666666666,
+            0.9,
+            0.7
+          ],
+          "position": [
+            22,
+            26
+          ],
+          "opacity": 0.4,
+          "visible": true,
+          "blend": "normal",
+          "tracks": [
+            {
+              "property": "position",
+              "interpolation": "linear",
+              "keys": [
+                {
+                  "time": {
+                    "num": 0,
+                    "den": 1
+                  },
+                  "value": [
+                    22,
+                    26
+                  ]
+                },
+                {
+                  "time": {
+                    "num": 1,
+                    "den": 2
+                  },
+                  "value": [
+                    176,
+                    93
+                  ]
+                }
+              ]
+            },
+            {
+              "property": "opacity",
+              "interpolation": "linear",
+              "keys": [
+                {
+                  "time": {
+                    "num": 0,
+                    "den": 1
+                  },
+                  "value": 0.4
+                },
+                {
+                  "time": {
+                    "num": 1,
+                    "den": 2
+                  },
+                  "value": 0.8
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "stress-7",
+          "type": "solid",
+          "name": "Solid 7",
+          "size": [
+            1619,
+            919
+          ],
+          "colorLinear": [
+            0.5,
+            0.0,
+            0.5,
+            0.9000000000000001
+          ],
+          "position": [
+            39,
+            37
+          ],
+          "opacity": 0.6000000000000001,
+          "visible": true,
+          "blend": "normal",
+          "tracks": [
+            {
+              "property": "position",
+              "interpolation": "linear",
+              "keys": [
+                {
+                  "time": {
+                    "num": 0,
+                    "den": 1
+                  },
+                  "value": [
+                    39,
+                    37
+                  ]
+                },
+                {
+                  "time": {
+                    "num": 1,
+                    "den": 2
+                  },
+                  "value": [
+                    197,
+                    106
+                  ]
+                }
+              ]
+            },
+            {
+              "property": "opacity",
+              "interpolation": "linear",
+              "keys": [
+                {
+                  "time": {
+                    "num": 0,
+                    "den": 1
+                  },
+                  "value": 0.6000000000000001
+                },
+                {
+                  "time": {
+                    "num": 1,
+                    "den": 2
+                  },
+                  "value": 0.7
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "stress-8",
+          "type": "solid",
+          "name": "Solid 8",
+          "size": [
+            1576,
+            896
+          ],
+          "colorLinear": [
+            0.75,
+            0.5,
+            0.1,
+            0.3
+          ],
+          "position": [
+            56,
+            48
+          ],
+          "opacity": 0.8,
+          "visible": true,
+          "blend": "normal",
+          "tracks": [
+            {
+              "property": "position",
+              "interpolation": "linear",
+              "keys": [
+                {
+                  "time": {
+                    "num": 0,
+                    "den": 1
+                  },
+                  "value": [
+                    56,
+                    48
+                  ]
+                },
+                {
+                  "time": {
+                    "num": 1,
+                    "den": 2
+                  },
+                  "value": [
+                    218,
+                    119
+                  ]
+                }
+              ]
+            },
+            {
+              "property": "opacity",
+              "interpolation": "linear",
+              "keys": [
+                {
+                  "time": {
+                    "num": 0,
+                    "den": 1
+                  },
+                  "value": 0.8
+                },
+                {
+                  "time": {
+                    "num": 1,
+                    "den": 2
+                  },
+                  "value": 0.6
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "stress-9",
+          "type": "solid",
+          "name": "Solid 9",
+          "size": [
+            1533,
+            873
+          ],
+          "colorLinear": [
+            1.0,
+            1.0,
+            0.8,
+            0.5
+          ],
+          "position": [
+            73,
+            59
+          ],
+          "opacity": 0.4,
+          "visible": true,
+          "blend": "normal",
+          "tracks": [
+            {
+              "property": "position",
+              "interpolation": "linear",
+              "keys": [
+                {
+                  "time": {
+                    "num": 0,
+                    "den": 1
+                  },
+                  "value": [
+                    73,
+                    59
+                  ]
+                },
+                {
+                  "time": {
+                    "num": 1,
+                    "den": 2
+                  },
+                  "value": [
+                    239,
+                    132
+                  ]
+                }
+              ]
+            },
+            {
+              "property": "opacity",
+              "interpolation": "linear",
+              "keys": [
+                {
+                  "time": {
+                    "num": 0,
+                    "den": 1
+                  },
+                  "value": 0.4
+                },
+                {
+                  "time": {
+                    "num": 1,
+                    "den": 2
+                  },
+                  "value": 0.5
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "stress-10",
+          "type": "solid",
+          "name": "Solid 10",
+          "size": [
+            1490,
+            850
+          ],
+          "colorLinear": [
+            0.0,
+            0.3333333333333333,
+            0.4,
+            0.7
+          ],
+          "position": [
+            90,
+            70
+          ],
+          "opacity": 0.6000000000000001,
+          "visible": true,
+          "blend": "normal",
+          "tracks": [
+            {
+              "property": "position",
+              "interpolation": "linear",
+              "keys": [
+                {
+                  "time": {
+                    "num": 0,
+                    "den": 1
+                  },
+                  "value": [
+                    90,
+                    70
+                  ]
+                },
+                {
+                  "time": {
+                    "num": 1,
+                    "den": 2
+                  },
+                  "value": [
+                    260,
+                    145
+                  ]
+                }
+              ]
+            },
+            {
+              "property": "opacity",
+              "interpolation": "linear",
+              "keys": [
+                {
+                  "time": {
+                    "num": 0,
+                    "den": 1
+                  },
+                  "value": 0.6000000000000001
+                },
+                {
+                  "time": {
+                    "num": 1,
+                    "den": 2
+                  },
+                  "value": 0.9
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "stress-11",
+          "type": "solid",
+          "name": "Solid 11",
+          "size": [
+            1447,
+            827
+          ],
+          "colorLinear": [
+            0.25,
+            0.8333333333333334,
+            0.0,
+            0.9000000000000001
+          ],
+          "position": [
+            107,
+            81
+          ],
+          "opacity": 0.8,
+          "visible": true,
+          "blend": "normal",
+          "tracks": [
+            {
+              "property": "position",
+              "interpolation": "linear",
+              "keys": [
+                {
+                  "time": {
+                    "num": 0,
+                    "den": 1
+                  },
+                  "value": [
+                    107,
+                    81
+                  ]
+                },
+                {
+                  "time": {
+                    "num": 1,
+                    "den": 2
+                  },
+                  "value": [
+                    281,
+                    158
+                  ]
+                }
+              ]
+            },
+            {
+              "property": "opacity",
+              "interpolation": "linear",
+              "keys": [
+                {
+                  "time": {
+                    "num": 0,
+                    "den": 1
+                  },
+                  "value": 0.8
+                },
+                {
+                  "time": {
+                    "num": 1,
+                    "den": 2
+                  },
+                  "value": 0.8
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "stress-12",
+          "type": "solid",
+          "name": "Solid 12",
+          "size": [
+            1404,
+            804
+          ],
+          "colorLinear": [
+            0.5,
+            0.16666666666666666,
+            0.7,
+            0.3
+          ],
+          "position": [
+            124,
+            92
+          ],
+          "opacity": 0.4,
+          "visible": true,
+          "blend": "normal",
+          "tracks": [
+            {
+              "property": "position",
+              "interpolation": "linear",
+              "keys": [
+                {
+                  "time": {
+                    "num": 0,
+                    "den": 1
+                  },
+                  "value": [
+                    124,
+                    92
+                  ]
+                },
+                {
+                  "time": {
+                    "num": 1,
+                    "den": 2
+                  },
+                  "value": [
+                    302,
+                    171
+                  ]
+                }
+              ]
+            },
+            {
+              "property": "opacity",
+              "interpolation": "linear",
+              "keys": [
+                {
+                  "time": {
+                    "num": 0,
+                    "den": 1
+                  },
+                  "value": 0.4
+                },
+                {
+                  "time": {
+                    "num": 1,
+                    "den": 2
+                  },
+                  "value": 0.7
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "stress-13",
+          "type": "solid",
+          "name": "Solid 13",
+          "size": [
+            1361,
+            781
+          ],
+          "colorLinear": [
+            0.75,
+            0.6666666666666666,
+            0.3,
+            0.5
+          ],
+          "position": [
+            141,
+            103
+          ],
+          "opacity": 0.6000000000000001,
+          "visible": true,
+          "blend": "normal",
+          "tracks": [
+            {
+              "property": "position",
+              "interpolation": "linear",
+              "keys": [
+                {
+                  "time": {
+                    "num": 0,
+                    "den": 1
+                  },
+                  "value": [
+                    141,
+                    103
+                  ]
+                },
+                {
+                  "time": {
+                    "num": 1,
+                    "den": 2
+                  },
+                  "value": [
+                    323,
+                    184
+                  ]
+                }
+              ]
+            },
+            {
+              "property": "opacity",
+              "interpolation": "linear",
+              "keys": [
+                {
+                  "time": {
+                    "num": 0,
+                    "den": 1
+                  },
+                  "value": 0.6000000000000001
+                },
+                {
+                  "time": {
+                    "num": 1,
+                    "den": 2
+                  },
+                  "value": 0.6
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "stress-14",
+          "type": "solid",
+          "name": "Solid 14",
+          "size": [
+            1318,
+            758
+          ],
+          "colorLinear": [
+            1.0,
+            0.0,
+            1.0,
+            0.7
+          ],
+          "position": [
+            158,
+            114
+          ],
+          "opacity": 0.8,
+          "visible": true,
+          "blend": "normal",
+          "tracks": [
+            {
+              "property": "position",
+              "interpolation": "linear",
+              "keys": [
+                {
+                  "time": {
+                    "num": 0,
+                    "den": 1
+                  },
+                  "value": [
+                    158,
+                    114
+                  ]
+                },
+                {
+                  "time": {
+                    "num": 1,
+                    "den": 2
+                  },
+                  "value": [
+                    344,
+                    197
+                  ]
+                }
+              ]
+            },
+            {
+              "property": "opacity",
+              "interpolation": "linear",
+              "keys": [
+                {
+                  "time": {
+                    "num": 0,
+                    "den": 1
+                  },
+                  "value": 0.8
+                },
+                {
+                  "time": {
+                    "num": 1,
+                    "den": 2
+                  },
+                  "value": 0.5
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "stress-15",
+          "type": "solid",
+          "name": "Solid 15",
+          "size": [
+            1275,
+            735
+          ],
+          "colorLinear": [
+            0.0,
+            0.5,
+            0.6,
+            0.9000000000000001
+          ],
+          "position": [
+            175,
+            125
+          ],
+          "opacity": 0.4,
+          "visible": true,
+          "blend": "normal",
+          "tracks": [
+            {
+              "property": "position",
+              "interpolation": "linear",
+              "keys": [
+                {
+                  "time": {
+                    "num": 0,
+                    "den": 1
+                  },
+                  "value": [
+                    175,
+                    125
+                  ]
+                },
+                {
+                  "time": {
+                    "num": 1,
+                    "den": 2
+                  },
+                  "value": [
+                    365,
+                    210
+                  ]
+                }
+              ]
+            },
+            {
+              "property": "opacity",
+              "interpolation": "linear",
+              "keys": [
+                {
+                  "time": {
+                    "num": 0,
+                    "den": 1
+                  },
+                  "value": 0.4
+                },
+                {
+                  "time": {
+                    "num": 1,
+                    "den": 2
+                  },
+                  "value": 0.9
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "extensions": {
+    "org.aetherflow.experiment": {
+      "task": "AFS-002",
+      "synthetic": true
+    }
+  }
+}

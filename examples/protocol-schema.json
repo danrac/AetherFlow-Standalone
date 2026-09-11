@@ -1,0 +1,76 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "AetherFlow private stdio v1 envelope",
+  "description": "Envelope only. Typed commands and full document admission are defined by Rust serde and CONTRACT.md.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "version",
+    "id",
+    "op"
+  ],
+  "properties": {
+    "version": {
+      "const": 1
+    },
+    "id": {},
+    "op": {
+      "enum": [
+        "query",
+        "apply",
+        "prepare",
+        "commit",
+        "cancel",
+        "undo",
+        "redo",
+        "open",
+        "save",
+        "render",
+        "activate"
+      ]
+    },
+    "expectedRevision": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "commands": {
+      "type": "array",
+      "maxItems": 4096,
+      "items": {
+        "type": "object",
+        "required": [
+          "op"
+        ],
+        "properties": {
+          "op": {
+            "enum": [
+              "position",
+              "opacity",
+              "track",
+              "removeTrack",
+              "name",
+              "color",
+              "size",
+              "visible",
+              "addSolid",
+              "removeLayer",
+              "replaceDocument",
+              "property",
+              "compositionSettings",
+              "layerOrder"
+            ]
+          }
+        }
+      }
+    },
+    "path": {
+      "type": "string"
+    },
+    "frame": {
+      "type": "integer"
+    },
+    "compositionId": {
+      "type": "string"
+    }
+  }
+}

@@ -1,0 +1,13 @@
+/.tooling/
+/target/
+/out/
+__pycache__/
+
+.DS_Store
+*.pyc
+.env
+.env.*
+*.pem
+*.key
+/*.aetherflow.json
+/examples/AetherFlow Media/
