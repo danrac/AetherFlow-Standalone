@@ -93,3 +93,77 @@ refuse these documents rather than silently dropping timing or 3D state.
 ### 0.9 alpha extension
 
 Compact icon toolbar, grouped properties, floating workspace panels, Item Viewer, serial render queue, rectangle/ellipse shapes and masks, and keyable XYZ OBJ transforms with shared opaque scene depth are implemented. New document features: `animated-3d.v1`, `shape-masks.v1`, `scene-3d.v1`. See PROTOTYPE.md for alpha bounds and usage. Validation: 74 Rust tests, format/lint/release build and 163 real Metal cases passed.
+
+## Live editor
+
+File → Scripts now provides an explicit Python proposal/preview/apply workflow against the open Session. It is separate from this private headless bridge. See [Live scripting](docs/LIVE-SCRIPTING.md) for the input/output protocol, trust model, cancellation and installation limits.
+
+The `expression` command sets/removes a versioned scalar layer expression. Inputs: `layer`, `property`, `value` (null to remove, otherwise `{version:1,enabled:boolean,source:string}`). See [Expressions](docs/EXPRESSIONS.md) for syntax, units, fallback and limits. It follows normal atomic batch and stale-revision rules.
+
+`addPrimitive` takes `kind` (`cube`, `sphere`, `cylinder`) and creates a native
+project source plus a spatial layer in the active composition. Use ordinary
+query IDs and property commands for subsequent edits. It is atomic and undoable.
+
+## Explicit camera authoring commands (0.42.0)
+
+The open-editor Scripts proposal and the command bridge accept:
+
+```json
+{"op":"cameraFromView","view":{"target":[320,180,0],"yaw":25,"pitch":10,"distance":960}}
+{"op":"activateCamera","layer":"stable-camera-layer-id"}
+{"op":"activateCamera","layer":null}
+```
+
+The first creates a new camera and makes it active. Units are composition pixels
+and degrees. The latter commands edit camera visibility only, leaving animation
+and trims intact. Normal expected-revision, prepared edit, atomic batch and undo
+rules apply. Introspection exposes `scene.camera.fromView` and
+`scene.camera.activate`; full capability coverage is still incomplete.
+
+## Text extrusion (0.43.0)
+
+```json
+{"op":"textExtrusion","layer":"text-layer-id","value":{"version":1,"depth":24,"side_color":[0.18,0.18,0.22]}}
+{"op":"textExtrusion","layer":"text-layer-id","value":null}
+```
+
+The same command runs in live script transactions and the command bridge. Enabling
+requires readable outlined text and supported geometry; failure applies nothing.
+The `layer.textExtrusion` capability documents units and bounds.
+
+## Native 3D antialiasing (0.44.0)
+
+`{"op":"sceneSamples","samples":4}` enables four-sample coverage for the active
+composition. Samples must be 1 or 4. `composition.sceneSamples` describes the
+shared handler, units, resource implications and revision/undo rules.
+
+`material` takes `layer`, `surface` and `light` through the normal expected-revision transaction. `layer.material` describes its schema, linear color/world-direction units and shared-light side effect. Smooth true requires native primitive geometry; false retains existing faceted behavior.
+
+The `material` surface accepts optional `imported_normals` (false default). It requires an imported mesh source and persists as `mesh-normals.v1`. UI and scripts use the same atomic handler; this uses authored corner normals and does not generate missing normals.
+
+The `material` command accepts optional `surface.texture`, an existing still-image project ID. Missing references or UVs reject assignment atomically. CPU textured evaluation is explicit in capability/inspector; null clears it. Base color multiplies the sampled RGB; image alpha multiplies layer alpha.
+
+`material.surface.mapping` optionally supplies address (clamp/repeat/mirror), scale [U,V] and offset [U,V]. All fields are required when mapping is supplied; the entire field may be omitted for old defaults. Units are UV coordinates, scale precedes offset. Validated atomic edit, not a separate UI-owned state.
+
+Native cube/sphere/cylinder layers accept the existing `material` command's
+`surface.texture` image-item ID. The same validated handler adds the
+`primitive-textures.v1` requirement and generates the version-one coordinates.
+UI, scripts, undo and saved projects share this assignment; there is no separate
+primitive texture command or duplicated media path.
+
+`material.surface.filter`: optional `bilinear` or `trilinear`, default bilinear.
+The existing Material transaction adds texture-mips.v1 for trilinear and
+validates it on save/open. The live inspector and capability schema expose the
+same parameter; no secondary material state or render-only settings are added.
+
+The Material capability accepts optional `light.fill` (null or an object with
+intensity, color and direction). It validates the same bounds/nonzero direction
+as the key light, adds fill-light.v1 and commits with the material in one atomic
+transaction. The live inspector uses this handler; no separate light state is
+held by the UI or renderer.
+
+`addLightController` takes no parameters and atomically creates a 3D null and
+binds the key light, unless already bound. Inspect `Light.controller` for its
+stable layer ID. Use the existing Track/Property commands for objectRotation
+keys (Channels is only for separated 2D dimensions). Material.light.controller
+can bind an unparented 3D null in the active composition or clear with null.

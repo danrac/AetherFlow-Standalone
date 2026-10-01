@@ -77,7 +77,7 @@ reference one asset or composition by `source`; their position, transform,
 opacity, tracks, visibility and effects remain independent. Shared source edits
 propagate to all instances. Cycles are refused, nesting is limited to 8 levels,
 and each composition may expand to at most 4,096 layers. Each composition retains
-1..256 layers and the document retains the 4,096-key total and 1 MiB JSON bounds.
+0..256 layers and the document retains the 4,096-key total and 1 MiB JSON bounds.
 
 `activeComposition` selects the working composition (default: first). Commands
 that address layers operate in that composition. Activation increments revision
@@ -110,8 +110,7 @@ within ±86400 seconds, preserving animation when sliding clips. Untimed keys re
 the original composition bounds. Exhausted sources are transparent/silent.
 Time remapping is deferred.
 
-Imported files are copied into a managed directory. Imports allow 512 MiB per
-file; SVG/OBJ parsing allows 16 MiB. Media helper operations time out at 30 seconds.
+Imported files are copied into a managed directory. Imports allow 64 GiB per streamed video/audio file and 512 MiB for other files; SVG/OBJ parsing allows 16 MiB. Media helper operations time out at 30 seconds.
 Collect/export stage up to 4 GiB into owned Media files and use relative source
 paths. Opening resolves paths against the project directory. Save As only makes
 paths relative when sources lie below the destination; Collect is the portable
@@ -170,3 +169,139 @@ The 2D viewport renderer clones the validated document, applies a preview-only r
 ## AFS-020 path interaction
 
 Closed cubic paths now admit 2–256 anchors (6–768 triple entries); malformed triples remain invalid. Primitive conversion produces cubic triples, with four cubic segments approximating an ellipse. Point selection and marquee are transient UI state; completed point/tangent drags and primitive conversion are validated atomic document replacements. Canvas drawing uses a child viewport clip distinct from tabs and toolbar.
+
+## Scalar expressions v1 (local 0.38.0)
+
+`scalar-expressions.v1` admits the optional `Layer.expressions` map, keyed by
+positionX/positionY/scaleX/scaleY/rotation/opacity. Each entry has exactly
+`version: 1`, `enabled: boolean`, and bounded ASCII `source`. Empty maps are omitted.
+The expression command sets/removes one entry atomically. Enabled same-layer cycles
+and invalid syntax are refused; runtime non-finite/out-of-range results use the
+property's authored animation. Document/property limits still apply. Evaluation is
+shared by CPU/GPU transform planning, with no Python or filesystem/network access.
+[Expressions](docs/EXPRESSIONS.md) defines grammar, units, loop-time precision,
+resource bounds, capability metadata, and the remaining cross-layer/text/3D gaps.
+
+## Native primitives v1 (local 0.39.0)
+
+`native-primitives.v1` admits optional `ProjectItem.primitive` metadata on a mesh
+item with no external path. The versioned source stores cube/sphere/cylinder kind
+and bounded segments (8–64). Geometry is generated as indexed triangles, with a
+bounded disposable cache; authored parameters persist in project saves. The
+`addPrimitive` command creates an item and spatial instance as one transaction.
+Existing imported meshes are unchanged. See `docs/NATIVE-PRIMITIVES.md` for mesh
+units, scene boundaries, rendering limits and acceptance evidence.
+
+## Multiple cameras v1 (local 0.42.0)
+
+`multiple-cameras.v1` permits up to 32 camera layers per composition; without it,
+the existing single-camera limit remains. Active camera evaluation remains the
+first visible, time-active camera in the composition's layer collection. Selecting
+a render camera is a normal undoable visibility edit: it enables that camera and
+disables the others, preserving trims and every existing key. `activateCamera`
+accepts a stable camera layer ID or null for the implicit default view.
+`cameraFromView` accepts a validated editor Navigation pose and creates a new,
+static, active camera without replacing an existing layer. Old readers refuse the
+new required feature instead of silently reading a multi-camera project incorrectly.
+
+## Live text extrusion v1 (local 0.43.0)
+
+`text-extrusion.v1` admits optional Layer.extrusion with version 1, finite depth
+0.1–1000 source pixels and linear side_color RGB. Sources remain text items with
+portable outlines. Enabling extrusion uses spatial 3D; disabling the layer's 3D
+switch retains settings. Nonzero text stroke, masks and spatial effects are
+explicitly unsupported on extruded text. Geometry is disposable; authored text,
+settings, source references and keys remain authoritative. See LIVE-TEXT3D.md.
+
+## 3D sample coverage v1 (local 0.44.0)
+
+Composition.sceneSamples is optional and defaults to 1 (omitted when saving).
+Value 4 requires scene-antialias.v1 and evaluates a deterministic 2×2 grid with
+per-sample depth/shading and premultiplied linear resolve. Only native scene groups
+use this override; composition.coverage remains the established 2D contract.
+The sceneSamples command is validated, undoable and shared with scripts.
+
+### Smooth primitives
+Optional material `smooth` (false by default) requires `smooth-primitives.v1` and a native primitive source. Analytic normals are transformed by the full mesh affine cofactor, then perspective interpolated. This changes lighting, not mesh coverage/topology. Invalid material commands are atomic.
+
+### Imported mesh normals
+`Surface.imported_normals` defaults false and requires imported mesh geometry plus `mesh-normals.v1`. OBJ corner-normal references survive fan triangulation; incomplete triangles remain flat. Cofactor-transformed normals share CPU/GPU perspective interpolation. No UV/MTL support is implied.
+
+### Mesh base images
+`Surface.texture` is null/omitted or a stable image-item ID, gated by `mesh-textures.v1`. Imported mesh UVs are required on all triangles. Perspective-correct clamp/bilinear sampling uses premultiplied linear color, then modulates material base RGB and layer alpha. Textured groups use the existing CPU renderer; no GPU texture acceleration is claimed.
+
+### GPU texture evaluation (0.48)
+No serialization change. Textured mesh groups are GPU eligible within the 4,194,304-texel atlas and existing device/scene limits. Same source decode, perspective UVs and premultiplied filtering as CPU; zero-alpha fragments do not take depth. CPU fallback preserves document semantics.
+
+### Texture mapping
+Optional per-material `mapping` defaults to clamp, scale [1,1], offset [0,0]; nondefault requires `texture-mapping.v1`. Address is clamp/repeat/mirror; finite scale ±64 and offset ±1024. UV scale then offset, bilinear index addressing on CPU/GPU. No mapping animation or mip filtering implied.
+
+## Native primitive image coordinates
+
+`primitive-textures.v1` additionally gates image-material assignment to native
+cube/sphere/cylinder sources. Coordinates are deterministic per triangle corner,
+regenerated from primitive version 1 without a generated OBJ asset. Cubes project
+each face to a complete UV square. Spheres use longitude/latitude with local pole
+UVs and split longitude seams; cylinders use longitude/height and planar cap UVs.
+U increases from +X toward +Z; V increases from bottom to top on curved bodies.
+Each cap maps X/Z to the full square. Existing address/scale/offset and linear
+premultiplied bilinear filtering apply unchanged. No UV editor or mipmapping is
+implied. Old readers reject the feature instead of silently dropping textures.
+
+## Mesh texture mip filtering
+
+Surface `filter` accepts bilinear (default, omitted when default) or trilinear.
+Nondefault filtering requires texture-mips.v1. Premultiplied linear area-weighted
+mip reductions support odd dimensions; per-sample perspective derivatives in
+source pixels select adjacent levels. Trilinear interpolation occurs before
+unpremultiplication. Existing source/decode limits and total 4M GPU atlas bound
+include all levels. CPU/GPU share the generated levels and time-independent
+filter semantics. This is isotropic, not anisotropic filtering.
+
+## Directional fill light
+
+`fill-light.v1` gates optional `Light.fill` with intensity [0,100], linear RGB
+color [0,1]^3 and a finite nonzero surface-to-light world direction, each
+component within ±1e6. Missing/null preserves old lighting. A present fill adds
+one conventional diffuse/specular term without repeating ambient/emission.
+It is shared per composition through the existing Material transaction, with
+normal revision checking and undo. This is not an animated light-layer object
+and introduces no shadow/environment behavior.
+
+## Animated key-light rotation binding
+
+Light.controller is an optional same-composition unparented 3D null layer ID,
+gated by light-controller.v1. Its evaluated objectRotation XYZ rotates the
+authored key direction at composition time. Position/scale do not affect it.
+Inactive/hidden controllers suppress key intensity, preserving ambient/fill.
+Missing or incompatible references reject validation; normal removal pruning
+clears the binding. AddLightController creates a native null/item and binding
+atomically, or reuses an existing binding. This does not add arbitrary scene
+lights or keyable color/intensity. Non-rendering nulls are ignored by CPU/GPU
+mesh geometry and cannot occlude objects.
+
+## Native scene lights
+
+`scene-lights.v1` gates kind=light / Layer.light consistency and up to eight unparented 3D light layers per composition. See docs/SCENE-LIGHTS.md for parameters, world-space/rational-time conventions, native animation channels, legacy-light transition, bounded caster rules and GPU/CPU limits. Missing or invalid light state is rejected atomically.
+
+### Modifier keyframe editing (0.80)
+
+Editor command properties may address a modifier scalar as `modifier/<stable-id>/<parameter>`.
+`Property`, `Track`, and `RemoveTrack` resolve this address against the target layer's
+existing modifier and commit atomically through the normal revision/undo system.
+Missing modifiers and out-of-range values reject the complete transaction. Serialized
+tracks remain in `Layer.modifiers[].tracks` under their local scalar names; editor
+projection addresses are not document tracks. Modifier weighted interpolation uses the
+existing evaluator and requires `weighted-tangents.v1`; handle components must be finite
+and within [0,1]. Keys use composition rational time and existing modifier delay rules.
+
+### Spatial modifiers (0.81)
+
+`layer-modifiers-3d.v1` admits modifier stacks on native 3D visual layers and
+optional `z`, `rotationX`, `rotationY` controls/tracks. Absent values are zero;
+the existing `rotation` is Z rotation. Legacy 2D stacks need no migration.
+World-space post-transforms retain exact composed 4×4 similarity matrices through
+scene preparation, including normal preparation and selection cages. Expansion
+uses disposable instance IDs and copies material bindings. Authored layers,
+source items and project files remain unexpanded. Existing modifiers, keyframe
+validation, bounds and excluded matte/Roto/camera/light contracts remain in force.

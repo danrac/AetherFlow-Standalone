@@ -1,0 +1,7 @@
+# Glow threshold softness
+
+Glow now has an optional **Threshold Softness** control for easing the extraction edge around Threshold. Zero uses the original strict luminance comparison and preserves existing project output. Positive values blend extraction across a band from `Threshold - Softness/2` to `Threshold + Softness/2` with a smoothstep curve. Luminance is interpreted relative to alpha; transparent pixels contribute no glow. The extracted premultiplied RGBA is scaled uniformly before the existing blur and additive composite.
+
+The new control is available in the Glow inspector and the external worker manifest. The host fallback and the external Python worker use matching math. This change softens Glow's extraction transition; it does not claim to remove banding from every image or downstream display.
+
+The generated review page is [`out/glow-softness-threshold-knee-review/comparison.html`](../out/glow-softness-threshold-knee-review/comparison.html). It labels the hard threshold (`Threshold Softness = 0`) and soft knee (`0.3`), includes a near-threshold zoom, and reports measured pixel differences. Both renders use the same deterministic dark-gradient scene, amount `1.15`, radius `10`, and threshold `0.42`. The source, separate renders and settings are alongside it. `python3 tools/test_glow_worker.py` checks the hard default, monotonic knee, alpha edge and manifest default; `cargo test --offline --locked --test glow_threshold_softness` checks host/worker parity including fractional alpha and HDR-valued samples.

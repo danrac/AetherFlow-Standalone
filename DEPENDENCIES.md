@@ -412,3 +412,84 @@ Declared licenses from Cargo metadata, including target-specific packages. This 
 | zvariant | 5.15.0 | MIT |
 | zvariant_derive | 5.15.0 | MIT |
 | zvariant_utils | 4.2.0 | MIT |
+
+## Alpha 0.28 tracking/keyer
+
+No new dependency or version change. Native NCC and Chroma Key CPU/WGSL are project code. Existing serde_json 1.0.145 enables `float_roundtrip` (no extra dependencies), preserving durable subpixel f64 data through save/reopen. The existing wgpu 30.0.1 and bundled AVFoundation helper are reused. See docs/TRACKING-KEYER.md for platform and packaging limits.
+
+## Optional MOV decode fallback (local camera-solve work)
+
+AVFoundation remains the primary macOS media path. When the native `probe` or `frame` operation fails, `src/media.rs` can call separately installed `ffprobe`/`ffmpeg` executables using direct process arguments, decode one bounded 1920×1080 PNG frame, and preserve the frame PTS. Configure their paths with `AFS_FFPROBE` and `AFS_FFMPEG`, or make them discoverable on `PATH`/the standard Homebrew paths. These tools are **not bundled** and no FFmpeg license is redistributed by this source change. The runtime fallback therefore requires FFmpeg when AVFoundation cannot decode; production bundling and dependency/license review remain open.
+
+## OpenEXR import extension (local 0.32.2)
+
+Enabled the existing image 0.25.10 optional `exr` feature; existing dependency versions were not upgraded. New native Rust decoder dependencies in Cargo.lock:
+
+| Package | License |
+|---|---|
+| exr-1.74.2 | BSD-3-Clause |
+| bit_field-0.10.3 | Apache-2.0/MIT |
+| lebe-0.5.3 | BSD-3-Clause |
+| num-complex-0.4.6 | MIT OR Apache-2.0 |
+| paste-1.0.15 | MIT OR Apache-2.0 |
+| pulp-0.22.3 | MIT |
+| pulp-wasm-simd-flag-0.1.1 | MIT |
+| reborrow-0.5.5 | MIT |
+| zune-inflate-0.2.54 | MIT OR Apache-2.0 OR Zlib |
+
+The lockfile also includes raw-cpuid 11.6.0 for other target architectures; that target was not built here. Packaged Apple Silicon dependencies include their upstream license/notice files. No OpenEXR system library, Homebrew installation, or runtime download is required. Photoshop composites and PDF-compatible Illustrator imports use existing macOS ImageIO/Quartz system frameworks. That artwork adapter has no Windows implementation yet.
+
+## Layered PSD and high-depth output
+
+Pinned `psd = 0.3.5` (MIT OR Apache-2.0), source https://github.com/chinedufn/psd, for bounded 8-bit RGB pixel-layer decoding. Its clipping/visibility accessors and inclusive bounds are adapted explicitly; independent PSD fixtures guard these conventions. No system Photoshop installation or new native library is required. `exr = 1.74.2` is reused directly for floating-point output and custom project-link metadata; its version is unchanged. Editable PDF-compatible AI paths use the system Quartz PDF scanner (https://developer.apple.com/documentation/coregraphics/cgpdfoperatortable), not Illustrator code or a PostScript interpreter. Windows native artwork scanning is not implemented.
+
+## Native project-open bridge (0.87.4)
+
+macOS now directly uses the already locked objc2 0.6.4 and objc2-foundation 0.3.2
+(MIT, verified in their package manifests). No dependency version upgrade or new
+model/runtime download. Foundation URL/notification bindings preserve native file
+paths. The bridge adds the absent optional Open URLs selector to the pinned winit
+lifecycle delegate without replacing it; recheck this integration on winit upgrades.
+
+## Optional local image/HDRI generation package (2026-09-15)
+
+No new Rust crate is required for generation. The existing bounded language-worker
+process lifecycle is shared. The separately installed `out/generation-package`
+contains a PyInstaller onedir runtime and explicit local model copies; it does not
+load code from CEP or require a developer virtual environment at inference time.
+Build tooling uses an isolated Python 3.12.13 environment; see
+[Generation nodes](docs/GENERATION-NODES.md) for versions, upstream references,
+reproducible build/import steps, and runtime limitations.
+
+Exact installed dependency versions and retained license files are recorded in
+`dependencies.json`, `notice-inventory.json`, and `notices/` in that package.
+Model files have SHA-256 inventories. Z-Image-Turbo is Apache-2.0 according to its
+upstream model card. The AetherFlow HDRI v0.3 checkpoint receipt restricts it to
+**internal-research-diagnostic-only**. This local test package is not approved for
+public redistribution. Broad dependencies inherited from the development runtime
+still require trimming and full transitive release/license review. No model
+weights are committed to the repository or downloaded automatically by a project.
+
+## Local OpenMVG 2.1 camera-solver runtime (2026-09-23)
+
+Built for local arm64 CPU testing from OpenMVG tag `v2.1`, commit
+`01193a245ee3c36458e650b1cf4402caad8983ef`. It uses bundled Cereal, FLANN,
+CLP/CoinUtils and Lemon plus host Homebrew Eigen 5, Ceres 2.2, SuiteSparse,
+METIS, TBB, libpng, libtiff, libjpeg-turbo, glog and gflags. The binaries link
+directly to `/opt/homebrew/opt` paths and are not portable or distributable.
+OpenMP, GUI targets, OpenGL samples and patent-encumbered LiGT are disabled.
+The exact configure/build record and current packaging gaps are in
+[OpenMVG local build](docs/OPENMVG-LOCAL-BUILD.md). This dependency is not yet
+approved for product packaging; complete the transitive notice review and
+relocated macOS/Windows runtime tests before redistribution.
+
+## External effect worker runtime (1.02.19)
+
+The 20 bundled RGBA effect workers use only the Python 3 standard library and
+are launched as separate `python3` processes. This local test bundle does not
+redistribute CPython; a Python 3 executable must be available on `PATH`. The
+Camera Tracker and Roto Brush analysis workers also use `python3`, then delegate
+to the locally configured OpenMVG or app-installed Roto runtime. These are
+explicitly trusted developer-preview packages, not sandboxed plugins. A
+distributable embedded Python runtime, license notices for any redistributed
+interpreter, and OS capability isolation remain release work.

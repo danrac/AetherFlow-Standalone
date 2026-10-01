@@ -35,6 +35,10 @@ The 0.21.0 download was created by `tools/package_alpha.py` from a validated rel
 
 For local testing, the executables above are sufficient. To reproduce a published bundle, use the release source-and-evidence attachment, read the packaging script, regenerate the required checks, and update the version/test evidence before packaging. The bundle is ad-hoc signed, not notarized.
 
+### Fast local macOS test path
+
+For iterative Studio changes, use `python3 tools/build_local_test.py`. It incrementally builds the release executables, stages a side-by-side `out/local-test/AetherFlow Studio Local Test.app`, refreshes bundled effect workers from the checkout, and verifies the app bundle signature. It does not build a DMG or write to `/Applications`. To also create a direct, no-DMG installer package for an install-path check, use `python3 tools/build_local_test.py --pkg`; macOS Installer will require administrator authorization to install that package. Use `--skip-build` only when the release executables have already been rebuilt from the current source. The staging script replaces only its own marked local-test app; it preserves unrecognized files. When the local test is accepted, use the separate installer pipeline to build the full DMG.
+
 ## Repository hygiene
 
 Keep build products, toolchains, private working projects, credentials and generated evidence out of Git. Store downloadable binaries and evidence as release attachments. Use small reproducible fixtures for tests. See [Contributing](../CONTRIBUTING.md).

@@ -96,7 +96,7 @@ One composition; up to 256 normal solid layers using only linear position/opacit
 tracks; no referenced effects or hidden-input dependency graph is implemented.
 The default fixture has exactly two solids. This small generalized count permits
 later same-operator stress tests without claiming extra creative capabilities.
-1 MiB JSON input/serialized content; 4,096 total keys; 2,073,600 pixels (1080p; raised for BENCH-02); positive
+16 MiB JSON input/serialized content; 16,384 total keys (raised for full-clip camera solve projects); 2,073,600 pixels (1080p; raised for BENCH-02); positive
 solid size and position magnitude bounded at 1e9. Working RGBA occupies at most
 31.64 MiB, encoded-pixel staging 7.91 MiB, plus PNG compression/output, document and
 history allocations. These are logical allocation bounds, not measured peak RSS.

@@ -1,0 +1,62 @@
+# Point Tracking and Chroma Key — Alpha 0.28.0
+
+## Artist workflow
+
+Open **Window → Tracking** after selecting a 2D video or image layer. Create a tracker, name it, and set its reference and analysis range. The Item Viewer displays oriented source imagery before transforms and effects; the Tracking panel holds settings, analysis and target controls. Existing trackers have an Open in Item Viewer action. Blue controls define the feature; the gray rectangle bounds its search. Drag the blue center or rectangle corners, or edit the pixel fields. The yellow point is the independent attachment offset. Arrow keys nudge the selected point. Pan with Space-drag, wheel to zoom. Use the Item Viewer’s composition-frame scrubber or the main timeline; source timing is mapped through the tracked layer. A frame must finish loading before its overlay accepts edits.
+
+Use **Apply settings / correction** after numerical changes. Moving the blue center preserves the yellow attachment location; numerical center edits also require checking the attachment offset. Analyze forward/backward or step one frame; Stop cancels the transaction. Green trajectories show valid results, larger dots are manual seeds/corrections, and red crosses mark failures. NCC and ambiguity are diagnostics, not probabilities. Correct a failed frame, then analyze from that frame. Scrubbing saved results never starts analysis.
+
+One point applies position. Add a second point for optional rotation and uniform scale. Choose an existing 2D target or the default new, invisible **Tracking Null** and Bake. The helper is a normal non-rendering layer that other layers can parent to. Bake preserves reference pose and attachment offset. Existing animated channels require the explicit Replace choice. Reapplying unchanged owned animation is idempotent; user edits to those channels are protected. Bake refuses gaps instead of silently joining them. Analysis and baking are separate undoable edits, and measurements survive save/reopen and Purge All Caches.
+
+Select footage and use **Effects System → Keying → Chroma Key**. Its controls appear in Effects and in the layer's expanded Effects section. Choose **Sample input / inspect matte**, then click the screen in the Chroma Key viewer. This samples a 3×3 area of the selected effect's input, including earlier effects but excluding the keyer and underlying layers. Use Raw matte and Refined matte to inspect alpha. These views are temporary and never replace the export. Return to Final result and view the composition over a replacement background.
+
+Adjust Similarity and Softness, Clip black/white and Matte gamma, then Grow/shrink and Feather. Enable despill and adjust its amount/balance. Setting amount to zero disables despill; enabling restores 0.75. The small circle on each creative value adds/removes a native keyframe at the playhead. Editing an already animated value adds a key. Effect visibility bypasses the entire effect; Reset restores defaults and removes that effect's parameter animation. Mix blends the premultiplied input and keyed result.
+
+The packaged demo is **Samples/Tracking and Keying** (also included inside the app's Resources/Examples). It contains a self-authored ProRes green plate, two measured points, a yellow tracked attachment, and a purple replacement background. Open its `.aetherflow.json`, select Tracked plate, and open Tracking. Measurements and the baked motion are already present. The reproducible generator is `examples/generate_tracking_keyer.py`; Python is fixture tooling only, never an application runtime requirement.
+
+## Coordinates, time and ownership
+
+Version 1 tracking data lives in `org.aetherflow.point-tracking` with the `point-tracking.v1` capability. IDs, authored point regions/anchors, source identity/settings, actual decoded PTS, samples/diagnostics, analyzed ranges and bake ownership are durable. Temporary decoded frames, image pyramids, GPU resources, draft controls and diagnostic views are disposable. Normal document replacement commands validate and commit complete edits. A drag commits on release; a finished analysis commits once.
+
+Canonical coordinates are full-resolution **oriented source pixel-edge coordinates**: origin at top left, X right, Y down; pixel centers are `(x + 0.5, y + 0.5)`. Normalized coordinates divide by full width/height. Proxy conversion multiplies X/Y by their actual analysis/full dimension ratios. Viewer placement multiplies by fit×zoom and adds pan and viewport origin. Target application maps source coordinates through layer sizing, evaluated transforms and parenting, then converts through the target parent's inverse; source pixels are never copied directly into target Position. Rotation/scale use a common world-space similarity solve with angle unwrapping. The target's stored reference pose is retained.
+
+Composition frames use the existing rational FPS/Time. Source time is exact composition time minus layer start, bounded by in/out and source duration. AVFoundation resolves orientation and returns actual decoded PTS separately from the request. Frame indices do not accumulate floating-point seconds. Non-square pixel footage is explicitly rejected, as are changed timing/FPS and 3D mappings. Rate changes, reverse and time remapping are not implemented by the current document model. Unequal/sheared/reflected source or parent axes are rejected for rotation/scale; position supports invertible parent transforms.
+
+A content fingerprint is a streaming FNV-1a64-v1 hash plus length and decode/color-pipeline version, cached by path/size/mtime (32 entries). It survives relocating unchanged media; it is not a security signature. Tracking analysis retains a 512 MiB source fingerprint cap; 0.30 video/audio import permits larger files, which require a smaller analysis source for this tracking milestone. The worker owns an immutable document/tracker snapshot and one bounded result queue. Session/revision changes and explicit cancellation reject its write; source identity is checked during and after analysis. Deletion, undo and reopen cannot let old results overwrite new state. Cancellation is checked between bounded frame/point operations; an in-flight native decode completes before cancellation returns.
+
+## Tracker algorithm and limits
+
+Native Rust, no OpenCV or external tracking runtime. Mean-subtracted normalized cross-correlation evaluates arbitrary selected patches in a three-level image pyramid, followed by exhaustive verification within the bounded full-analysis-resolution search. Independent-axis parabolic fits around the winning peak provide subpixel refinement. The default 25×25 analysis-pixel feature uses a 97×97 search window. Feature radius is 3–32 and search radius up to 96 analysis pixels; full-source UI units scale with the analysis proxy.
+
+Analysis uses sRGB decoded luminance before layer effects, transforms or display LUTs. Points share each decoded frame and pyramid. Templates stay fixed until an explicit correction anchor. Low variance, ambiguous alternatives, clipped/border matches, exhausted search and forward/backward inconsistency reject measurements. Defaults: NCC ≥0.8, alternative-peak margin ≥0.025, forward/backward error ≤1.5 analysis pixels. A failed frame stops the interval and remains visibly invalid. Automatic samples in the retracked interval are replaced; manual anchors and samples outside it survive.
+
+This is a translational patch matcher. The fixtures exercise small rotation/scale and bounded brightness/noise, but do not establish support for large rotations, perspective changes or long occlusion. It does not predict through failures, smooth data, or infer two-point rotation/scale from only one valid point. Limits: 16 trackers, two points each, 1,000 frames per requested range and 4,000 stored samples per document, subject also to existing document/key limits. No AI, planar, corner-pin or camera solving. Binding directly to effect-point parameters is unavailable: the existing effect parameter model exposes scalars, without a typed 2D point binding contract. No placeholder control is shown.
+
+## Key processing and controls
+
+Existing working images are premultiplied linear-sRGB FP32. The keyer safely unpremultiplies above alpha 1e-8, converts **only key analysis** to sRGB and normalizes RGB by channel sum. Smooth chromaticity distance from the sampled screen produces fractional raw matte. This is brightness-resistant chroma separation, not a binary RGB threshold. Near-black opaque pixels are retained. Green and blue are the supported screens; foreground sharing screen chroma cannot be recovered from color alone.
+
+Order: raw matte → sorted black/white clipping (epsilon 1e-4 for equal values) → gamma → separable square morphology → separable box feather → selective despill → incoming alpha multiplication → premultiply corrected RGB exactly once → effect mix. Borders clamp to the nearest image pixel. Grow/shrink and feather are rounded integer radii in **the effect input image's pixel grid**, currently composition-render pixels, not raw source pixels. Existing garbage masks already reduce input alpha. No holdout-mask hook exists; no nonfunctional holdout control is exposed.
+
+| Control | Default | Range / units |
+|---|---:|---|
+| Screen R/G/B | 0 / 1 / 0 | 0–1, sRGB |
+| Similarity / Softness | 0.12 / 0.12 | 0–1 / 0.0001–1, chromaticity distance |
+| Clip black / white | 0 / 1 | 0–1 matte |
+| Matte gamma | 1 | 0.1–10 |
+| Grow / shrink | 0 | −16–16 input image pixels |
+| Feather radius | 0 | 0–16 input image pixels |
+| Despill amount / balance | 0.75 / 1 | 0–1 |
+| Mix | 1 | 0–1 |
+
+Despill subtracts excess in the selected green/blue channel relative to the other channels, weighted by screen similarity and amount. Balance blends average/max comparison. It is selective suppression, not mathematical foreground reconstruction. Straight RGB highlights are preserved outside analysis, with no global RGB clamp. Output alpha is `input_alpha × refined_matte`; upstream transparency is never resurrected. The existing full media pipeline remains SDR/8-bit decoded imagery and export; this kernel's HDR-value tests do not establish an HDR mastering pipeline.
+
+Existing wgpu 30.0.1 device/queue conventions are reused. FP32 matte, morphology, feather, correction and over-compositing run as separate compute passes with reusable buffers. Eligible ordinary 2D normal-blend stacks retain all keyer intermediates on GPU and read back the final composition once. Stacks requiring other CPU renderer features use a GPU key operation at the CPU effect boundary, which incurs an upload/readback there. Unavailable GPU initialization falls back to the tested CPU reference; the inspection panel reports the last evaluated backend. No full-frame readbacks occur between matte passes. The current CPU-decoded inputs and final image/readback contract remain intact.
+
+Effect creative animation reuses native Track/Key/Time evaluation through an optional serialized `animation` map in Effect, bounded to 16 tracks and 256 keys each. Existing effect schema/capabilities and unknown-field rejection remain in force. Diagnostics belong only to the viewer, not the document. Arbitrary render order is deterministic; there is no temporal averaging.
+
+## Dependencies and platforms
+
+No added package or native library, model, service, account or telemetry. Existing serde_json 1.0.145 now enables its dependency-free `float_roundtrip` feature to retain tracking coordinates exactly on JSON reopen. Existing Rust/wgpu/egui licenses and bundled notices remain in `DEPENDENCIES.md` and the application Resources/Licenses. AVFoundation metadata uses the existing Swift helper bundled beside the executable; no Homebrew runtime path is required. `sh tools/build_movie.sh` rebuilds it on macOS. The Rust CPU engine and wgpu DX12 path remain portable; Windows runtime and video decoding are **NOT RUN**, and the existing movie helper is macOS-specific.
+
+References checked for implementation context: [OpenCV normalized template matching, 4.13](https://docs.opencv.org/4.13.0/d4/dc6/tutorial_py_template_matching.html), [Adobe tracking workflow](https://helpx.adobe.com/after-effects/desktop/animate-in-after-effects/track-motion/tracking-stabilizing-motion-cs5.html), [Adobe keying workflow](https://helpx.adobe.com/after-effects/desktop/animate-in-after-effects/work-with-keying-effects/keying-effects.html), [wgpu](https://wgpu.rs/). No proprietary keyer source or OpenCV implementation was copied.

@@ -1,3 +1,47 @@
+# Alpha 0.32.0 Roto Brush effect and Layer Viewer
+
+See [Roto Brush](docs/ROTO-BRUSH.md), [validation](docs/ROTO-VALIDATION.md), and [release notes](docs/releases/v0.32.0.md). Native brush selection, temporal corrections, image-conditioned matting, Freeze and durable rendering are integrated. This remains a bounded local alpha.
+
+# Alpha 0.30.0 media import and preview navigation
+
+See [release notes](docs/releases/v0.30.0.md) for MOV import, Project deselection, configurable preview memory, node wheel zoom, grid and minimized side panels.
+
+# Alpha 0.29.0 node modules and native projects
+
+See [release notes](docs/releases/v0.29.0.md) for grouped node modules, Composition inputs, Render outputs, Null items, native project saves, render provenance, global preferences and tracker dragging.
+
+# Alpha 0.28.0 native point tracking and Chroma Key
+
+See [artist and technical guide](docs/TRACKING-KEYER.md) and [validation](docs/TRACKING-KEYER-VALIDATION.md). Two integrated tools, native decoded PTS, durable measurements, GPU matte processing and the combined synthetic demo.
+
+# Alpha 0.27.0 independent workflows and timeline navigation
+
+See [release notes](docs/releases/v0.27.0.md) for tabbed workflows, typed Object inputs, portable presets, output compositions, compact rulers, Item scrubbing and Timeline deselection/scrolling. Native visual acceptance remains pending.
+
+# Alpha 0.26.0 local build
+
+Composition rulers and editable horizontal/vertical guides, saved per composition with undo. See docs/releases/v0.26.0.md.
+
+# Alpha 0.25.1 local build
+
+Empty-space clicks clear keyframe selection; Control-Shift-drag subtracts enclosed keys in the timeline and graph editor. Translate/Rotate are shared across the four-view workspace via the bottom Composition toolbar. See docs/releases/v0.25.1.md.
+
+# Alpha 0.25.0 local build
+
+Keyframe clipboard and additive Shift-drag selection in the timeline and graph editor. See docs/releases/v0.25.0.md for behavior and regression coverage.
+
+# Alpha 0.24.0 local build
+
+Project-source migration, shared timeline/Effects controls, effect clipboard, layer-source opening, projected 3D cages, node inspectors and draggable graph connections. See docs/releases/v0.24.0.md. Native visual acceptance remains pending.
+
+# Alpha 0.23.0 interaction fixes
+
+See [release notes](docs/releases/v0.23.0.md) for draggable effect components, 3D object/camera controls, independent four-up navigation, the Timeline icon toolbar and dockable Preview panel.
+
+# Alpha 0.22.0 additions
+
+See [release notes](docs/releases/v0.22.0.md), [user guide](docs/USER-GUIDE.md), and [current limitations](docs/LIMITATIONS.md). Four-view camera wireframes, motion blur, independent dimensions, effect selection, composition image nodes and an expanded Render Queue are implemented. The historical evidence below records earlier milestones.
+
 # Latest alpha 0.21.0
 
 Render Queue now uses the same dock/float/collapse system as every authoring panel. Pending jobs store their own video codec and allow it to be changed before rendering: H.264 MP4, Apple ProRes 422 MOV, or Apple ProRes 4444 MOV with alpha. Saved queues retain codecs; older queues default to H.264. All exports retain the PNG sequence. Native encode/decode tests verify codec FourCC, timing, import and ProRes 4444 alpha. Video inputs use the macOS decoder. Source precision remains 8-bit RGBA, even for ProRes exports; this is not a 10/12-bit mastering pipeline. Even dimensions are required for video.
@@ -281,8 +325,11 @@ Samples/Timeline playground.aetherflow.json demonstrates staggered media clips.
 
 ## Start editing
 
-Open [AetherFlow Studio.app](out/prototype/AetherFlow%20Studio.app). The download
-contains Samples/Media playground.aetherflow.json and its media folder: use
+For the current application, build the local test app with
+`python3 tools/build_local_test.py`; see
+[Local implementation status](docs/LOCAL-IMPLEMENTATION-STATUS-1.02.33.md).
+The historical sample bundle described in this guide contained
+`Samples/Media playground.aetherflow.json` and its media folder: use
 File → Open to try video, audio, an image, SVG, OBJ and a nested composition.
 Composition → Example: Color Rhythms opens the earlier animated solids example.
 The launch example remains the two-layer motion study.
@@ -442,3 +489,9 @@ files ship inside the app. Native APIs follow [muda](https://docs.rs/muda/0.19.3
 [resvg](https://docs.rs/resvg/0.48.1/resvg/) and Apple's
 [AVFoundation adaptor](https://developer.apple.com/documentation/avfoundation/avassetwriterinputpixelbufferadaptor).
 Only the available Apple M4 host was exercised.
+# Historical prototype guide
+
+This guide records early alpha behavior and launch paths; it is not the current
+1.02.33 user guide. For the local build, current features, limits, and verified
+status, see [Local implementation status](docs/LOCAL-IMPLEMENTATION-STATUS-1.02.33.md)
+and the [feature documentation index](docs/FEATURE-INDEX.md).
