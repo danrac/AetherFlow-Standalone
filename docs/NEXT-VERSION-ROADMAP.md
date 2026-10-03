@@ -1,52 +1,35 @@
-## Current status: validated candidate and canonical work in progress
+## Current status: local source audit — 2026-10-03
 
-The latest fully validated source candidate is the immutable snapshot at
-`out/prototype/validation-snapshot-20260927-path-fix/afs-001-headless`.
-Its report (`out/validation-report.json` inside that snapshot) records 582
-passed, 0 failed, and 18 ignored across 60 Rust test suites, with format,
-strict Clippy, release build, deterministic reference renders, and source
-inventory checks passing. The snapshot contains 920 files and inventory digest
-`96b104fcf27c22cbeae2c11bf8985e7a76ebb622adac6bef88c6b6452cd800f2`.
-A packaging candidate 1.02.26 was derived from that snapshot with scoped
-packaging-only fixes; neither artifact is a published or notarized release.
+`APP_VERSION` remains 1.02.33. The inspected working tree contains extensive
+uncommitted application changes; GitHub `main` and tag `v0.21.0` remain at the
+0.21.0 alpha source baseline. GitHub had no published Release object on
+2026-10-03. The staged app/PKG is dated 2026-09-30, ad-hoc signed, and its manifest
+omits Camera and Roto sandbox helpers. Do not assume that artifact includes all
+current local source changes.
 
-The canonical checkout has moved on since the snapshot and must not inherit its
-pass claim. It now contains incremental path-stroke/Trim Paths authoring and
-rendering work, editable RGB/Alpha curves and effect controls, Turbulence and
-Voronoi controls, particle-system work, shared effect-module collapse state,
-and node-editor refinements. Focused tests exist for several of those slices,
-but the canonical checkout has not yet passed a complete inventory-bound
-validation/package cycle. The current `out/validation-report.json` records a
-later run that stopped at `cargo fmt --check`; use the immutable snapshot report
-for the 582-test candidate and rerun the full validator after concurrent work
-is frozen before claiming a newer complete pass.
+Current all-target tests pass (Studio 290 passed / 5 ignored, library 165
+passed / 3 ignored, no reported integration-target failures), and formatting
+passes. `python3 tools/validate.py` fails at strict Clippy on
+`src/workflows.rs:1907` (`clippy::nonminimal_bool`). GPU, Windows, release and
+native artist acceptance were not run. The source-backed feature matrix and
+precise limits are in
+[`IMPLEMENTATION-AUDIT-2026-10-03.md`](IMPLEMENTATION-AUDIT-2026-10-03.md).
 
-macOS strict plug-in execution is implemented for the fixed 23-entry frame
-worker enrollment in [`PLUGIN-SANDBOX-ENFORCEMENT.md`](PLUGIN-SANDBOX-ENFORCEMENT.md).
-Strict analysis jobs, arbitrary third-party worker execution, equivalent
-Windows/Linux enforcement, installer upgrade preservation/security acceptance,
-notarization, and broad native artist acceptance remain open. A temporary
-signed Roto CPU proof exists, but it is not production broker integration or
-strict analysis support. See [`PHASE-VALIDATION-2026-09-26.md`](PHASE-VALIDATION-2026-09-26.md)
-for the frame-sandbox and native-acceptance evidence and limits.
+The current Node Editor includes an image-processing DAG, specialized
+layer-contribution inputs, separate workflow materialization, and constrained
+workflow/timeline bridges. It is not a universal typed graph or full
+bidirectional synchronization engine. Multi-camera support, effect-value
+sampling, Trim Paths/taper and expanded particle code exist with the limits in
+the audit. General 3D parenting remains missing. Camera solving and Roto have
+usable code paths but are not live-accepted; the existing staged bundle does
+not contain their strict helpers.
 
-For node editing, the live graph remains an image-processing view while
-`Composition.layer_order` remains canonical timeline order. Nested Object Input
-inspection edits its referenced composition's real layer list; adding a layer
-to a composition with a custom graph leaves its new input unconnected and
-preserves existing graph wiring. The canonical Timeline Stack source is now an
-explicit opt-in graph node: it renders the current composition through the
-normal renderer while bypassing only that composition's own graph, then exposes
-the full RGBA result to downstream image effects. It does not store a second
-layer order or expose per-layer processing sockets. The next graph architecture
-step is a renderer override API keyed by stable layer IDs that preserves
-canonical timing, matte/blend, and grouped 3D behavior. Existing custom graphs
-remain unchanged. Current graph connections are image-only; no non-image
-socket support is claimed.
-
-The older 1.02.22 plug-in pilot note below is retained as a dated record, not a
-current status summary. Its package count, installer behavior, and validation
-count have been superseded by the snapshot and evidence above.
+The next work is gated by evidence rather than by old priority entries: clear
+the Clippy failure and rerun the full validator; rebuild a fresh test bundle
+from the frozen source and verify helper inclusion; reproduce the connected
+layer transform crash; perform live UI and real-footage acceptance; run current
+Metal checks; then separately rehearse and sign/notarize distribution. This
+section supersedes old “current” summaries below; those remain dated history.
 
 ## Historical: 1.02.22 — plug-in API v1 pilot (superseded status)
 
@@ -754,24 +737,8 @@ Tracking controls and image placement are now separate: source image/overlays li
 ### Tracked attachment and Runtime Manager baseline (0.59)
 
 Real-decoder/analysis attachment AFP and portable composition-reference workflow now generated with measured translation accuracy, correction and repeat-bake checks. Preferences centralizes existing Roto offline package import/unload with process and on-disk availability inspection; it does not implement arbitrary packages. See TRACKED-ATTACHMENT-WORKFLOW.md and RUNTIME-MANAGER.md. Broader VFX native acceptance and multi-backend package management remain incomplete. Next dependency-safe work: close reproduced VFX workflow issues and extend runtime package requirements before speech/assistant; timed node contracts and named variants remain separately unblocked.
-## Current priority order — local 1.02.33 (2026-10-01)
+## Historical priority list — 2026-10-01
 
-The 1.02.33 test app builds, but the full validation gate is not green and the
-latest UI has not received artist acceptance. Prioritize:
-
-1. Reproduce and diagnose the intermittent connected-layer Position/Scale
-   inspector crash; attach the actual macOS `.ips` or Rust panic report before
-   assigning a cause.
-2. Resolve the current strict Clippy warning in `src/workflows.rs:1907`, then
-   rerun `python3 tools/validate.py` on the frozen checkout.
-3. Validate the unified smart viewer, node row selection/reordering/inspector,
-   effects controls, and cached playback in the live macOS app.
-4. Rebuild/rehearse the local install pathway including its helper payloads;
-   current local app build did not include Camera or Roto sandbox helpers.
-5. Run current-branch Metal equivalence/performance and representative footage
-   acceptance; keep Windows/DX12 status separate.
-6. Finish release preparation separately: installer/update acceptance,
-   Developer ID signing, notarization, and production feed credentials.
-
-This is the current order, not evidence that those items have been completed.
-Older roadmap entries below are historical.
+The task list below was current on 2026-10-01 and is retained as history. The
+2026-10-03 source-backed priority order and acceptance gates are above; see the
+[audit](IMPLEMENTATION-AUDIT-2026-10-03.md) for updated test results.

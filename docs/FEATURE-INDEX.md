@@ -1,9 +1,11 @@
 # AetherFlow documentation index
 
-For the current implementation snapshot, start with [Local implementation
-status 1.02.33](LOCAL-IMPLEMENTATION-STATUS-1.02.33.md). This page is the
-directory for feature contracts, workflows, test evidence, and historical
-design notes in this repository.
+For the inspected local source implementation, start with the
+[2026-10-03 audit](IMPLEMENTATION-AUDIT-2026-10-03.md), then read [Local
+implementation status 1.02.33](LOCAL-IMPLEMENTATION-STATUS-1.02.33.md). The
+audit distinguishes local uncommitted source, staged bundle, GitHub `main`, and
+tag `v0.21.0`. No GitHub Release object was found on 2026-10-03. This page
+indexes feature contracts, workflows, test evidence, and historical design notes.
 
 ## Getting started and distribution
 
@@ -70,12 +72,16 @@ design notes in this repository.
 
 ## Current evidence and history
 
-- [Current implementation status](LOCAL-IMPLEMENTATION-STATUS-1.02.33.md) is
-  authoritative for the 1.02.33 local bundle, current validation, and open
-  acceptance work.
+- [Implementation audit, 2026-10-03](IMPLEMENTATION-AUDIT-2026-10-03.md) is
+  authoritative for local source evidence, testing, and scope limits.
+- [Current implementation status](LOCAL-IMPLEMENTATION-STATUS-1.02.33.md)
+  summarizes the local version and outstanding acceptance gates; it does not
+  claim the staged bundle contains all dirty source changes.
 - [Next-version handoff](NEXT-VERSION-HANDOFF.md) and
   [roadmap](NEXT-VERSION-ROADMAP.md) include dated development notes. Treat
   older entries as historical unless their evidence is explicitly re-run for
   the current checkout.
-- [Release notes](releases/) record the historical published 0.21–0.32 series;
-  those release notes do not describe the unpublished 1.02.33 local test app.
+- [Release notes](releases/) preserve the 0.21.0 alpha source snapshot and
+  later local-alpha snapshots. Only the 0.21.0 tag is verified on GitHub for this audit;
+  later notes do not describe the GitHub checkout or the unpublished 1.02.33
+  local test app.

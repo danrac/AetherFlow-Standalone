@@ -1,5 +1,14 @@
 # Trim Paths design
 
+> **Implementation status (2026-10-03):** The bounded `path-strokes.v1`
+> implementation is present: open-path strokes, animated Trim start/end/offset,
+> and start/end taper are validated, evaluated, rendered, and covered by
+> `tests/path_strokes.rs`. This document retains design history and constraints;
+> it should not be read as saying the initial implementation is still pending.
+> Multiple contours, animated path vertices, transform-aware subdivision, GPU
+> parity, and native UI/release acceptance are not established. See the
+> [implementation audit](IMPLEMENTATION-AUDIT-2026-10-03.md#3d-animation-paths-and-effects).
+
 **Status:** Initial CPU implementation in progress. `path-strokes.v1` adds a
 single versioned source path plus per-layer stroke/fill/trim/taper style; old
 shape data stays on its legacy render path. Geometry, authoring, persistence,

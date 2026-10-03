@@ -1,36 +1,90 @@
 # Architecture
 
-AetherFlow has one validated document owner, immutable render snapshots and explicit revision checks.
+This document describes the current local source tree. For implementation and
+validation scope, including the boundary between local source, staged app, and
+GitHub, see the [2026-10-03 implementation audit](IMPLEMENTATION-AUDIT-2026-10-03.md).
 
-- `src/document.rs` defines the schema, feature gates, references and resource limits. Invalid documents are rejected before adoption.
-- `src/session.rs` owns mutation, atomic command batches, undo/redo and revision state. `src/editor.rs` provides shared authoring commands.
-- `src/evaluate.rs` evaluates rational-time animation, transforms and weighted temporal curves.
-- `src/render.rs` is the CPU compositor. Image effects are in `src/effects.rs`; vector coverage, parenting, text, Bézier geometry and 3D composition have separate modules.
-- `src/gpu.rs` implements a bounded supported rendering subset with CPU equivalence checks. Unsupported image effects and scene features use the CPU path.
-- `src/bin/studio.rs` and `src/bin/studio_support/` implement the egui desktop workspace, timeline, project browser, previews, docking, graph editing and authoring tools.
-- `src/export.rs` renders immutable queued snapshots. `src/movie.rs` invokes `native/Movie.swift` for macOS decoding, video encoding and audio mixing.
-- `src/bin/bridge.rs` exposes the script protocol described in [PROTOCOL.md](../PROTOCOL.md).
+## Core application
 
-Effect extensibility is an active development preview. `src/plugin_api.rs`
-defines a versioned manifest registry and a one-shot stdio image-worker protocol;
-the sample package in `examples/plugins/channel-gain/` is exercised by focused
-API tests. Nine bundled color effects now use manifest metadata in the Studio
-Effects catalog, document validation, Properties and renderer through
-allowlisted compiled host adapters. Other built-in effects remain in the
-compiled evaluator. Third-party worker packages are not yet loaded by Studio.
-Worker discovery does not execute code, but an explicitly invoked worker
-currently runs with the user's OS permissions; API permission declarations are
-metadata only and no OS sandbox, persistent worker pool, timeout or cancellation
-is implemented. See
-[`EFFECT-PLUGIN-API-1.md`](EFFECT-PLUGIN-API-1.md) before treating this preview
-as a supported third-party extension interface.
+- `src/document.rs` defines the versioned schema, feature gates, references,
+  and resource limits. Invalid documents are rejected before adoption.
+- `src/session.rs` owns mutation, atomic command batches, undo/redo, and
+  revision state. `src/editor.rs` provides shared authoring commands.
+- `src/evaluate.rs` evaluates rational-time animation, transforms, and effect
+  parameter tracks for the supported parameter subset.
+- `src/render.rs` is the CPU compositor. `src/effects.rs`, `src/path_geometry.rs`,
+  `src/scene3d.rs`, and related modules implement specialized render paths.
+- `src/gpu.rs`, `src/gpu_scene.rs`, and `shaders/` implement bounded GPU paths;
+  unsupported features can use CPU fallback. Current Metal parity and
+  performance acceptance are not established by this audit.
+- `src/bin/studio.rs` and `src/bin/studio_support/` implement the egui desktop
+  workspace, timeline, previews, graph and workflow editors, and authoring UI.
+- `src/export.rs` renders queued snapshots. `src/movie.rs` invokes
+  `native/Movie.swift` for macOS media decode, video encoding, and audio mix.
+- `src/bin/bridge.rs` exposes the script protocol in [PROTOCOL.md](../PROTOCOL.md).
 
-Project JSON explicitly declares required features. Older readers reject features they cannot interpret. Namespaced extensions preserve authoring metadata. The current schema implementation is authoritative; the contract document also contains historical milestones that should not be read as one current feature list.
+## Graphs and compositions
 
-Preview caches are bounded and tied to document session/revision/frame. Exports use composition resolution and immutable inputs. UI layout state is separate from authored visual content, although changing Node Editor connections changes actual effect order.
+`src/node_graph.rs` stores a versioned composition DAG. Connections are
+validated, cycles are rejected, and image outputs are memoized during
+evaluation. The graph supports branching and reuse but primarily transports
+RGBA images; specialized layer contribution sockets do not make it a general
+typed graph for arbitrary media, audio, geometry, or control values.
 
-The initial Node Editor is a visual authoring surface for the existing ordered effect list, not an arbitrary graph execution engine. The initial camera operates on 3D planes/meshes with one camera per composition. See [limitations](LIMITATIONS.md).
+`src/workflows.rs` contains higher-level composition workflows. Supported
+workflow operations can materialize and synchronize canonical timeline layers;
+Pre-comp creates or reuses a project composition, and Sequencer arranges
+composition sources with per-slot frame offsets. Those bridges have bounded
+supported operations and are distinct from arbitrary graph-node evaluation.
+The timeline and graph should not be described as universally
+bidirectionally-synchronized.
 
-## Alpha 0.22 image graph and temporal sampling
+Project JSON declares required features. Older readers reject features they
+cannot interpret. Namespaced extensions preserve authoring metadata. The
+versioned document schema is authoritative; historical contract and release
+notes describe the snapshot named in those documents, not every later local
+change.
 
-`node_graph` stores composition graphs in a versioned document extension, validates connections and cycles, and evaluates a memoized image graph through the connected output. Source nodes retain layer effects and flatten to RGBA. `channels` converts legacy vector tracks to scalar axes while retaining key times and tangents. `motion_blur` integrates premultiplied frames across the centered shutter interval and freezes unflagged layers at the current time. GPU capability checks route these new features to the CPU. Runtime sample overrides are never serialized.
+## Cameras, parenting, and animation
+
+The legacy project contract remains single-camera unless `multiple-cameras.v1`
+is enabled. That extension allows up to 32 camera layers; the first visible,
+time-active camera is selected for render. The Editor Perspective camera is a
+preview/navigation camera and is separate from composition render cameras.
+
+Layer parenting currently supplies 2D affine transforms used by the 2D and 3D
+render paths; it does not implement a general parented XYZ scene hierarchy.
+Effect parameters can carry and sample animation tracks for supported numeric
+parameters, but the regular Effects inspector does not provide general
+keyframe authoring for every effect control.
+
+## Effects and external workers
+
+The effect catalog, manifest registry, host adapters, and worker protocols are
+connected for the supported effect packages. The Plugin Manager controls
+discovery and next-launch enable preferences. This is a developer-preview
+package interface, not a stable unrestricted native binary ABI. Strict macOS
+App Sandbox helpers and brokers cover selected enrolled workers, including
+frame effects and analysis helpers in source. Arbitrary third-party native
+plugins are not enrolled, development legacy mode is not confined, and
+equivalent Windows/Linux isolation is not established. The staged app examined
+by the audit does not contain the Camera and Roto helpers.
+
+## Playback, cache, and export
+
+Preview caches are bounded and associated with document revision and frame.
+Cached frame availability does not alone prove smooth screen presentation or a
+real-time frame cadence. Exports use composition resolution and immutable
+inputs. UI layout state is separate from authored visual content; changing
+composition graph connections changes graph evaluation order, while timeline
+layer order is represented by the project layer stack.
+
+## Version boundary
+
+`APP_VERSION` in the active local checkout is 1.02.33. GitHub `main` and tag
+`v0.21.0` remain at the alpha source baseline. The GitHub Releases API returned
+no release object on 2026-10-03, so a published binary is not verified. The
+dirty local source tree
+contains work not present in that remote baseline, and the staged app is a
+separate artifact with its own recorded source boundary. See the audit before
+making availability or release-readiness claims.

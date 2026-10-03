@@ -45,3 +45,15 @@ Current focused validation: `python3 tools/validate.py`, `sh tools/cargo.sh fmt 
 The supplied real footage has a separate evaluation in [IMG-7330 camera-solve evaluation](IMG-7330-CAMERA-SOLVE-EVALUATION.md), including CPU-rendered attachment frames, numerical flow-lock results and save/reopen validation for two selected segments. The native VideoToolbox decoder on this host reports `kVTVideoDecoderMalfunctionErr` (`-12911`) even for a clean synthetic H.264 clip; AetherFlow's FFmpeg fallback continues when optional tools are installed. FFmpeg is not bundled in this prototype, so machines without it still depend on AVFoundation working.
 
 **NOT RUN:** current live-app UI test, GPU rendering, Windows build/package, notarization, and independent redistribution/license approval. Distortion/redistortion, non-square pixels, pose correction/exclusion, ground-plane/orientation controls and rolling-shutter compensation are incomplete. The 0.1° median parallax gate catches a tiny-baseline regression fixture; broader pure-rotation and weak-parallax footage still needs validation. Evidence covers synthetic fixtures and two selected segments from one real shot, not complete-shot performance or general tracking quality.
+# Current source boundary — audited 2026-10-03
+
+The status and footage measurements below are dated evidence from earlier
+source snapshots, not a new acceptance run. The current local source contains
+the solver, analysis UI, worker, and broker paths. In today's focused
+all-target test run, `tests/camera_solve.rs` reported 12 passed and 2 ignored;
+the ignored cases require the local OpenMVG runtime. The current staged 1.02.33
+app manifest does not include the Camera sandbox helper. No full-footage solve,
+manual UI test, bundle rebuild, or install test was run today. In particular,
+prior reprojection measurements do not override the recorded strict
+whole-clip feature-coverage failure. See the
+[implementation audit](IMPLEMENTATION-AUDIT-2026-10-03.md#tracking-roto-captions-rendering-and-operations).

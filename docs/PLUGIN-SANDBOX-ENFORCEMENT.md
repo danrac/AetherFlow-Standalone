@@ -1,5 +1,13 @@
 # macOS plug-in sandbox enforcement
 
+> **Artifact boundary (2026-10-03):** The source and harness evidence below
+> documents implemented sandbox paths, not the contents of every app build.
+> The staged 1.02.33 app manifest includes 25 effect packages and reports the
+> frame helper verified, but does not include the Camera Solver or Roto Brush
+> helpers. Source-level broker tests therefore do not establish those analysis
+> helpers are usable from that app. This audit did not rebuild or install it.
+> See the [implementation audit](IMPLEMENTATION-AUDIT-2026-10-03.md).
+
 ## Implemented frame-worker slice
 
 Strict macOS mode routes enrolled first-party frame workers through a separately

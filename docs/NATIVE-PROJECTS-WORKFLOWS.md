@@ -1,5 +1,14 @@
 # Node workflows, native projects and render links — 0.29.0
 
+> **Snapshot note (2026-10-03):** The sections below preserve the 0.29.0
+> workflow snapshot and its historical limitations. The current dirty local
+> source has since added supported Pre-comp/Sequencer workflows and a bounded
+> workflow-to-timeline bridge; it does not make every graph connection a live
+> timeline layer. See the [current implementation matrix](IMPLEMENTATION-AUDIT-2026-10-03.md#project-timeline-node-editor-and-viewer).
+> The workflow and bridge suites passed 12/12 and 13/13 respectively in the
+> 2026-10-03 all-target test run. These local changes are not in GitHub main or
+> the 0.21.0 alpha source tag.
+
 ## Artist workflow
 
 Open **Window → Node Editor**. The Node Library now shows bordered modules in expandable Inputs, Compositing, Outputs, Keying, Blur & Glow, Generate, Distort and Color groups. Search filters modules. Drag a module into the graph or double-click it to add it.

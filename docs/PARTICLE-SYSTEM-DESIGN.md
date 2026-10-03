@@ -1,5 +1,17 @@
 # Particle system design
 
+> **Implementation status (2026-10-03):** This document mixes original design
+> intent with later implementation details. The source now has a usable,
+> bounded particle effect path, including seeded point/field/image/precomp/curve
+> emission, sprite sources, appearance variation, and project-associated bake
+> and freeze for supported layer effects. It is not a full Particular-equivalent
+> system: graph-node bake references, bound graph emitters, full 3D/camera
+> integration, animated emission timing, and some advanced force/appearance
+> controls remain unsupported. Tests for appearance and bake passed in the
+> 2026-10-03 run; GPU and interactive performance/artist acceptance were not
+> tested. Details and exact evidence are in the
+> [implementation audit](IMPLEMENTATION-AUDIT-2026-10-03.md#3d-animation-paths-and-effects).
+
 **Status:** Deterministic point/box simulation v1/v2, analytic-state bake and
 freeze, host-resolved image/precomp appearance sprites, same-composition Curve
 and Image emitters, fixed/source-time precomp emission, and direct-image

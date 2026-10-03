@@ -1,5 +1,14 @@
 # Roto strict-broker implementation status
 
+> **Current boundary (2026-10-03):** This is historical helper and protocol
+> evidence; it is not acceptance of the current app bundle. The current dirty
+> source includes the strict broker and worker paths, and the validation run
+> today passed their bounded worker/broker lifecycle checks. The staged 1.02.33
+> app manifest omits the Roto helper. The two-frame synthetic inference probe
+> below is not full-footage, interactive, or installer acceptance. No current
+> source-matched app rebuild/install was performed. See the
+> [audit matrix](IMPLEMENTATION-AUDIT-2026-10-03.md#tracking-roto-captions-rendering-and-operations).
+
 This checkpoint adds a CPU-only Roto path for `MacOsSandboxRequired` policy.
 Studio starts a bounded capability probe on a background thread, caches the
 result for the session, and only enables analysis after the app-enrolled helper

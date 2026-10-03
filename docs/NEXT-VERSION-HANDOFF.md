@@ -1,16 +1,20 @@
-## Current status — local 1.02.33 (2026-10-01)
+## Current status — local source audit (2026-10-03)
 
-The current checkout stages as `out/local-test/AetherFlow Studio Local Test.app`.
-It is an ad-hoc signed side-by-side test app, not a published or notarized
-release. The local crash-report feature is present; four focused tests pass.
+`APP_VERSION` remains 1.02.33; GitHub `main` and tag `v0.21.0` remain at the
+0.21.0 alpha source baseline. The GitHub Releases API returned no published
+release object on 2026-10-03. This checkout has extensive uncommitted source changes. The staged
+side-by-side app/PKG is ad-hoc signed and dated 2026-09-30; it was not rebuilt,
+installed or launched during the October 3 audit, and its manifest omits the
+Camera and Roto sandbox helpers. Local source capabilities must not be reported
+as part of that app or release without a fresh build.
 
-Current verification: the all-target Rust test command completed without
-reported test failures (Studio: 290 passed, 5 ignored; library: 165 passed, 3
-ignored), formatting and `git diff --check` pass. `python3 tools/validate.py`
-stops at strict Clippy on `clippy::nonminimal_bool` in
-`src/workflows.rs:1907`. Current-branch GPU and live artist acceptance were not
-run. See [the authoritative 1.02.33 implementation status](LOCAL-IMPLEMENTATION-STATUS-1.02.33.md)
-for feature scope and acceptance gaps.
+`sh tools/cargo.sh test --offline --locked --all-targets` passed (Studio 290
+passed / 5 ignored; library 165 passed / 3 ignored; integration targets had no
+reported failures). Formatting passed. `python3 tools/validate.py` stopped at
+strict Clippy (`nonminimal_bool`, `src/workflows.rs:1907`); GPU, Windows,
+release and native artist acceptance were not run. See the
+[implementation matrix](IMPLEMENTATION-AUDIT-2026-10-03.md) and
+[local implementation status](LOCAL-IMPLEMENTATION-STATUS-1.02.33.md).
 
 The connected-layer transform crash reported by the user has not been
 reproduced. The available September 29 macOS reports point to separate app
@@ -839,7 +843,7 @@ Space is reserved for navigation over Node Editor and Node Canvas Viewer; Timeli
 
 # Resumable handoff — documentation and title workflow increment
 
-- Corrected current guide discovery, project extension, camera and animated-effect descriptions. README distinguishes local 0.57 from published 0.21; historical feature documents remain linked. New TITLE-WORKFLOW.md provides artist steps and exact limits. Relative effort order is recorded in NEXT-VERSION-ROADMAP.md.
+- Historical entry: corrected the then-current guide discovery, project extension, camera and animated-effect descriptions. README distinguished local 0.57 from the 0.21.0 source snapshot; historical feature documents remain linked. New TITLE-WORKFLOW.md provided artist steps and exact limits. Relative effort order is recorded in NEXT-VERSION-ROADMAP.md.
 - Extended existing examples/live_text3d.rs, not a second title implementation: generated AFP contains a live Composition Input feeding Viewer and Render, plus a portable workflow JSON accepted by existing Load preset. Font/text/depth remain editable through existing panels. No new interpreter, model, schema or app binary needed. A preset alone references a composition; the AFP supplies the complete title and outline assets.
 - Generator checks unique relink, both output renders, live extrusion edit propagation, undo restoration and exact save/reopen/cache purge. Real Metal title result: zero silhouette disagreement, maximum RGBA error 3.5763e-7. PNG visually inspected. Existing 0.57 app opened with out/gpu/live-text3d/live-title.afp; native gestures NOT RUN.
 - Full CPU checks completed successfully (out/prototype/validate-title-workflow.log); focused final example lint/format PASS. Full GPU suite PASS (out/prototype/gpu-title-workflow.log), including the final live edit and undo checks. Updated local guide links verified. No publication or signed-bundle modification.
