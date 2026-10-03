@@ -1,0 +1,9 @@
+# Modifier keyframes · 0.80
+
+Expand a layer in Timeline, then expand its modifier channel group (modifier type and stable ID). Each animatable modifier parameter has a value field, previous/add/remove/next key controls, and a full-width time lane. Parameters already keyed remain visible even if their conditional controls would normally be hidden. The existing modifier cards remain available for stack configuration and reordering.
+
+Click a property label to select its keys. Use the existing keyframe diamonds, Shift marquee selection, time dragging, copy/paste, delete, and double-click key editing. Graph Editor lists modifier channels alongside transforms, including Linear, Smooth, Hold and Weighted interpolation and tangent editing. Key navigation includes modifier keys. Modifier expressions are not implemented; no expression editor is displayed for these channels.
+
+Keys remain nested in their modifier in the saved project. The editor uses stable `modifier/<modifier-id>/<parameter>` addresses, so stack reordering does not retarget a channel. A disposable editing projection feeds the existing timeline/graph tools; validated command handlers route edits back into the authoritative modifier. Projection aliases are never saved or sent to rendering. Clipboard pastes require the destination modifier ID to exist; missing targets reject the transaction, rather than creating modifiers or replacing layers.
+
+Tests exercise real egui timeline/graph key visibility and marquee selection, copy/paste, grouped time/value movement, deletion, undo, weighted interpolation, save/reopen, key toggling, reorder ownership, atomic rejection and rendered motion. The standard/GPU validation results and platform limits are recorded in the handoff. Physical interaction testing remains separate from simulated egui input.

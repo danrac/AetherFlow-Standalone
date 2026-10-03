@@ -1,4 +1,21 @@
-# Latest: working native alpha 0.21.0
+# Current local source snapshot — APP_VERSION 1.02.33 (unpublished)
+
+The local working tree contains substantial uncommitted work beyond GitHub
+`main` and beyond the previously staged 1.02.33 side-by-side app. On
+2026-10-03, all-target Rust tests and formatting passed; the fast validator
+stopped at strict Clippy (`nonminimal_bool`, `src/workflows.rs:1907`). GPU,
+Windows, distribution and manual artist acceptance were not run. The current
+implementation audit records feature scope and evidence in
+[IMPLEMENTATION-AUDIT-2026-10-03.md](IMPLEMENTATION-AUDIT-2026-10-03.md).
+
+**GitHub `main` and tag `v0.21.0` remain the alpha source baseline.** The GitHub
+Releases API returned no published release object on 2026-10-03, so a
+downloadable application is not verified. The local notes
+below describe historical local development snapshots unless a corresponding
+published GitHub release is explicitly identified. They must not be read as
+features shipped in 0.21.0.
+
+# Historical local alpha 0.21.0 snapshot
 
 Dockable Render Queue with per-job H.264/ProRes export, stable graph layout and weighted tangents, expanded effects, a first effect Node Editor, 2D-to-3D layer toggles and a keyable composition camera. See PROTOTYPE.md for controls and the explicit alpha limits. Source color precision remains 8-bit for video; ProRes 4444 retains alpha.
 
@@ -96,7 +113,7 @@ One composition; up to 256 normal solid layers using only linear position/opacit
 tracks; no referenced effects or hidden-input dependency graph is implemented.
 The default fixture has exactly two solids. This small generalized count permits
 later same-operator stress tests without claiming extra creative capabilities.
-1 MiB JSON input/serialized content; 4,096 total keys; 2,073,600 pixels (1080p; raised for BENCH-02); positive
+16 MiB JSON input/serialized content; 16,384 total keys (raised for full-clip camera solve projects); 2,073,600 pixels (1080p; raised for BENCH-02); positive
 solid size and position magnitude bounded at 1e9. Working RGBA occupies at most
 31.64 MiB, encoded-pixel staging 7.91 MiB, plus PNG compression/output, document and
 history allocations. These are logical allocation bounds, not measured peak RSS.
