@@ -1,0 +1,114 @@
+{
+  "format": "aetherflow.project",
+  "schemaVersion": 1,
+  "requiredFeatures": [
+    "composition.v1",
+    "solid.v1",
+    "linear-tracks.v1",
+    "normal-over.v1",
+    "image-effects.v1",
+    "color-effects.v1"
+  ],
+  "documentId": "gradient-controls-review",
+  "assets": [],
+  "compositions": [
+    {
+      "id": "comp-001",
+      "name": "Gradient Controls Comparison",
+      "width": 640,
+      "height": 320,
+      "fps": {
+        "num": 24,
+        "den": 1
+      },
+      "duration": {
+        "num": 1,
+        "den": 1
+      },
+      "workingSpace": "linear-srgb",
+      "coverage": "pixel-center-point-v1",
+      "layerOrder": [
+        "gradient-default",
+        "gradient-custom"
+      ],
+      "layers": [
+        {
+          "id": "gradient-default",
+          "type": "solid",
+          "name": "Legacy \u00b7 centered linear gradient",
+          "size": [
+            320,
+            320
+          ],
+          "colorLinear": [
+            0.025,
+            0.035,
+            0.08,
+            1
+          ],
+          "position": [
+            0,
+            0
+          ],
+          "opacity": 1,
+          "visible": true,
+          "blend": "normal",
+          "tracks": [],
+          "effects": [
+            {
+              "kind": "gradient",
+              "enabled": true,
+              "amount": 0.92,
+              "params": {
+                "angle": 0
+              }
+            }
+          ]
+        },
+        {
+          "id": "gradient-custom",
+          "type": "solid",
+          "name": "Controls \u00b7 center 0.35 / 0.55, spread 0.65, midpoint 0.3",
+          "size": [
+            320,
+            320
+          ],
+          "colorLinear": [
+            0.025,
+            0.035,
+            0.08,
+            1
+          ],
+          "position": [
+            320,
+            0
+          ],
+          "opacity": 1,
+          "visible": true,
+          "blend": "normal",
+          "tracks": [],
+          "effects": [
+            {
+              "kind": "gradient",
+              "enabled": true,
+              "amount": 0.92,
+              "params": {
+                "angle": 0,
+                "center_x": 0.35,
+                "center_y": 0.55,
+                "spread": 0.65,
+                "midpoint": 0.3
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "extensions": {
+    "org.aetherflow.foundation": {
+      "status": "Deterministic effect comparison fixture",
+      "packageVersion": "1.1.0"
+    }
+  }
+}

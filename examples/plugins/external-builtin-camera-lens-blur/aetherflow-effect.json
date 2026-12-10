@@ -1,0 +1,155 @@
+{
+  "apiVersion": 1,
+  "id": "com.aetherflow.builtin.camera-lens-blur",
+  "version": "1.0.0",
+  "name": "Camera Lens Blur",
+  "category": "Blur & Glow",
+  "description": "Blur through a simulated aperture with shaped bokeh and highlight gain.",
+  "inputs": [
+    {
+      "id": "image",
+      "valueType": "image.rgba32f.premultiplied",
+      "description": "Premultiplied linear RGBA image.",
+      "units": "pixels",
+      "coordinateSpace": "top-left pixel-edge origin",
+      "timeDomain": "composition rational seconds"
+    }
+  ],
+  "outputs": [
+    {
+      "id": "image",
+      "valueType": "image.rgba32f.premultiplied",
+      "description": "Premultiplied linear RGBA image.",
+      "units": "pixels",
+      "coordinateSpace": "top-left pixel-edge origin",
+      "timeDomain": "composition rational seconds"
+    }
+  ],
+  "parameters": [
+    {
+      "id": "radius",
+      "name": "Blur Radius",
+      "valueType": "number",
+      "default": 10,
+      "minimum": 0,
+      "maximum": 80,
+      "units": "pixels",
+      "description": "Blur Radius."
+    },
+    {
+      "id": "shape",
+      "name": "Iris Shape",
+      "valueType": "integer",
+      "default": 3,
+      "minimum": 0,
+      "maximum": 8,
+      "units": "enum",
+      "description": "Iris Shape."
+    },
+    {
+      "id": "roundness",
+      "name": "Roundness",
+      "valueType": "number",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 100,
+      "units": "percent",
+      "description": "Roundness."
+    },
+    {
+      "id": "aspect",
+      "name": "Aspect Ratio",
+      "valueType": "number",
+      "default": 1,
+      "minimum": 0.25,
+      "maximum": 4,
+      "units": "scalar",
+      "description": "Aspect Ratio."
+    },
+    {
+      "id": "rotation",
+      "name": "Rotation",
+      "valueType": "number",
+      "default": 0,
+      "minimum": -36000,
+      "maximum": 36000,
+      "units": "degrees",
+      "description": "Rotation."
+    },
+    {
+      "id": "fringe",
+      "name": "Diffraction Fringe",
+      "valueType": "number",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 500,
+      "units": "scalar",
+      "description": "Diffraction Fringe."
+    },
+    {
+      "id": "gain",
+      "name": "Highlight Gain",
+      "valueType": "number",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 100,
+      "units": "percent",
+      "description": "Highlight Gain."
+    },
+    {
+      "id": "threshold",
+      "name": "Highlight Threshold",
+      "valueType": "number",
+      "default": 255,
+      "minimum": 0,
+      "maximum": 255,
+      "units": "scalar",
+      "description": "Highlight Threshold."
+    },
+    {
+      "id": "saturation",
+      "name": "Highlight Saturation",
+      "valueType": "number",
+      "default": 100,
+      "minimum": 0,
+      "maximum": 100,
+      "units": "percent",
+      "description": "Highlight Saturation."
+    },
+    {
+      "id": "repeat_edge",
+      "name": "Repeat Edge Pixels",
+      "valueType": "integer",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "boolean",
+      "description": "Repeat Edge Pixels."
+    }
+  ],
+  "preconditions": [
+    "Input dimensions must be non-zero and image data finite."
+  ],
+  "sideEffects": [],
+  "permissions": [
+    "render.image.read",
+    "render.image.write"
+  ],
+  "undoBehavior": "Parameter edits use one validated document command.",
+  "implementation": {
+    "kind": "gpu.compute.wgsl.v1",
+    "version": 1,
+    "command": "",
+    "args": []
+  },
+  "gpu": {
+    "shaderPath": "camera_lens_blur.wgsl",
+    "entryPoint": "main",
+    "workgroupSize": [
+      8,
+      8,
+      1
+    ],
+    "abi": "rgba32f-effect.v1"
+  }
+}

@@ -1,0 +1,139 @@
+{
+  "apiVersion": 1,
+  "id": "com.aetherflow.builtin.refine-hard-matte",
+  "version": "1.0.0",
+  "name": "Refine Hard Matte",
+  "category": "Matte",
+  "description": "Spatially refine a hard matte and correct translucent edge colors.",
+  "inputs": [
+    {
+      "id": "image",
+      "valueType": "image.rgba32f.premultiplied",
+      "description": "Premultiplied linear RGBA image.",
+      "units": "pixels",
+      "coordinateSpace": "top-left pixel-edge origin",
+      "timeDomain": "composition rational seconds"
+    }
+  ],
+  "outputs": [
+    {
+      "id": "image",
+      "valueType": "image.rgba32f.premultiplied",
+      "description": "Premultiplied linear RGBA image.",
+      "units": "pixels",
+      "coordinateSpace": "top-left pixel-edge origin",
+      "timeDomain": "composition rational seconds"
+    }
+  ],
+  "parameters": [
+    {
+      "id": "radius",
+      "name": "Additional Edge Radius",
+      "valueType": "number",
+      "default": 3,
+      "minimum": 0,
+      "maximum": 16,
+      "units": "pixels",
+      "description": "Additional Edge Radius."
+    },
+    {
+      "id": "smooth",
+      "name": "Smooth",
+      "valueType": "number",
+      "default": 20,
+      "minimum": 0,
+      "maximum": 100,
+      "units": "percent",
+      "description": "Smooth."
+    },
+    {
+      "id": "feather",
+      "name": "Feather",
+      "valueType": "number",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 100,
+      "units": "percent",
+      "description": "Feather."
+    },
+    {
+      "id": "edge",
+      "name": "Choke",
+      "valueType": "number",
+      "default": 0,
+      "minimum": -100,
+      "maximum": 100,
+      "units": "percent",
+      "description": "Choke."
+    },
+    {
+      "id": "contrast",
+      "name": "Alpha Contrast",
+      "valueType": "number",
+      "default": 300,
+      "minimum": 100,
+      "maximum": 1000,
+      "units": "percent",
+      "description": "Alpha Contrast."
+    },
+    {
+      "id": "invert",
+      "name": "Invert",
+      "valueType": "integer",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "toggle",
+      "description": "Invert."
+    },
+    {
+      "id": "decontaminate",
+      "name": "Decontaminate Edge Colors",
+      "valueType": "integer",
+      "default": 1,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "toggle",
+      "description": "Decontaminate Edge Colors."
+    },
+    {
+      "id": "decontamination",
+      "name": "Decontamination Amount",
+      "valueType": "number",
+      "default": 100,
+      "minimum": 0,
+      "maximum": 100,
+      "units": "percent",
+      "description": "Decontamination Amount."
+    }
+  ],
+  "preconditions": [
+    "Input dimensions must be non-zero and image data finite."
+  ],
+  "sideEffects": [],
+  "permissions": [
+    "render.image.read",
+    "render.image.write"
+  ],
+  "undoBehavior": "Parameter edits use one validated document command.",
+  "implementation": {
+    "kind": "gpu.compute.wgsl.v1",
+    "version": 1,
+    "command": "",
+    "args": []
+  },
+  "gpu": {
+    "shaderPath": "refine_hard_matte.wgsl",
+    "entryPoint": "main",
+    "workgroupSize": [
+      8,
+      8,
+      1
+    ],
+    "abi": "rgba32f-effect.v1",
+    "passes": [
+      "main",
+      "main"
+    ]
+  }
+}

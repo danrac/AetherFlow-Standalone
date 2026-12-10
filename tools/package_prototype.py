@@ -1,12 +1,23 @@
 """Package an already-validated local release build. No network or installation."""
 from pathlib import Path
 import hashlib,json,os,platform,plistlib,shutil,subprocess,zipfile,re
-ROOT=Path(__file__).resolve().parents[1];OUT=ROOT/'out/prototype';APP=OUT/'AetherFlow Studio.app'
+ROOT=Path(__file__).resolve().parents[1];OUT=ROOT/'out/prototype';APP=OUT/'AetherFlow Studio 0.99.app'
+ICON=ROOT/'assets/AetherFlowIcon.icns'
+ICON_PNG=ROOT/'assets/aetherflow-app-icon.png'
+SPLASH=ROOT/'assets/aetherflow-splash.png'
 for directory in ['Contents/MacOS','Contents/Resources/Examples','Contents/Resources/Licenses']:(APP/directory).mkdir(parents=True,exist_ok=True)
 for name in ['aetherflow-studio','afs-bridge','afs-movie']:
  source=ROOT/'target/release'/name;destination=APP/'Contents/MacOS'/name
  shutil.copy2(source,destination.with_suffix('.new'));os.replace(destination.with_suffix('.new'),destination)
-(APP/'Contents/Info.plist').write_bytes(plistlib.dumps(dict(CFBundleExecutable='aetherflow-studio',CFBundleIdentifier='org.aetherflow.studio.prototype',CFBundleName='AetherFlow Studio',CFBundleDisplayName='AetherFlow Studio',CFBundlePackageType='APPL',CFBundleShortVersionString='0.8.0',CFBundleVersion='8',NSHighResolutionCapable=True,LSMinimumSystemVersion='13.0')))
+# Build a conventional macOS application bundle. LaunchServices uses the
+# package marker and supported-platform declaration to distinguish the GUI
+# app from the raw CLI executable in Contents/MacOS; without them a shell
+# fallback can leave a Terminal window attached to the process.
+(APP/'Contents/Info.plist').write_bytes(plistlib.dumps(dict(CFBundleExecutable='aetherflow-studio',CFBundleIdentifier='org.aetherflow.studio.release099',CFBundleName='AetherFlow Studio 0.99',CFBundleDisplayName='AetherFlow Studio 0.99',CFBundlePackageType='APPL',CFBundleSignature='AETH',CFBundleInfoDictionaryVersion='6.0',CFBundleSupportedPlatforms=['MacOS'],CFBundleIconFile='AetherFlowIcon',CFBundleIconFiles=['AetherFlowIcon'],CFBundleIconName='AetherFlowIcon',CFBundleShortVersionString='0.99.0',CFBundleVersion='99',NSHighResolutionCapable=True,LSMinimumSystemVersion='13.0')))
+(APP/'Contents/PkgInfo').write_bytes(b'APPLAETH')
+if ICON.exists(): shutil.copy2(ICON, APP/'Contents/Resources/AetherFlowIcon.icns')
+if ICON_PNG.exists(): shutil.copy2(ICON_PNG, APP/'Contents/Resources/AetherFlowIcon.png')
+if SPLASH.exists(): shutil.copy2(SPLASH, APP/'Contents/Resources/aetherflow-splash.png')
 for name in ['editor-demo.json','color-rhythms.json','interaction-stress.json','build_animation.py','media-playground.json','timeline-playground.json']:
  shutil.copy2(ROOT/'examples'/name,APP/'Contents/Resources/Examples'/name)
 shutil.copytree(ROOT/'examples/media',APP/'Contents/Resources/Examples/media',dirs_exist_ok=True)

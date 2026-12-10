@@ -1,0 +1,95 @@
+{
+  "apiVersion": 1,
+  "id": "com.aetherflow.builtin.vr-denoise",
+  "version": "1.0.0",
+  "name": "VR De-Noise",
+  "category": "Immersive Video",
+  "description": "Reduce random noise or salt-and-pepper speckles across panorama seams.",
+  "inputs": [
+    {
+      "id": "image",
+      "valueType": "image.rgba32f.premultiplied",
+      "description": "Premultiplied linear RGBA image.",
+      "units": "pixels",
+      "coordinateSpace": "top-left pixel-edge origin",
+      "timeDomain": "composition rational seconds"
+    }
+  ],
+  "outputs": [
+    {
+      "id": "image",
+      "valueType": "image.rgba32f.premultiplied",
+      "description": "Premultiplied linear RGBA image.",
+      "units": "pixels",
+      "coordinateSpace": "top-left pixel-edge origin",
+      "timeDomain": "composition rational seconds"
+    }
+  ],
+  "parameters": [
+    {
+      "id": "layout",
+      "name": "Frame Layout",
+      "valueType": "integer",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 2,
+      "units": "choice",
+      "description": "Panoramic packing of one or two eyes."
+    },
+    {
+      "id": "noise_type",
+      "name": "Noise Type",
+      "valueType": "integer",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "choice",
+      "description": "Noise Type."
+    },
+    {
+      "id": "noise_level",
+      "name": "Noise Level",
+      "valueType": "number",
+      "default": 20,
+      "minimum": 0,
+      "maximum": 100,
+      "units": "percent",
+      "description": "Noise Level."
+    },
+    {
+      "id": "detail",
+      "name": "Detail",
+      "valueType": "number",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 100,
+      "units": "percent",
+      "description": "Detail."
+    }
+  ],
+  "preconditions": [
+    "Input dimensions must be non-zero and image data finite."
+  ],
+  "sideEffects": [],
+  "permissions": [
+    "render.image.read",
+    "render.image.write"
+  ],
+  "undoBehavior": "Parameter edits use one validated document command.",
+  "implementation": {
+    "kind": "gpu.compute.wgsl.v1",
+    "version": 1,
+    "command": "",
+    "args": []
+  },
+  "gpu": {
+    "shaderPath": "vr_denoise.wgsl",
+    "entryPoint": "main",
+    "workgroupSize": [
+      8,
+      8,
+      1
+    ],
+    "abi": "rgba32f-effect.v1"
+  }
+}

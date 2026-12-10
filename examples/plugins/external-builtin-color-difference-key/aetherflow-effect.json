@@ -1,0 +1,235 @@
+{
+  "apiVersion": 1,
+  "id": "com.aetherflow.builtin.color-difference-key",
+  "version": "1.0.0",
+  "name": "Color Difference Key",
+  "category": "Keying",
+  "description": "Build two partial mattes from a key color and refine each matte with levels.",
+  "inputs": [
+    {
+      "id": "image",
+      "valueType": "image.rgba32f.premultiplied",
+      "description": "Premultiplied linear RGBA image.",
+      "units": "pixels",
+      "coordinateSpace": "top-left pixel-edge origin",
+      "timeDomain": "composition rational seconds"
+    }
+  ],
+  "outputs": [
+    {
+      "id": "image",
+      "valueType": "image.rgba32f.premultiplied",
+      "description": "Premultiplied linear RGBA image.",
+      "units": "pixels",
+      "coordinateSpace": "top-left pixel-edge origin",
+      "timeDomain": "composition rational seconds"
+    }
+  ],
+  "parameters": [
+    {
+      "id": "view",
+      "name": "View",
+      "valueType": "integer",
+      "default": 7,
+      "minimum": 0,
+      "maximum": 8,
+      "units": "enum",
+      "description": "View."
+    },
+    {
+      "id": "keyr",
+      "name": "Key Color Red",
+      "valueType": "number",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "scalar",
+      "description": "Key Color Red."
+    },
+    {
+      "id": "keyg",
+      "name": "Key Color Green",
+      "valueType": "number",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "scalar",
+      "description": "Key Color Green."
+    },
+    {
+      "id": "keyb",
+      "name": "Key Color Blue",
+      "valueType": "number",
+      "default": 1,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "scalar",
+      "description": "Key Color Blue."
+    },
+    {
+      "id": "accuracy",
+      "name": "Color Matching Accuracy",
+      "valueType": "integer",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "enum",
+      "description": "Color Matching Accuracy."
+    },
+    {
+      "id": "a_black",
+      "name": "Matte A Input Black",
+      "valueType": "number",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 255,
+      "units": "scalar",
+      "description": "Matte A Input Black."
+    },
+    {
+      "id": "a_white",
+      "name": "Matte A Input White",
+      "valueType": "number",
+      "default": 255,
+      "minimum": 0,
+      "maximum": 255,
+      "units": "scalar",
+      "description": "Matte A Input White."
+    },
+    {
+      "id": "a_gamma",
+      "name": "Matte A Gamma",
+      "valueType": "number",
+      "default": 1,
+      "minimum": 0.01,
+      "maximum": 10,
+      "units": "scalar",
+      "description": "Matte A Gamma."
+    },
+    {
+      "id": "a_out_black",
+      "name": "Matte A Output Black",
+      "valueType": "number",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 255,
+      "units": "scalar",
+      "description": "Matte A Output Black."
+    },
+    {
+      "id": "a_out_white",
+      "name": "Matte A Output White",
+      "valueType": "number",
+      "default": 255,
+      "minimum": 0,
+      "maximum": 255,
+      "units": "scalar",
+      "description": "Matte A Output White."
+    },
+    {
+      "id": "b_black",
+      "name": "Matte B Input Black",
+      "valueType": "number",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 255,
+      "units": "scalar",
+      "description": "Matte B Input Black."
+    },
+    {
+      "id": "b_white",
+      "name": "Matte B Input White",
+      "valueType": "number",
+      "default": 255,
+      "minimum": 0,
+      "maximum": 255,
+      "units": "scalar",
+      "description": "Matte B Input White."
+    },
+    {
+      "id": "b_gamma",
+      "name": "Matte B Gamma",
+      "valueType": "number",
+      "default": 1,
+      "minimum": 0.01,
+      "maximum": 10,
+      "units": "scalar",
+      "description": "Matte B Gamma."
+    },
+    {
+      "id": "b_out_black",
+      "name": "Matte B Output Black",
+      "valueType": "number",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 255,
+      "units": "scalar",
+      "description": "Matte B Output Black."
+    },
+    {
+      "id": "b_out_white",
+      "name": "Matte B Output White",
+      "valueType": "number",
+      "default": 255,
+      "minimum": 0,
+      "maximum": 255,
+      "units": "scalar",
+      "description": "Matte B Output White."
+    },
+    {
+      "id": "matte_black",
+      "name": "Combined Input Black",
+      "valueType": "number",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 255,
+      "units": "scalar",
+      "description": "Combined Input Black."
+    },
+    {
+      "id": "matte_white",
+      "name": "Combined Input White",
+      "valueType": "number",
+      "default": 255,
+      "minimum": 0,
+      "maximum": 255,
+      "units": "scalar",
+      "description": "Combined Input White."
+    },
+    {
+      "id": "matte_gamma",
+      "name": "Combined Gamma",
+      "valueType": "number",
+      "default": 1,
+      "minimum": 0.01,
+      "maximum": 10,
+      "units": "scalar",
+      "description": "Combined Gamma."
+    }
+  ],
+  "preconditions": [
+    "Input dimensions must be non-zero and image data finite."
+  ],
+  "sideEffects": [],
+  "permissions": [
+    "render.image.read",
+    "render.image.write"
+  ],
+  "undoBehavior": "Parameter edits use one validated document command.",
+  "implementation": {
+    "kind": "gpu.compute.wgsl.v1",
+    "version": 1,
+    "command": "",
+    "args": []
+  },
+  "gpu": {
+    "shaderPath": "color_difference_key.wgsl",
+    "entryPoint": "main",
+    "workgroupSize": [
+      8,
+      8,
+      1
+    ],
+    "abi": "rgba32f-effect.v1"
+  }
+}

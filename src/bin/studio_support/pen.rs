@@ -1,5 +1,22 @@
 use super::*;
-use aetherflow_headless::document::{Mask, ProjectItem, Shape};
+use aetherflow_headless::document::{Mask, PathGeometryV1, PathStyleV1, ProjectItem, Shape};
+fn linear_rgba_to_srgba(color: [f64; 4]) -> Color32 {
+    let encode = |value: f64| {
+        let value = value.clamp(0., 1.);
+        let encoded = if value <= 0.0031308 {
+            value * 12.92
+        } else {
+            1.055 * value.powf(1. / 2.4) - 0.055
+        };
+        (encoded * 255. + 0.5) as u8
+    };
+    Color32::from_rgba_unmultiplied(
+        encode(color[0]),
+        encode(color[1]),
+        encode(color[2]),
+        (color[3].clamp(0., 1.) * 255. + 0.5) as u8,
+    )
+}
 #[derive(Default)]
 pub struct State {
     pub points: Vec<[f64; 2]>,
@@ -9,15 +26,127 @@ pub struct State {
     pub selected: Option<usize>,
     pub session: u64,
     pub revision: u64,
+    pub mask_target_id: Option<String>,
+    pub mask_sample_time: Option<aetherflow_headless::document::Time>,
     pub vertices: std::collections::BTreeSet<usize>,
     pub point_drag: Option<point_editor::Drag>,
     pub marquee: Option<(egui::Pos2, egui::Pos2, bool)>,
     pub event_frame: Option<u64>,
     pub draft_redo: Vec<Vec<[f64; 2]>>,
+    /// The known mask-stack revision through which a selected mask index was
+    /// remapped. Any later unknown revision invalidates that index witness.
+    pub mask_reorder_guard: Option<(String, u64, u64)>,
+    /// After a reorder is undone/redone, don't auto-select a different mask at
+    /// the stale numeric index; wait for an explicit Edit path action.
+    pub mask_target_suppressed: Option<(String, u64)>,
     pub safe: bool,
     pub thirds: bool,
+    /// When enabled, Pen creates a reusable path source instead of a mask on
+    /// the selected layer.
+    pub new_shape: bool,
 }
 impl Studio {
+    fn set_trim_path_closed(&mut self, layer_id: &str, closed: bool) {
+        if self.pen.drawing
+            || self.pen.point_drag.is_some()
+            || self.pen.marquee.is_some()
+            || self.pen.drag.is_some()
+        {
+            self.status = "Finish the active path gesture before changing path closure".into();
+            return;
+        }
+        if !self.flush_fields() {
+            return;
+        }
+        let snapshot = self.session.snapshot();
+        let point_editor_active = matches!(
+            self.alpha.tool,
+            alpha::Tool::Pen | alpha::Tool::Points | alpha::Tool::Tangent
+        );
+        let active_target = point_editor_active
+            .then(|| self.pen.target.clone())
+            .flatten();
+        let selection = (self.pen.selected, self.pen.vertices.clone());
+        if let Some((target_id, mask)) = active_target.as_ref() {
+            if target_id != layer_id || mask.is_some() {
+                self.status = "Path closure edit cancelled because the point target changed".into();
+                return;
+            }
+            let current_geometry = snapshot
+                .document
+                .composition()
+                .layers
+                .iter()
+                .find(|candidate| candidate.id == layer_id)
+                .and_then(|target| target.source.as_ref())
+                .and_then(|source| {
+                    snapshot
+                        .document
+                        .assets
+                        .iter()
+                        .find(|item| &item.id == source)
+                })
+                .and_then(|item| item.path_geometry.as_ref());
+            if self.pen.session != snapshot.session_id
+                || self.pen.revision != self.session.revision()
+                || current_geometry.is_none_or(|geometry| geometry.points != self.pen.points)
+            {
+                self.status = "Path closure edit cancelled because the document changed".into();
+                return;
+            }
+        }
+        match set_trim_path_closed(&snapshot.document, layer_id, closed) {
+            Ok(document) if document != snapshot.document => {
+                let revision_before_replace = self.session.revision();
+                self.replace_project(document);
+                if self.session.revision() == revision_before_replace {
+                    return;
+                }
+                if active_target.is_some() {
+                    if let Some(layer) = self
+                        .session
+                        .snapshot()
+                        .document
+                        .composition()
+                        .layers
+                        .iter()
+                        .find(|candidate| candidate.id == layer_id)
+                        .cloned()
+                    {
+                        self.edit_pen_path(&layer, None);
+                        self.pen.selected = selection.0;
+                        self.pen.vertices = selection.1;
+                    }
+                }
+            }
+            Ok(_) => {}
+            Err(error) => self.status = error,
+        }
+    }
+
+    fn edit_path_style(&mut self, layer_id: &str, edit: impl FnOnce(&mut PathStyleV1)) {
+        let mut document = self.session.snapshot().document;
+        let Some(style) = document
+            .composition_mut()
+            .layers
+            .iter_mut()
+            .find(|layer| layer.id == layer_id)
+            .and_then(|layer| layer.path_style.as_mut())
+        else {
+            return;
+        };
+        let before = style.clone();
+        edit(style);
+        if *style == before {
+            return;
+        }
+        if let Err(error) = document.validate() {
+            self.status = error.to_string();
+            return;
+        }
+        self.replace_project(document);
+    }
+
     pub(super) fn pen_history(&mut self, redo: bool) -> bool {
         if !matches!(
             self.alpha.tool,
@@ -40,18 +169,155 @@ impl Studio {
         true
     }
     pub(super) fn sync_pen(&mut self) {
-        if self.pen.drawing
-            || !matches!(
-                self.alpha.tool,
-                alpha::Tool::Pen | alpha::Tool::Points | alpha::Tool::Tangent
-            )
-        {
+        if self.pen.drawing {
             return;
         }
         let layer = self.layer();
+        if let (Some((target_layer, Some(_))), Some(sampled_time), Some(mask_id)) = (
+            self.pen.target.as_ref(),
+            self.pen.mask_sample_time,
+            self.pen.mask_target_id.as_ref(),
+        ) {
+            let current_time = self.time();
+            if sampled_time.compare(current_time).is_ne() {
+                if let Some(target) = layer.as_ref().filter(|layer| &layer.id == target_layer) {
+                    let target_index = target
+                        .masks
+                        .iter()
+                        .position(|mask| mask.id.as_deref() == Some(mask_id));
+                    if let Some(target_index) = target_index {
+                        let old_sample = aetherflow_headless::mask_animation::evaluated_masks(
+                            target,
+                            sampled_time,
+                        )
+                        .ok()
+                        .and_then(|masks| {
+                            masks
+                                .get(target_index)
+                                .and_then(|mask| shape_editor_points(&mask.shape))
+                        });
+                        if old_sample.as_deref() == Some(self.pen.points.as_slice()) {
+                            if let Ok(masks) = aetherflow_headless::mask_animation::evaluated_masks(
+                                target,
+                                current_time,
+                            ) {
+                                if let Some(points) = masks
+                                    .get(target_index)
+                                    .and_then(|mask| shape_editor_points(&mask.shape))
+                                {
+                                    self.pen.points = points;
+                                    self.pen.mask_sample_time = Some(current_time);
+                                    self.pen.vertices.clear();
+                                    self.pen.vertices.insert(0);
+                                    self.pen.selected = Some(0);
+                                }
+                            }
+                        } else {
+                            self.status = "Mask path draft is dirty; commit is blocked until the playhead returns to its sampled time".into();
+                        }
+                    }
+                }
+            }
+        }
+        let current_session = self.session.snapshot().session_id;
+        let current_revision = self.session.revision();
+        if self
+            .pen
+            .mask_target_suppressed
+            .as_ref()
+            .is_some_and(|(_, session)| *session != current_session)
+        {
+            self.pen.mask_target_suppressed = None;
+        }
+        if let Some((guard_layer, guard_session, guard_revision)) =
+            self.pen.mask_reorder_guard.clone()
+        {
+            if guard_session != current_session {
+                self.pen.mask_reorder_guard = None;
+                self.pen.mask_target_suppressed = Some((guard_layer.clone(), current_session));
+                let target_is_guarded = self
+                    .pen
+                    .target
+                    .as_ref()
+                    .is_some_and(|(id, mask)| id == &guard_layer && mask.is_some());
+                let selected_guard_layer =
+                    layer.as_ref().is_some_and(|layer| layer.id == guard_layer);
+                if target_is_guarded || (selected_guard_layer && self.pen.target.is_some()) {
+                    self.pen.target = None;
+                    self.pen.points.clear();
+                    self.pen.selected = None;
+                    self.pen.vertices.clear();
+                    self.pen.point_drag = None;
+                    self.pen.marquee = None;
+                    self.pen.drag = None;
+                }
+                if selected_guard_layer {
+                    self.pen.session = current_session;
+                    self.pen.revision = current_revision;
+                    return;
+                }
+            } else if current_revision != guard_revision {
+                let target_is_guarded = self
+                    .pen
+                    .target
+                    .as_ref()
+                    .is_some_and(|(id, mask)| id == &guard_layer && mask.is_some());
+                let selected_guard_layer =
+                    layer.as_ref().is_some_and(|layer| layer.id == guard_layer);
+                if target_is_guarded || (selected_guard_layer && self.pen.target.is_some()) {
+                    self.pen.target = None;
+                    self.pen.points.clear();
+                    self.pen.selected = None;
+                    self.pen.vertices.clear();
+                    self.pen.point_drag = None;
+                    self.pen.marquee = None;
+                    self.pen.drag = None;
+                }
+                self.pen.mask_reorder_guard = None;
+                self.pen.mask_target_suppressed = Some((guard_layer.clone(), guard_session));
+                if selected_guard_layer {
+                    self.pen.session = current_session;
+                    self.pen.revision = current_revision;
+                    return;
+                }
+            }
+        }
+        if let Some((suppressed_layer, suppressed_session)) =
+            self.pen.mask_target_suppressed.as_ref()
+        {
+            if *suppressed_session == current_session
+                && layer
+                    .as_ref()
+                    .is_some_and(|layer| &layer.id == suppressed_layer)
+            {
+                if self
+                    .pen
+                    .target
+                    .as_ref()
+                    .is_some_and(|(id, mask)| id == suppressed_layer && mask.is_some())
+                {
+                    self.pen.target = None;
+                    self.pen.points.clear();
+                    self.pen.selected = None;
+                    self.pen.vertices.clear();
+                    self.pen.point_drag = None;
+                    self.pen.marquee = None;
+                    self.pen.drag = None;
+                }
+                self.pen.session = current_session;
+                self.pen.revision = current_revision;
+                return;
+            }
+        }
+        if !matches!(
+            self.alpha.tool,
+            alpha::Tool::Pen | alpha::Tool::Points | alpha::Tool::Tangent
+        ) {
+            return;
+        }
         let needs_reload =
             self.pen.revision != self.session.revision()
-                || self.pen.session != self.session.snapshot().session_id
+                || self.pen.session != current_session
                 || self.pen.target.as_ref().is_none_or(|(id, _)| {
                     Some(id.as_str()) != layer.as_ref().map(|l| l.id.as_str())
                 });
@@ -75,7 +341,9 @@ impl Studio {
                     .is_some_and(|m| m.shape.kind == "bezier")
             }) {
                 self.edit_pen_path(&layer, Some(index));
-            } else if layer.shape.as_ref().is_some_and(|s| s.kind == "bezier") {
+            } else if layer.path_style.is_some()
+                || layer.shape.as_ref().is_some_and(|s| s.kind == "bezier")
+            {
                 self.edit_pen_path(&layer, None);
             } else if let Some(index) = layer.masks.iter().position(|m| m.shape.kind == "bezier") {
                 self.edit_pen_path(&layer, Some(index));
@@ -83,17 +351,146 @@ impl Studio {
         }
     }
 
+    pub(super) fn select_pen_path(&mut self, layer: &Layer, mask: Option<usize>) -> bool {
+        if self.pen.drawing
+            || self.pen.point_drag.is_some()
+            || self.pen.drag.is_some()
+            || self.pen.marquee.is_some()
+        {
+            self.status = "Finish the current path gesture before selecting another path".into();
+            return false;
+        }
+        let requested_target = (layer.id.clone(), mask);
+        if self.pen.target.as_ref() == Some(&requested_target)
+            && self.pen.session == self.session.snapshot().session_id
+            && self.pen.revision == self.session.revision()
+            && matches!(self.alpha.tool, alpha::Tool::Points | alpha::Tool::Tangent)
+        {
+            // Re-selecting the active row must preserve point selection and drafts.
+            return true;
+        }
+        if let Some((active_layer, active_mask)) = self.pen.target.as_ref() {
+            if matches!(
+                self.alpha.tool,
+                alpha::Tool::Pen | alpha::Tool::Points | alpha::Tool::Tangent
+            ) {
+                let snapshot = self.session.snapshot();
+                let current_layer = snapshot
+                    .document
+                    .composition()
+                    .layers
+                    .iter()
+                    .find(|candidate| &candidate.id == active_layer);
+                let source_points = current_layer.and_then(|current| {
+                    if let Some(index) = active_mask {
+                        let target_index = self
+                            .pen
+                            .mask_target_id
+                            .as_deref()
+                            .and_then(|id| {
+                                current
+                                    .masks
+                                    .iter()
+                                    .position(|mask| mask.id.as_deref() == Some(id))
+                            })
+                            .unwrap_or(*index);
+                        aetherflow_headless::mask_animation::evaluated_masks(
+                            current,
+                            self.pen.mask_sample_time.unwrap_or_else(|| self.time()),
+                        )
+                        .ok()
+                        .and_then(|masks| {
+                            masks
+                                .get(target_index)
+                                .and_then(|mask| shape_editor_points(&mask.shape))
+                        })
+                    } else if current.path_style.is_some() {
+                        current
+                            .source
+                            .as_ref()
+                            .and_then(|id| {
+                                snapshot
+                                    .document
+                                    .assets
+                                    .iter()
+                                    .find(|asset| &asset.id == id)
+                            })
+                            .and_then(|item| item.path_geometry.as_ref())
+                            .map(|geometry| geometry.points.clone())
+                    } else {
+                        current.shape.as_ref().and_then(shape_editor_points)
+                    }
+                });
+                if self.pen.session != snapshot.session_id
+                    || self.pen.revision != self.session.revision()
+                    || source_points.as_deref() != Some(self.pen.points.as_slice())
+                {
+                    self.status =
+                        "Finish or discard the current path edit before selecting another path"
+                            .into();
+                    return false;
+                }
+            }
+        }
+        self.edit_pen_path(layer, mask);
+        self.pen.target.as_ref() == Some(&requested_target)
+    }
+
     pub(super) fn edit_pen_path(&mut self, layer: &Layer, mask: Option<usize>) {
+        self.pen.mask_target_suppressed = None;
+        let current_session = self.session.snapshot().session_id;
+        let current_revision = self.session.revision();
+        if self
+            .pen
+            .mask_reorder_guard
+            .as_ref()
+            .is_some_and(|(_, session, revision)| {
+                *session != current_session || *revision != current_revision
+            })
+        {
+            self.pen.mask_reorder_guard = None;
+        }
+        if mask.is_none() {
+            self.pen.mask_reorder_guard = None;
+        }
+        let path_doc = self.session.snapshot().document;
+        let path_geometry = if mask.is_none() && layer.path_style.is_some() {
+            layer
+                .source
+                .as_ref()
+                .and_then(|id| path_doc.assets.iter().find(|a| &a.id == id))
+                .and_then(|item| item.path_geometry.clone())
+        } else {
+            None
+        };
+        let evaluated_masks = if mask.is_some() {
+            aetherflow_headless::mask_animation::evaluated_masks(layer, self.time()).ok()
+        } else {
+            None
+        };
         let shape = mask
-            .and_then(|i| layer.masks.get(i).map(|m| &m.shape))
+            .and_then(|i| {
+                evaluated_masks
+                    .as_ref()
+                    .and_then(|masks| masks.get(i))
+                    .map(|m| &m.shape)
+            })
             .or(layer.shape.as_ref());
-        if let Some(shape) = shape.filter(|s| s.kind == "bezier") {
-            self.pen.points = shape.points.clone();
+        let converted = shape.and_then(shape_editor_points);
+        let points = path_geometry
+            .as_ref()
+            .map(|path| path.points.as_slice())
+            .or(converted.as_deref());
+        if let Some(points) = points {
+            self.pen.points = points.to_vec();
             self.pen.target = Some((layer.id.clone(), mask));
             self.pen.drawing = false;
             self.pen.selected = Some(0);
             self.pen.session = self.session.snapshot().session_id;
             self.pen.revision = self.session.revision();
+            self.pen.mask_target_id =
+                mask.and_then(|index| layer.masks.get(index).and_then(|mask| mask.id.clone()));
+            self.pen.mask_sample_time = mask.map(|_| self.time());
             if !matches!(self.alpha.tool, alpha::Tool::Points | alpha::Tool::Tangent) {
                 self.alpha.tool = alpha::Tool::Points;
             }
@@ -101,31 +498,200 @@ impl Studio {
             self.pen.vertices.insert(0);
         }
     }
-    pub(super) fn commit_pen(&mut self) {
-        if self.pen.points.len() < 6 {
-            self.status = "A closed path needs at least two points".into();
+    pub(super) fn mask_path_animation_active(&self) -> bool {
+        let Some((layer_id, Some(index))) = self.pen.target.as_ref() else {
+            return false;
+        };
+        let snapshot = self.session.snapshot();
+        let Some(layer) = snapshot
+            .document
+            .composition()
+            .layers
+            .iter()
+            .find(|layer| &layer.id == layer_id)
+        else {
+            return false;
+        };
+        let Some(mask) = layer.masks.get(*index) else {
+            return false;
+        };
+        mask.id.as_deref().is_some_and(|id| {
+            layer.tracks.iter().any(|track| {
+                track.property == aetherflow_headless::mask_animation::property(id, "path")
+            })
+        })
+    }
+
+    fn remove_mask_path_animation(&mut self, layer_id: &str, index: usize) {
+        if !self.mask_edit_guard("remove path animation") || !self.flush_fields() {
             return;
         }
-        if !self.flush_fields() {
+        let snapshot = self.session.snapshot();
+        let Some(layer) = snapshot
+            .document
+            .composition()
+            .layers
+            .iter()
+            .find(|layer| layer.id == layer_id)
+        else {
             return;
+        };
+        let Some(mask) = layer.masks.get(index) else {
+            return;
+        };
+        let Some(mask_id) = mask.id.as_deref() else {
+            self.status = "Mask identity is missing".into();
+            return;
+        };
+        let property = aetherflow_headless::mask_animation::property(mask_id, "path");
+        if !layer.tracks.iter().any(|track| track.property == property) {
+            return;
+        }
+        let Ok(evaluated) =
+            aetherflow_headless::mask_animation::evaluated_masks(layer, self.time())
+        else {
+            return;
+        };
+        let Some(sampled_shape) = evaluated.get(index).map(|mask| mask.shape.clone()) else {
+            return;
+        };
+        let mut next = snapshot.document;
+        let layer = next
+            .composition_mut()
+            .layers
+            .iter_mut()
+            .find(|layer| layer.id == layer_id)
+            .unwrap();
+        layer.masks[index].shape = sampled_shape;
+        layer.tracks.retain(|track| track.property != property);
+        if let Err(error) = next.validate() {
+            self.status = error.to_string();
+            return;
+        }
+        self.replace_project(next);
+        if let Some(layer) = self.layer() {
+            self.edit_pen_path(&layer, Some(index));
+        }
+    }
+    pub(super) fn commit_pen(&mut self) -> bool {
+        self.commit_pen_kind(true)
+    }
+    fn commit_pen_kind(&mut self, closed: bool) -> bool {
+        if self.pen.points.len() < 6 {
+            self.status = "A closed path needs at least two points".into();
+            return false;
+        }
+        if !self.flush_fields() {
+            return false;
         }
         if self.pen.session != self.session.snapshot().session_id
             || self.pen.revision != self.session.revision()
         {
             self.status = "Path edit cancelled because the document changed".into();
             self.pen.points.clear();
-            return;
+            return false;
         }
-        match commit_path(
+        let active_mask_target = self.pen.target.clone();
+        if let Some((layer_id, Some(index))) = active_mask_target.as_ref() {
+            let snapshot = self.session.snapshot();
+            let Some(layer) = snapshot
+                .document
+                .composition()
+                .layers
+                .iter()
+                .find(|layer| &layer.id == layer_id)
+            else {
+                self.status = "Mask path edit cancelled because its layer is missing".into();
+                return false;
+            };
+            let Some(mask) = layer.masks.get(*index) else {
+                self.status = "Mask path edit cancelled because its target is missing".into();
+                return false;
+            };
+            if mask.id != self.pen.mask_target_id {
+                self.status = "Mask path edit cancelled because its identity changed".into();
+                return false;
+            }
+            let animated = mask.id.as_deref().is_some_and(|id| {
+                layer.tracks.iter().any(|track| {
+                    track.property == aetherflow_headless::mask_animation::property(id, "path")
+                })
+            });
+            if animated
+                && self
+                    .pen
+                    .mask_sample_time
+                    .is_none_or(|time| time.compare(self.time()).is_ne())
+            {
+                self.status =
+                    "Mask path edit cancelled because the playhead changed since sampling".into();
+                return false;
+            }
+            if animated {
+                let property = aetherflow_headless::mask_animation::property(
+                    mask.id.as_deref().unwrap(),
+                    "path",
+                );
+                let value = match aetherflow_headless::mask_animation::path_value(&Shape {
+                    kind: "bezier".into(),
+                    points: self.pen.points.clone(),
+                }) {
+                    Ok(value) => value,
+                    Err(error) => {
+                        self.status = error.to_string();
+                        return false;
+                    }
+                };
+                let command = editor::property(layer, &property, value, self.time(), false);
+                let before = self.session.revision();
+                self.apply(vec![command]);
+                if self.session.revision() == before {
+                    return false;
+                }
+                let selection = self.pen.vertices.clone();
+                let active = self.pen.selected;
+                let tool = self.alpha.tool;
+                if let Some(layer) = self.layer() {
+                    self.edit_pen_path(&layer, Some(*index));
+                    self.pen.vertices = selection;
+                    self.pen.selected = active;
+                    self.alpha.tool = tool;
+                }
+                return true;
+            }
+        }
+        match commit_path_stroke(
             &self.session.snapshot().document,
             &self.pen.points,
             self.pen.target.clone(),
+            closed,
+            self.pen.new_shape,
         ) {
             Ok((doc, target)) => {
                 let selected = self.pen.vertices.clone();
                 let active = self.pen.selected;
                 let tool = self.alpha.tool;
+                // Capture after field flushing and the stale-revision guard.
+                // This distinguishes a failed path replacement from any
+                // unrelated revision that flush_fields may have committed.
+                let revision_before_replace = self.session.revision();
                 self.replace_project(doc);
+                if self.session.revision() == revision_before_replace {
+                    return false;
+                }
+                if target.1.is_some()
+                    && self.pen.mask_reorder_guard.as_ref().is_some_and(
+                        |(guard_layer, guard_session, _)| {
+                            guard_layer == &target.0
+                                && *guard_session == self.session.snapshot().session_id
+                        },
+                    )
+                {
+                    if let Some((layer, session, _)) = self.pen.mask_reorder_guard.clone() {
+                        self.pen.mask_reorder_guard =
+                            Some((layer, session, self.session.revision()));
+                    }
+                }
                 self.select_layer(&target.0);
                 let layer = self.layer().unwrap();
                 self.edit_pen_path(&layer, target.1);
@@ -136,8 +702,12 @@ impl Studio {
                 };
                 self.pen.vertices = selected;
                 self.pen.selected = active;
+                true
             }
-            Err(e) => self.status = e,
+            Err(e) => {
+                self.status = e;
+                false
+            }
         }
     }
     fn convert_path(&mut self, layer: &Layer, mask: Option<usize>) {
@@ -161,17 +731,55 @@ impl Studio {
             }
         }
     }
+    fn convert_trim_path(&mut self, layer: &Layer) {
+        let Some(shape) = layer.shape.as_ref().filter(|shape| shape.kind == "bezier") else {
+            return;
+        };
+        let points = aetherflow_headless::bezier::from_shape(shape).points;
+        match commit_path_stroke(
+            &self.session.snapshot().document,
+            &points,
+            Some((layer.id.clone(), None)),
+            true,
+            true,
+        ) {
+            Ok((document, target)) => {
+                self.replace_project(document);
+                self.select_layer(&target.0);
+                let layer = self.layer().unwrap();
+                self.edit_pen_path(&layer, target.1);
+            }
+            Err(error) => self.status = error,
+        }
+    }
     pub(super) fn pen_properties(&mut self, ui: &mut egui::Ui) {
         if self.pen.drawing {
             ui.horizontal(|ui| {
                 ui.label(format!("{} path points", self.pen.points.len() / 3));
                 if ui
+                    .add_enabled(
+                        self.pen.points.len() >= 6 && self.pen.new_shape,
+                        egui::Button::new("Finish open path"),
+                    )
+                    .clicked()
+                {
+                    self.commit_pen_kind(false);
+                }
+                if ui
                     .add_enabled(self.pen.points.len() >= 6, egui::Button::new("Close path"))
                     .clicked()
                 {
-                    self.commit_pen();
+                    self.commit_pen_kind(true);
                 }
             });
+        }
+        if !self.pen.drawing
+            && ui
+                .selectable_label(self.pen.new_shape, "Draw as new Trim Path shape")
+                .on_hover_text("Create an independent reusable path source instead of a mask")
+                .clicked()
+        {
+            self.pen.new_shape = !self.pen.new_shape;
         }
         let Some(layer) = self.layer() else { return };
         if layer.shape.as_ref().is_some_and(|s| s.kind != "bezier")
@@ -187,16 +795,295 @@ impl Studio {
             {
                 self.convert_path(&layer, Some(i));
             }
+            if m.id.as_deref().is_some_and(|id| {
+                layer.tracks.iter().any(|track| {
+                    track.property == aetherflow_headless::mask_animation::property(id, "path")
+                })
+            }) && ui
+                .small_button(format!(
+                    "Remove path animation · {}",
+                    aetherflow_headless::mask_animation::display_name(m, i)
+                ))
+                .clicked()
+            {
+                self.remove_mask_path_animation(&layer.id, i);
+            }
         }
         if layer.shape.as_ref().is_some_and(|s| s.kind == "bezier")
             && ui.button("Edit Bézier shape").clicked()
         {
             self.edit_pen_path(&layer, None);
         }
-        for (i, m) in layer.masks.iter().enumerate() {
-            if m.shape.kind == "bezier"
-                && ui.button(format!("Edit Bézier mask {}", i + 1)).clicked()
-            {
+        if layer
+            .shape
+            .as_ref()
+            .is_some_and(|shape| shape.kind == "bezier")
+            && layer.path_style.is_none()
+            && ui.button("Convert to Trim Path").clicked()
+        {
+            self.convert_trim_path(&layer);
+        }
+        if let Some(style) = layer.path_style.clone() {
+            egui::CollapsingHeader::new("Stroke")
+                .id_salt((&layer.id, "path-stroke"))
+                .default_open(true)
+                .show(ui, |ui| {
+                    let geometry = {
+                        let document = self.session.snapshot().document;
+                        layer.source.as_ref().and_then(|source| {
+                            document
+                                .assets
+                                .iter()
+                                .find(|asset| &asset.id == source)
+                                .and_then(|asset| asset.path_geometry.as_ref())
+                                .map(|path| (path.closed, path.points.clone()))
+                        })
+                    };
+                    if let Some((closed, path_points)) = geometry {
+                        let point_editor_active = matches!(
+                            self.alpha.tool,
+                            alpha::Tool::Pen | alpha::Tool::Points | alpha::Tool::Tangent
+                        );
+                        let draft_ready = !self.pen.drawing
+                            && self.pen.point_drag.is_none()
+                            && self.pen.marquee.is_none()
+                            && self.pen.drag.is_none()
+                            && (!point_editor_active
+                                || self.pen.target.as_ref().is_none_or(|(target, mask)| {
+                                    target == &layer.id
+                                        && mask.is_none()
+                                        && self.pen.session == self.session.snapshot().session_id
+                                        && self.pen.revision == self.session.revision()
+                                        && self.pen.points == path_points
+                                }));
+                        if ui
+                            .add_enabled(
+                                draft_ready,
+                                egui::Button::new(if closed { "Open path" } else { "Close path" }),
+                            )
+                            .clicked()
+                        {
+                            self.set_trim_path_closed(&layer.id, !closed);
+                        }
+                    }
+                    let mut enabled = style.stroke.enabled;
+                    if ui.checkbox(&mut enabled, "Stroke enabled").changed() {
+                        self.edit_path_style(&layer.id, |style| style.stroke.enabled = enabled);
+                    }
+                    let mut width = style.stroke.width;
+                    icons::property_row(ui, "Width", |ui| {
+                        let response = ui.add(icons::Number::new(&mut width).range(0.0..=10_000.0));
+                        if response.changed() || response.drag_stopped() {
+                            self.edit_path_style(&layer.id, |style| style.stroke.width = width);
+                        }
+                    });
+
+                    let mut custom_color = style.stroke.color_linear.is_some();
+                    ui.horizontal(|ui| {
+                        ui.label("Color");
+                        let mut mode_changed = false;
+                        let picker_width = 24.;
+                        let mode_width = (ui.available_width()
+                            - picker_width
+                            - ui.spacing().item_spacing.x * 2.)
+                            .clamp(0., 100.);
+                        egui::ComboBox::from_id_salt((&layer.id, "stroke-color-mode"))
+                            .selected_text(if custom_color {
+                                "Custom"
+                            } else {
+                                "Layer color"
+                            })
+                            .width(mode_width)
+                            .show_ui(ui, |ui| {
+                                mode_changed |= ui
+                                    .selectable_value(&mut custom_color, false, "Layer color")
+                                    .changed();
+                                mode_changed |= ui
+                                    .selectable_value(&mut custom_color, true, "Custom")
+                                    .changed();
+                            });
+                        if mode_changed {
+                            self.edit_path_style(&layer.id, |style| {
+                                style.stroke.color_linear =
+                                    custom_color.then_some(layer.color_linear);
+                            });
+                        }
+                        if custom_color {
+                            let mut color = style.stroke.color_linear.unwrap_or(layer.color_linear);
+                            let mut rgb = [color[0], color[1], color[2]];
+                            if icons::color_picker(ui, &mut rgb) {
+                                color[..3].copy_from_slice(&rgb);
+                                self.edit_path_style(&layer.id, |style| {
+                                    style.stroke.color_linear = Some(color);
+                                });
+                            }
+                        } else {
+                            let color = linear_rgba_to_srgba(layer.color_linear);
+                            let (rect, _) = ui.allocate_exact_size(
+                                egui::vec2(picker_width, ui.spacing().interact_size.y),
+                                egui::Sense::hover(),
+                            );
+                            ui.painter().rect_filled(rect.shrink(3.), 2., color);
+                            ui.painter().rect_stroke(
+                                rect.shrink(3.),
+                                2.,
+                                egui::Stroke::new(1., Color32::from_gray(100)),
+                                egui::StrokeKind::Inside,
+                            );
+                        }
+                    });
+                    if custom_color {
+                        let mut color = style.stroke.color_linear.unwrap_or(layer.color_linear);
+                        let mut opacity = color[3] * 100.;
+                        icons::property_row(ui, "Opacity", |ui| {
+                            let response = ui.add(
+                                icons::Number::new(&mut opacity)
+                                    .range(0.0..=100.0)
+                                    .suffix("%"),
+                            );
+                            if response.changed() || response.drag_stopped() {
+                                color[3] = opacity / 100.;
+                                self.edit_path_style(&layer.id, |style| {
+                                    style.stroke.color_linear = Some(color);
+                                });
+                            }
+                        });
+                    }
+
+                    let mut cap = style.stroke.cap.clone();
+                    ui.horizontal(|ui| {
+                        ui.label("Cap");
+                        egui::ComboBox::from_id_salt((&layer.id, "path-stroke-cap"))
+                            .selected_text(cap.as_str())
+                            .width(ui.available_width().max(72.))
+                            .show_ui(ui, |ui| {
+                                for option in ["butt", "round", "square"] {
+                                    if ui
+                                        .selectable_value(&mut cap, option.into(), option)
+                                        .changed()
+                                    {
+                                        self.edit_path_style(&layer.id, |style| {
+                                            style.stroke.cap = cap.clone();
+                                        });
+                                    }
+                                }
+                            });
+                    });
+                    let mut join = style.stroke.join.clone();
+                    ui.horizontal(|ui| {
+                        ui.label("Join");
+                        egui::ComboBox::from_id_salt((&layer.id, "path-stroke-join"))
+                            .selected_text(join.as_str())
+                            .width(ui.available_width().max(72.))
+                            .show_ui(ui, |ui| {
+                                for option in ["miter", "round", "bevel"] {
+                                    if ui
+                                        .selectable_value(&mut join, option.into(), option)
+                                        .changed()
+                                    {
+                                        self.edit_path_style(&layer.id, |style| {
+                                            style.stroke.join = join.clone();
+                                        });
+                                    }
+                                }
+                            });
+                    });
+                    if join == "miter" {
+                        let mut miter_limit = style.stroke.miter_limit;
+                        icons::property_row(ui, "Miter limit", |ui| {
+                            let response =
+                                ui.add(icons::Number::new(&mut miter_limit).range(1.0..=4.0));
+                            if response.changed() || response.drag_stopped() {
+                                self.edit_path_style(&layer.id, |style| {
+                                    style.stroke.miter_limit = miter_limit;
+                                });
+                            }
+                        });
+                    }
+                });
+
+            egui::CollapsingHeader::new("Trim / Taper")
+                .id_salt((&layer.id, "path-trim-taper"))
+                .default_open(true)
+                .show(ui, |ui| {
+                    for (property, label, base, range, suffix) in [
+                        ("pathTrimStart", "Start", style.trim_start, (0., 100.), "%"),
+                        ("pathTrimEnd", "End", style.trim_end, (0., 100.), "%"),
+                        (
+                            "pathTrimOffset",
+                            "Offset",
+                            style.trim_offset,
+                            (-1.0e9, 1.0e9),
+                            "°",
+                        ),
+                        (
+                            "pathTaperStartLength",
+                            "Start Length",
+                            style.taper_start_length,
+                            (0., 100.),
+                            "%",
+                        ),
+                        (
+                            "pathTaperEndLength",
+                            "End Length",
+                            style.taper_end_length,
+                            (0., 100.),
+                            "%",
+                        ),
+                        (
+                            "pathStartTipWidth",
+                            "Start Tip Width",
+                            style.start_tip_width,
+                            (0., 100.),
+                            "%",
+                        ),
+                        (
+                            "pathEndTipWidth",
+                            "End Tip Width",
+                            style.end_tip_width,
+                            (0., 100.),
+                            "%",
+                        ),
+                    ] {
+                        let current = evaluate::value(&layer, property, self.time())
+                            .ok()
+                            .and_then(|value| value.as_f64())
+                            .unwrap_or(base);
+                        let mut value = current;
+                        let changed = icons::property_columns(
+                            ui,
+                            icons::PROPERTY_ANIMATION_GUTTER,
+                            |ui| self.transform_key_controls(ui, &layer, property),
+                            |ui, width| {
+                                ui.add_sized(
+                                    [width, icons::PROPERTY_ROW_HEIGHT],
+                                    egui::Label::new(label).truncate(),
+                                );
+                            },
+                            |ui| {
+                                let response = ui.add(
+                                    icons::Number::new(&mut value)
+                                        .range(range.0..=range.1)
+                                        .suffix(suffix),
+                                );
+                                response.changed() || response.drag_stopped()
+                            },
+                        );
+                        if changed {
+                            let command = editor::property(
+                                &layer,
+                                property,
+                                serde_json::json!(value),
+                                self.time(),
+                                false,
+                            );
+                            self.apply(vec![command]);
+                        }
+                    }
+                });
+        }
+        for i in 0..layer.masks.len() {
+            if ui.button(format!("Edit mask {} path", i + 1)).clicked() {
                 self.edit_pen_path(&layer, Some(i));
             }
         }
@@ -226,17 +1113,21 @@ impl Studio {
                     let delta = [p[0] - anchor[0], p[1] - anchor[1]];
                     let mut length = delta[0].hypot(delta[1]);
                     let mut angle = delta[1].atan2(delta[0]).to_degrees();
-                    ui.horizontal(|ui| {
-                        ui.label(label);
+                    icons::property_row(ui, label, |ui| {
+                        let width = icons::property_field_width(ui.available_width(), 2);
                         changed |= ui
-                            .add(
+                            .add_sized(
+                                [width, 20.],
                                 icons::Number::new(&mut length)
                                     .range(0.0..=100000.)
                                     .suffix(" px"),
                             )
                             .changed();
                         changed |= ui
-                            .add(icons::Number::new(&mut angle).speed(0.5).suffix("°"))
+                            .add_sized(
+                                [width, 20.],
+                                icons::Number::new(&mut angle).speed(0.5).suffix("°"),
+                            )
                             .changed();
                     });
                     self.pen.points[index * 3 + offset] = [
@@ -403,10 +1294,13 @@ impl Studio {
                                     return;
                                 }
                                 self.pen.points.clear();
-                                self.pen.target = self
-                                    .layer()
-                                    .filter(|l| !l.scene_3d)
-                                    .map(|l| (l.id, Some(l.masks.len())));
+                                self.pen.target = if self.pen.new_shape {
+                                    None
+                                } else {
+                                    self.layer()
+                                        .filter(|l| !l.scene_3d)
+                                        .map(|l| (l.id, Some(l.masks.len())))
+                                };
                                 self.pen.drawing = true;
                                 self.pen.session = self.session.snapshot().session_id;
                                 self.pen.revision = self.session.revision();
@@ -582,7 +1476,115 @@ impl Studio {
         }
     }
 }
+
+/// Return authoring vertices for legacy primitive mask paths. Editing one of
+/// these through the point tool converts it to a closed cubic Bezier mask.
+pub(super) fn shape_editor_points(shape: &Shape) -> Option<Vec<[f64; 2]>> {
+    if shape.kind == "bezier" {
+        return Some(shape.points.clone());
+    }
+    if !matches!(shape.kind.as_str(), "rectangle" | "ellipse") || shape.points.len() != 2 {
+        return None;
+    }
+    let a = shape.points[0];
+    let b = shape.points[1];
+    let left = a[0].min(b[0]);
+    let right = a[0].max(b[0]);
+    let top = a[1].min(b[1]);
+    let bottom = a[1].max(b[1]);
+    if shape.kind == "rectangle" {
+        let corners = [[left, top], [right, top], [right, bottom], [left, bottom]];
+        let mut points = Vec::with_capacity(12);
+        for corner in corners {
+            points.extend([corner, corner, corner]);
+        }
+        return Some(points);
+    }
+    let center = [(left + right) * 0.5, (top + bottom) * 0.5];
+    let rx = (right - left) * 0.5;
+    let ry = (bottom - top) * 0.5;
+    let k = 0.552_284_749_830_793_6;
+    Some(vec![
+        [center[0] + rx, center[1]],
+        [center[0] + rx, center[1] - k * ry],
+        [center[0] + rx, center[1] + k * ry],
+        [center[0], center[1] + ry],
+        [center[0] + k * rx, center[1] + ry],
+        [center[0] - k * rx, center[1] + ry],
+        [center[0] - rx, center[1]],
+        [center[0] - rx, center[1] + k * ry],
+        [center[0] - rx, center[1] - k * ry],
+        [center[0], center[1] - ry],
+        [center[0] - k * rx, center[1] - ry],
+        [center[0] + k * rx, center[1] - ry],
+    ])
+}
+
 fn commit_path(
+    doc: &Document,
+    points: &[[f64; 2]],
+    target: Option<(String, Option<usize>)>,
+) -> Result<(Document, (String, Option<usize>)), String> {
+    let (next, result) = commit_path_unvalidated(doc, points, target)?;
+    next.validate().map_err(|e| e.to_string())?;
+    Ok((next, result))
+}
+
+/// Change the topology of one explicitly typed Trim Path without changing its
+/// authored anchors, layer style, or any other layer metadata.
+fn set_trim_path_closed(doc: &Document, layer_id: &str, closed: bool) -> Result<Document, String> {
+    let mut next = doc.clone();
+    let source_id = next
+        .composition()
+        .layers
+        .iter()
+        .find(|layer| layer.id == layer_id && layer.path_style.is_some())
+        .and_then(|layer| layer.source.clone())
+        .ok_or_else(|| "Selected layer is not a typed Trim Path".to_string())?;
+    let asset_index = next
+        .assets
+        .iter()
+        .position(|asset| asset.id == source_id && asset.path_geometry.is_some())
+        .ok_or_else(|| "Trim Path geometry is missing".to_string())?;
+    if next.assets[asset_index]
+        .path_geometry
+        .as_ref()
+        .is_some_and(|path| path.closed == closed)
+    {
+        return Ok(next);
+    }
+    let references = next
+        .compositions
+        .iter()
+        .flat_map(|composition| &composition.layers)
+        .filter(|layer| layer.source.as_deref() == Some(source_id.as_str()))
+        .count();
+    if references > 1 {
+        let mut fork = next.assets[asset_index].clone();
+        fork.id = editor::unique_layer_id(&next);
+        fork.path_geometry.as_mut().unwrap().closed = closed;
+        next.assets.push(fork.clone());
+        next.composition_mut()
+            .layers
+            .iter_mut()
+            .find(|layer| layer.id == layer_id)
+            .ok_or_else(|| "Trim Path layer is missing".to_string())?
+            .source = Some(fork.id);
+    } else {
+        next.assets[asset_index]
+            .path_geometry
+            .as_mut()
+            .unwrap()
+            .closed = closed;
+    }
+    next.validate().map_err(|error| error.to_string())?;
+    Ok(next)
+}
+
+/// Build the legacy representation used as an intermediate while replacing
+/// typed Trim Path geometry. This helper is private and callers must validate
+/// the completed typed document before it can be committed.
+fn commit_path_unvalidated(
     doc: &Document,
     points: &[[f64; 2]],
     target: Option<(String, Option<usize>)>,
@@ -596,22 +1598,35 @@ fn commit_path(
         points: points.to_vec(),
     };
     if let Some((id, Some(index))) = target {
+        editor::feature(
+            &mut next,
+            aetherflow_headless::mask_animation::FEATURE_IDENTITIES,
+        );
         let layer = next
             .composition_mut()
             .layers
             .iter_mut()
             .find(|l| l.id == id)
             .ok_or("Mask layer missing")?;
+        aetherflow_headless::mask_animation::ensure_all_ids(layer)
+            .map_err(|error| error.to_string())?;
         if index == layer.masks.len() {
             layer.masks.push(Mask {
+                id: None,
+                name: None,
                 shape,
                 inverted: false,
                 enabled: true,
+                mode: "add".into(),
+                opacity: 1.,
+                feather: 0.,
+                expansion: 0.,
             });
+            aetherflow_headless::mask_animation::ensure_all_ids(layer)
+                .map_err(|error| error.to_string())?;
         } else {
             layer.masks.get_mut(index).ok_or("Mask missing")?.shape = shape;
         }
-        next.validate().map_err(|e| e.to_string())?;
         return Ok((next, (id, Some(index))));
     }
     let min = [
@@ -681,6 +1696,8 @@ fn commit_path(
     };
     let source = reuse.unwrap_or_else(|| editor::unique_layer_id(&next));
     let asset = ProjectItem {
+        path_geometry: None,
+        primitive: None,
         id: source.clone(),
         name: layer.name.clone(),
         kind: "solid".into(),
@@ -710,12 +1727,151 @@ fn commit_path(
             .find(|l| l.id == layer.id)
             .unwrap() = layer.clone();
     }
-    next.validate().map_err(|e| e.to_string())?;
     Ok((next, (layer.id, None)))
+}
+
+/// Use the legacy editor's stable-source remapping, then opt the result into
+/// the versioned path source/style contract. Legacy mask/path edits stay legacy
+/// unless the user explicitly creates or converts a Trim Path.
+fn commit_path_stroke(
+    doc: &Document,
+    points: &[[f64; 2]],
+    target: Option<(String, Option<usize>)>,
+    closed: bool,
+    force_conversion: bool,
+) -> Result<(Document, (String, Option<usize>)), String> {
+    if target.as_ref().is_some_and(|(_, mask)| mask.is_some()) {
+        return commit_path(doc, points, target);
+    }
+    let original_path = target
+        .as_ref()
+        .and_then(|(id, _)| {
+            doc.composition()
+                .layers
+                .iter()
+                .find(|layer| &layer.id == id)
+        })
+        .filter(|layer| layer.path_style.is_some())
+        .and_then(|layer| {
+            layer
+                .source
+                .as_ref()
+                .and_then(|id| doc.assets.iter().find(|item| &item.id == id))
+                .and_then(|item| item.path_geometry.as_ref())
+        });
+    // New drawings remain legacy Bezier shapes unless the user explicitly
+    // chose the Trim Path authoring mode. Existing path sources stay opted in.
+    let make_geometry = original_path.is_some() || force_conversion;
+    let closed = original_path.map_or(closed, |path| path.closed);
+    let (mut next, result) = if make_geometry {
+        commit_path_unvalidated(doc, points, target.clone())?
+    } else {
+        commit_path(doc, points, target)?
+    };
+    if !make_geometry {
+        return Ok((next, result));
+    }
+    let layer_index = next
+        .composition()
+        .layers
+        .iter()
+        .position(|layer| layer.id == result.0)
+        .ok_or_else(|| "Path layer missing".to_string())?;
+    let source_id = next.composition().layers[layer_index]
+        .source
+        .clone()
+        .ok_or_else(|| "Path source missing".to_string())?;
+    let style = next.composition().layers[layer_index]
+        .path_style
+        .clone()
+        .unwrap_or_else(|| PathStyleV1::new_path_default(closed));
+    let margin = if style.stroke.enabled {
+        style.stroke.width
+            * if style.stroke.join == "miter" {
+                style.stroke.miter_limit
+            } else {
+                1.
+            }
+            / 2.
+            + 1.
+    } else {
+        0.
+    };
+    let mut geometry_points = {
+        let asset = next
+            .assets
+            .iter_mut()
+            .find(|item| item.id == source_id)
+            .ok_or_else(|| "Path source missing".to_string())?;
+        let shape = asset
+            .shape
+            .take()
+            .ok_or_else(|| "Path source geometry missing".to_string())?;
+        asset.size[0] += margin * 2.;
+        asset.size[1] += margin * 2.;
+        shape.points
+    };
+    for point in &mut geometry_points {
+        point[0] += margin;
+        point[1] += margin;
+    }
+    next.assets
+        .iter_mut()
+        .find(|item| item.id == source_id)
+        .unwrap()
+        .path_geometry = Some(PathGeometryV1 {
+        version: 1,
+        closed,
+        points: geometry_points,
+    });
+    let layer = &mut next.composition_mut().layers[layer_index];
+    layer.shape = None;
+    layer.path_style = Some(style);
+    layer.size[0] += margin * 2.;
+    layer.size[1] += margin * 2.;
+    layer.transform.anchor[0] += margin;
+    layer.transform.anchor[1] += margin;
+    editor::feature(&mut next, "path-strokes.v1");
+    next.validate().map_err(|error| error.to_string())?;
+    Ok((next, result))
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn primitive_mask_shapes_convert_to_editable_closed_paths() {
+        for (kind, expected_vertices) in [("rectangle", 4), ("ellipse", 4)] {
+            let points = shape_editor_points(&Shape {
+                kind: kind.into(),
+                points: vec![[20., 30.], [80., 90.]],
+            })
+            .unwrap();
+            assert_eq!(points.len(), expected_vertices * 3);
+            let anchors: Vec<_> = points.chunks_exact(3).map(|vertex| vertex[0]).collect();
+            assert_eq!(
+                anchors.iter().map(|p| p[0]).fold(f64::INFINITY, f64::min),
+                20.
+            );
+            assert_eq!(
+                anchors
+                    .iter()
+                    .map(|p| p[0])
+                    .fold(f64::NEG_INFINITY, f64::max),
+                80.
+            );
+            assert_eq!(
+                anchors.iter().map(|p| p[1]).fold(f64::INFINITY, f64::min),
+                30.
+            );
+            assert_eq!(
+                anchors
+                    .iter()
+                    .map(|p| p[1])
+                    .fold(f64::NEG_INFINITY, f64::max),
+                90.
+            );
+        }
+    }
     fn curve() -> Vec<[f64; 2]> {
         vec![
             [10., 10.],
@@ -728,6 +1884,132 @@ mod tests {
             [55., 60.],
             [15., 60.],
         ]
+    }
+
+    fn animated_mask_studio() -> (Studio, String, serde_json::Value, serde_json::Value) {
+        let mut studio = studio();
+        let mut document = editor::blank();
+        for feature in [
+            "shape-masks.v1",
+            "bezier-paths.v1",
+            aetherflow_headless::mask_animation::FEATURE_IDENTITIES,
+            aetherflow_headless::mask_animation::FEATURE_ANIMATED,
+        ] {
+            editor::feature(&mut document, feature);
+        }
+        let layer_id = document.composition().layers[0].id.clone();
+        let base_shape = Shape {
+            kind: "bezier".into(),
+            points: curve(),
+        };
+        let mut end_shape = base_shape.clone();
+        end_shape.points[3][0] += 24.0;
+        let first = aetherflow_headless::mask_animation::path_value(&base_shape).unwrap();
+        let last = aetherflow_headless::mask_animation::path_value(&end_shape).unwrap();
+        let layer = &mut document.composition_mut().layers[0];
+        let mut mask = test_mask(base_shape, "add");
+        mask.id = Some("opaque-test-mask".into());
+        mask.name = Some("Animated".into());
+        layer.masks.push(mask);
+        layer.tracks.push(aetherflow_headless::document::Track {
+            property: aetherflow_headless::mask_animation::property("opaque-test-mask", "path"),
+            interpolation: "linear".into(),
+            keys: vec![
+                aetherflow_headless::document::Key {
+                    time: Time::new(0, 1).unwrap(),
+                    value: first.clone(),
+                    tangents: None,
+                },
+                aetherflow_headless::document::Key {
+                    time: Time::new(1, 1).unwrap(),
+                    value: last.clone(),
+                    tangents: None,
+                },
+            ],
+        });
+        document.validate().unwrap();
+        studio.replace_project(document);
+        (studio, layer_id, first, last)
+    }
+
+    #[test]
+    fn animated_mask_pen_edit_at_midpoint_adds_key_and_preserves_endpoints() {
+        let (mut studio, layer_id, first, last) = animated_mask_studio();
+        studio.frame = 12;
+        let layer = studio.layer().unwrap();
+        studio.edit_pen_path(&layer, Some(0));
+        assert_eq!(studio.pen.mask_sample_time, Some(Time::new(1, 2).unwrap()));
+        let before = studio.pen.points.clone();
+        studio.pen.points[3][0] += 5.0;
+
+        assert!(studio.commit_pen());
+
+        let snapshot = studio.session.snapshot();
+        let layer = snapshot
+            .document
+            .composition()
+            .layers
+            .iter()
+            .find(|layer| layer.id == layer_id)
+            .unwrap()
+            .clone();
+        let track = &layer.tracks[0];
+        assert_eq!(track.keys.len(), 3);
+        assert_eq!(track.keys.first().unwrap().value, first);
+        assert_eq!(track.keys.last().unwrap().value, last);
+        assert_ne!(
+            track.keys[1].value,
+            aetherflow_headless::mask_animation::path_value(&Shape {
+                kind: "bezier".into(),
+                points: before
+            })
+            .unwrap()
+        );
+    }
+
+    #[test]
+    fn animated_mask_pen_commit_refuses_when_playhead_changed_mid_draft() {
+        let (mut studio, layer_id, _, _) = animated_mask_studio();
+        let layer = studio.layer().unwrap();
+        studio.edit_pen_path(&layer, Some(0));
+        studio.pen.points[3][0] += 5.0;
+        let before = studio.session.snapshot().document;
+        studio.frame = 12;
+
+        assert!(!studio.commit_pen());
+        assert_eq!(studio.session.snapshot().document, before);
+        assert!(studio.status.contains("playhead changed"));
+        assert_eq!(
+            studio.pen.target.as_ref().map(|target| target.0.as_str()),
+            Some(layer_id.as_str())
+        );
+    }
+
+    #[test]
+    fn animated_mask_topology_is_blocked_until_path_animation_is_removed() {
+        let (mut studio, layer_id, _, _) = animated_mask_studio();
+        let layer = studio.layer().unwrap();
+        studio.edit_pen_path(&layer, Some(0));
+        let points = studio.pen.points.len();
+        let before = studio.session.snapshot().document;
+        studio.insert_point_on_segment(0, 0.5);
+        assert_eq!(studio.pen.points.len(), points);
+        assert_eq!(studio.session.snapshot().document, before);
+
+        studio.remove_mask_path_animation(&layer_id, 0);
+        assert!(!studio.mask_path_animation_active());
+        studio.insert_point_on_segment(0, 0.5);
+        let snapshot = studio.session.snapshot();
+        let layer = snapshot
+            .document
+            .composition()
+            .layers
+            .iter()
+            .find(|layer| layer.id == layer_id)
+            .unwrap();
+        assert!(layer.tracks.iter().all(|track| track.property
+            != aetherflow_headless::mask_animation::property("opaque-test-mask", "path")));
+        assert!(layer.masks[0].shape.points.len() > points);
     }
     fn studio() -> Studio {
         let (tx, _) = mpsc::sync_channel(1);
@@ -758,6 +2040,251 @@ mod tests {
         );
         out.textures_delta.clear();
     }
+    fn stroke_properties(
+        s: &mut Studio,
+        ctx: &egui::Context,
+        events: Vec<egui::Event>,
+    ) -> egui::FullOutput {
+        stroke_properties_at_width(s, ctx, events, 300.)
+    }
+    fn stroke_properties_at_width(
+        s: &mut Studio,
+        ctx: &egui::Context,
+        events: Vec<egui::Event>,
+        width: f32,
+    ) -> egui::FullOutput {
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(width, 900.),
+                )),
+                events,
+                ..Default::default()
+            },
+            |root| {
+                egui::CentralPanel::default().show(root, |ui| s.pen_properties(ui));
+            },
+        );
+        output.textures_delta.clear();
+        output
+    }
+    fn mask_controls_frame(
+        studio: &mut Studio,
+        ctx: &egui::Context,
+        events: Vec<egui::Event>,
+    ) -> egui::FullOutput {
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(420., 900.),
+                )),
+                events,
+                ..Default::default()
+            },
+            |root| {
+                egui::CentralPanel::default().show(root, |ui| studio.mask_controls(ui));
+            },
+        );
+        output.textures_delta.clear();
+        output
+    }
+    fn timeline_masks_frame(
+        studio: &mut Studio,
+        ctx: &egui::Context,
+        events: Vec<egui::Event>,
+    ) -> egui::FullOutput {
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1200., 850.),
+                )),
+                events,
+                ..Default::default()
+            },
+            |root| {
+                egui::CentralPanel::default().show(root, |ui| {
+                    let document = studio.session.snapshot().document;
+                    studio.timeline_panel(ui, ctx, &document);
+                });
+            },
+        );
+        output.textures_delta.clear();
+        output
+    }
+    fn click_mask_control(
+        studio: &mut Studio,
+        ctx: &egui::Context,
+        position: egui::Pos2,
+        timeline: bool,
+    ) {
+        for pressed in [true, false] {
+            let events = vec![
+                egui::Event::PointerMoved(position),
+                button(position, pressed),
+            ];
+            if timeline {
+                timeline_masks_frame(studio, ctx, events);
+            } else {
+                mask_controls_frame(studio, ctx, events);
+            }
+        }
+    }
+    fn test_mask(shape: Shape, mode: &str) -> Mask {
+        Mask {
+            id: None,
+            name: None,
+            shape,
+            inverted: false,
+            enabled: true,
+            mode: mode.into(),
+            opacity: 1.,
+            feather: 0.,
+            expansion: 0.,
+        }
+    }
+    fn assert_mask_values_eq(actual: &[Mask], expected: &[Mask]) {
+        assert_eq!(actual.len(), expected.len());
+        for (actual, expected) in actual.iter().zip(expected) {
+            let mut actual = actual.clone();
+            let mut expected = expected.clone();
+            actual.id = None;
+            actual.name = None;
+            expected.id = None;
+            expected.name = None;
+            assert_eq!(actual, expected);
+        }
+    }
+    fn assert_persistent_mask_identities(masks: &[Mask]) {
+        let mut ids = std::collections::HashSet::new();
+        for mask in masks {
+            let id = mask.id.as_deref().expect("authored masks have stable IDs");
+            assert!(!id.is_empty());
+            assert!(ids.insert(id), "IDs must be unique within a layer");
+            assert!(mask.name.as_deref().is_some_and(|name| !name.is_empty()));
+        }
+    }
+    fn text_center(output: &egui::FullOutput, label: &str) -> egui::Pos2 {
+        output
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.text() == label => {
+                    Some(text.pos + text.galley.size() * 0.5)
+                }
+                _ => None,
+            })
+            .next()
+            .unwrap_or_else(|| panic!("missing property label {label}"))
+    }
+    fn has_text(output: &egui::FullOutput, label: &str) -> bool {
+        output.shapes.iter().any(|shape| match &shape.shape {
+            egui::Shape::Text(text) => text.galley.text() == label,
+            _ => false,
+        })
+    }
+    fn rendered_texts(output: &egui::FullOutput) -> Vec<String> {
+        output
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) => Some(text.galley.text().to_string()),
+                _ => None,
+            })
+            .collect()
+    }
+    fn number_responses(ctx: &egui::Context) -> Vec<egui::Response> {
+        let order_key = ctx.viewport_id().0.with("number_field_order");
+        let (_, ids) = ctx
+            .data(|data| data.get_temp::<(u64, Vec<egui::Id>)>(order_key))
+            .unwrap_or_default();
+        ids.into_iter()
+            .filter_map(|id| ctx.read_response(id))
+            .collect()
+    }
+
+    fn number_center(ctx: &egui::Context, output: &egui::FullOutput, label: &str) -> egui::Pos2 {
+        let label_center = text_center(output, label);
+        number_responses(ctx)
+            .into_iter()
+            .find_map(|response| {
+                let center = response.rect.center();
+                (center.x > label_center.x && (center.y - label_center.y).abs() < 3.0)
+                    .then_some(center)
+            })
+            .unwrap_or_else(|| panic!("missing Number field for {label}"))
+    }
+    fn text_center_near_y(output: &egui::FullOutput, label: &str, y: f32) -> egui::Pos2 {
+        output
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.text() == label => {
+                    let center = text.pos + text.galley.size() * 0.5;
+                    Some(((center.y - y).abs(), center))
+                }
+                _ => None,
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, center)| center)
+            .unwrap_or_else(|| panic!("missing property option {label}"))
+    }
+    fn click_property_at_width(
+        s: &mut Studio,
+        ctx: &egui::Context,
+        position: egui::Pos2,
+        width: f32,
+    ) {
+        for pressed in [true, false] {
+            stroke_properties_at_width(
+                s,
+                ctx,
+                vec![
+                    egui::Event::PointerMoved(position),
+                    egui::Event::PointerButton {
+                        pos: position,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                width,
+            );
+        }
+    }
+    fn type_number_at_width(
+        s: &mut Studio,
+        ctx: &egui::Context,
+        label: &str,
+        value: &str,
+        width: f32,
+    ) {
+        let output = stroke_properties_at_width(s, ctx, vec![], width);
+        let position = number_center(ctx, &output, label);
+        click_property_at_width(s, ctx, position, width);
+        stroke_properties_at_width(s, ctx, vec![], width);
+        stroke_properties_at_width(s, ctx, vec![egui::Event::Text(value.into())], width);
+    }
+    fn number_key(key: egui::Key) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+    fn path_style_for<'a>(document: &'a Document, layer_id: &str) -> &'a PathStyleV1 {
+        document
+            .composition()
+            .layers
+            .iter()
+            .find(|layer| layer.id == layer_id)
+            .and_then(|layer| layer.path_style.as_ref())
+            .expect("Trim Path style exists on its selected layer")
+    }
     fn button(pos: egui::Pos2, pressed: bool) -> egui::Event {
         egui::Event::PointerButton {
             pos,
@@ -765,6 +2292,53 @@ mod tests {
             button: egui::PointerButton::Primary,
             modifiers: Default::default(),
         }
+    }
+    fn secondary_button(pos: egui::Pos2, pressed: bool) -> egui::Event {
+        egui::Event::PointerButton {
+            pos,
+            pressed,
+            button: egui::PointerButton::Secondary,
+            modifiers: Default::default(),
+        }
+    }
+    fn context_click_mask_row(
+        studio: &mut Studio,
+        ctx: &egui::Context,
+        position: egui::Pos2,
+        timeline: bool,
+    ) -> egui::FullOutput {
+        for pressed in [true, false] {
+            let events = vec![
+                egui::Event::PointerMoved(position),
+                secondary_button(position, pressed),
+            ];
+            if timeline {
+                timeline_masks_frame(studio, ctx, events)
+            } else {
+                mask_controls_frame(studio, ctx, events)
+            };
+        }
+        if timeline {
+            timeline_masks_frame(studio, ctx, vec![])
+        } else {
+            mask_controls_frame(studio, ctx, vec![])
+        }
+    }
+    fn alt_button(pos: egui::Pos2, pressed: bool) -> egui::Event {
+        egui::Event::PointerButton {
+            pos,
+            pressed,
+            button: egui::PointerButton::Primary,
+            modifiers: egui::Modifiers::ALT,
+        }
+    }
+    fn cubic_sample(points: &[[f64; 2]], segment: usize, next: usize, t: f64) -> [f64; 2] {
+        let lerp =
+            |a: [f64; 2], b: [f64; 2], t: f64| [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+        let a = lerp(points[segment * 3], points[segment * 3 + 2], t);
+        let b = lerp(points[segment * 3 + 2], points[next * 3 + 1], t);
+        let c = lerp(points[next * 3 + 1], points[next * 3], t);
+        lerp(lerp(a, b, t), lerp(b, c, t), t)
     }
     fn click(s: &mut Studio, ctx: &egui::Context, p: egui::Pos2) {
         input(s, ctx, vec![egui::Event::PointerMoved(p), button(p, true)]);
@@ -865,6 +2439,832 @@ mod tests {
         assert_eq!(parenting::point(m, points[6]), [130., 130.]);
         s.history(false);
         assert_eq!(s.session.snapshot().document, before);
+    }
+
+    #[test]
+    fn alt_click_splits_open_trim_path_without_changing_its_locus_or_shared_source() {
+        let mut original_points = curve();
+        for point in &mut original_points {
+            point[1] += 40.;
+        }
+        let (mut doc, (layer_id, _)) =
+            commit_path_stroke(&editor::blank(), &original_points, None, false, true).unwrap();
+        let mut sibling = doc
+            .composition()
+            .layers
+            .iter()
+            .find(|layer| layer.id == layer_id)
+            .unwrap()
+            .clone();
+        sibling.id = "shared-path-sibling".into();
+        doc.composition_mut().layer_order.push(sibling.id.clone());
+        doc.composition_mut().layers.push(sibling);
+        doc.validate().unwrap();
+
+        let mut s = studio();
+        s.replace_project(doc.clone());
+        s.select_layer(&layer_id);
+        s.alpha.tool = alpha::Tool::Points;
+        s.sync_pen();
+        let before = s.session.snapshot().document;
+        let old_source = before
+            .composition()
+            .layers
+            .iter()
+            .find(|layer| layer.id == layer_id)
+            .unwrap()
+            .source
+            .clone()
+            .unwrap();
+        let old_geometry = before
+            .assets
+            .iter()
+            .find(|asset| asset.id == old_source)
+            .unwrap()
+            .path_geometry
+            .clone()
+            .unwrap();
+        assert!(!old_geometry.closed);
+
+        let layer = before
+            .composition()
+            .layers
+            .iter()
+            .find(|layer| layer.id == layer_id)
+            .unwrap();
+        let matrix = parenting::world(&before, layer, s.time()).unwrap();
+        let intended_t = 0.4;
+        let local_at_click = cubic_sample(&old_geometry.points, 1, 2, intended_t);
+        let world_at_click = parenting::point(matrix, local_at_click);
+        let click = egui::pos2(world_at_click[0] as f32, world_at_click[1] as f32);
+        let ctx = egui::Context::default();
+        input(&mut s, &ctx, vec![]);
+        assert!(
+            Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(240., 240.)).contains(click),
+            "test split point must be inside the canvas: {click:?}"
+        );
+        input(
+            &mut s,
+            &ctx,
+            vec![egui::Event::PointerMoved(click), alt_button(click, true)],
+        );
+        input(&mut s, &ctx, vec![alt_button(click, false)]);
+
+        let after = s.session.snapshot().document;
+        let edited = after
+            .composition()
+            .layers
+            .iter()
+            .find(|layer| layer.id == layer_id)
+            .unwrap();
+        let sibling = after
+            .composition()
+            .layers
+            .iter()
+            .find(|layer| layer.id == "shared-path-sibling")
+            .unwrap();
+        let edited_source = edited.source.as_ref().unwrap();
+        assert_ne!(
+            edited_source, &old_source,
+            "shared sources must fork on edit"
+        );
+        assert_eq!(sibling.source.as_deref(), Some(old_source.as_str()));
+        assert_eq!(
+            after
+                .assets
+                .iter()
+                .find(|asset| asset.id == old_source)
+                .unwrap()
+                .path_geometry
+                .as_ref(),
+            Some(&old_geometry)
+        );
+        let split = after
+            .assets
+            .iter()
+            .find(|asset| asset.id == *edited_source)
+            .unwrap()
+            .path_geometry
+            .as_ref()
+            .unwrap();
+        let after_layer = after
+            .composition()
+            .layers
+            .iter()
+            .find(|layer| layer.id == layer_id)
+            .unwrap();
+        let after_matrix = parenting::world(&after, after_layer, s.time()).unwrap();
+        assert!(!split.closed);
+        assert_eq!(split.points.len(), old_geometry.points.len() + 3);
+        assert_eq!(s.pen.selected, Some(2));
+
+        let inserted_world = parenting::point(after_matrix, split.points[6]);
+        let split_t = (0..=10_000)
+            .map(|sample| sample as f64 / 10_000.)
+            .min_by(|left, right| {
+                let a = parenting::point(matrix, cubic_sample(&old_geometry.points, 1, 2, *left));
+                let b = parenting::point(matrix, cubic_sample(&old_geometry.points, 1, 2, *right));
+                let da = (a[0] - inserted_world[0]).powi(2) + (a[1] - inserted_world[1]).powi(2);
+                let db = (b[0] - inserted_world[0]).powi(2) + (b[1] - inserted_world[1]).powi(2);
+                da.total_cmp(&db)
+            })
+            .unwrap();
+
+        // Pointer positions are f32 while path coordinates are f64, so the
+        // recovered split parameter can differ slightly from the authored one.
+        let tolerance = 3e-4;
+        for sample in 0..=100 {
+            let u = sample as f64 / 100.;
+            let left = parenting::point(after_matrix, cubic_sample(&split.points, 1, 2, u));
+            let expected_left = parenting::point(
+                matrix,
+                cubic_sample(&old_geometry.points, 1, 2, split_t * u),
+            );
+            assert!(
+                (left[0] - expected_left[0]).abs() < tolerance
+                    && (left[1] - expected_left[1]).abs() < tolerance,
+                "left subcurve differs at {u}: {left:?} vs {expected_left:?}"
+            );
+            let right = parenting::point(after_matrix, cubic_sample(&split.points, 2, 3, u));
+            let expected_right = parenting::point(
+                matrix,
+                cubic_sample(&old_geometry.points, 1, 2, split_t + (1. - split_t) * u),
+            );
+            assert!(
+                (right[0] - expected_right[0]).abs() < tolerance
+                    && (right[1] - expected_right[1]).abs() < tolerance,
+                "right subcurve differs at {u}: {right:?} vs {expected_right:?}"
+            );
+        }
+
+        let reopened = Document::parse(&serde_json::to_vec(&after).unwrap()).unwrap();
+        assert_eq!(reopened, after);
+        s.history(false);
+        assert_eq!(s.session.snapshot().document, before);
+        s.history(true);
+        assert_eq!(s.session.snapshot().document, after);
+    }
+
+    #[test]
+    fn alt_click_splits_closed_mask_wrap_segment_and_keeps_mask_closed() {
+        let mut s = studio();
+        let layer_id = s.layer().unwrap().id;
+        let (document, target) = commit_path(
+            &s.session.snapshot().document,
+            &curve(),
+            Some((layer_id.clone(), Some(0))),
+        )
+        .unwrap();
+        s.replace_project(document);
+        s.select_layer(&layer_id);
+        let layer = s.layer().unwrap();
+        s.edit_pen_path(&layer, Some(0));
+        let before = s.session.snapshot().document;
+        let old = before
+            .composition()
+            .layers
+            .iter()
+            .find(|layer| layer.id == layer_id)
+            .unwrap()
+            .masks[0]
+            .shape
+            .points
+            .clone();
+        let click_at = 0.43;
+        let local = cubic_sample(&old, 2, 0, click_at);
+        let layer = before
+            .composition()
+            .layers
+            .iter()
+            .find(|layer| layer.id == layer_id)
+            .unwrap();
+        let matrix = parenting::world(&before, layer, s.time()).unwrap();
+        let world = parenting::point(matrix, local);
+        let click = egui::pos2(world[0] as f32, world[1] as f32);
+        let ctx = egui::Context::default();
+        input(&mut s, &ctx, vec![]);
+        assert!(
+            Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(240., 240.)).contains(click),
+            "closed wrap split point must be inside the canvas: {click:?}"
+        );
+        input(
+            &mut s,
+            &ctx,
+            vec![egui::Event::PointerMoved(click), alt_button(click, true)],
+        );
+        input(&mut s, &ctx, vec![alt_button(click, false)]);
+        let after = s.session.snapshot().document;
+        let mask = &after
+            .composition()
+            .layers
+            .iter()
+            .find(|layer| layer.id == layer_id)
+            .unwrap()
+            .masks[0];
+        assert_eq!(mask.shape.points.len(), old.len() + 3);
+        assert_eq!(s.pen.target, Some(target));
+        let split = &mask.shape.points;
+        let inserted = split[old.len()];
+        let actual_t = (0..=10_000)
+            .map(|sample| sample as f64 / 10_000.)
+            .min_by(|left, right| {
+                let a = cubic_sample(&old, 2, 0, *left);
+                let b = cubic_sample(&old, 2, 0, *right);
+                let da = (a[0] - inserted[0]).powi(2) + (a[1] - inserted[1]).powi(2);
+                let db = (b[0] - inserted[0]).powi(2) + (b[1] - inserted[1]).powi(2);
+                da.total_cmp(&db)
+            })
+            .unwrap();
+        for sample in 0..=100 {
+            let u = sample as f64 / 100.;
+            let expected_left = cubic_sample(&old, 2, 0, actual_t * u);
+            let actual_left = cubic_sample(split, 2, 3, u);
+            let expected_right = cubic_sample(&old, 2, 0, actual_t + (1. - actual_t) * u);
+            let actual_right = cubic_sample(split, 3, 0, u);
+            for (actual, expected) in [(actual_left, expected_left), (actual_right, expected_right)]
+            {
+                assert!((actual[0] - expected[0]).abs() < 3e-4);
+                assert!((actual[1] - expected[1]).abs() < 3e-4);
+            }
+        }
+        s.history(false);
+        assert_eq!(s.session.snapshot().document, before);
+        s.history(true);
+        assert_eq!(s.session.snapshot().document, after);
+    }
+
+    #[test]
+    fn failed_shared_path_fork_restores_point_draft_and_selection() {
+        let (mut doc, (layer_id, _)) =
+            commit_path_stroke(&editor::blank(), &curve(), None, false, true).unwrap();
+        let mut sibling = doc
+            .composition()
+            .layers
+            .iter()
+            .find(|layer| layer.id == layer_id)
+            .unwrap()
+            .clone();
+        sibling.id = "capacity-shared-path".into();
+        doc.composition_mut().layer_order.push(sibling.id.clone());
+        doc.composition_mut().layers.push(sibling);
+        // replace_project materializes any remaining inline source before
+        // accepting the fixture. Do that before filling the project-item cap,
+        // otherwise setup itself can consume the final slot.
+        editor::materialize_sources(&mut doc).unwrap();
+        let template = doc.assets[0].clone();
+        while doc.assets.len() < 256 {
+            let mut filler = template.clone();
+            filler.id = format!("capacity-filler-{}", doc.assets.len());
+            doc.assets.push(filler);
+        }
+        doc.validate().unwrap();
+
+        let mut s = studio();
+        s.replace_project(doc);
+        assert!(s
+            .session
+            .snapshot()
+            .document
+            .composition()
+            .layers
+            .iter()
+            .any(|layer| layer.id == layer_id));
+        s.select_layer(&layer_id);
+        s.alpha.tool = alpha::Tool::Points;
+        s.sync_pen();
+        s.pen.selected = Some(2);
+        s.pen.vertices = std::collections::BTreeSet::from([2]);
+        s.status.clear();
+        let ctx = egui::Context::default();
+        input(&mut s, &ctx, vec![]);
+        let before = s.session.snapshot().document;
+        let points_before = s.pen.points.clone();
+        let vertices_before = s.pen.vertices.clone();
+        let selected_before = s.pen.selected;
+        let layer = before
+            .composition()
+            .layers
+            .iter()
+            .find(|layer| layer.id == layer_id)
+            .unwrap();
+        let matrix = parenting::world(&before, layer, s.time()).unwrap();
+        let point = parenting::point(matrix, cubic_sample(&s.pen.points, 1, 2, 0.4));
+        let click = egui::pos2(point[0] as f32, point[1] as f32);
+        assert!(
+            Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(240., 240.)).contains(click),
+            "test split point must be inside the canvas: {click:?}"
+        );
+        input(
+            &mut s,
+            &ctx,
+            vec![egui::Event::PointerMoved(click), alt_button(click, true)],
+        );
+        input(&mut s, &ctx, vec![alt_button(click, false)]);
+
+        assert_eq!(s.session.snapshot().document, before);
+        assert_eq!(s.pen.points, points_before);
+        assert_eq!(s.pen.vertices, vertices_before);
+        assert_eq!(s.pen.selected, selected_before);
+        assert!(s.status.contains("256 project items"), "{}", s.status);
+    }
+
+    fn send_path_delete(s: &mut Studio, ctx: &egui::Context, key: egui::Key) {
+        let pos = egui::pos2(120., 120.);
+        let mut run = |events, expect_key| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(500., 400.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |root| {
+                    egui::CentralPanel::default().show(root, |ui| {
+                        let rect = ui.max_rect();
+                        let layer = ui.layer_id();
+                        s.ux.viewer_rect = Some(rect);
+                        s.ux.viewer_layer = Some(layer);
+                        s.ux.panel_regions
+                            .insert("Composition".into(), (rect, layer));
+                        if expect_key {
+                            assert!(
+                                ctx.input(|input| input.key_pressed(key)),
+                                "synthetic Delete/Backspace was not delivered to egui"
+                            );
+                            assert!(
+                                !ctx.egui_wants_keyboard_input(),
+                                "test key unexpectedly belongs to a focused text widget"
+                            );
+                            s.update_hover_panel(ctx);
+                            assert!(
+                                s.point_editor_has_canvas_focus(ctx),
+                                "point editor must own the hovered Composition canvas before Delete dispatch"
+                            );
+                        }
+                        s.app_shortcuts(ctx);
+                    });
+                },
+            );
+            output.textures_delta.clear();
+        };
+        run(vec![], false);
+        run(
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            true,
+        );
+    }
+
+    #[test]
+    fn focused_workflow_key_precedes_hovered_point_editor_delete() {
+        use aetherflow_headless::document::{Key, Time, Track};
+        use aetherflow_headless::workflows as wf;
+
+        let (doc, (layer_id, _)) =
+            commit_path_stroke(&editor::blank(), &curve(), None, false, true).unwrap();
+        let mut s = studio();
+        s.replace_project(doc);
+        s.select_layer(&layer_id);
+        s.alpha.tool = alpha::Tool::Points;
+        s.sync_pen();
+        s.pen.vertices = std::collections::BTreeSet::from([1]);
+        let mut doc = s.session.snapshot().document;
+        editor::feature(&mut doc, "image-effects.v1");
+
+        let mut workflow = wf::new_workflow("key-point-routing", "Key point routing");
+        workflow.fps = 12;
+        workflow.frames = 12;
+        let mut source = wf::new_node(&workflow, "composition");
+        wf::bind(&doc, &mut source, &doc.composition().id).unwrap();
+        let source_id = source.id.clone();
+        workflow.nodes.push(source);
+
+        let mut effect_node = wf::new_node(&workflow, "effect:invert");
+        effect_node.inputs = vec![None];
+        let effect_id = effect_node.id.clone();
+        effect_node.effect.as_mut().unwrap().animation.insert(
+            "amount".into(),
+            Track {
+                property: "amount".into(),
+                interpolation: "linear".into(),
+                keys: vec![
+                    Key {
+                        time: Time::new(0, 1).unwrap(),
+                        value: serde_json::json!(0.25),
+                        tangents: None,
+                    },
+                    Key {
+                        time: Time::new(1, 12).unwrap(),
+                        value: serde_json::json!(0.75),
+                        tangents: None,
+                    },
+                ],
+            },
+        );
+        workflow.nodes.push(effect_node);
+        wf::connect(
+            &mut workflow,
+            &effect_id,
+            0,
+            Some(wf::Link {
+                node: source_id,
+                port: "Image".into(),
+            }),
+        )
+        .unwrap();
+        let mut output = wf::new_node(&workflow, "image_output");
+        output.inputs = vec![None];
+        let output_id = output.id.clone();
+        workflow.nodes.push(output);
+        wf::connect(
+            &mut workflow,
+            &output_id,
+            0,
+            Some(wf::Link {
+                node: effect_id.clone(),
+                port: "Image".into(),
+            }),
+        )
+        .unwrap();
+        wf::store(
+            &mut doc,
+            &wf::Book {
+                version: 1,
+                workflows: vec![workflow.clone()],
+            },
+        )
+        .unwrap();
+        s.replace_project(doc);
+        s.sync_pen();
+        s.pen.vertices = std::collections::BTreeSet::from([1]);
+        s.ux.hover_panel = "Composition".into();
+        s.ux.project_focus = false;
+
+        let snapshot = s.session.snapshot();
+        {
+            let state = &mut s.authoring.nodes.workflows;
+            state.select_bridge_owner(&workflow.id, &effect_id);
+            state.preview_frame = 1;
+            state.key_lane_rect = Some(Rect::from_min_size(
+                egui::pos2(350., 300.),
+                egui::vec2(80., 24.),
+            ));
+            state.key_lane_focus = Some(super::super::workflows_ui::WorkflowKeyFocus {
+                session_id: snapshot.session_id,
+                revision: snapshot.revision,
+                workflow_id: workflow.id.clone(),
+                node_id: effect_id.clone(),
+                property: "amount".into(),
+            });
+            state.key_seek = Some(super::super::workflows_ui::WorkflowKeySeek {
+                session_id: snapshot.session_id,
+                revision: snapshot.revision,
+                workflow_id: workflow.id.clone(),
+                node_id: effect_id.clone(),
+                property: "amount".into(),
+                key_time: Time::new(1, 12).unwrap(),
+                frame: 1,
+            });
+            state.key_selection = vec![Time::new(1, 12).unwrap()];
+        }
+
+        let context = egui::Context::default();
+        let composition_hover = egui::pos2(120., 120.);
+        let run = |studio: &mut Studio, events: Vec<egui::Event>| {
+            let mut output = context.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(500., 400.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |root| {
+                    egui::CentralPanel::default().show(root, |ui| {
+                        let rect = ui.max_rect();
+                        let layer = ui.layer_id();
+                        studio.ux.viewer_rect = Some(rect);
+                        studio.ux.viewer_layer = Some(layer);
+                        studio
+                            .ux
+                            .panel_regions
+                            .insert("Composition".into(), (rect, layer));
+                        studio.app_shortcuts(&context);
+                    });
+                },
+            );
+            output.textures_delta.clear();
+        };
+        run(&mut s, vec![]);
+        let before_key_delete = s.session.snapshot().document;
+        let original_points = s.pen.points.clone();
+        run(
+            &mut s,
+            vec![
+                egui::Event::PointerMoved(composition_hover),
+                egui::Event::Key {
+                    key: egui::Key::Delete,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        let after_key_delete = s.session.snapshot().document;
+        let key_book = wf::read(&after_key_delete).unwrap();
+        let key_node = key_book.workflows[0]
+            .nodes
+            .iter()
+            .find(|node| node.id == effect_id)
+            .unwrap();
+        assert!(key_node.effect.as_ref().unwrap().animation["amount"]
+            .keys
+            .iter()
+            .all(|key| !key.time.compare(Time::new(1, 12).unwrap()).is_eq()));
+        assert_eq!(s.pen.points, original_points);
+        assert_eq!(
+            after_key_delete.composition().layers.len(),
+            before_key_delete.composition().layers.len()
+        );
+
+        run(
+            &mut s,
+            vec![egui::Event::Key {
+                key: egui::Key::Delete,
+                physical_key: None,
+                pressed: false,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        s.sync_pen();
+        s.pen.vertices = std::collections::BTreeSet::from([1]);
+        let after_key_snapshot = s.session.snapshot();
+        {
+            let state = &mut s.authoring.nodes.workflows;
+            state.key_lane_focus = Some(super::super::workflows_ui::WorkflowKeyFocus {
+                session_id: after_key_snapshot.session_id,
+                revision: after_key_snapshot.revision,
+                workflow_id: workflow.id.clone(),
+                node_id: effect_id.clone(),
+                property: "amount".into(),
+            });
+            state.key_seek = Some(super::super::workflows_ui::WorkflowKeySeek {
+                session_id: after_key_snapshot.session_id,
+                revision: after_key_snapshot.revision,
+                workflow_id: workflow.id.clone(),
+                node_id: effect_id.clone(),
+                property: "amount".into(),
+                key_time: Time::new(0, 1).unwrap(),
+                frame: 0,
+            });
+            state.key_selection = vec![Time::new(0, 1).unwrap()];
+            state.key_lane_rect = Some(Rect::from_min_size(
+                egui::pos2(350., 300.),
+                egui::vec2(80., 24.),
+            ));
+        }
+        run(
+            &mut s,
+            vec![
+                egui::Event::PointerMoved(composition_hover),
+                egui::Event::PointerButton {
+                    pos: composition_hover,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        assert!(s.authoring.nodes.workflows.key_lane_focus.is_none());
+        run(
+            &mut s,
+            vec![egui::Event::PointerButton {
+                pos: composition_hover,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        run(
+            &mut s,
+            vec![egui::Event::Key {
+                key: egui::Key::Delete,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        let after_point_delete = s.session.snapshot().document;
+        assert!(after_point_delete
+            .composition()
+            .layers
+            .iter()
+            .any(|layer| layer.id == layer_id));
+        assert_eq!(s.pen.points.len(), original_points.len() - 3);
+        let final_book = wf::read(&after_point_delete).unwrap();
+        let final_effect = final_book.workflows[0]
+            .nodes
+            .iter()
+            .find(|node| node.id == effect_id)
+            .unwrap()
+            .effect
+            .as_ref()
+            .unwrap();
+        assert!(final_effect.animation["amount"]
+            .keys
+            .iter()
+            .any(|key| key.time.compare(Time::new(0, 1).unwrap()).is_eq()));
+    }
+
+    #[test]
+    fn point_delete_shortcut_removes_vertices_and_never_falls_through_to_layer_delete() {
+        let (doc, (layer_id, _)) =
+            commit_path_stroke(&editor::blank(), &curve(), None, false, true).unwrap();
+        let mut s = studio();
+        s.replace_project(doc);
+        s.select_layer(&layer_id);
+        s.alpha.tool = alpha::Tool::Points;
+        s.sync_pen();
+        assert_eq!(s.pen.target, Some((layer_id.clone(), None)));
+        assert_eq!(s.pen.session, s.session.snapshot().session_id);
+        assert_eq!(s.pen.revision, s.session.revision());
+        s.pen.selected = Some(1);
+        s.pen.vertices = std::collections::BTreeSet::from([1]);
+        s.ux.hover_panel = "Composition".into();
+        s.ux.project_focus = false;
+        let before = s.session.snapshot().document;
+        let ctx = egui::Context::default();
+        send_path_delete(&mut s, &ctx, egui::Key::Delete);
+        let after = s.session.snapshot().document;
+        assert_eq!(
+            after.composition().layers.len(),
+            before.composition().layers.len()
+        );
+        let path = after
+            .assets
+            .iter()
+            .find(|asset| {
+                after
+                    .composition()
+                    .layers
+                    .iter()
+                    .find(|layer| layer.id == layer_id)
+                    .and_then(|layer| layer.source.as_ref())
+                    == Some(&asset.id)
+            })
+            .unwrap()
+            .path_geometry
+            .as_ref()
+            .unwrap();
+        assert_eq!(path.points.len(), 6);
+        s.history(false);
+        assert_eq!(s.session.snapshot().document, before);
+        s.history(true);
+        assert_eq!(s.session.snapshot().document, after);
+
+        // Deleting from a two-anchor path is consumed by the point editor and
+        // cannot accidentally remove the selected layer.
+        let two_points = vec![
+            [10., 10.],
+            [10., 10.],
+            [20., 10.],
+            [40., 10.],
+            [30., 10.],
+            [40., 10.],
+        ];
+        let (minimum, (minimum_id, _)) =
+            commit_path_stroke(&editor::blank(), &two_points, None, false, true).unwrap();
+        s.replace_project(minimum);
+        s.select_layer(&minimum_id);
+        s.alpha.tool = alpha::Tool::Points;
+        s.sync_pen();
+        s.pen.vertices = std::collections::BTreeSet::from([0]);
+        let baseline = s.session.snapshot().document;
+        send_path_delete(&mut s, &ctx, egui::Key::Backspace);
+        assert_eq!(s.session.snapshot().document, baseline);
+        assert!(s
+            .session
+            .snapshot()
+            .document
+            .composition()
+            .layers
+            .iter()
+            .any(|layer| layer.id == minimum_id));
+        assert_eq!(s.status, "A path needs at least two points");
+
+        // A stale point target also consumes the shortcut without mutating or
+        // falling back to deleting the layer.
+        s.pen.revision = s.pen.revision.saturating_sub(1);
+        send_path_delete(&mut s, &ctx, egui::Key::Delete);
+        assert_eq!(s.session.snapshot().document, baseline);
+        assert!(s
+            .session
+            .snapshot()
+            .document
+            .composition()
+            .layers
+            .iter()
+            .any(|layer| layer.id == minimum_id));
+    }
+
+    #[test]
+    fn menu_delete_uses_last_composition_target_and_keeps_timeline_delete_behavior() {
+        let two_points = vec![
+            [10., 10.],
+            [10., 10.],
+            [20., 10.],
+            [40., 10.],
+            [30., 10.],
+            [40., 10.],
+        ];
+        let (doc, (layer_id, _)) =
+            commit_path_stroke(&editor::blank(), &two_points, None, false, true).unwrap();
+        let mut s = studio();
+        s.replace_project(doc);
+        s.select_layer(&layer_id);
+        s.alpha.tool = alpha::Tool::Points;
+        s.sync_pen();
+        s.pen.vertices = std::collections::BTreeSet::from([0]);
+        s.ux.hover_panel = "Composition".into();
+        let before = s.session.snapshot().document;
+        let ctx = egui::Context::default();
+        let outside_viewer = egui::pos2(600., 450.);
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(700., 500.),
+                )),
+                events: vec![egui::Event::PointerMoved(outside_viewer)],
+                ..Default::default()
+            },
+            |root| {
+                egui::CentralPanel::default().show(root, |ui| {
+                    s.ux.viewer_rect = Some(Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(300., 300.),
+                    ));
+                    s.ux.viewer_layer = Some(ui.layer_id());
+                    s.dispatch("delete", &ctx);
+                });
+            },
+        );
+        output.textures_delta.clear();
+        assert_eq!(s.session.snapshot().document, before);
+        assert_eq!(s.status, "A path needs at least two points");
+        assert!(s
+            .session
+            .snapshot()
+            .document
+            .composition()
+            .layers
+            .iter()
+            .any(|layer| layer.id == layer_id));
+
+        s.status.clear();
+        s.ux.hover_panel = "Timeline".into();
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(700., 500.),
+                )),
+                events: vec![egui::Event::PointerMoved(outside_viewer)],
+                ..Default::default()
+            },
+            |root| {
+                egui::CentralPanel::default().show(root, |ui| {
+                    s.ux.viewer_rect = Some(Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(300., 300.),
+                    ));
+                    s.ux.viewer_layer = Some(ui.layer_id());
+                    s.dispatch("delete", &ctx);
+                });
+            },
+        );
+        output.textures_delta.clear();
+        let timeline_deleted = s.session.snapshot().document;
+        assert_ne!(timeline_deleted, before);
+        assert!(timeline_deleted
+            .composition()
+            .layers
+            .iter()
+            .all(|layer| layer.id != layer_id));
     }
     #[test]
     fn convert_vertex_drag_creates_handles_click_removes_and_undo_restores() {
@@ -1053,5 +3453,2015 @@ mod tests {
             .required_features
             .retain(|f| f != "bezier-paths.v1");
         assert!(malformed.validate().is_err());
+    }
+
+    #[test]
+    fn new_open_trim_path_authoring_is_undoable_and_round_trips() {
+        let mut s = studio();
+        let before = s.session.snapshot().document;
+        let (created, (layer_id, _)) =
+            commit_path_stroke(&before, &curve(), None, false, true).unwrap();
+        let layer = created
+            .composition()
+            .layers
+            .iter()
+            .find(|layer| layer.id == layer_id)
+            .unwrap();
+        assert!(layer.shape.is_none());
+        assert!(!layer.path_style.as_ref().unwrap().fill_enabled);
+        assert!(
+            !created
+                .assets
+                .iter()
+                .find(|asset| asset.id == layer.source.as_deref().unwrap())
+                .unwrap()
+                .path_geometry
+                .as_ref()
+                .unwrap()
+                .closed
+        );
+        assert_eq!(
+            aetherflow_headless::document::Document::parse(&created.serialize().unwrap()).unwrap(),
+            created
+        );
+
+        s.replace_project(created.clone());
+        assert_eq!(s.session.snapshot().document, created);
+        s.history(false);
+        assert_eq!(s.session.snapshot().document, before);
+        s.history(true);
+        assert_eq!(s.session.snapshot().document, created);
+    }
+
+    #[test]
+    fn trim_path_inspector_opens_and_closes_with_cow_render_and_full_undo() {
+        let (mut document, (layer_id, _)) =
+            commit_path_stroke(&editor::blank(), &curve(), None, false, true).unwrap();
+        let mut sibling = document
+            .composition()
+            .layers
+            .iter()
+            .find(|layer| layer.id == layer_id)
+            .unwrap()
+            .clone();
+        sibling.id = "path-closure-sibling".into();
+        document
+            .composition_mut()
+            .layer_order
+            .push(sibling.id.clone());
+        document.composition_mut().layers.push(sibling);
+        document.validate().unwrap();
+
+        let mut studio = studio();
+        studio.replace_project(document);
+        studio.select_layer(&layer_id);
+        studio.alpha.tool = alpha::Tool::Points;
+        studio.sync_pen();
+        let ctx = egui::Context::default();
+        let before = studio.session.snapshot().document;
+        let original_layer = before
+            .composition()
+            .layers
+            .iter()
+            .find(|layer| layer.id == layer_id)
+            .unwrap()
+            .clone();
+        let original_source = original_layer.source.clone().unwrap();
+        let original_style = original_layer.path_style.clone().unwrap();
+        let original_geometry = before
+            .assets
+            .iter()
+            .find(|asset| asset.id == original_source)
+            .unwrap()
+            .path_geometry
+            .clone()
+            .unwrap();
+        assert!(!original_geometry.closed);
+
+        let output = stroke_properties(&mut studio, &ctx, vec![]);
+        let close = text_center(&output, "Close path");
+        click_property_at_width(&mut studio, &ctx, close, 300.);
+        let closed = studio.session.snapshot().document;
+        let closed_layer = closed
+            .composition()
+            .layers
+            .iter()
+            .find(|layer| layer.id == layer_id)
+            .unwrap();
+        assert_ne!(
+            closed_layer.source.as_deref(),
+            Some(original_source.as_str())
+        );
+        assert_eq!(closed_layer.path_style.as_ref(), Some(&original_style));
+        assert_eq!(closed_layer.size, original_layer.size);
+        assert_eq!(closed_layer.transform, original_layer.transform);
+        let closed_geometry = closed
+            .assets
+            .iter()
+            .find(|asset| Some(asset.id.as_str()) == closed_layer.source.as_deref())
+            .unwrap()
+            .path_geometry
+            .as_ref()
+            .unwrap();
+        assert!(closed_geometry.closed);
+        assert_eq!(closed_geometry.points, original_geometry.points);
+        assert_eq!(closed_geometry.as_path().unwrap().cubics.len(), 3);
+        assert_eq!(original_geometry.as_path().unwrap().cubics.len(), 2);
+        let untouched_sibling = closed
+            .composition()
+            .layers
+            .iter()
+            .find(|layer| layer.id == "path-closure-sibling")
+            .unwrap();
+        assert_eq!(
+            untouched_sibling.source.as_deref(),
+            Some(original_source.as_str())
+        );
+        assert_eq!(
+            closed
+                .assets
+                .iter()
+                .find(|asset| asset.id == original_source)
+                .unwrap()
+                .path_geometry
+                .as_ref(),
+            Some(&original_geometry)
+        );
+        let open_pixels = aetherflow_headless::render::at_frame(&before, 0)
+            .unwrap()
+            .pixels;
+        let closed_pixels = aetherflow_headless::render::at_frame(&closed, 0)
+            .unwrap()
+            .pixels;
+        assert_ne!(open_pixels, closed_pixels, "closing adds the seam stroke");
+        assert_eq!(
+            Document::parse(&closed.serialize().unwrap()).unwrap(),
+            closed,
+            "closed geometry must survive project save/reopen"
+        );
+
+        studio.session.undo(studio.session.revision()).unwrap();
+        assert_eq!(studio.session.snapshot().document, before);
+        studio.session.redo(studio.session.revision()).unwrap();
+        assert_eq!(studio.session.snapshot().document, closed);
+        studio.sync_pen();
+
+        let output = stroke_properties(&mut studio, &ctx, vec![]);
+        let open = text_center(&output, "Open path");
+        click_property_at_width(&mut studio, &ctx, open, 300.);
+        let reopened = studio.session.snapshot().document;
+        let reopened_layer = reopened
+            .composition()
+            .layers
+            .iter()
+            .find(|layer| layer.id == layer_id)
+            .unwrap();
+        let reopened_geometry = reopened
+            .assets
+            .iter()
+            .find(|asset| Some(asset.id.as_str()) == reopened_layer.source.as_deref())
+            .unwrap()
+            .path_geometry
+            .as_ref()
+            .unwrap();
+        assert!(!reopened_geometry.closed);
+        assert_eq!(reopened_geometry.points, original_geometry.points);
+        assert_eq!(reopened_layer.path_style.as_ref(), Some(&original_style));
+        assert_eq!(reopened_geometry.as_path().unwrap().cubics.len(), 2);
+        assert_eq!(
+            Document::parse(&reopened.serialize().unwrap()).unwrap(),
+            reopened
+        );
+        studio.session.undo(studio.session.revision()).unwrap();
+        assert_eq!(studio.session.snapshot().document, closed);
+        studio.session.redo(studio.session.revision()).unwrap();
+        assert_eq!(studio.session.snapshot().document, reopened);
+    }
+
+    #[test]
+    fn trim_path_closure_ignores_cached_point_target_when_select_tool_is_active() {
+        let (document, (first_id, _)) =
+            commit_path_stroke(&editor::blank(), &curve(), None, false, true).unwrap();
+        let (document, (second_id, _)) = commit_path_stroke(
+            &document,
+            &curve()
+                .into_iter()
+                .map(|point| [point[0] + 100., point[1] + 100.])
+                .collect::<Vec<_>>(),
+            None,
+            false,
+            true,
+        )
+        .unwrap();
+        let mut studio = studio();
+        studio.replace_project(document);
+        studio.select_layer(&first_id);
+        studio.alpha.tool = alpha::Tool::Points;
+        studio.sync_pen();
+        assert_eq!(
+            studio.pen.target,
+            Some((first_id.clone(), None)),
+            "precondition: first point target is cached"
+        );
+        studio.alpha.tool = alpha::Tool::Select;
+        studio.select_layer(&second_id);
+        assert_eq!(
+            studio.pen.target,
+            Some((first_id.clone(), None)),
+            "Selection tool leaves the inactive point target cached"
+        );
+        let before = studio.session.snapshot().document;
+        let ctx = egui::Context::default();
+        let output = stroke_properties(&mut studio, &ctx, vec![]);
+        let close = text_center(&output, "Close path");
+        click_property_at_width(&mut studio, &ctx, close, 300.);
+        let after = studio.session.snapshot().document;
+        assert_ne!(after, before);
+        assert!(studio.alpha.tool == alpha::Tool::Select);
+        assert_eq!(
+            studio.pen.target,
+            Some((first_id.clone(), None)),
+            "closure editing must not retarget the inactive point editor"
+        );
+        let path_closed = |document: &Document, layer_id: &str| {
+            let layer = document
+                .composition()
+                .layers
+                .iter()
+                .find(|layer| layer.id == layer_id)
+                .unwrap();
+            document
+                .assets
+                .iter()
+                .find(|asset| Some(asset.id.as_str()) == layer.source.as_deref())
+                .unwrap()
+                .path_geometry
+                .as_ref()
+                .unwrap()
+                .closed
+        };
+        assert!(!path_closed(&after, &first_id));
+        assert!(path_closed(&after, &second_id));
+        studio.session.undo(studio.session.revision()).unwrap();
+        assert_eq!(studio.session.snapshot().document, before);
+        studio.session.redo(studio.session.revision()).unwrap();
+        assert_eq!(studio.session.snapshot().document, after);
+    }
+
+    #[test]
+    fn inspector_mask_move_remaps_duplicate_mask_target_then_clears_on_history() {
+        let mut document = editor::blank();
+        let layer_id = document.composition().layers[0].id.clone();
+        let duplicate = test_mask(
+            Shape {
+                kind: "bezier".into(),
+                points: curve(),
+            },
+            "add",
+        );
+        let other = test_mask(
+            Shape {
+                kind: "rectangle".into(),
+                points: vec![[90., 90.], [150., 150.]],
+            },
+            "subtract",
+        );
+        document.composition_mut().layers[0].masks =
+            vec![duplicate.clone(), duplicate.clone(), other.clone()];
+        editor::feature(&mut document, "bezier-paths.v1");
+        editor::feature(&mut document, "shape-masks.v1");
+        document.validate().unwrap();
+
+        let mut studio = studio();
+        studio.replace_project(document);
+        studio.select_layer(&layer_id);
+        let layer = studio.layer().unwrap();
+        studio.edit_pen_path(&layer, Some(1));
+        assert_eq!(studio.pen.target, Some((layer_id.clone(), Some(1))));
+        let before = studio.session.snapshot().document;
+        let before_points = studio.pen.points.clone();
+        let before_selection = (studio.pen.selected, studio.pen.vertices.clone());
+        let ctx = egui::Context::default();
+        let frame = mask_controls_frame(&mut studio, &ctx, vec![]);
+        let row = text_center(&frame, "Mask 2 · bezier");
+        let down = text_center_near_y(&frame, "↓", row.y);
+        click_mask_control(&mut studio, &ctx, down, false);
+
+        let moved = studio.session.snapshot().document;
+        let moved_masks = &moved.composition().layers[0].masks;
+        assert_mask_values_eq(moved_masks, &[duplicate.clone(), other, duplicate.clone()]);
+        assert_persistent_mask_identities(moved_masks);
+        assert_ne!(moved_masks[0].id, moved_masks[1].id);
+        assert_ne!(moved_masks[0].id, moved_masks[2].id);
+        assert_eq!(moved_masks[0].name.as_deref(), Some("Mask 1"));
+        assert_eq!(moved_masks[1].name.as_deref(), Some("Mask 3"));
+        assert_eq!(moved_masks[2].name.as_deref(), Some("Mask 2"));
+        assert_eq!(studio.pen.target, Some((layer_id.clone(), Some(2))));
+        assert_eq!(
+            studio.pen.mask_target_id.as_ref(),
+            moved_masks[2].id.as_ref()
+        );
+        assert_eq!(studio.pen.points, before_points);
+        assert_eq!(studio.pen.selected, before_selection.0);
+        assert_eq!(studio.pen.vertices, before_selection.1);
+        assert_eq!(studio.pen.revision, studio.session.revision());
+        assert_eq!(
+            Document::parse(&moved.serialize().unwrap()).unwrap(),
+            moved,
+            "mask order must survive save/reopen"
+        );
+
+        studio.session.undo(studio.session.revision()).unwrap();
+        studio.sync_pen();
+        assert_eq!(studio.session.snapshot().document, before);
+        assert!(studio.pen.target.is_none());
+        assert!(studio.pen.points.is_empty());
+        assert!(studio
+            .pen
+            .mask_target_suppressed
+            .as_ref()
+            .is_some_and(|(layer, session)| layer == &layer_id && *session == studio.pen.session));
+        studio.session.redo(studio.session.revision()).unwrap();
+        studio.sync_pen();
+        assert_eq!(studio.session.snapshot().document, moved);
+        assert!(studio.pen.target.is_none());
+        assert!(studio.pen.points.is_empty());
+        let layer = studio.layer().unwrap();
+        studio.edit_pen_path(&layer, Some(2));
+        assert_eq!(studio.pen.target, Some((layer_id, Some(2))));
+        assert_eq!(studio.pen.points, before_points);
+    }
+
+    #[test]
+    fn inspector_mask_move_rebinds_inactive_cache_and_history_never_reuses_index() {
+        let mut document = editor::blank();
+        let layer_id = document.composition().layers[0].id.clone();
+        let first = test_mask(
+            Shape {
+                kind: "bezier".into(),
+                points: curve(),
+            },
+            "add",
+        );
+        let second = test_mask(
+            Shape {
+                kind: "bezier".into(),
+                points: curve()
+                    .into_iter()
+                    .map(|point| [point[0] + 100., point[1] + 100.])
+                    .collect(),
+            },
+            "subtract",
+        );
+        document.composition_mut().layers[0].masks = vec![first.clone(), second.clone()];
+        editor::feature(&mut document, "bezier-paths.v1");
+        editor::feature(&mut document, "shape-masks.v1");
+        document.validate().unwrap();
+        let mut studio = studio();
+        studio.replace_project(document);
+        studio.select_layer(&layer_id);
+        let layer = studio.layer().unwrap();
+        studio.edit_pen_path(&layer, Some(0));
+        studio.alpha.tool = alpha::Tool::Select;
+        let before = studio.session.snapshot().document;
+        let before_points = studio.pen.points.clone();
+        let ctx = egui::Context::default();
+        let output = mask_controls_frame(&mut studio, &ctx, vec![]);
+        let row = text_center(&output, "Mask 1 · bezier");
+        let down = text_center_near_y(&output, "↓", row.y);
+        click_mask_control(&mut studio, &ctx, down, false);
+
+        let moved = studio.session.snapshot().document;
+        let moved_masks = &moved.composition().layers[0].masks;
+        assert_mask_values_eq(moved_masks, &[second, first]);
+        assert_persistent_mask_identities(moved_masks);
+        let ids = moved_masks
+            .iter()
+            .map(|mask| mask.id.clone().unwrap())
+            .collect::<Vec<_>>();
+        assert_ne!(ids[0], ids[1]);
+        assert_eq!(studio.pen.target, Some((layer_id.clone(), Some(1))));
+        assert_eq!(studio.pen.points, before_points);
+        assert!(studio.alpha.tool == alpha::Tool::Select);
+        studio.session.undo(studio.session.revision()).unwrap();
+        studio.sync_pen();
+        assert!(studio.pen.target.is_none());
+        assert!(studio.pen.points.is_empty());
+        studio.alpha.tool = alpha::Tool::Points;
+        studio.sync_pen();
+        assert_eq!(studio.session.snapshot().document, before);
+        assert!(studio.pen.target.is_none());
+        assert!(studio.pen.points.is_empty());
+        studio.session.redo(studio.session.revision()).unwrap();
+        studio.sync_pen();
+        assert_eq!(studio.session.snapshot().document, moved);
+        assert!(studio.pen.target.is_none());
+        assert!(studio.pen.points.is_empty());
+        let layer = studio.layer().unwrap();
+        studio.edit_pen_path(&layer, Some(1));
+        assert_eq!(studio.pen.target, Some((layer_id, Some(1))));
+    }
+
+    #[test]
+    fn identical_mask_move_materializes_identities_and_tracks_selection() {
+        let mut document = editor::blank();
+        let layer_id = document.composition().layers[0].id.clone();
+        let duplicate = test_mask(
+            Shape {
+                kind: "bezier".into(),
+                points: curve(),
+            },
+            "add",
+        );
+        document.composition_mut().layers[0].masks = vec![duplicate.clone(), duplicate.clone()];
+        editor::feature(&mut document, "bezier-paths.v1");
+        editor::feature(&mut document, "shape-masks.v1");
+        document.validate().unwrap();
+
+        let mut studio = studio();
+        studio.session = Session::new(document).unwrap();
+        studio.select_layer(&layer_id);
+        let layer = studio.layer().unwrap();
+        studio.edit_pen_path(&layer, Some(0));
+        let before = studio.session.snapshot().document;
+        let revision = studio.session.revision();
+        let points = studio.pen.points.clone();
+        let selected = studio.pen.selected;
+        let vertices = studio.pen.vertices.clone();
+        let masks = before.composition().layers[0].masks.clone();
+
+        studio.reorder_mask_stack(&layer_id, masks, 0, 1, revision);
+
+        let after = studio.session.snapshot().document;
+        assert_ne!(after, before);
+        assert_eq!(studio.session.revision(), revision + 1);
+        let moved_masks = &after.composition().layers[0].masks;
+        assert_mask_values_eq(moved_masks, &[duplicate.clone(), duplicate.clone()]);
+        assert_persistent_mask_identities(moved_masks);
+        assert!(after
+            .required_features
+            .iter()
+            .any(|feature| { feature == aetherflow_headless::mask_animation::FEATURE_IDENTITIES }));
+        assert_eq!(studio.pen.target, Some((layer_id.clone(), Some(1))));
+        assert_eq!(studio.pen.points, points);
+        assert_eq!(studio.pen.selected, selected);
+        assert_eq!(studio.pen.vertices, vertices);
+        studio.session.undo(studio.session.revision()).unwrap();
+        assert_eq!(studio.session.snapshot().document, before);
+        studio.session.redo(studio.session.revision()).unwrap();
+        assert_eq!(studio.session.snapshot().document, after);
+    }
+
+    #[test]
+    fn known_reorder_on_another_layer_preserves_clean_point_selection() {
+        let mut document = editor::blank();
+        let mask_layer_id = document.composition().layers[0].id.clone();
+        let first = test_mask(
+            Shape {
+                kind: "rectangle".into(),
+                points: vec![[10., 10.], [80., 80.]],
+            },
+            "add",
+        );
+        let second = test_mask(
+            Shape {
+                kind: "rectangle".into(),
+                points: vec![[40., 40.], [100., 100.]],
+            },
+            "subtract",
+        );
+        document.composition_mut().layers[0].masks = vec![first.clone(), second.clone()];
+        editor::feature(&mut document, "shape-masks.v1");
+        let (document, (path_layer_id, _)) =
+            commit_path_stroke(&document, &curve(), None, false, true).unwrap();
+        document.validate().unwrap();
+
+        let mut studio = studio();
+        studio.replace_project(document);
+        studio.select_layer(&path_layer_id);
+        let layer = studio.layer().unwrap();
+        studio.edit_pen_path(&layer, None);
+        studio.pen.selected = Some(2);
+        studio.pen.vertices.clear();
+        studio.pen.vertices.insert(2);
+        let target_before = studio.pen.target.clone();
+        let points_before = studio.pen.points.clone();
+        let selected_before = studio.pen.selected;
+        let vertices_before = studio.pen.vertices.clone();
+        let expected_revision = studio.session.revision();
+        let masks = studio
+            .session
+            .snapshot()
+            .document
+            .composition()
+            .layers
+            .iter()
+            .find(|layer| layer.id == mask_layer_id)
+            .unwrap()
+            .masks
+            .clone();
+
+        studio.reorder_mask_stack(&mask_layer_id, masks, 0, 1, expected_revision);
+
+        assert_eq!(studio.session.revision(), expected_revision + 1);
+        assert_eq!(studio.pen.target, target_before);
+        assert_eq!(studio.pen.points, points_before);
+        assert_eq!(studio.pen.selected, selected_before);
+        assert_eq!(studio.pen.vertices, vertices_before);
+        assert_eq!(studio.pen.revision, studio.session.revision());
+        studio.sync_pen();
+        assert_eq!(studio.pen.target, target_before);
+        assert_eq!(studio.pen.selected, selected_before);
+        assert_eq!(studio.pen.vertices, vertices_before);
+    }
+
+    #[test]
+    fn inactive_stale_mask_witness_is_not_advanced_by_another_layer_reorder() {
+        let mut document = editor::blank();
+        let first_layer_id = document.composition().layers[0].id.clone();
+        let first_mask = test_mask(
+            Shape {
+                kind: "bezier".into(),
+                points: curve(),
+            },
+            "add",
+        );
+        let second_mask = test_mask(
+            Shape {
+                kind: "bezier".into(),
+                points: curve()
+                    .into_iter()
+                    .map(|point| [point[0] + 90., point[1] + 80.])
+                    .collect(),
+            },
+            "subtract",
+        );
+        document.composition_mut().layers[0].masks = vec![first_mask.clone(), second_mask.clone()];
+        let mut second_layer = document.composition().layers[0].clone();
+        second_layer.id = "mask-reorder-other-layer".into();
+        second_layer.name = "Other mask stack".into();
+        second_layer.masks = vec![
+            test_mask(
+                Shape {
+                    kind: "rectangle".into(),
+                    points: vec![[12., 12.], [50., 50.]],
+                },
+                "add",
+            ),
+            test_mask(
+                Shape {
+                    kind: "rectangle".into(),
+                    points: vec![[60., 60.], [100., 100.]],
+                },
+                "subtract",
+            ),
+        ];
+        let second_layer_id = second_layer.id.clone();
+        document
+            .composition_mut()
+            .layer_order
+            .push(second_layer_id.clone());
+        document.composition_mut().layers.push(second_layer);
+        editor::feature(&mut document, "bezier-paths.v1");
+        editor::feature(&mut document, "shape-masks.v1");
+        document.validate().unwrap();
+
+        let mut studio = studio();
+        studio.replace_project(document);
+        studio.select_layer(&first_layer_id);
+        let layer = studio.layer().unwrap();
+        studio.edit_pen_path(&layer, Some(0));
+        let first_stack = studio
+            .session
+            .snapshot()
+            .document
+            .composition()
+            .layers
+            .iter()
+            .find(|layer| layer.id == first_layer_id)
+            .unwrap()
+            .masks
+            .clone();
+        studio.reorder_mask_stack(
+            &first_layer_id,
+            first_stack,
+            0,
+            1,
+            studio.session.revision(),
+        );
+        assert_eq!(studio.pen.target, Some((first_layer_id.clone(), Some(1))));
+        studio.alpha.tool = alpha::Tool::Select;
+
+        studio
+            .session
+            .apply(
+                studio.session.revision(),
+                &[aetherflow_headless::session::Command::Property {
+                    layer: second_layer_id.clone(),
+                    property: "opacity".into(),
+                    value: serde_json::json!(0.8),
+                }],
+            )
+            .unwrap();
+        let second_stack = studio
+            .session
+            .snapshot()
+            .document
+            .composition()
+            .layers
+            .iter()
+            .find(|layer| layer.id == second_layer_id)
+            .unwrap()
+            .masks
+            .clone();
+        studio.reorder_mask_stack(
+            "mask-reorder-other-layer",
+            second_stack,
+            0,
+            1,
+            studio.session.revision(),
+        );
+
+        studio.alpha.tool = alpha::Tool::Points;
+        studio.sync_pen();
+        assert!(studio.pen.target.is_none());
+        assert!(studio.pen.points.is_empty());
+        assert!(studio
+            .pen
+            .mask_target_suppressed
+            .as_ref()
+            .is_some_and(
+                |(layer_id, session)| layer_id == &first_layer_id && *session == studio.pen.session
+            ));
+    }
+
+    #[test]
+    fn timeline_mask_row_selects_path_and_refuses_dirty_switch_until_commit_undo() {
+        let mut document = editor::blank();
+        let layer_id = document.composition().layers[0].id.clone();
+        let first = test_mask(
+            Shape {
+                kind: "bezier".into(),
+                points: curve(),
+            },
+            "add",
+        );
+        let second = test_mask(
+            Shape {
+                kind: "rectangle".into(),
+                points: vec![[90., 90.], [150., 150.]],
+            },
+            "subtract",
+        );
+        document.composition_mut().layers[0].masks = vec![first, second];
+        editor::feature(&mut document, "bezier-paths.v1");
+        editor::feature(&mut document, "shape-masks.v1");
+        editor::materialize_sources(&mut document).unwrap();
+        document.validate().unwrap();
+        let before = document.clone();
+        let mut studio = studio();
+        studio.replace_project(document);
+        studio.select_layer(&layer_id);
+        studio.expanded_layers.insert(layer_id.clone());
+        let ctx = egui::Context::default();
+        let initial = timeline_masks_frame(&mut studio, &ctx, vec![]);
+        if !has_text(&initial, "Mask 1 · bezier") {
+            click_mask_control(&mut studio, &ctx, text_center(&initial, "Masks · 2"), true);
+        }
+        let frame = timeline_masks_frame(&mut studio, &ctx, vec![]);
+        let arrow = frame
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.text() == "Mask 1 · bezier" => Some(
+                    egui::pos2(text.pos.x - 10., text.pos.y + text.galley.size().y * 0.5),
+                ),
+                _ => None,
+            })
+            .unwrap();
+        click_mask_control(&mut studio, &ctx, arrow, true);
+        assert!(
+            studio.pen.target.is_none(),
+            "disclosure arrow only expands controls"
+        );
+        let frame = timeline_masks_frame(&mut studio, &ctx, vec![]);
+        click_mask_control(
+            &mut studio,
+            &ctx,
+            text_center(&frame, "Mask 1 · bezier"),
+            true,
+        );
+        assert_eq!(studio.pen.target, Some((layer_id.clone(), Some(0))));
+        let authored = studio.pen.points.clone();
+        studio.pen.points[0][0] += 7.0;
+        let dirty = studio.pen.points.clone();
+        let frame = timeline_masks_frame(&mut studio, &ctx, vec![]);
+        click_mask_control(
+            &mut studio,
+            &ctx,
+            text_center(&frame, "Mask 2 · rectangle"),
+            true,
+        );
+        assert_eq!(studio.pen.target, Some((layer_id.clone(), Some(0))));
+        assert_eq!(
+            studio.pen.points, dirty,
+            "a refused selection must preserve the draft"
+        );
+        assert!(studio.status.contains("Finish or discard"));
+        assert_eq!(studio.session.snapshot().document, before);
+        let inspector = mask_controls_frame(&mut studio, &ctx, vec![]);
+        click_mask_control(
+            &mut studio,
+            &ctx,
+            text_center(&inspector, "Mask 2 · rectangle"),
+            false,
+        );
+        assert_eq!(studio.pen.target, Some((layer_id.clone(), Some(0))));
+        assert_eq!(
+            studio.pen.points, dirty,
+            "Properties also protects the current draft"
+        );
+
+        studio.pen.points = authored;
+        let frame = timeline_masks_frame(&mut studio, &ctx, vec![]);
+        click_mask_control(
+            &mut studio,
+            &ctx,
+            text_center(&frame, "Mask 2 · rectangle"),
+            true,
+        );
+        assert_eq!(studio.pen.target, Some((layer_id.clone(), Some(1))));
+        studio.alpha.tool = alpha::Tool::Select;
+        studio.pen = State::default();
+        let inspector = mask_controls_frame(&mut studio, &ctx, vec![]);
+        click_mask_control(
+            &mut studio,
+            &ctx,
+            text_center(&inspector, "Mask 2 · rectangle"),
+            false,
+        );
+        assert_eq!(studio.pen.target, Some((layer_id.clone(), Some(1))));
+        let frame = timeline_masks_frame(&mut studio, &ctx, vec![]);
+        click_mask_control(
+            &mut studio,
+            &ctx,
+            text_center(&frame, "Mask 1 · bezier"),
+            true,
+        );
+        assert_eq!(studio.pen.target, Some((layer_id.clone(), Some(0))));
+        studio.pen.points[0][0] += 7.0;
+        assert!(studio.commit_pen());
+        let committed = studio.session.snapshot().document;
+        assert_ne!(committed, before);
+        studio.session.undo(studio.session.revision()).unwrap();
+        assert_eq!(studio.session.snapshot().document, before);
+        studio.session.redo(studio.session.revision()).unwrap();
+        assert_eq!(studio.session.snapshot().document, committed);
+    }
+
+    #[test]
+    fn duplicate_mask_preserves_all_values_selects_copy_and_undo_redo_is_safe() {
+        let mut document = editor::blank();
+        let layer_id = document.composition().layers[0].id.clone();
+        let mut source = test_mask(
+            Shape {
+                kind: "bezier".into(),
+                points: curve(),
+            },
+            "difference",
+        );
+        source.inverted = true;
+        source.enabled = false;
+        source.opacity = 0.37;
+        source.feather = 12.5;
+        source.expansion = -4.25;
+        let other = test_mask(
+            Shape {
+                kind: "rectangle".into(),
+                points: vec![[80., 90.], [150., 160.]],
+            },
+            "subtract",
+        );
+        document.composition_mut().layers[0].masks = vec![source.clone(), other.clone()];
+        editor::feature(&mut document, "bezier-paths.v1");
+        editor::feature(&mut document, "shape-masks.v1");
+        document.validate().unwrap();
+
+        let mut studio = studio();
+        studio.replace_project(document);
+        studio.select_layer(&layer_id);
+        let before = studio.session.snapshot().document;
+        let session = studio.session.snapshot().session_id;
+        let revision = studio.session.revision();
+        studio.edit_mask_stack(
+            &layer_id,
+            &before.composition().layers[0].masks,
+            0,
+            true,
+            session,
+            revision,
+        );
+
+        let duplicated = studio.session.snapshot().document;
+        let duplicated_masks = &duplicated.composition().layers[0].masks;
+        assert_mask_values_eq(duplicated_masks, &[source.clone(), source.clone(), other]);
+        assert_persistent_mask_identities(duplicated_masks);
+        assert_ne!(duplicated_masks[0].id, duplicated_masks[1].id);
+        assert_eq!(duplicated_masks[0].name.as_deref(), Some("Mask 1"));
+        assert_eq!(duplicated_masks[1].name.as_deref(), Some("Mask 1 copy"));
+        assert_eq!(duplicated_masks[2].name.as_deref(), Some("Mask 2"));
+        assert_eq!(studio.pen.target, Some((layer_id.clone(), Some(1))));
+        assert_eq!(
+            studio.pen.points,
+            shape_editor_points(&source.shape).unwrap()
+        );
+        assert_eq!(studio.pen.revision, studio.session.revision());
+        assert!(studio.pen.mask_reorder_guard.as_ref().is_some_and(
+            |(guard_layer, guard_session, guard_revision)| {
+                guard_layer == &layer_id
+                    && *guard_session == session
+                    && *guard_revision == studio.session.revision()
+            }
+        ));
+
+        studio.session.undo(studio.session.revision()).unwrap();
+        studio.sync_pen();
+        assert_eq!(studio.session.snapshot().document, before);
+        assert!(
+            studio.pen.target.is_none(),
+            "undo must not retarget old mask index"
+        );
+        studio.session.redo(studio.session.revision()).unwrap();
+        studio.sync_pen();
+        assert_eq!(studio.session.snapshot().document, duplicated);
+        assert!(
+            studio.pen.target.is_none(),
+            "redo waits for explicit path selection"
+        );
+    }
+
+    #[test]
+    fn remove_mask_remaps_later_target_and_clears_removed_target_without_retargeting() {
+        let mut document = editor::blank();
+        let layer_id = document.composition().layers[0].id.clone();
+        let first = test_mask(
+            Shape {
+                kind: "bezier".into(),
+                points: curve(),
+            },
+            "add",
+        );
+        let second = test_mask(
+            Shape {
+                kind: "bezier".into(),
+                points: curve()
+                    .into_iter()
+                    .map(|p| [p[0] + 40., p[1] + 30.])
+                    .collect(),
+            },
+            "subtract",
+        );
+        let third = test_mask(
+            Shape {
+                kind: "bezier".into(),
+                points: curve()
+                    .into_iter()
+                    .map(|p| [p[0] + 90., p[1] + 70.])
+                    .collect(),
+            },
+            "difference",
+        );
+        document.composition_mut().layers[0].masks =
+            vec![first.clone(), second.clone(), third.clone()];
+        editor::feature(&mut document, "bezier-paths.v1");
+        editor::feature(&mut document, "shape-masks.v1");
+        document.validate().unwrap();
+        let mut studio = studio();
+        studio.replace_project(document);
+        studio.select_layer(&layer_id);
+        let layer = studio.layer().unwrap();
+        studio.edit_pen_path(&layer, Some(2));
+        let points = studio.pen.points.clone();
+
+        let before = studio.session.snapshot().document;
+        let session = studio.session.snapshot().session_id;
+        let revision = studio.session.revision();
+        studio.edit_mask_stack(
+            &layer_id,
+            &before.composition().layers[0].masks,
+            1,
+            false,
+            session,
+            revision,
+        );
+        let after_middle_removal_document = studio.session.snapshot().document;
+        let after_middle_removal = &after_middle_removal_document.composition().layers[0].masks;
+        assert_mask_values_eq(after_middle_removal, &[first.clone(), third.clone()]);
+        assert_persistent_mask_identities(after_middle_removal);
+        assert_eq!(studio.pen.target, Some((layer_id.clone(), Some(1))));
+        assert_eq!(studio.pen.points, points);
+
+        let middle_removed = after_middle_removal_document;
+        let revision = studio.session.revision();
+        studio.edit_mask_stack(
+            &layer_id,
+            &middle_removed.composition().layers[0].masks,
+            1,
+            false,
+            session,
+            revision,
+        );
+        let after_second_removal_document = studio.session.snapshot().document;
+        let after_second_removal = &after_second_removal_document.composition().layers[0].masks;
+        assert_mask_values_eq(after_second_removal, std::slice::from_ref(&first));
+        assert_persistent_mask_identities(after_second_removal);
+        assert!(studio.pen.target.is_none());
+        assert!(studio.pen.points.is_empty());
+        assert!(studio.pen.mask_target_suppressed.as_ref().is_some_and(
+            |(suppressed_layer, suppressed_session)| suppressed_layer == &layer_id
+                && *suppressed_session == session
+        ));
+
+        let selected_removed = studio.session.snapshot().document;
+        let revision = studio.session.revision();
+        studio.edit_mask_stack(
+            &layer_id,
+            &selected_removed.composition().layers[0].masks,
+            0,
+            false,
+            session,
+            revision,
+        );
+        assert!(studio.session.snapshot().document.composition().layers[0]
+            .masks
+            .is_empty());
+        let final_removed = studio.session.snapshot().document;
+        studio.session.undo(studio.session.revision()).unwrap();
+        studio.sync_pen();
+        assert_eq!(studio.session.snapshot().document, selected_removed);
+        assert!(
+            studio.pen.target.is_none(),
+            "undo of removal must not retarget a mask"
+        );
+        studio.session.redo(studio.session.revision()).unwrap();
+        studio.sync_pen();
+        assert_eq!(studio.session.snapshot().document, final_removed);
+        assert!(studio.pen.target.is_none());
+    }
+
+    #[test]
+    fn mask_stack_actions_refuse_dirty_other_layer_shape_draft_and_wrong_session() {
+        let mut document = editor::blank();
+        let target_id = document.composition().layers[0].id.clone();
+        let mut other_layer = document.composition().layers[0].clone();
+        other_layer.id = "mask-draft-layer".into();
+        other_layer.shape = Some(Shape {
+            kind: "bezier".into(),
+            points: curve(),
+        });
+        document.composition_mut().layers[0].masks = vec![test_mask(
+            Shape {
+                kind: "rectangle".into(),
+                points: vec![[10., 10.], [100., 100.]],
+            },
+            "add",
+        )];
+        document.composition_mut().layers.push(other_layer.clone());
+        document
+            .composition_mut()
+            .layer_order
+            .push(other_layer.id.clone());
+        editor::feature(&mut document, "bezier-paths.v1");
+        editor::feature(&mut document, "shape-masks.v1");
+        document.validate().unwrap();
+        let mut studio = studio();
+        studio.replace_project(document);
+        studio.select_layer(&other_layer.id);
+        let target = studio.layer().unwrap();
+        studio.edit_pen_path(&target, None);
+        assert_eq!(studio.pen.target, Some((other_layer.id.clone(), None)));
+        studio.pen.points[0][0] += 8.;
+        let dirty_points = studio.pen.points.clone();
+        let before = studio.session.snapshot().document;
+        let revision = studio.session.revision();
+        let session = studio.session.snapshot().session_id;
+        let masks = before
+            .composition()
+            .layers
+            .iter()
+            .find(|layer| layer.id == target_id)
+            .unwrap()
+            .masks
+            .clone();
+        studio.edit_mask_stack(&target_id, &masks, 0, true, session, revision);
+        assert_eq!(studio.session.snapshot().document, before);
+        assert_eq!(studio.pen.target, Some((other_layer.id.clone(), None)));
+        assert_eq!(studio.pen.points, dirty_points);
+        assert!(studio.status.contains("unsaved edits"));
+
+        studio.pen = State::default();
+        studio.edit_mask_stack(
+            &target_id,
+            &masks,
+            0,
+            true,
+            session.wrapping_add(1),
+            revision,
+        );
+        assert_eq!(studio.session.snapshot().document, before);
+        assert!(studio.status.contains("document changed"));
+    }
+
+    #[test]
+    fn duplicate_mask_refuses_stack_limit_and_stale_revision() {
+        let mut document = editor::blank();
+        let layer_id = document.composition().layers[0].id.clone();
+        let mask = test_mask(
+            Shape {
+                kind: "rectangle".into(),
+                points: vec![[10., 10.], [100., 100.]],
+            },
+            "add",
+        );
+        document.composition_mut().layers[0].masks = vec![mask; 32];
+        editor::feature(&mut document, "shape-masks.v1");
+        document.validate().unwrap();
+        let mut studio = studio();
+        studio.replace_project(document);
+        let before = studio.session.snapshot().document;
+        let session = studio.session.snapshot().session_id;
+        let revision = studio.session.revision();
+        studio.edit_mask_stack(
+            &layer_id,
+            &before.composition().layers[0].masks,
+            0,
+            true,
+            session,
+            revision,
+        );
+        assert_eq!(studio.session.snapshot().document, before);
+        assert!(studio.status.contains("limit is 32"));
+
+        studio
+            .session
+            .apply(
+                studio.session.revision(),
+                &[aetherflow_headless::session::Command::Property {
+                    layer: layer_id.clone(),
+                    property: "opacity".into(),
+                    value: serde_json::json!(0.75),
+                }],
+            )
+            .unwrap();
+        let after_unrelated_edit = studio.session.snapshot().document;
+        let current_revision = studio.session.revision();
+        studio.edit_mask_stack(
+            &layer_id,
+            &before.composition().layers[0].masks,
+            0,
+            false,
+            session,
+            revision,
+        );
+        assert_eq!(studio.session.revision(), current_revision);
+        assert_eq!(studio.session.snapshot().document, after_unrelated_edit);
+        assert!(studio.status.contains("document changed"));
+    }
+
+    #[test]
+    fn properties_mask_context_menu_duplicates_mask() {
+        let mut document = editor::blank();
+        let layer_id = document.composition().layers[0].id.clone();
+        document.composition_mut().layers[0].masks = vec![
+            test_mask(
+                Shape {
+                    kind: "bezier".into(),
+                    points: curve(),
+                },
+                "add",
+            ),
+            test_mask(
+                Shape {
+                    kind: "rectangle".into(),
+                    points: vec![[90., 90.], [150., 150.]],
+                },
+                "subtract",
+            ),
+        ];
+        editor::feature(&mut document, "bezier-paths.v1");
+        editor::feature(&mut document, "shape-masks.v1");
+        document.validate().unwrap();
+        let mut studio = studio();
+        studio.replace_project(document);
+        studio.select_layer(&layer_id);
+        let ctx = egui::Context::default();
+
+        let frame = mask_controls_frame(&mut studio, &ctx, vec![]);
+        let menu = context_click_mask_row(
+            &mut studio,
+            &ctx,
+            text_center(&frame, "Mask 1 · bezier"),
+            false,
+        );
+        assert!(
+            has_text(&menu, "Duplicate mask"),
+            "context menu labels: {:?}",
+            menu.shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) => Some(text.galley.text().to_string()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        );
+        click_mask_control(
+            &mut studio,
+            &ctx,
+            text_center(&menu, "Duplicate mask"),
+            false,
+        );
+        assert_eq!(
+            studio.session.snapshot().document.composition().layers[0]
+                .masks
+                .len(),
+            3
+        );
+        assert_eq!(studio.pen.target, Some((layer_id.clone(), Some(1))));
+    }
+
+    #[test]
+    fn timeline_mask_move_changes_noncommutative_stack_with_expected_coverage() {
+        let mut document = editor::blank();
+        let layer_id = document.composition().layers[0].id.clone();
+        document.composition_mut().layers[0].masks = vec![
+            test_mask(
+                Shape {
+                    kind: "rectangle".into(),
+                    points: vec![[20., 20.], [100., 100.]],
+                },
+                "add",
+            ),
+            test_mask(
+                Shape {
+                    kind: "rectangle".into(),
+                    points: vec![[60., 60.], [160., 160.]],
+                },
+                "subtract",
+            ),
+        ];
+        editor::feature(&mut document, "shape-masks.v1");
+        document.validate().unwrap();
+        let unmasked = {
+            let mut base = document.clone();
+            base.composition_mut().layers[0].masks.clear();
+            aetherflow_headless::render::at_frame(&base, 0).unwrap()
+        };
+        let mut studio = studio();
+        studio.replace_project(document);
+        studio.select_layer(&layer_id);
+        studio.expanded_layers.insert(layer_id.clone());
+        let ctx = egui::Context::default();
+        let first = timeline_masks_frame(&mut studio, &ctx, vec![]);
+        let mask_row_label = "Mask 1 · rectangle";
+        if !has_text(&first, mask_row_label) {
+            let masks_header = text_center(&first, "Masks · 2");
+            click_mask_control(&mut studio, &ctx, masks_header, true);
+        }
+        let expanded = timeline_masks_frame(&mut studio, &ctx, vec![]);
+        assert!(
+            has_text(&expanded, mask_row_label),
+            "mask rows should be visible after expanding the actual Timeline disclosure; visible text: {:?}",
+            rendered_texts(&expanded)
+        );
+        let row = text_center(&expanded, mask_row_label);
+        let down = text_center_near_y(&expanded, "↓", row.y);
+        let before = studio.session.snapshot().document;
+        click_mask_control(&mut studio, &ctx, down, true);
+
+        let after = studio.session.snapshot().document;
+        let moved_layer = after
+            .composition()
+            .layers
+            .iter()
+            .find(|layer| layer.id == layer_id)
+            .unwrap();
+        assert_eq!(moved_layer.masks[0].mode, "subtract");
+        assert_eq!(moved_layer.masks[1].mode, "add");
+        let before_frame = aetherflow_headless::render::at_frame(&before, 0).unwrap();
+        let after_frame = aetherflow_headless::render::at_frame(&after, 0).unwrap();
+        let pixel = 130usize * after_frame.width as usize + 130;
+        assert_eq!(
+            before_frame.pixels[pixel],
+            [0.0, 0.0, 0.0, 0.0],
+            "the B-only region is cut out by the second subtract mask before reordering"
+        );
+        assert_eq!(
+            after_frame.pixels[pixel], unmasked.pixels[pixel],
+            "after moving subtract first, its B-only region is fully covered as the first mask"
+        );
+        studio.session.undo(studio.session.revision()).unwrap();
+        assert_eq!(studio.session.snapshot().document, before);
+        studio.session.redo(studio.session.revision()).unwrap();
+        assert_eq!(studio.session.snapshot().document, after);
+    }
+
+    #[test]
+    fn mask_reorder_refuses_dirty_or_stale_point_drafts() {
+        let mut document = editor::blank();
+        let layer_id = document.composition().layers[0].id.clone();
+        document.composition_mut().layers[0].masks = vec![
+            test_mask(
+                Shape {
+                    kind: "bezier".into(),
+                    points: curve(),
+                },
+                "add",
+            ),
+            test_mask(
+                Shape {
+                    kind: "bezier".into(),
+                    points: curve()
+                        .into_iter()
+                        .map(|point| [point[0] + 100., point[1] + 100.])
+                        .collect(),
+                },
+                "subtract",
+            ),
+        ];
+        editor::feature(&mut document, "bezier-paths.v1");
+        editor::feature(&mut document, "shape-masks.v1");
+        document.validate().unwrap();
+        let mut studio = studio();
+        studio.replace_project(document);
+        studio.select_layer(&layer_id);
+        let layer = studio.layer().unwrap();
+        studio.edit_pen_path(&layer, Some(0));
+        let before = studio.session.snapshot().document;
+        let masks = before
+            .composition()
+            .layers
+            .iter()
+            .find(|layer| layer.id == layer_id)
+            .unwrap()
+            .masks
+            .clone();
+        studio.pen.points[0][0] += 1.;
+        let stale_revision = studio.session.revision();
+        studio.reorder_mask_stack(&layer_id, masks.clone(), 0, 1, stale_revision);
+        assert_eq!(studio.session.snapshot().document, before);
+        assert_eq!(studio.pen.target, Some((layer_id.clone(), Some(0))));
+        assert_ne!(
+            studio.pen.points,
+            shape_editor_points(&masks[0].shape).unwrap()
+        );
+
+        studio.pen.points = shape_editor_points(&masks[0].shape).unwrap();
+        let mut same_frame_changed_masks = masks.clone();
+        same_frame_changed_masks[0].opacity = 0.5;
+        let unchanged_revision = studio.session.revision();
+        let unchanged_document = studio.session.snapshot().document;
+        studio.reorder_mask_stack(
+            &layer_id,
+            same_frame_changed_masks,
+            0,
+            1,
+            unchanged_revision,
+        );
+        assert_eq!(studio.session.revision(), unchanged_revision);
+        assert_eq!(studio.session.snapshot().document, unchanged_document);
+        assert!(studio.status.contains("mask values changed"));
+
+        studio
+            .session
+            .apply(
+                studio.session.revision(),
+                &[aetherflow_headless::session::Command::Property {
+                    layer: layer_id.clone(),
+                    property: "opacity".into(),
+                    value: serde_json::json!(0.75),
+                }],
+            )
+            .unwrap();
+        let after_unrelated_edit = studio.session.snapshot().document;
+        let changed_revision = studio.session.revision();
+        studio.reorder_mask_stack(&layer_id, masks, 0, 1, stale_revision);
+        assert_eq!(studio.session.revision(), changed_revision);
+        assert_eq!(studio.session.snapshot().document, after_unrelated_edit);
+        assert_eq!(studio.pen.target, Some((layer_id, Some(0))));
+        assert!(studio.status.contains("document changed"));
+    }
+
+    #[test]
+    fn trim_path_stroke_controls_edit_persist_and_undo_as_full_documents() {
+        let mut studio = studio();
+        let (document, (layer_id, _)) =
+            commit_path_stroke(&editor::blank(), &curve(), None, false, true).unwrap();
+        studio.replace_project(document);
+        studio.select_layer(&layer_id);
+        let before = studio.session.snapshot().document;
+        let layer_color = studio.layer().unwrap().color_linear;
+        let ctx = egui::Context::default();
+        ctx.all_styles_mut(|style| style.animation_time = 0.);
+
+        let initial = stroke_properties_at_width(&mut studio, &ctx, vec![], 220.);
+        for shape in &initial.shapes {
+            if let egui::Shape::Text(text) = &shape.shape {
+                if ["Width", "Color", "Layer color", "Cap", "round", "Join"]
+                    .contains(&text.galley.text())
+                {
+                    assert!(
+                        text.pos.x + text.galley.size().x <= 220.,
+                        "{} control text overflows a 220 px inspector",
+                        text.galley.text()
+                    );
+                }
+            }
+        }
+        assert!(!initial.shapes.iter().any(|shape| matches!(
+            &shape.shape,
+            egui::Shape::Text(text) if text.galley.text() == "Miter limit"
+        )));
+        let color_y = text_center(&initial, "Color").y;
+        click_property_at_width(
+            &mut studio,
+            &ctx,
+            text_center(&initial, "Layer color"),
+            220.,
+        );
+        let open_color_menu = stroke_properties_at_width(&mut studio, &ctx, vec![], 220.);
+        let custom = text_center_near_y(&open_color_menu, "Custom", color_y + 34.);
+        click_property_at_width(&mut studio, &ctx, custom, 220.);
+        let after_custom = studio.session.snapshot().document;
+        assert_eq!(
+            path_style_for(&after_custom, &layer_id).stroke.color_linear,
+            Some(layer_color),
+            "Custom starts with the current layer color"
+        );
+        let custom_rows = stroke_properties_at_width(&mut studio, &ctx, vec![], 220.);
+        assert!(custom_rows.shapes.iter().any(|shape| matches!(
+            &shape.shape,
+            egui::Shape::Text(text) if text.galley.text() == "Opacity"
+        )));
+
+        click_property_at_width(&mut studio, &ctx, text_center(&custom_rows, "Custom"), 220.);
+        let open_inherited_menu = stroke_properties_at_width(&mut studio, &ctx, vec![], 220.);
+        let inherited = text_center_near_y(&open_inherited_menu, "Layer color", color_y + 34.);
+        click_property_at_width(&mut studio, &ctx, inherited, 220.);
+        let after_inherited = studio.session.snapshot().document;
+        assert_eq!(
+            path_style_for(&after_inherited, &layer_id)
+                .stroke
+                .color_linear,
+            None,
+            "Layer color mode restores the inherited-color sentinel"
+        );
+
+        let cap_row = stroke_properties_at_width(&mut studio, &ctx, vec![], 220.);
+        let cap_y = text_center(&cap_row, "Cap").y;
+        click_property_at_width(
+            &mut studio,
+            &ctx,
+            text_center_near_y(&cap_row, "round", cap_y),
+            220.,
+        );
+        let cap_menu = stroke_properties_at_width(&mut studio, &ctx, vec![], 220.);
+        click_property_at_width(
+            &mut studio,
+            &ctx,
+            text_center_near_y(&cap_menu, "butt", cap_y + 34.),
+            220.,
+        );
+        let after_cap = studio.session.snapshot().document;
+        assert_eq!(path_style_for(&after_cap, &layer_id).stroke.cap, "butt");
+
+        let join_row = stroke_properties_at_width(&mut studio, &ctx, vec![], 220.);
+        let join_y = text_center(&join_row, "Join").y;
+        click_property_at_width(
+            &mut studio,
+            &ctx,
+            text_center_near_y(&join_row, "round", join_y),
+            220.,
+        );
+        let join_menu = stroke_properties_at_width(&mut studio, &ctx, vec![], 220.);
+        click_property_at_width(
+            &mut studio,
+            &ctx,
+            text_center_near_y(&join_menu, "miter", join_y + 34.),
+            220.,
+        );
+        let after_miter = studio.session.snapshot().document;
+        assert_eq!(path_style_for(&after_miter, &layer_id).stroke.join, "miter");
+        let miter_controls = stroke_properties_at_width(&mut studio, &ctx, vec![], 220.);
+        assert!(miter_controls.shapes.iter().any(|shape| matches!(
+            &shape.shape,
+            egui::Shape::Text(text) if text.galley.text() == "Miter limit"
+        )));
+        for shape in &miter_controls.shapes {
+            if let egui::Shape::Text(text) = &shape.shape {
+                if ["Join", "miter", "Miter limit"].contains(&text.galley.text()) {
+                    assert!(
+                        text.pos.x + text.galley.size().x <= 220.,
+                        "{} control text overflows a 220 px inspector",
+                        text.galley.text()
+                    );
+                }
+            }
+        }
+
+        let join_row = stroke_properties_at_width(&mut studio, &ctx, vec![], 220.);
+        let join_y = text_center(&join_row, "Join").y;
+        click_property_at_width(
+            &mut studio,
+            &ctx,
+            text_center_near_y(&join_row, "miter", join_y),
+            220.,
+        );
+        let join_menu = stroke_properties_at_width(&mut studio, &ctx, vec![], 220.);
+        click_property_at_width(
+            &mut studio,
+            &ctx,
+            text_center_near_y(&join_menu, "bevel", join_y + 34.),
+            220.,
+        );
+        let after_join = studio.session.snapshot().document;
+        assert_eq!(path_style_for(&after_join, &layer_id).stroke.join, "bevel");
+        assert!(!stroke_properties(&mut studio, &ctx, vec![])
+            .shapes
+            .iter()
+            .any(|shape| matches!(
+                &shape.shape,
+                egui::Shape::Text(text) if text.galley.text() == "Miter limit"
+            )));
+        let reopened = Document::parse(&after_join.serialize().unwrap()).unwrap();
+        assert_eq!(reopened, after_join);
+
+        studio.session.undo(studio.session.revision()).unwrap();
+        assert_eq!(studio.session.snapshot().document, after_miter);
+        studio.session.undo(studio.session.revision()).unwrap();
+        assert_eq!(studio.session.snapshot().document, after_cap);
+        studio.session.undo(studio.session.revision()).unwrap();
+        assert_eq!(studio.session.snapshot().document, after_inherited);
+        studio.session.undo(studio.session.revision()).unwrap();
+        assert_eq!(studio.session.snapshot().document, after_custom);
+        studio.session.undo(studio.session.revision()).unwrap();
+        assert_eq!(studio.session.snapshot().document, before);
+        studio.session.redo(studio.session.revision()).unwrap();
+        assert_eq!(studio.session.snapshot().document, after_custom);
+        studio.session.redo(studio.session.revision()).unwrap();
+        assert_eq!(studio.session.snapshot().document, after_inherited);
+        studio.session.redo(studio.session.revision()).unwrap();
+        assert_eq!(studio.session.snapshot().document, after_cap);
+        studio.session.redo(studio.session.revision()).unwrap();
+        assert_eq!(studio.session.snapshot().document, after_miter);
+        studio.session.redo(studio.session.revision()).unwrap();
+        assert_eq!(studio.session.snapshot().document, after_join);
+    }
+
+    #[test]
+    fn trim_path_numeric_fields_commit_enter_tab_and_focus_loss_atomically() {
+        let (mut document, (layer_id, _)) =
+            commit_path_stroke(&editor::blank(), &curve(), None, false, true).unwrap();
+        {
+            let layer = document
+                .composition_mut()
+                .layers
+                .iter_mut()
+                .find(|layer| layer.id == layer_id)
+                .unwrap();
+            let style = layer.path_style.as_mut().unwrap();
+            style.stroke.color_linear = Some([0.1, 0.2, 0.3, 1.]);
+            style.stroke.join = "miter".into();
+        }
+        document.validate().unwrap();
+        let mut studio = studio();
+        studio.replace_project(document);
+        studio.select_layer(&layer_id);
+        let ctx = egui::Context::default();
+        ctx.all_styles_mut(|style| style.animation_time = 0.);
+
+        let before_width = studio.session.snapshot().document;
+        type_number_at_width(&mut studio, &ctx, "Width", "6.5", 360.);
+        let staged_width = studio.session.snapshot().document;
+        assert_eq!(staged_width, before_width, "typing is staged until Enter");
+        stroke_properties_at_width(&mut studio, &ctx, vec![number_key(egui::Key::Enter)], 360.);
+        let after_width = studio.session.snapshot().document;
+        assert_eq!(path_style_for(&after_width, &layer_id).stroke.width, 6.5);
+        studio.session.undo(studio.session.revision()).unwrap();
+        assert_eq!(studio.session.snapshot().document, before_width);
+        studio.session.redo(studio.session.revision()).unwrap();
+        assert_eq!(studio.session.snapshot().document, after_width);
+
+        let before_opacity = studio.session.snapshot().document;
+        type_number_at_width(&mut studio, &ctx, "Opacity", "42", 360.);
+        stroke_properties_at_width(&mut studio, &ctx, vec![number_key(egui::Key::Tab)], 360.);
+        let after_opacity = studio.session.snapshot().document;
+        assert_eq!(
+            path_style_for(&after_opacity, &layer_id)
+                .stroke
+                .color_linear
+                .unwrap()[3],
+            0.42
+        );
+        studio.session.undo(studio.session.revision()).unwrap();
+        assert_eq!(studio.session.snapshot().document, before_opacity);
+        studio.session.redo(studio.session.revision()).unwrap();
+        assert_eq!(studio.session.snapshot().document, after_opacity);
+
+        let before_miter = studio.session.snapshot().document;
+        // Tab from Opacity deliberately focuses the next Number widget, Miter
+        // limit, so type into that already-open field instead of clicking it.
+        stroke_properties_at_width(
+            &mut studio,
+            &ctx,
+            vec![egui::Event::Text("2.5".into())],
+            360.,
+        );
+        let output = stroke_properties_at_width(&mut studio, &ctx, vec![], 360.);
+        let width_field = number_center(&ctx, &output, "Width");
+        click_property_at_width(&mut studio, &ctx, width_field, 360.);
+        let after_miter = studio.session.snapshot().document;
+        assert_eq!(
+            path_style_for(&after_miter, &layer_id).stroke.miter_limit,
+            2.5,
+            "clicking another number commits the accepted miter value"
+        );
+        stroke_properties_at_width(&mut studio, &ctx, vec![number_key(egui::Key::Escape)], 360.);
+        studio.session.undo(studio.session.revision()).unwrap();
+        assert_eq!(studio.session.snapshot().document, before_miter);
+        studio.session.redo(studio.session.revision()).unwrap();
+        assert_eq!(studio.session.snapshot().document, after_miter);
+
+        let before_trim = studio.session.snapshot().document;
+        type_number_at_width(&mut studio, &ctx, "Start", "28", 360.);
+        stroke_properties_at_width(&mut studio, &ctx, vec![number_key(egui::Key::Enter)], 360.);
+        let after_trim = studio.session.snapshot().document;
+        assert_eq!(path_style_for(&after_trim, &layer_id).trim_start, 28.);
+        assert!(after_trim
+            .composition()
+            .layers
+            .iter()
+            .find(|layer| layer.id == layer_id)
+            .unwrap()
+            .tracks
+            .iter()
+            .all(|track| track.property != "pathTrimStart"));
+        studio.session.undo(studio.session.revision()).unwrap();
+        assert_eq!(studio.session.snapshot().document, before_trim);
+        studio.session.redo(studio.session.revision()).unwrap();
+        assert_eq!(studio.session.snapshot().document, after_trim);
+
+        let mut keyed_document = after_trim.clone();
+        let zero = aetherflow_headless::document::Time::new(0, 1).unwrap();
+        let end = evaluate::frame_time(keyed_document.composition(), 24).unwrap();
+        let cti = evaluate::frame_time(keyed_document.composition(), 12).unwrap();
+        keyed_document
+            .composition_mut()
+            .layers
+            .iter_mut()
+            .find(|layer| layer.id == layer_id)
+            .unwrap()
+            .tracks
+            .push(aetherflow_headless::document::Track {
+                property: "pathTrimStart".into(),
+                interpolation: "linear".into(),
+                keys: vec![
+                    aetherflow_headless::document::Key {
+                        tangents: None,
+                        time: zero,
+                        value: serde_json::json!(10.),
+                    },
+                    aetherflow_headless::document::Key {
+                        tangents: None,
+                        time: end,
+                        value: serde_json::json!(30.),
+                    },
+                ],
+            });
+        keyed_document.validate().unwrap();
+        studio.replace_project(keyed_document);
+        studio.frame = 12;
+        let before_keyed_trim = studio.session.snapshot().document;
+        assert_eq!(
+            evaluate::value(
+                before_keyed_trim
+                    .composition()
+                    .layers
+                    .iter()
+                    .find(|layer| layer.id == layer_id)
+                    .unwrap(),
+                "pathTrimStart",
+                cti,
+            )
+            .unwrap(),
+            serde_json::json!(20.)
+        );
+        type_number_at_width(&mut studio, &ctx, "Start", "55", 360.);
+        stroke_properties_at_width(&mut studio, &ctx, vec![number_key(egui::Key::Tab)], 360.);
+        let after_keyed_trim = studio.session.snapshot().document;
+        let keyed_layer = after_keyed_trim
+            .composition()
+            .layers
+            .iter()
+            .find(|layer| layer.id == layer_id)
+            .unwrap();
+        let trim_track = keyed_layer
+            .tracks
+            .iter()
+            .find(|track| track.property == "pathTrimStart")
+            .unwrap();
+        assert_eq!(trim_track.keys.len(), 3);
+        assert_eq!(
+            trim_track
+                .keys
+                .iter()
+                .find(|key| key.time == cti)
+                .unwrap()
+                .value,
+            serde_json::json!(55.)
+        );
+        assert_eq!(
+            Document::parse(&after_keyed_trim.serialize().unwrap()).unwrap(),
+            after_keyed_trim
+        );
+        studio.session.undo(studio.session.revision()).unwrap();
+        assert_eq!(studio.session.snapshot().document, before_keyed_trim);
+        studio.session.redo(studio.session.revision()).unwrap();
+        assert_eq!(studio.session.snapshot().document, after_keyed_trim);
+
+        let before_escape = studio.session.snapshot().document;
+        type_number_at_width(&mut studio, &ctx, "Width", "123", 360.);
+        stroke_properties_at_width(&mut studio, &ctx, vec![number_key(egui::Key::Escape)], 360.);
+        assert_eq!(
+            studio.session.snapshot().document,
+            before_escape,
+            "Escape cancels the staged number"
+        );
+    }
+
+    #[test]
+    fn trim_path_number_drag_groups_changed_frames_into_one_undo() {
+        let (document, (layer_id, _)) =
+            commit_path_stroke(&editor::blank(), &curve(), None, false, true).unwrap();
+        let mut studio = studio();
+        studio.replace_project(document);
+        studio.select_layer(&layer_id);
+        let ctx = egui::Context::default();
+        let before = studio.session.snapshot().document;
+        let initial = stroke_properties_at_width(&mut studio, &ctx, vec![], 360.);
+        let origin = number_center(&ctx, &initial, "Width");
+        let gesture = 17_001;
+
+        studio.history_user_phase = true;
+        studio.history_gesture = Some(gesture);
+        stroke_properties_at_width(
+            &mut studio,
+            &ctx,
+            vec![egui::Event::PointerMoved(origin), button(origin, true)],
+            360.,
+        );
+        studio.history_user_phase = true;
+        studio.history_gesture = Some(gesture);
+        let first_move = origin + egui::vec2(12., 0.);
+        stroke_properties_at_width(
+            &mut studio,
+            &ctx,
+            vec![egui::Event::PointerMoved(first_move)],
+            360.,
+        );
+        let after_first_move = studio.session.snapshot().document;
+        let first_width = path_style_for(&after_first_move, &layer_id).stroke.width;
+        assert!(first_width > path_style_for(&before, &layer_id).stroke.width);
+
+        studio.history_user_phase = true;
+        studio.history_gesture = Some(gesture);
+        let final_move = origin + egui::vec2(32., 0.);
+        stroke_properties_at_width(
+            &mut studio,
+            &ctx,
+            vec![egui::Event::PointerMoved(final_move)],
+            360.,
+        );
+        let after_final_move = studio.session.snapshot().document;
+        let final_width = path_style_for(&after_final_move, &layer_id).stroke.width;
+        assert!(
+            final_width > first_width,
+            "drag applies intermediate previews"
+        );
+
+        studio.history_user_phase = true;
+        studio.history_gesture = Some(gesture);
+        stroke_properties_at_width(&mut studio, &ctx, vec![button(final_move, false)], 360.);
+        studio.history_user_phase = false;
+        studio.history_gesture = None;
+        let after = studio.session.snapshot().document;
+        assert_eq!(path_style_for(&after, &layer_id).stroke.width, final_width);
+
+        studio.session.undo(studio.session.revision()).unwrap();
+        assert_eq!(studio.session.snapshot().document, before);
+        studio.session.redo(studio.session.revision()).unwrap();
+        assert_eq!(studio.session.snapshot().document, after);
+    }
+
+    #[test]
+    fn custom_path_stroke_color_and_cap_join_reach_renderer() {
+        let mut points = vec![
+            [12., 16.],
+            [12., 16.],
+            [18., 16.],
+            [24., 16.],
+            [30., 16.],
+            [30., 16.],
+        ];
+        let (mut document, (layer_id, _)) =
+            commit_path_stroke(&editor::blank(), &points, None, false, true).unwrap();
+        {
+            let layer = document
+                .composition_mut()
+                .layers
+                .iter_mut()
+                .find(|layer| layer.id == layer_id)
+                .unwrap();
+            let style = layer.path_style.as_mut().unwrap();
+            style.stroke.width = 8.;
+            style.stroke.color_linear = Some([0., 1., 0., 1.]);
+            style.stroke.cap = "round".into();
+            style.stroke.join = "round".into();
+        }
+        let round = aetherflow_headless::render::at_frame(&document, 0).unwrap();
+        let round_green = round.pixels.iter().map(|pixel| pixel[1]).fold(0., f32::max);
+        let round_red = round.pixels.iter().map(|pixel| pixel[0]).fold(0., f32::max);
+        assert!(
+            round_green > 0.8 && round_red < 0.1,
+            "custom color is rendered"
+        );
+
+        document
+            .composition_mut()
+            .layers
+            .iter_mut()
+            .find(|layer| layer.id == layer_id)
+            .unwrap()
+            .path_style
+            .as_mut()
+            .unwrap()
+            .stroke
+            .cap = "butt".into();
+        let butt = aetherflow_headless::render::at_frame(&document, 0).unwrap();
+        assert_ne!(round.pixels, butt.pixels, "butt and round caps differ");
+
+        points = vec![
+            [8., 24.],
+            [8., 24.],
+            [8., 19.],
+            [8., 8.],
+            [8., 13.],
+            [13., 8.],
+            [24., 8.],
+            [19., 8.],
+            [24., 8.],
+        ];
+        let (mut joined, (joined_id, _)) =
+            commit_path_stroke(&editor::blank(), &points, None, false, true).unwrap();
+        {
+            let style = joined
+                .composition_mut()
+                .layers
+                .iter_mut()
+                .find(|layer| layer.id == joined_id)
+                .unwrap()
+                .path_style
+                .as_mut()
+                .unwrap();
+            style.fill_enabled = false;
+            style.stroke.enabled = true;
+            style.stroke.width = 8.;
+            style.stroke.color_linear = Some([0., 1., 0., 1.]);
+            style.stroke.join = "miter".into();
+        }
+        let miter = aetherflow_headless::render::at_frame(&joined, 0).unwrap();
+        assert!(
+            miter.pixels.iter().any(|pixel| pixel[1] > 0.8),
+            "the miter fixture must render visible stroke pixels"
+        );
+        joined
+            .composition_mut()
+            .layers
+            .iter_mut()
+            .find(|layer| layer.id == joined_id)
+            .unwrap()
+            .path_style
+            .as_mut()
+            .unwrap()
+            .stroke
+            .join = "bevel".into();
+        let bevel = aetherflow_headless::render::at_frame(&joined, 0).unwrap();
+        assert!(
+            bevel.pixels.iter().any(|pixel| pixel[1] > 0.8),
+            "the bevel fixture must render visible stroke pixels"
+        );
+        assert_ne!(miter.pixels, bevel.pixels, "miter and bevel joins differ");
+    }
+
+    #[test]
+    fn zero_handle_corner_stroke_reports_visibility_and_join_coverage() {
+        let points = vec![
+            [8., 24.],
+            [8., 24.],
+            [8., 16.],
+            [8., 8.],
+            [8., 8.],
+            [16., 8.],
+            [24., 8.],
+            [24., 8.],
+            [24., 8.],
+        ];
+        let (mut base, (layer_id, _)) =
+            commit_path_stroke(&editor::blank(), &points, None, false, true).unwrap();
+        {
+            let layer = base
+                .composition_mut()
+                .layers
+                .iter_mut()
+                .find(|layer| layer.id == layer_id)
+                .unwrap();
+            let style = layer.path_style.as_mut().unwrap();
+            style.fill_enabled = false;
+            style.stroke.enabled = true;
+            style.stroke.width = 8.;
+            style.stroke.color_linear = None;
+            style.stroke.join = "miter".into();
+        }
+        let background = [0.015_f32, 0.025, 0.065, 1.0];
+        let metrics = |image: &aetherflow_headless::render::Image| {
+            let visible = image
+                .pixels
+                .iter()
+                .filter(|pixel| {
+                    pixel
+                        .iter()
+                        .zip(background)
+                        .any(|(actual, background)| (*actual - background).abs() > 0.002)
+                })
+                .count();
+            let green = image
+                .pixels
+                .iter()
+                .map(|pixel| pixel[1])
+                .fold(0.0_f32, f32::max);
+            (visible, green)
+        };
+        let inherited_miter = aetherflow_headless::render::at_frame(&base, 0).unwrap();
+        let mut inherited_bevel_doc = base.clone();
+        inherited_bevel_doc
+            .composition_mut()
+            .layers
+            .iter_mut()
+            .find(|layer| layer.id == layer_id)
+            .unwrap()
+            .path_style
+            .as_mut()
+            .unwrap()
+            .stroke
+            .join = "bevel".into();
+        let inherited_bevel =
+            aetherflow_headless::render::at_frame(&inherited_bevel_doc, 0).unwrap();
+
+        let mut custom_miter_doc = base.clone();
+        custom_miter_doc
+            .composition_mut()
+            .layers
+            .iter_mut()
+            .find(|layer| layer.id == layer_id)
+            .unwrap()
+            .path_style
+            .as_mut()
+            .unwrap()
+            .stroke
+            .color_linear = Some([0., 1., 0., 1.]);
+        let custom_miter = aetherflow_headless::render::at_frame(&custom_miter_doc, 0).unwrap();
+        let mut custom_bevel_doc = custom_miter_doc.clone();
+        custom_bevel_doc
+            .composition_mut()
+            .layers
+            .iter_mut()
+            .find(|layer| layer.id == layer_id)
+            .unwrap()
+            .path_style
+            .as_mut()
+            .unwrap()
+            .stroke
+            .join = "bevel".into();
+        let custom_bevel = aetherflow_headless::render::at_frame(&custom_bevel_doc, 0).unwrap();
+
+        let (inherited_visible, inherited_green) = metrics(&inherited_miter);
+        let (custom_visible, custom_green) = metrics(&custom_miter);
+        let (_, custom_bevel_green) = metrics(&custom_bevel);
+        let differing_join_pixels = custom_miter
+            .pixels
+            .iter()
+            .zip(&custom_bevel.pixels)
+            .filter(|(left, right)| left != right)
+            .count();
+        let inherited_join_difference = inherited_miter
+            .pixels
+            .iter()
+            .zip(&inherited_bevel.pixels)
+            .filter(|(left, right)| left != right)
+            .count();
+        eprintln!(
+            "zero-handle stroke metrics: inherited visible={inherited_visible}, max-green={inherited_green}, join-difference-pixels={inherited_join_difference}; custom visible={custom_visible}, miter max-green={custom_green}, bevel max-green={custom_bevel_green}, join-difference-pixels={differing_join_pixels}"
+        );
+        assert!(inherited_visible > 0, "inherited stroke should be visible");
+        assert!(
+            custom_visible > 0 && custom_green > 0.8,
+            "custom green stroke should be visible"
+        );
+        assert!(
+            differing_join_pixels > 0 && inherited_join_difference > 0,
+            "zero-handle right-angle miter and bevel should rasterize differently"
+        );
+        base.validate().unwrap();
+    }
+
+    #[test]
+    fn converting_shared_legacy_path_is_unique_and_undoable() {
+        let (mut legacy, (first_id, _)) = commit_path(&editor::blank(), &curve(), None).unwrap();
+        let mut second = legacy
+            .composition()
+            .layers
+            .iter()
+            .find(|layer| layer.id == first_id)
+            .unwrap()
+            .clone();
+        second.id = "shared-legacy-instance".into();
+        legacy.composition_mut().layer_order.push(second.id.clone());
+        legacy.composition_mut().layers.push(second);
+        legacy.validate().unwrap();
+        let original = legacy.clone();
+        let old_source = legacy
+            .composition()
+            .layers
+            .iter()
+            .find(|layer| layer.id == first_id)
+            .unwrap()
+            .source
+            .clone()
+            .unwrap();
+        let path_points = legacy
+            .composition()
+            .layers
+            .iter()
+            .find(|layer| layer.id == first_id)
+            .unwrap()
+            .shape
+            .as_ref()
+            .unwrap()
+            .points
+            .clone();
+        let (converted, _) = commit_path_stroke(
+            &legacy,
+            &path_points,
+            Some((first_id.clone(), None)),
+            true,
+            true,
+        )
+        .unwrap();
+        let first = converted
+            .composition()
+            .layers
+            .iter()
+            .find(|layer| layer.id == first_id)
+            .unwrap();
+        let second = converted
+            .composition()
+            .layers
+            .iter()
+            .find(|layer| layer.id == "shared-legacy-instance")
+            .unwrap();
+        assert_ne!(first.source.as_deref(), Some(old_source.as_str()));
+        assert!(first.path_style.is_some());
+        assert!(second.path_style.is_none());
+        assert_eq!(second.source.as_deref(), Some(old_source.as_str()));
+        assert!(converted
+            .assets
+            .iter()
+            .find(|asset| asset.id == old_source)
+            .unwrap()
+            .shape
+            .is_some());
+
+        let mut session = Session::new(legacy).unwrap();
+        session
+            .apply(
+                0,
+                &[Command::ReplaceDocument {
+                    document: converted.clone(),
+                }],
+            )
+            .unwrap();
+        session.undo(session.revision()).unwrap();
+        assert_eq!(session.snapshot().document, original);
+        session.redo(session.revision()).unwrap();
+        assert_eq!(session.snapshot().document, converted);
     }
 }

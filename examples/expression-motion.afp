@@ -1,0 +1,142 @@
+AETHERFLOW PROJECT 1
+{
+  "format": "aetherflow.project",
+  "schemaVersion": 1,
+  "requiredFeatures": [
+    "composition.v1",
+    "solid.v1",
+    "linear-tracks.v1",
+    "normal-over.v1",
+    "scalar-expressions.v1",
+    "transform-2d.v1",
+    "project-items.v1"
+  ],
+  "documentId": "expression-demo",
+  "assets": [
+    {
+      "name": "Midnight",
+      "type": "solid",
+      "size": [
+        640,
+        360
+      ],
+      "colorLinear": [
+        0.015,
+        0.025,
+        0.065,
+        1
+      ],
+      "id": "solid-blue-source"
+    },
+    {
+      "name": "Expression coral",
+      "type": "solid",
+      "size": [
+        70,
+        70
+      ],
+      "colorLinear": [
+        0.9,
+        0.22,
+        0.08,
+        1
+      ],
+      "id": "solid-red-source"
+    }
+  ],
+  "compositions": [
+    {
+      "id": "comp-001",
+      "name": "Expression motion",
+      "width": 640,
+      "height": 360,
+      "fps": {
+        "num": 24,
+        "den": 1
+      },
+      "duration": {
+        "num": 4,
+        "den": 1
+      },
+      "workingSpace": "linear-srgb",
+      "coverage": "pixel-center-point-v1",
+      "layerOrder": [
+        "solid-blue",
+        "solid-red"
+      ],
+      "layers": [
+        {
+          "id": "solid-blue",
+          "type": "solid",
+          "name": "Midnight",
+          "size": [
+            640,
+            360
+          ],
+          "colorLinear": [
+            0.015,
+            0.025,
+            0.065,
+            1
+          ],
+          "position": [
+            0,
+            0
+          ],
+          "opacity": 1,
+          "visible": true,
+          "blend": "normal",
+          "tracks": [],
+          "source": "solid-blue-source"
+        },
+        {
+          "id": "solid-red",
+          "type": "solid",
+          "name": "Expression coral",
+          "size": [
+            70,
+            70
+          ],
+          "colorLinear": [
+            0.9,
+            0.22,
+            0.08,
+            1
+          ],
+          "position": [
+            285,
+            145
+          ],
+          "opacity": 0.5,
+          "visible": true,
+          "blend": "normal",
+          "tracks": [],
+          "expressions": {
+            "positionX": {
+              "version": 1,
+              "enabled": true,
+              "source": "value + 160 * sin(pi * time)"
+            },
+            "positionY": {
+              "version": 1,
+              "enabled": true,
+              "source": "value + 55 * cos(pi * time)"
+            },
+            "rotation": {
+              "version": 1,
+              "enabled": true,
+              "source": "20 * sin(2 * pi * time)"
+            }
+          },
+          "source": "solid-red-source"
+        }
+      ]
+    }
+  ],
+  "extensions": {
+    "org.aetherflow.foundation": {
+      "status": "Proposed fixture, no application exists",
+      "packageVersion": "0.1.0"
+    }
+  }
+}

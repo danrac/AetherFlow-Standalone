@@ -1,15 +1,16 @@
 # Particle system design
 
-> **Implementation status (2026-10-03):** This document mixes original design
+> **Implementation status (updated 2026-10-05):** This document mixes original design
 > intent with later implementation details. The source now has a usable,
 > bounded particle effect path, including seeded point/field/image/precomp/curve
 > emission, sprite sources, appearance variation, and project-associated bake
 > and freeze for supported layer effects. It is not a full Particular-equivalent
 > system: graph-node bake references, bound graph emitters, full 3D/camera
-> integration, animated emission timing, and some advanced force/appearance
-> controls remain unsupported. Tests for appearance and bake passed in the
-> 2026-10-03 run; GPU and interactive performance/artist acceptance were not
-> tested. Details and exact evidence are in the
+> integration, and some advanced force/appearance controls remain unsupported.
+> Particle System v2 Continuous Rate now has a bounded Hold/Linear Timeline
+> track; animated-rate bake integration is not established. The Oct 5 CPU/GPU
+> validation passed, but this source snapshot has no current-source live UI
+> acceptance. Details and exact evidence are in the
 > [implementation audit](IMPLEMENTATION-AUDIT-2026-10-03.md#3d-animation-paths-and-effects).
 
 **Status:** Deterministic point/box simulation v1/v2, analytic-state bake and
@@ -43,8 +44,9 @@ effect nodes use the same evaluator. The external persistent worker implements
 the same opt-in parameters and deterministic SplitMix-derived birth sampling.
 
 V2 snapshots simulation-driving tracks at birth and preserves stable IDs
-across seeks. Animated emission rate is rejected until its integration policy
-is defined. The sidecar stores compact analytic birth state, not rendered
+across seeks. The original design-stage limitation below predates the bounded
+Timeline rate-key authoring follow-up described at the end of this document.
+The sidecar stores compact analytic birth state, not rendered
 frames; it is versioned, SHA-256 checked, cancellable, written atomically, and
 managed during Collect/Save As. V1 baking rejects animated simulation drivers;
 v2 bakes use its documented birth-snapshot semantics. Layer effects expose
@@ -277,8 +279,14 @@ project-managed bake sidecar stores versioned particle state and enough
 checkpoints for deterministic seeking over the selected work area or a custom
 range. Keep this data out of the main project JSON. Reference it with a
 portable project-relative path, checksum, format version, and source identity.
-Collect and Save As must copy and relink the sidecar just like other owned
-project resources; clear-cache deletes only sidecars owned by that project.
+Save As stages and validates sidecars referenced by the current document and
+rebases those references, including matching Undo/Redo snapshots, only after
+the project save succeeds. This metadata rebase does not collect unrelated
+media or distinct historical bakes that are absent from the current document.
+The current **Clear** action removes the document's bake reference; it does not
+delete the orphaned cache file. Safe ownership-aware orphan cleanup remains
+unfinished. The broader cache-collection and cleanup behavior below remains a
+design requirement, not a claim about the current implementation.
 
 Expose **Bake Simulation** with progress and cancellation, **Freeze / Use
 Baked**, **Re-bake**, and **Clear**. Freeze explicitly selects a compatible
@@ -368,8 +376,9 @@ measured features, not product comparisons.
 ## Open decisions
 
 - A timebase-aware frame-valued emission UI; the current controls use seconds.
-- An explicit policy for animated continuous emission rate; v2 baking refuses
-  it rather than approximating integration.
+- Bake-time integration semantics for animated continuous emission rate. The
+  Timeline can author the bounded v2 rate track, but this design document does
+  not claim that baking integrates that animated rate.
 - Literal one-particle-per-eligible-pixel emission from precomposition sources
   (direct image layers are implemented with exact preflight counts and an
   explicit threshold).
@@ -386,3 +395,12 @@ measured features, not product comparisons.
 
 The implemented bounded system is not a general 3D particle simulator and
 does not promise third-party feature parity.
+
+## Timeline rate-key follow-up — 2026-10-05
+
+Particle System v2 Continuous mode supports a positive 0.001–1000
+particles-per-second Rate track in the Timeline. Hold and Linear interpolation
+are supported; start/end times and burst timing remain static. The earlier
+design-stage statement that animated emission rate was rejected is historical
+for Timeline authoring. This update does not assert animated-rate bake
+integration semantics.

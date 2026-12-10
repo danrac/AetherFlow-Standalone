@@ -1,0 +1,461 @@
+{
+  "python": "3.12.13 (main, Mar  3 2026, 12:39:30) [Clang 17.0.0 (clang-1700.6.3.2)]",
+  "dependencies": [
+    {
+      "name": "altgraph",
+      "version": "0.17.5",
+      "homepage": "https://altgraph.readthedocs.io",
+      "project_urls": [
+        "Documentation, https://altgraph.readthedocs.io/en/latest/",
+        "Issue tracker, https://github.com/ronaldoussoren/altgraph/issues",
+        "Repository, https://github.com/ronaldoussoren/altgraph"
+      ],
+      "license_files": [
+        "altgraph-0.17.5/fb197afb-LICENSE"
+      ]
+    },
+    {
+      "name": "antlr4-python3-runtime",
+      "version": "4.9.3",
+      "homepage": "http://www.antlr.org",
+      "project_urls": [],
+      "license_files": [
+        "antlr4-python3-runtime-4.9.3/METADATA-LICENSE.txt"
+      ]
+    },
+    {
+      "name": "filelock",
+      "version": "3.32.6",
+      "homepage": null,
+      "project_urls": [
+        "Documentation, https://py-filelock.readthedocs.io",
+        "Homepage, https://github.com/tox-dev/py-filelock",
+        "Source, https://github.com/tox-dev/py-filelock",
+        "Tracker, https://github.com/tox-dev/py-filelock/issues"
+      ],
+      "license_files": [
+        "filelock-3.32.6/210556cf-LICENSE"
+      ]
+    },
+    {
+      "name": "fsspec",
+      "version": "2026.7.0",
+      "homepage": null,
+      "project_urls": [
+        "Changelog, https://filesystem-spec.readthedocs.io/en/latest/changelog.html",
+        "Documentation, https://filesystem-spec.readthedocs.io/en/latest/",
+        "Homepage, https://github.com/fsspec/filesystem_spec"
+      ],
+      "license_files": [
+        "fsspec-2026.7.0/0f926ee2-LICENSE"
+      ]
+    },
+    {
+      "name": "hydra-core",
+      "version": "1.3.2",
+      "homepage": "https://github.com/facebookresearch/hydra",
+      "project_urls": [],
+      "license_files": [
+        "hydra-core-1.3.2/ad44b4d9-LICENSE"
+      ]
+    },
+    {
+      "name": "iopath",
+      "version": "0.1.10",
+      "homepage": "https://github.com/facebookresearch/iopath",
+      "project_urls": [],
+      "license_files": [
+        "iopath-0.1.10/20be181a-LICENSE"
+      ]
+    },
+    {
+      "name": "Jinja2",
+      "version": "3.1.6",
+      "homepage": null,
+      "project_urls": [
+        "Changes, https://jinja.palletsprojects.com/changes/",
+        "Chat, https://discord.gg/pallets",
+        "Documentation, https://jinja.palletsprojects.com/",
+        "Donate, https://palletsprojects.com/donate",
+        "Source, https://github.com/pallets/jinja/"
+      ],
+      "license_files": [
+        "Jinja2-3.1.6/b0ec1e61-LICENSE.txt"
+      ]
+    },
+    {
+      "name": "llvmlite",
+      "version": "0.44.0",
+      "homepage": "http://llvmlite.readthedocs.io",
+      "project_urls": [
+        "Source, https://github.com/numba/llvmlite"
+      ],
+      "license_files": [
+        "llvmlite-0.44.0/404035d1-LICENSE",
+        "llvmlite-0.44.0/bb5dfa2a-LICENSE.thirdparty"
+      ]
+    },
+    {
+      "name": "macholib",
+      "version": "1.16.4",
+      "homepage": "http://github.com/ronaldoussoren/macholib",
+      "project_urls": [
+        "Documentation, https://macholib.readthedocs.io/en/latest/",
+        "Issue tracker, https://github.com/ronaldoussoren/macholib/issues",
+        "Repository, https://github.com/ronaldoussoren/macholib"
+      ],
+      "license_files": [
+        "macholib-1.16.4/7f2d5c6b-LICENSE"
+      ]
+    },
+    {
+      "name": "MarkupSafe",
+      "version": "3.0.3",
+      "homepage": null,
+      "project_urls": [
+        "Donate, https://palletsprojects.com/donate",
+        "Documentation, https://markupsafe.palletsprojects.com/",
+        "Changes, https://markupsafe.palletsprojects.com/page/changes/",
+        "Source, https://github.com/pallets/markupsafe/",
+        "Chat, https://discord.gg/pallets"
+      ],
+      "license_files": [
+        "MarkupSafe-3.0.3/2102cfff-LICENSE.txt"
+      ]
+    },
+    {
+      "name": "mpmath",
+      "version": "1.3.0",
+      "homepage": "http://mpmath.org/",
+      "project_urls": [
+        "Source, https://github.com/fredrik-johansson/mpmath",
+        "Tracker, https://github.com/fredrik-johansson/mpmath/issues",
+        "Documentation, http://mpmath.org/doc/current/"
+      ],
+      "license_files": [
+        "mpmath-1.3.0/21b64ce3-LICENSE"
+      ]
+    },
+    {
+      "name": "networkx",
+      "version": "3.6.1",
+      "homepage": null,
+      "project_urls": [
+        "Homepage, https://networkx.org/",
+        "Bug Tracker, https://github.com/networkx/networkx/issues",
+        "Documentation, https://networkx.org/documentation/stable/",
+        "Source Code, https://github.com/networkx/networkx"
+      ],
+      "license_files": [
+        "networkx-3.6.1/b3db7af0-LICENSE.txt"
+      ]
+    },
+    {
+      "name": "numba",
+      "version": "0.61.0",
+      "homepage": "https://numba.pydata.org",
+      "project_urls": [],
+      "license_files": [
+        "numba-0.61.0/fb38ac27-LICENSE",
+        "numba-0.61.0/e31fc0a6-LICENSES.third-party"
+      ]
+    },
+    {
+      "name": "numpy",
+      "version": "1.26.4",
+      "homepage": "https://numpy.org",
+      "project_urls": [
+        "Homepage, https://numpy.org",
+        "Documentation, https://numpy.org/doc/",
+        "Source, https://github.com/numpy/numpy",
+        "Download, https://pypi.org/project/numpy/#files",
+        "Tracker, https://github.com/numpy/numpy/issues",
+        "Release notes, https://numpy.org/doc/stable/release"
+      ],
+      "license_files": [
+        "numpy-1.26.4/43f4a8a3-LICENSE.txt",
+        "numpy-1.26.4/e27e0807-LICENSE.txt",
+        "numpy-1.26.4/ddfcf346-LICENSE",
+        "numpy-1.26.4/c21c9379-LICENSE.md"
+      ]
+    },
+    {
+      "name": "omegaconf",
+      "version": "2.3.1",
+      "homepage": "https://github.com/omry/omegaconf",
+      "project_urls": [],
+      "license_files": [
+        "omegaconf-2.3.1/21779fc6-LICENSE"
+      ]
+    },
+    {
+      "name": "packaging",
+      "version": "26.3",
+      "homepage": null,
+      "project_urls": [
+        "Documentation, https://packaging.pypa.io/",
+        "Source, https://github.com/pypa/packaging"
+      ],
+      "license_files": [
+        "packaging-26.3/11c854e2-LICENSE",
+        "packaging-26.3/e9a5bac8-LICENSE.APACHE",
+        "packaging-26.3/ef96a084-LICENSE.BSD"
+      ]
+    },
+    {
+      "name": "pillow",
+      "version": "11.0.0",
+      "homepage": null,
+      "project_urls": [
+        "Changelog, https://github.com/python-pillow/Pillow/blob/main/CHANGES.rst",
+        "Documentation, https://pillow.readthedocs.io",
+        "Funding, https://tidelift.com/subscription/pkg/pypi-pillow?utm_source=pypi-pillow&utm_medium=pypi",
+        "Homepage, https://python-pillow.org",
+        "Mastodon, https://fosstodon.org/@pillow",
+        "Release notes, https://pillow.readthedocs.io/en/stable/releasenotes/index.html",
+        "Source, https://github.com/python-pillow/Pillow"
+      ],
+      "license_files": [
+        "pillow-11.0.0/f396a116-LICENSE"
+      ]
+    },
+    {
+      "name": "pip",
+      "version": "26.0",
+      "homepage": null,
+      "project_urls": [
+        "Changelog, https://pip.pypa.io/en/stable/news/",
+        "Documentation, https://pip.pypa.io",
+        "Homepage, https://pip.pypa.io/",
+        "Source, https://github.com/pypa/pip"
+      ],
+      "license_files": [
+        "pip-26.0/414930d0-AUTHORS.txt",
+        "pip-26.0/eb304749-LICENSE.txt",
+        "pip-26.0/50b5382b-LICENSE.txt",
+        "pip-26.0/7afcfe92-LICENSE",
+        "pip-26.0/2c9772d6-LICENSE.txt",
+        "pip-26.0/c291f41e-LICENSE.txt",
+        "pip-26.0/00cf0c08-LICENSE",
+        "pip-26.0/7476c793-LICENSE.md",
+        "pip-26.0/0138661d-COPYING",
+        "pip-26.0/7faebaf3-LICENSE",
+        "pip-26.0/bd396219-LICENSE.APACHE",
+        "pip-26.0/7e7c2b65-LICENSE.BSD",
+        "pip-26.0/24a0ff98-LICENSE",
+        "pip-26.0/1c4b4f00-LICENSE",
+        "pip-26.0/5bad85d4-LICENSE",
+        "pip-26.0/3a4c3848-LICENSE",
+        "pip-26.0/749ff277-LICENSE",
+        "pip-26.0/de868cfd-LICENSE",
+        "pip-26.0/fccdf21f-LICENSE",
+        "pip-26.0/c1fddb01-LICENSE",
+        "pip-26.0/d7565306-LICENSE",
+        "pip-26.0/0b5ef9f8-LICENSE",
+        "pip-26.0/c948d31f-LICENSE.txt",
+        "pip-26.0/c41fdd4a-LICENSE.txt",
+        "pip-26.0/ba5c9fe9-LICENSE",
+        "pip-26.0/ef85ffb2-LICENSE.txt",
+        "pip-26.0/e976c6a8-LICENSE.txt",
+        "pip-26.0/a2ada580-LICENSE",
+        "pip-26.0/c983bbef-LICENSE.md",
+        "pip-26.0/28d0dd68-COPYING",
+        "pip-26.0/840f56b8-LICENSE",
+        "pip-26.0/eb332b84-LICENSE.APACHE",
+        "pip-26.0/6d4ee335-LICENSE.BSD",
+        "pip-26.0/e2746e42-LICENSE",
+        "pip-26.0/5847ccf1-LICENSE",
+        "pip-26.0/b04af226-LICENSE",
+        "pip-26.0/d9a107c5-LICENSE",
+        "pip-26.0/1ee72cc7-LICENSE",
+        "pip-26.0/9e7a953a-LICENSE",
+        "pip-26.0/c71e4af6-LICENSE",
+        "pip-26.0/1e6e78cd-LICENSE",
+        "pip-26.0/94559abf-LICENSE",
+        "pip-26.0/5049051d-LICENSE",
+        "pip-26.0/559b62f8-LICENSE.txt"
+      ]
+    },
+    {
+      "name": "portalocker",
+      "version": "4.3.0",
+      "homepage": null,
+      "project_urls": [
+        "homepage, https://github.com/wolph/portalocker/",
+        "documentation, https://portalocker.readthedocs.io/en/latest/",
+        "repository, https://github.com/wolph/portalocker/"
+      ],
+      "license_files": [
+        "portalocker-4.3.0/746d2cdf-LICENSE"
+      ]
+    },
+    {
+      "name": "pyinstaller",
+      "version": "6.11.1",
+      "homepage": "https://www.pyinstaller.org/",
+      "project_urls": [
+        "Source, https://github.com/pyinstaller/pyinstaller"
+      ],
+      "license_files": [
+        "pyinstaller-6.11.1/f1466860-COPYING.txt"
+      ]
+    },
+    {
+      "name": "pyinstaller-hooks-contrib",
+      "version": "2026.7",
+      "homepage": "https://github.com/pyinstaller/pyinstaller-hooks-contrib",
+      "project_urls": [],
+      "license_files": [
+        "pyinstaller-hooks-contrib-2026.7/ee2d9816-LICENSE"
+      ]
+    },
+    {
+      "name": "PyMatting",
+      "version": "1.1.13",
+      "homepage": "https://pymatting.github.io",
+      "project_urls": [
+        "Source, https://github.com/pymatting/pymatting"
+      ],
+      "license_files": [
+        "PyMatting-1.1.13/3100488d-LICENSE.md"
+      ]
+    },
+    {
+      "name": "PyYAML",
+      "version": "6.0.3",
+      "homepage": "https://pyyaml.org/",
+      "project_urls": [
+        "Bug Tracker, https://github.com/yaml/pyyaml/issues",
+        "CI, https://github.com/yaml/pyyaml/actions",
+        "Documentation, https://pyyaml.org/wiki/PyYAMLDocumentation",
+        "Mailing lists, http://lists.sourceforge.net/lists/listinfo/yaml-core",
+        "Source Code, https://github.com/yaml/pyyaml"
+      ],
+      "license_files": [
+        "PyYAML-6.0.3/1f5c9467-LICENSE"
+      ]
+    },
+    {
+      "name": "SAM-2",
+      "version": "1.0",
+      "homepage": "https://github.com/facebookresearch/sam2",
+      "project_urls": [],
+      "license_files": [
+        "SAM-2-1.0/7df4dafb-LICENSE",
+        "SAM-2-1.0/150f8a71-LICENSE_cctorch"
+      ]
+    },
+    {
+      "name": "scipy",
+      "version": "1.14.1",
+      "homepage": "https://scipy.org/",
+      "project_urls": [
+        "Homepage, https://scipy.org/",
+        "Documentation, https://docs.scipy.org/doc/scipy/",
+        "Source, https://github.com/scipy/scipy",
+        "Download, https://github.com/scipy/scipy/releases",
+        "Tracker, https://github.com/scipy/scipy/issues"
+      ],
+      "license_files": [
+        "scipy-1.14.1/c5182f57-LICENSE.txt",
+        "scipy-1.14.1/12543513-LICENSE",
+        "scipy-1.14.1/260d69ad-LICENSE.md",
+        "scipy-1.14.1/02c7183a-COPYING",
+        "scipy-1.14.1/1483038d-COPYING.txt"
+      ]
+    },
+    {
+      "name": "setuptools",
+      "version": "84.0.0",
+      "homepage": null,
+      "project_urls": [
+        "Source, https://github.com/pypa/setuptools",
+        "Documentation, https://setuptools.pypa.io/",
+        "Changelog, https://setuptools.pypa.io/en/stable/history.html"
+      ],
+      "license_files": [
+        "setuptools-84.0.0/aeab75b4-LICENSE",
+        "setuptools-84.0.0/b8b1f5f0-LICENSE",
+        "setuptools-84.0.0/c9e41e71-LICENSE",
+        "setuptools-84.0.0/4a7fd6a9-LICENSE",
+        "setuptools-84.0.0/9fe05a31-LICENSE",
+        "setuptools-84.0.0/4d09286a-LICENSE",
+        "setuptools-84.0.0/63a92caf-LICENSE",
+        "setuptools-84.0.0/6562dd76-LICENSE",
+        "setuptools-84.0.0/c2780f51-LICENSE",
+        "setuptools-84.0.0/123439bf-LICENSE.APACHE",
+        "setuptools-84.0.0/c80865de-LICENSE.BSD",
+        "setuptools-84.0.0/d6b8bc45-LICENSE",
+        "setuptools-84.0.0/1ab641e9-LICENSE",
+        "setuptools-84.0.0/8b28658c-LICENSE.txt",
+        "setuptools-84.0.0/0e45092c-LICENSE",
+        "setuptools-84.0.0/4094fd35-NOTICE",
+        "setuptools-84.0.0/e972ee51-NOTICE"
+      ]
+    },
+    {
+      "name": "sympy",
+      "version": "1.13.1",
+      "homepage": "https://sympy.org",
+      "project_urls": [
+        "Source, https://github.com/sympy/sympy"
+      ],
+      "license_files": [
+        "sympy-1.13.1/325fe761-AUTHORS",
+        "sympy-1.13.1/486d1b0c-LICENSE",
+        "sympy-1.13.1/94e2a313-LICENSE.txt"
+      ]
+    },
+    {
+      "name": "torch",
+      "version": "2.5.1",
+      "homepage": "https://pytorch.org/",
+      "project_urls": [],
+      "license_files": [
+        "torch-2.5.1/2d0425a4-LICENSE",
+        "torch-2.5.1/adb82cd6-NOTICE"
+      ]
+    },
+    {
+      "name": "torchvision",
+      "version": "0.20.1",
+      "homepage": "https://github.com/pytorch/vision",
+      "project_urls": [],
+      "license_files": [
+        "torchvision-0.20.1/74a27b22-LICENSE"
+      ]
+    },
+    {
+      "name": "tqdm",
+      "version": "4.67.1",
+      "homepage": null,
+      "project_urls": [
+        "homepage, https://tqdm.github.io",
+        "repository, https://github.com/tqdm/tqdm",
+        "changelog, https://tqdm.github.io/releases",
+        "wiki, https://github.com/tqdm/tqdm/wiki"
+      ],
+      "license_files": [
+        "tqdm-4.67.1/METADATA-LICENSE.txt"
+      ]
+    },
+    {
+      "name": "typing_extensions",
+      "version": "4.16.0",
+      "homepage": null,
+      "project_urls": [
+        "Bug Tracker, https://github.com/python/typing_extensions/issues",
+        "Changes, https://github.com/python/typing_extensions/blob/main/CHANGELOG.md",
+        "Documentation, https://typing-extensions.readthedocs.io/",
+        "Home, https://github.com/python/typing_extensions",
+        "Q & A, https://github.com/python/typing/discussions",
+        "Repository, https://github.com/python/typing_extensions"
+      ],
+      "license_files": [
+        "typing_extensions-4.16.0/2231b6c4-LICENSE"
+      ]
+    }
+  ],
+  "scope": "Installed development/runtime packages; notices include build-only tools. Frozen app includes runtime subset.",
+  "caveat": "Local alpha. libquadmath LGPL source/relink distribution requirements must be met before external binary publication; see RUNTIME.md."
+}

@@ -1,0 +1,260 @@
+{
+  "apiVersion": 1,
+  "id": "com.aetherflow.builtin.particles",
+  "version": "1.1.0",
+  "name": "Particles",
+  "category": "Generate",
+  "description": "External persistent-worker replacement with legacy compatibility and an opt-in deterministic point, box, and host-resolved Curve particle system.",
+  "inputs": [
+    {
+      "id": "image",
+      "valueType": "image.rgba32f.premultiplied",
+      "description": "Premultiplied linear RGBA image; legacy mode uses its alpha as a particle mask, system mode uses only dimensions and time.",
+      "units": "pixels",
+      "coordinateSpace": "top-left pixel-edge origin",
+      "timeDomain": "composition rational seconds"
+    }
+  ],
+  "outputs": [
+    {
+      "id": "image",
+      "valueType": "image.rgba32f.premultiplied",
+      "description": "Premultiplied linear RGBA effect output.",
+      "units": "pixels",
+      "coordinateSpace": "top-left pixel-edge origin",
+      "timeDomain": "composition rational seconds"
+    }
+  ],
+  "parameters": [
+    {
+      "id": "amount",
+      "name": "Amount",
+      "valueType": "number",
+      "description": "Blend amount or particle count, matching the legacy effect.",
+      "units": "ratio",
+      "default": 80,
+      "minimum": 0,
+      "maximum": 500
+    },
+    {
+      "id": "size",
+      "name": "Size",
+      "valueType": "number",
+      "description": "Particle radius in pixels.",
+      "units": "pixels",
+      "default": 3,
+      "minimum": 1,
+      "maximum": 30
+    },
+    {
+      "id": "speed",
+      "name": "Speed",
+      "valueType": "number",
+      "description": "Vertical particle speed.",
+      "units": "pixels/s",
+      "default": 40,
+      "minimum": -500,
+      "maximum": 500
+    },
+    {
+      "id": "seed",
+      "name": "Seed",
+      "valueType": "integer",
+      "description": "Deterministic particle seed.",
+      "units": "integer",
+      "default": 1,
+      "minimum": 0,
+      "maximum": 65535
+    },
+    {
+      "id": "particle_system_version",
+      "name": "Particle System",
+      "valueType": "integer",
+      "description": "0 preserves legacy particles; 1 opts into v1 static settings; 2 snapshots supported animated settings at particle birth.",
+      "units": "version",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 2
+    },
+    {
+      "id": "emitter_shape",
+      "name": "Emitter Shape",
+      "valueType": "integer",
+      "description": "UI enum: Point, Box, Curve, or Image; bound emitter positions are host-resolved.",
+      "units": "enum",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 3
+    },
+    {
+      "id": "emitter_x",
+      "name": "Center Offset X",
+      "valueType": "number",
+      "description": "Horizontal offset from composition center.",
+      "units": "pixels",
+      "default": 0,
+      "minimum": -100000,
+      "maximum": 100000
+    },
+    {
+      "id": "emitter_y",
+      "name": "Center Offset Y",
+      "valueType": "number",
+      "description": "Vertical offset from composition center.",
+      "units": "pixels",
+      "default": 0,
+      "minimum": -100000,
+      "maximum": 100000
+    },
+    {
+      "id": "emitter_width",
+      "name": "Box Width",
+      "valueType": "number",
+      "description": "Box emitter width in canvas pixels.",
+      "units": "pixels",
+      "default": 400,
+      "minimum": 0,
+      "maximum": 100000
+    },
+    {
+      "id": "emitter_height",
+      "name": "Box Height",
+      "valueType": "number",
+      "description": "Box emitter height in canvas pixels.",
+      "units": "pixels",
+      "default": 240,
+      "minimum": 0,
+      "maximum": 100000
+    },
+    {
+      "id": "emission_mode",
+      "name": "Emission",
+      "valueType": "integer",
+      "description": "UI enum: Continuous or Burst.",
+      "units": "enum",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1
+    },
+    {
+      "id": "rate",
+      "name": "Particles per Second",
+      "valueType": "number",
+      "description": "Continuous emission rate.",
+      "units": "particles/s",
+      "default": 20,
+      "minimum": 0.001,
+      "maximum": 1000
+    },
+    {
+      "id": "start_time",
+      "name": "Start Time",
+      "valueType": "number",
+      "description": "Inclusive continuous-emission start time.",
+      "units": "seconds",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1000000
+    },
+    {
+      "id": "end_time",
+      "name": "End Time",
+      "valueType": "number",
+      "description": "Exclusive continuous-emission end time.",
+      "units": "seconds",
+      "default": 10,
+      "minimum": 0.001,
+      "maximum": 1000000
+    },
+    {
+      "id": "burst_count",
+      "name": "Burst Count",
+      "valueType": "integer",
+      "description": "Exact number of particles in the burst.",
+      "units": "particles",
+      "default": 100,
+      "minimum": 0,
+      "maximum": 100000
+    },
+    {
+      "id": "burst_time",
+      "name": "Burst Time",
+      "valueType": "number",
+      "description": "Exact composition time in seconds for the burst.",
+      "units": "seconds",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1000000
+    },
+    {
+      "id": "lifetime",
+      "name": "Lifetime",
+      "valueType": "number",
+      "description": "Fixed particle lifetime.",
+      "units": "seconds",
+      "default": 2,
+      "minimum": 0.001,
+      "maximum": 31536000
+    },
+    {
+      "id": "velocity_x",
+      "name": "Velocity X",
+      "valueType": "number",
+      "description": "Initial horizontal velocity.",
+      "units": "pixels/s",
+      "default": 0,
+      "minimum": -100000,
+      "maximum": 100000
+    },
+    {
+      "id": "velocity_y",
+      "name": "Velocity Y",
+      "valueType": "number",
+      "description": "Initial vertical velocity.",
+      "units": "pixels/s",
+      "default": 40,
+      "minimum": -100000,
+      "maximum": 100000
+    },
+    {
+      "id": "sprite_size",
+      "name": "Sprite Radius",
+      "valueType": "number",
+      "description": "Radius of the initial antialiased round sprite.",
+      "units": "pixels",
+      "default": 3,
+      "minimum": 0.25,
+      "maximum": 100
+    }
+  ],
+  "preconditions": [
+    "Input dimensions must be non-zero and image data finite.",
+    "Particle system v1 is opt-in; absent or zero version preserves legacy semantics."
+  ],
+  "sideEffects": [],
+  "permissions": [
+    "render.image.read",
+    "render.image.write"
+  ],
+  "capabilities": [
+    "particle-position-input.v1",
+    "particle-sprite-input.v1",
+    "particle-precomp-sprite.v1",
+    "particle-appearance-input.v1",
+    "particle-over-life-input.v1",
+    "particle-pixel-center-clip.v1"
+  ],
+  "undoBehavior": "Parameter edits use one validated document command.",
+  "implementation": {
+    "kind": "gpu.render.particles.v1",
+    "version": 1,
+    "command": "",
+    "args": []
+  },
+  "gpu": {
+    "abi": "rgba32f-particles.v1",
+    "shaderPath": "particles.wgsl",
+    "vertexEntryPoint": "vs_main",
+    "fragmentEntryPoint": "fs_main"
+  }
+}

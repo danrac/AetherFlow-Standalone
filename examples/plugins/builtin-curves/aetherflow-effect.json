@@ -1,0 +1,1055 @@
+{
+  "apiVersion": 1,
+  "id": "studio.aetherflow.curves",
+  "version": "1.1.0",
+  "name": "Curves",
+  "category": "Color",
+  "description": "Curves effect, with editable controls declared by this manifest.",
+  "inputs": [
+    {
+      "id": "image",
+      "valueType": "image.rgba32f.premultiplied",
+      "description": "Premultiplied linear RGBA image.",
+      "units": "pixels",
+      "coordinateSpace": "top-left pixel-edge origin",
+      "timeDomain": "composition rational seconds"
+    }
+  ],
+  "outputs": [
+    {
+      "id": "image",
+      "valueType": "image.rgba32f.premultiplied",
+      "description": "Curves output with alpha preserved.",
+      "units": "pixels",
+      "coordinateSpace": "top-left pixel-edge origin",
+      "timeDomain": "composition rational seconds"
+    }
+  ],
+  "parameters": [
+    {
+      "id": "amount",
+      "name": "Curves",
+      "valueType": "number",
+      "description": "Curves",
+      "units": "linear channel value",
+      "default": 1,
+      "minimum": 0,
+      "maximum": 1
+    },
+    {
+      "id": "black",
+      "name": "Black",
+      "valueType": "number",
+      "description": "Black",
+      "units": "linear channel value",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1
+    },
+    {
+      "id": "shadow",
+      "name": "Shadows",
+      "valueType": "number",
+      "description": "Shadows",
+      "units": "linear channel value",
+      "default": 0.25,
+      "minimum": 0,
+      "maximum": 1
+    },
+    {
+      "id": "mid",
+      "name": "Midtones",
+      "valueType": "number",
+      "description": "Midtones",
+      "units": "linear channel value",
+      "default": 0.5,
+      "minimum": 0,
+      "maximum": 1
+    },
+    {
+      "id": "light",
+      "name": "Highlights",
+      "valueType": "number",
+      "description": "Highlights",
+      "units": "linear channel value",
+      "default": 0.75,
+      "minimum": 0,
+      "maximum": 1
+    },
+    {
+      "id": "white",
+      "name": "White",
+      "valueType": "number",
+      "description": "White",
+      "units": "linear channel value",
+      "default": 1,
+      "minimum": 0,
+      "maximum": 1
+    },
+    {
+      "id": "curve_master_count",
+      "name": "Master RGB point count",
+      "valueType": "integer",
+      "description": "Active point count including fixed endpoints; zero Uses the legacy five-point RGB curve when zero. Otherwise use 2\u201310 points.",
+      "units": "points",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 10
+    },
+    {
+      "id": "curve_master_x0",
+      "name": "Master RGB Input 1",
+      "valueType": "number",
+      "description": "Interior curve point 1 input coordinate; active only when included in point count.",
+      "units": "linear channel value",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1
+    },
+    {
+      "id": "curve_master_y0",
+      "name": "Master RGB Output 1",
+      "valueType": "number",
+      "description": "Interior curve point 1 output coordinate; active only when included in point count.",
+      "units": "linear channel value",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1
+    },
+    {
+      "id": "curve_master_x1",
+      "name": "Master RGB Input 2",
+      "valueType": "number",
+      "description": "Interior curve point 2 input coordinate; active only when included in point count.",
+      "units": "linear channel value",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1
+    },
+    {
+      "id": "curve_master_y1",
+      "name": "Master RGB Output 2",
+      "valueType": "number",
+      "description": "Interior curve point 2 output coordinate; active only when included in point count.",
+      "units": "linear channel value",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1
+    },
+    {
+      "id": "curve_master_x2",
+      "name": "Master RGB Input 3",
+      "valueType": "number",
+      "description": "Interior curve point 3 input coordinate; active only when included in point count.",
+      "units": "linear channel value",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1
+    },
+    {
+      "id": "curve_master_y2",
+      "name": "Master RGB Output 3",
+      "valueType": "number",
+      "description": "Interior curve point 3 output coordinate; active only when included in point count.",
+      "units": "linear channel value",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1
+    },
+    {
+      "id": "curve_master_x3",
+      "name": "Master RGB Input 4",
+      "valueType": "number",
+      "description": "Interior curve point 4 input coordinate; active only when included in point count.",
+      "units": "linear channel value",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1
+    },
+    {
+      "id": "curve_master_y3",
+      "name": "Master RGB Output 4",
+      "valueType": "number",
+      "description": "Interior curve point 4 output coordinate; active only when included in point count.",
+      "units": "linear channel value",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1
+    },
+    {
+      "id": "curve_master_x4",
+      "name": "Master RGB Input 5",
+      "valueType": "number",
+      "description": "Interior curve point 5 input coordinate; active only when included in point count.",
+      "units": "linear channel value",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1
+    },
+    {
+      "id": "curve_master_y4",
+      "name": "Master RGB Output 5",
+      "valueType": "number",
+      "description": "Interior curve point 5 output coordinate; active only when included in point count.",
+      "units": "linear channel value",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1
+    },
+    {
+      "id": "curve_master_x5",
+      "name": "Master RGB Input 6",
+      "valueType": "number",
+      "description": "Interior curve point 6 input coordinate; active only when included in point count.",
+      "units": "linear channel value",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1
+    },
+    {
+      "id": "curve_master_y5",
+      "name": "Master RGB Output 6",
+      "valueType": "number",
+      "description": "Interior curve point 6 output coordinate; active only when included in point count.",
+      "units": "linear channel value",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1
+    },
+    {
+      "id": "curve_master_x6",
+      "name": "Master RGB Input 7",
+      "valueType": "number",
+      "description": "Interior curve point 7 input coordinate; active only when included in point count.",
+      "units": "linear channel value",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1
+    },
+    {
+      "id": "curve_master_y6",
+      "name": "Master RGB Output 7",
+      "valueType": "number",
+      "description": "Interior curve point 7 output coordinate; active only when included in point count.",
+      "units": "linear channel value",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1
+    },
+    {
+      "id": "curve_master_x7",
+      "name": "Master RGB Input 8",
+      "valueType": "number",
+      "description": "Interior curve point 8 input coordinate; active only when included in point count.",
+      "units": "linear channel value",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1
+    },
+    {
+      "id": "curve_master_y7",
+      "name": "Master RGB Output 8",
+      "valueType": "number",
+      "description": "Interior curve point 8 output coordinate; active only when included in point count.",
+      "units": "linear channel value",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1
+    },
+    {
+      "id": "curve_red_count",
+      "name": "Red point count",
+      "valueType": "integer",
+      "description": "Active point count including fixed endpoints; zero Uses the identity curve when zero. Otherwise use 2\u201310 points.",
+      "units": "points",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 10
+    },
+    {
+      "id": "curve_red_x0",
+      "name": "Red Input 1",
+      "valueType": "number",
+      "description": "Interior curve point 1 input coordinate; active only when included in point count.",
+      "units": "linear channel value",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1
+    },
+    {
+      "id": "curve_red_y0",
+      "name": "Red Output 1",
+      "valueType": "number",
+      "description": "Interior curve point 1 output coordinate; active only when included in point count.",
+      "units": "linear channel value",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1
+    },
+    {
+      "id": "curve_red_x1",
+      "name": "Red Input 2",
+      "valueType": "number",
+      "description": "Interior curve point 2 input coordinate; active only when included in point count.",
+      "units": "linear channel value",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1
+    },
+    {
+      "id": "curve_red_y1",
+      "name": "Red Output 2",
+      "valueType": "number",
+      "description": "Interior curve point 2 output coordinate; active only when included in point count.",
+      "units": "linear channel value",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1
+    },
+    {
+      "id": "curve_red_x2",
+      "name": "Red Input 3",
+      "valueType": "number",
+      "description": "Interior curve point 3 input coordinate; active only when included in point count.",
+      "units": "linear channel value",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1
+    },
+    {
+      "id": "curve_red_y2",
+      "name": "Red Output 3",
+      "valueType": "number",
+      "description": "Interior curve point 3 output coordinate; active only when included in point count.",
+      "units": "linear channel value",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1
+    },
+    {
+      "id": "curve_red_x3",
+      "name": "Red Input 4",
+      "valueType": "number",
+      "description": "Interior curve point 4 input coordinate; active only when included in point count.",
+      "units": "linear channel value",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1
+    },
+    {
+      "id": "curve_red_y3",
+      "name": "Red Output 4",
+      "valueType": "number",
+      "description": "Interior curve point 4 output coordinate; active only when included in point count.",
+      "units": "linear channel value",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1
+    },
+    {
+      "id": "curve_red_x4",
+      "name": "Red Input 5",
+      "valueType": "number",
+      "description": "Interior curve point 5 input coordinate; active only when included in point count.",
+      "units": "linear channel value",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1
+    },
+    {
+      "id": "curve_red_y4",
+      "name": "Red Output 5",
+      "valueType": "number",
+      "description": "Interior curve point 5 output coordinate; active only when included in point count.",
+      "units": "linear channel value",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1
+    },
+    {
+      "id": "curve_red_x5",
+      "name": "Red Input 6",
+      "valueType": "number",
+      "description": "Interior curve point 6 input coordinate; active only when included in point count.",
+      "units": "linear channel value",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1
+    },
+    {
+      "id": "curve_red_y5",
+      "name": "Red Output 6",
+      "valueType": "number",
+      "description": "Interior curve point 6 output coordinate; active only when included in point count.",
+      "units": "linear channel value",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1
+    },
+    {
+      "id": "curve_red_x6",
+      "name": "Red Input 7",
+      "valueType": "number",
+      "description": "Interior curve point 7 input coordinate; active only when included in point count.",
+      "units": "linear channel value",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1
+    },
+    {
+      "id": "curve_red_y6",
+      "name": "Red Output 7",
+      "valueType": "number",
+      "description": "Interior curve point 7 output coordinate; active only when included in point count.",
+      "units": "linear channel value",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1
+    },
+    {
+      "id": "curve_red_x7",
+      "name": "Red Input 8",
+      "valueType": "number",
+      "description": "Interior curve point 8 input coordinate; active only when included in point count.",
+      "units": "linear channel value",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1
+    },
+    {
+      "id": "curve_red_y7",
+      "name": "Red Output 8",
+      "valueType": "number",
+      "description": "Interior curve point 8 output coordinate; active only when included in point count.",
+      "units": "linear channel value",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1
+    },
+    {
+      "id": "curve_green_count",
+      "name": "Green point count",
+      "valueType": "integer",
+      "description": "Active point count including fixed endpoints; zero Uses the identity curve when zero. Otherwise use 2\u201310 points.",
+      "units": "points",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 10
+    },
+    {
+      "id": "curve_green_x0",
+      "name": "Green Input 1",
+      "valueType": "number",
+      "description": "Interior curve point 1 input coordinate; active only when included in point count.",
+      "units": "linear channel value",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1
+    },
+    {
+      "id": "curve_green_y0",
+      "name": "Green Output 1",
+      "valueType": "number",
+      "description": "Interior curve point 1 output coordinate; active only when included in point count.",
+      "units": "linear channel value",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1
+    },
+    {
+      "id": "curve_green_x1",
+      "name": "Green Input 2",
+      "valueType": "number",
+      "description": "Interior curve point 2 input coordinate; active only when included in point count.",
+      "units": "linear channel value",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1
+    },
+    {
+      "id": "curve_green_y1",
+      "name": "Green Output 2",
+      "valueType": "number",
+      "description": "Interior curve point 2 output coordinate; active only when included in point count.",
+      "units": "linear channel value",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1
+    },
+    {
+      "id": "curve_green_x2",
+      "name": "Green Input 3",
+      "valueType": "number",
+      "description": "Interior curve point 3 input coordinate; active only when included in point count.",
+      "units": "linear channel value",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1
+    },
+    {
+      "id": "curve_green_y2",
+      "name": "Green Output 3",
+      "valueType": "number",
+      "description": "Interior curve point 3 output coordinate; active only when included in point count.",
+      "units": "linear channel value",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1
+    },
+    {
+      "id": "curve_green_x3",
+      "name": "Green Input 4",
+      "valueType": "number",
+      "description": "Interior curve point 4 input coordinate; active only when included in point count.",
+      "units": "linear channel value",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1
+    },
+    {
+      "id": "curve_green_y3",
+      "name": "Green Output 4",
+      "valueType": "number",
+      "description": "Interior curve point 4 output coordinate; active only when included in point count.",
+      "units": "linear channel value",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1
+    },
+    {
+      "id": "curve_green_x4",
+      "name": "Green Input 5",
+      "valueType": "number",
+      "description": "Interior curve point 5 input coordinate; active only when included in point count.",
+      "units": "linear channel value",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1
+    },
+    {
+      "id": "curve_green_y4",
+      "name": "Green Output 5",
+      "valueType": "number",
+      "description": "Interior curve point 5 output coordinate; active only when included in point count.",
+      "units": "linear channel value",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1
+    },
+    {
+      "id": "curve_green_x5",
+      "name": "Green Input 6",
+      "valueType": "number",
+      "description": "Interior curve point 6 input coordinate; active only when included in point count.",
+      "units": "linear channel value",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1
+    },
+    {
+      "id": "curve_green_y5",
+      "name": "Green Output 6",
+      "valueType": "number",
+      "description": "Interior curve point 6 output coordinate; active only when included in point count.",
+      "units": "linear channel value",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1
+    },
+    {
+      "id": "curve_green_x6",
+      "name": "Green Input 7",
+      "valueType": "number",
+      "description": "Interior curve point 7 input coordinate; active only when included in point count.",
+      "units": "linear channel value",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1
+    },
+    {
+      "id": "curve_green_y6",
+      "name": "Green Output 7",
+      "valueType": "number",
+      "description": "Interior curve point 7 output coordinate; active only when included in point count.",
+      "units": "linear channel value",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1
+    },
+    {
+      "id": "curve_green_x7",
+      "name": "Green Input 8",
+      "valueType": "number",
+      "description": "Interior curve point 8 input coordinate; active only when included in point count.",
+      "units": "linear channel value",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1
+    },
+    {
+      "id": "curve_green_y7",
+      "name": "Green Output 8",
+      "valueType": "number",
+      "description": "Interior curve point 8 output coordinate; active only when included in point count.",
+      "units": "linear channel value",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1
+    },
+    {
+      "id": "curve_blue_count",
+      "name": "Blue point count",
+      "valueType": "integer",
+      "description": "Active point count including fixed endpoints; zero Uses the identity curve when zero. Otherwise use 2\u201310 points.",
+      "units": "points",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 10
+    },
+    {
+      "id": "curve_blue_x0",
+      "name": "Blue Input 1",
+      "valueType": "number",
+      "description": "Interior curve point 1 input coordinate; active only when included in point count.",
+      "units": "linear channel value",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1
+    },
+    {
+      "id": "curve_blue_y0",
+      "name": "Blue Output 1",
+      "valueType": "number",
+      "description": "Interior curve point 1 output coordinate; active only when included in point count.",
+      "units": "linear channel value",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1
+    },
+    {
+      "id": "curve_blue_x1",
+      "name": "Blue Input 2",
+      "valueType": "number",
+      "description": "Interior curve point 2 input coordinate; active only when included in point count.",
+      "units": "linear channel value",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1
+    },
+    {
+      "id": "curve_blue_y1",
+      "name": "Blue Output 2",
+      "valueType": "number",
+      "description": "Interior curve point 2 output coordinate; active only when included in point count.",
+      "units": "linear channel value",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1
+    },
+    {
+      "id": "curve_blue_x2",
+      "name": "Blue Input 3",
+      "valueType": "number",
+      "description": "Interior curve point 3 input coordinate; active only when included in point count.",
+      "units": "linear channel value",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1
+    },
+    {
+      "id": "curve_blue_y2",
+      "name": "Blue Output 3",
+      "valueType": "number",
+      "description": "Interior curve point 3 output coordinate; active only when included in point count.",
+      "units": "linear channel value",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1
+    },
+    {
+      "id": "curve_blue_x3",
+      "name": "Blue Input 4",
+      "valueType": "number",
+      "description": "Interior curve point 4 input coordinate; active only when included in point count.",
+      "units": "linear channel value",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1
+    },
+    {
+      "id": "curve_blue_y3",
+      "name": "Blue Output 4",
+      "valueType": "number",
+      "description": "Interior curve point 4 output coordinate; active only when included in point count.",
+      "units": "linear channel value",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1
+    },
+    {
+      "id": "curve_blue_x4",
+      "name": "Blue Input 5",
+      "valueType": "number",
+      "description": "Interior curve point 5 input coordinate; active only when included in point count.",
+      "units": "linear channel value",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1
+    },
+    {
+      "id": "curve_blue_y4",
+      "name": "Blue Output 5",
+      "valueType": "number",
+      "description": "Interior curve point 5 output coordinate; active only when included in point count.",
+      "units": "linear channel value",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1
+    },
+    {
+      "id": "curve_blue_x5",
+      "name": "Blue Input 6",
+      "valueType": "number",
+      "description": "Interior curve point 6 input coordinate; active only when included in point count.",
+      "units": "linear channel value",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1
+    },
+    {
+      "id": "curve_blue_y5",
+      "name": "Blue Output 6",
+      "valueType": "number",
+      "description": "Interior curve point 6 output coordinate; active only when included in point count.",
+      "units": "linear channel value",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1
+    },
+    {
+      "id": "curve_blue_x6",
+      "name": "Blue Input 7",
+      "valueType": "number",
+      "description": "Interior curve point 7 input coordinate; active only when included in point count.",
+      "units": "linear channel value",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1
+    },
+    {
+      "id": "curve_blue_y6",
+      "name": "Blue Output 7",
+      "valueType": "number",
+      "description": "Interior curve point 7 output coordinate; active only when included in point count.",
+      "units": "linear channel value",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1
+    },
+    {
+      "id": "curve_blue_x7",
+      "name": "Blue Input 8",
+      "valueType": "number",
+      "description": "Interior curve point 8 input coordinate; active only when included in point count.",
+      "units": "linear channel value",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1
+    },
+    {
+      "id": "curve_blue_y7",
+      "name": "Blue Output 8",
+      "valueType": "number",
+      "description": "Interior curve point 8 output coordinate; active only when included in point count.",
+      "units": "linear channel value",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1
+    },
+    {
+      "id": "curve_alpha_count",
+      "name": "Alpha point count",
+      "valueType": "integer",
+      "description": "Active point count including fixed endpoints; zero Uses the identity curve when zero. Otherwise use 2\u201310 points.",
+      "units": "points",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 10
+    },
+    {
+      "id": "curve_alpha_x0",
+      "name": "Alpha Input 1",
+      "valueType": "number",
+      "description": "Interior curve point 1 input coordinate; active only when included in point count.",
+      "units": "linear channel value",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1
+    },
+    {
+      "id": "curve_alpha_y0",
+      "name": "Alpha Output 1",
+      "valueType": "number",
+      "description": "Interior curve point 1 output coordinate; active only when included in point count.",
+      "units": "linear channel value",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1
+    },
+    {
+      "id": "curve_alpha_x1",
+      "name": "Alpha Input 2",
+      "valueType": "number",
+      "description": "Interior curve point 2 input coordinate; active only when included in point count.",
+      "units": "linear channel value",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1
+    },
+    {
+      "id": "curve_alpha_y1",
+      "name": "Alpha Output 2",
+      "valueType": "number",
+      "description": "Interior curve point 2 output coordinate; active only when included in point count.",
+      "units": "linear channel value",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1
+    },
+    {
+      "id": "curve_alpha_x2",
+      "name": "Alpha Input 3",
+      "valueType": "number",
+      "description": "Interior curve point 3 input coordinate; active only when included in point count.",
+      "units": "linear channel value",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1
+    },
+    {
+      "id": "curve_alpha_y2",
+      "name": "Alpha Output 3",
+      "valueType": "number",
+      "description": "Interior curve point 3 output coordinate; active only when included in point count.",
+      "units": "linear channel value",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1
+    },
+    {
+      "id": "curve_alpha_x3",
+      "name": "Alpha Input 4",
+      "valueType": "number",
+      "description": "Interior curve point 4 input coordinate; active only when included in point count.",
+      "units": "linear channel value",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1
+    },
+    {
+      "id": "curve_alpha_y3",
+      "name": "Alpha Output 4",
+      "valueType": "number",
+      "description": "Interior curve point 4 output coordinate; active only when included in point count.",
+      "units": "linear channel value",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1
+    },
+    {
+      "id": "curve_alpha_x4",
+      "name": "Alpha Input 5",
+      "valueType": "number",
+      "description": "Interior curve point 5 input coordinate; active only when included in point count.",
+      "units": "linear channel value",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1
+    },
+    {
+      "id": "curve_alpha_y4",
+      "name": "Alpha Output 5",
+      "valueType": "number",
+      "description": "Interior curve point 5 output coordinate; active only when included in point count.",
+      "units": "linear channel value",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1
+    },
+    {
+      "id": "curve_alpha_x5",
+      "name": "Alpha Input 6",
+      "valueType": "number",
+      "description": "Interior curve point 6 input coordinate; active only when included in point count.",
+      "units": "linear channel value",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1
+    },
+    {
+      "id": "curve_alpha_y5",
+      "name": "Alpha Output 6",
+      "valueType": "number",
+      "description": "Interior curve point 6 output coordinate; active only when included in point count.",
+      "units": "linear channel value",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1
+    },
+    {
+      "id": "curve_alpha_x6",
+      "name": "Alpha Input 7",
+      "valueType": "number",
+      "description": "Interior curve point 7 input coordinate; active only when included in point count.",
+      "units": "linear channel value",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1
+    },
+    {
+      "id": "curve_alpha_y6",
+      "name": "Alpha Output 7",
+      "valueType": "number",
+      "description": "Interior curve point 7 output coordinate; active only when included in point count.",
+      "units": "linear channel value",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1
+    },
+    {
+      "id": "curve_alpha_x7",
+      "name": "Alpha Input 8",
+      "valueType": "number",
+      "description": "Interior curve point 8 input coordinate; active only when included in point count.",
+      "units": "linear channel value",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1
+    },
+    {
+      "id": "curve_alpha_y7",
+      "name": "Alpha Output 8",
+      "valueType": "number",
+      "description": "Interior curve point 8 output coordinate; active only when included in point count.",
+      "units": "linear channel value",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1
+    },
+    {
+      "id": "curve_master_start_y",
+      "name": "Master RGB Start output",
+      "valueType": "number",
+      "description": "Output value at the fixed zero input endpoint.",
+      "units": "linear channel value",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1
+    },
+    {
+      "id": "curve_master_end_y",
+      "name": "Master RGB End output",
+      "valueType": "number",
+      "description": "Output value at the fixed one input endpoint.",
+      "units": "linear channel value",
+      "default": 1,
+      "minimum": 0,
+      "maximum": 1
+    },
+    {
+      "id": "curve_red_start_y",
+      "name": "Red Start output",
+      "valueType": "number",
+      "description": "Output value at the fixed zero input endpoint.",
+      "units": "linear channel value",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1
+    },
+    {
+      "id": "curve_red_end_y",
+      "name": "Red End output",
+      "valueType": "number",
+      "description": "Output value at the fixed one input endpoint.",
+      "units": "linear channel value",
+      "default": 1,
+      "minimum": 0,
+      "maximum": 1
+    },
+    {
+      "id": "curve_green_start_y",
+      "name": "Green Start output",
+      "valueType": "number",
+      "description": "Output value at the fixed zero input endpoint.",
+      "units": "linear channel value",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1
+    },
+    {
+      "id": "curve_green_end_y",
+      "name": "Green End output",
+      "valueType": "number",
+      "description": "Output value at the fixed one input endpoint.",
+      "units": "linear channel value",
+      "default": 1,
+      "minimum": 0,
+      "maximum": 1
+    },
+    {
+      "id": "curve_blue_start_y",
+      "name": "Blue Start output",
+      "valueType": "number",
+      "description": "Output value at the fixed zero input endpoint.",
+      "units": "linear channel value",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1
+    },
+    {
+      "id": "curve_blue_end_y",
+      "name": "Blue End output",
+      "valueType": "number",
+      "description": "Output value at the fixed one input endpoint.",
+      "units": "linear channel value",
+      "default": 1,
+      "minimum": 0,
+      "maximum": 1
+    },
+    {
+      "id": "curve_alpha_start_y",
+      "name": "Alpha Start output",
+      "valueType": "number",
+      "description": "Output value at the fixed zero input endpoint.",
+      "units": "linear channel value",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1
+    },
+    {
+      "id": "curve_alpha_end_y",
+      "name": "Alpha End output",
+      "valueType": "number",
+      "description": "Output value at the fixed one input endpoint.",
+      "units": "linear channel value",
+      "default": 1,
+      "minimum": 0,
+      "maximum": 1
+    }
+  ],
+  "preconditions": [
+    "Input dimensions must be non-zero and image data finite."
+  ],
+  "sideEffects": [],
+  "permissions": [
+    "render.image.read",
+    "render.image.write"
+  ],
+  "undoBehavior": "Parameter edits use validated document commands.",
+  "implementation": {
+    "kind": "host.builtin.image.v1",
+    "version": 1,
+    "command": "curves",
+    "args": []
+  }
+}

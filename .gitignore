@@ -11,3 +11,10 @@ __pycache__/
 *.key
 /*.aetherflow.json
 /examples/AetherFlow Media/
+
+# Local audit products and accidental scratch paths
+/SOURCE-MANIFEST.sha256
+/:-
+/:memory:.ses
+/afs-001-headless/
+/examples/media/media

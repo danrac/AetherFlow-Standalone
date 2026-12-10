@@ -1,0 +1,95 @@
+{
+  "apiVersion": 1,
+  "id": "com.aetherflow.builtin.channel-offset",
+  "version": "1.0.0",
+  "name": "Channel Offset",
+  "category": "Color",
+  "description": "Phase-shift individual color channels with selectable overflow behavior.",
+  "inputs": [
+    {
+      "id": "image",
+      "valueType": "image.rgba32f.premultiplied",
+      "description": "Premultiplied linear RGBA image.",
+      "units": "pixels",
+      "coordinateSpace": "top-left pixel-edge origin",
+      "timeDomain": "composition rational seconds"
+    }
+  ],
+  "outputs": [
+    {
+      "id": "image",
+      "valueType": "image.rgba32f.premultiplied",
+      "description": "Premultiplied linear RGBA image.",
+      "units": "pixels",
+      "coordinateSpace": "top-left pixel-edge origin",
+      "timeDomain": "composition rational seconds"
+    }
+  ],
+  "parameters": [
+    {
+      "id": "red_phase",
+      "name": "Red Phase",
+      "valueType": "number",
+      "default": 0,
+      "minimum": -3600,
+      "maximum": 3600,
+      "units": "degrees",
+      "description": "Red Phase."
+    },
+    {
+      "id": "green_phase",
+      "name": "Green Phase",
+      "valueType": "number",
+      "default": 0,
+      "minimum": -3600,
+      "maximum": 3600,
+      "units": "degrees",
+      "description": "Green Phase."
+    },
+    {
+      "id": "blue_phase",
+      "name": "Blue Phase",
+      "valueType": "number",
+      "default": 0,
+      "minimum": -3600,
+      "maximum": 3600,
+      "units": "degrees",
+      "description": "Blue Phase."
+    },
+    {
+      "id": "overflow",
+      "name": "Overflow",
+      "valueType": "integer",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 2,
+      "units": "enum",
+      "description": "Overflow."
+    }
+  ],
+  "preconditions": [
+    "Input dimensions must be non-zero and image data finite."
+  ],
+  "sideEffects": [],
+  "permissions": [
+    "render.image.read",
+    "render.image.write"
+  ],
+  "undoBehavior": "Parameter edits use one validated document command.",
+  "implementation": {
+    "kind": "gpu.compute.wgsl.v1",
+    "version": 1,
+    "command": "",
+    "args": []
+  },
+  "gpu": {
+    "shaderPath": "channel_offset.wgsl",
+    "entryPoint": "main",
+    "workgroupSize": [
+      8,
+      8,
+      1
+    ],
+    "abi": "rgba32f-effect.v1"
+  }
+}

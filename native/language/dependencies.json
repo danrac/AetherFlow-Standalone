@@ -1,0 +1,628 @@
+{
+  "python": "3.14.6 (main, Jun 10 2026, 10:03:53) [Clang 21.0.0 (clang-2100.0.123.102)]",
+  "dependencies": [
+    {
+      "name": "altgraph",
+      "version": "0.17.5",
+      "build_only": false,
+      "license": "MIT",
+      "urls": [
+        "Documentation, https://altgraph.readthedocs.io/en/latest/",
+        "Issue tracker, https://github.com/ronaldoussoren/altgraph/issues",
+        "Repository, https://github.com/ronaldoussoren/altgraph"
+      ],
+      "notices": [
+        "altgraph/fb197afb-LICENSE"
+      ]
+    },
+    {
+      "name": "anyio",
+      "version": "4.15.1",
+      "build_only": false,
+      "license": "MIT",
+      "urls": [
+        "Documentation, https://anyio.readthedocs.io/en/latest/",
+        "Changelog, https://anyio.readthedocs.io/en/stable/versionhistory.html",
+        "Source code, https://github.com/agronholm/anyio",
+        "Issue tracker, https://github.com/agronholm/anyio/issues"
+      ],
+      "notices": [
+        "anyio/320fb46d-LICENSE"
+      ]
+    },
+    {
+      "name": "av",
+      "version": "18.1.0",
+      "build_only": true,
+      "license": "BSD-3-Clause",
+      "urls": [
+        "Bug Tracker, https://github.com/PyAV-Org/PyAV/issues",
+        "Source Code, https://github.com/PyAV-Org/PyAV",
+        "homepage, https://pyav.basswood.io"
+      ],
+      "notices": []
+    },
+    {
+      "name": "certifi",
+      "version": "2026.7.22",
+      "build_only": false,
+      "license": "MPL-2.0",
+      "urls": [
+        "Source, https://github.com/certifi/python-certifi"
+      ],
+      "notices": [
+        "certifi/c1aedbaa-LICENSE"
+      ]
+    },
+    {
+      "name": "charset-normalizer",
+      "version": "3.5.1",
+      "build_only": false,
+      "license": "MIT",
+      "urls": [
+        "Changelog, https://github.com/jawah/charset_normalizer/blob/master/CHANGELOG.md",
+        "Documentation, https://charset-normalizer.readthedocs.io/",
+        "Code, https://github.com/jawah/charset_normalizer",
+        "Issue tracker, https://github.com/jawah/charset_normalizer/issues"
+      ],
+      "notices": [
+        "charset-normalizer/28e1644c-LICENSE"
+      ]
+    },
+    {
+      "name": "click",
+      "version": "8.5.0",
+      "build_only": false,
+      "license": "BSD-3-Clause",
+      "urls": [
+        "Changes, https://click.palletsprojects.com/page/changes/",
+        "Chat, https://discord.gg/pallets",
+        "Documentation, https://click.palletsprojects.com/",
+        "Donate, https://palletsprojects.com/donate",
+        "Source, https://github.com/pallets/click/"
+      ],
+      "notices": [
+        "click/1c294ee0-LICENSE.txt"
+      ]
+    },
+    {
+      "name": "ctranslate2",
+      "version": "4.8.0",
+      "build_only": false,
+      "license": "MIT",
+      "urls": [
+        "Documentation, https://opennmt.net/CTranslate2",
+        "Forum, https://forum.opennmt.net",
+        "Gitter, https://gitter.im/OpenNMT/CTranslate2",
+        "Source, https://github.com/OpenNMT/CTranslate2"
+      ],
+      "notices": []
+    },
+    {
+      "name": "faster-whisper",
+      "version": "1.2.1",
+      "build_only": false,
+      "license": "MIT",
+      "urls": [],
+      "notices": [
+        "faster-whisper/66ec5402-LICENSE"
+      ]
+    },
+    {
+      "name": "filelock",
+      "version": "3.32.6",
+      "build_only": false,
+      "license": "MIT",
+      "urls": [
+        "Documentation, https://py-filelock.readthedocs.io",
+        "Homepage, https://github.com/tox-dev/py-filelock",
+        "Source, https://github.com/tox-dev/py-filelock",
+        "Tracker, https://github.com/tox-dev/py-filelock/issues"
+      ],
+      "notices": [
+        "filelock/210556cf-LICENSE"
+      ]
+    },
+    {
+      "name": "flatbuffers",
+      "version": "25.12.19",
+      "build_only": false,
+      "license": "Apache 2.0",
+      "urls": [
+        "Documentation, https://google.github.io/flatbuffers/",
+        "Source, https://github.com/google/flatbuffers"
+      ],
+      "notices": []
+    },
+    {
+      "name": "fsspec",
+      "version": "2026.7.0",
+      "build_only": false,
+      "license": "BSD-3-Clause",
+      "urls": [
+        "Changelog, https://filesystem-spec.readthedocs.io/en/latest/changelog.html",
+        "Documentation, https://filesystem-spec.readthedocs.io/en/latest/",
+        "Homepage, https://github.com/fsspec/filesystem_spec"
+      ],
+      "notices": [
+        "fsspec/0f926ee2-LICENSE"
+      ]
+    },
+    {
+      "name": "h11",
+      "version": "0.16.0",
+      "build_only": false,
+      "license": "MIT",
+      "urls": [],
+      "notices": [
+        "h11/39d084ff-LICENSE.txt"
+      ]
+    },
+    {
+      "name": "hf-xet",
+      "version": "1.6.0",
+      "build_only": false,
+      "license": "Apache-2.0",
+      "urls": [
+        "Documentation, https://huggingface.co/docs/hub/xet/index",
+        "Homepage, https://github.com/huggingface/xet-core",
+        "Issues, https://github.com/huggingface/xet-core/issues",
+        "Repository, https://github.com/huggingface/xet-core.git"
+      ],
+      "notices": [
+        "hf-xet/42ca6e26-LICENSE"
+      ]
+    },
+    {
+      "name": "httpcore",
+      "version": "1.0.9",
+      "build_only": false,
+      "license": "BSD-3-Clause",
+      "urls": [
+        "Documentation, https://www.encode.io/httpcore",
+        "Homepage, https://www.encode.io/httpcore/",
+        "Source, https://github.com/encode/httpcore"
+      ],
+      "notices": [
+        "httpcore/b6618d8d-LICENSE.md"
+      ]
+    },
+    {
+      "name": "httpx",
+      "version": "0.28.1",
+      "build_only": false,
+      "license": "BSD-3-Clause",
+      "urls": [
+        "Changelog, https://github.com/encode/httpx/blob/master/CHANGELOG.md",
+        "Documentation, https://www.python-httpx.org",
+        "Homepage, https://github.com/encode/httpx",
+        "Source, https://github.com/encode/httpx"
+      ],
+      "notices": [
+        "httpx/1a79882f-LICENSE.md"
+      ]
+    },
+    {
+      "name": "huggingface_hub",
+      "version": "0.36.2",
+      "build_only": false,
+      "license": "Apache",
+      "urls": [],
+      "notices": [
+        "huggingface_hub/404602f5-LICENSE"
+      ]
+    },
+    {
+      "name": "idna",
+      "version": "3.19",
+      "build_only": false,
+      "license": "BSD-3-Clause",
+      "urls": [
+        "Changelog, https://github.com/kjd/idna/blob/master/HISTORY.md",
+        "Issue tracker, https://github.com/kjd/idna/issues",
+        "Source, https://github.com/kjd/idna"
+      ],
+      "notices": [
+        "idna/acdc9303-LICENSE.md"
+      ]
+    },
+    {
+      "name": "Jinja2",
+      "version": "3.1.6",
+      "build_only": true,
+      "license": null,
+      "urls": [
+        "Changes, https://jinja.palletsprojects.com/changes/",
+        "Chat, https://discord.gg/pallets",
+        "Documentation, https://jinja.palletsprojects.com/",
+        "Donate, https://palletsprojects.com/donate",
+        "Source, https://github.com/pallets/jinja/"
+      ],
+      "notices": []
+    },
+    {
+      "name": "macholib",
+      "version": "1.16.4",
+      "build_only": false,
+      "license": "MIT",
+      "urls": [
+        "Documentation, https://macholib.readthedocs.io/en/latest/",
+        "Issue tracker, https://github.com/ronaldoussoren/macholib/issues",
+        "Repository, https://github.com/ronaldoussoren/macholib"
+      ],
+      "notices": [
+        "macholib/7f2d5c6b-LICENSE"
+      ]
+    },
+    {
+      "name": "MarkupSafe",
+      "version": "3.0.3",
+      "build_only": true,
+      "license": "BSD-3-Clause",
+      "urls": [
+        "Donate, https://palletsprojects.com/donate",
+        "Documentation, https://markupsafe.palletsprojects.com/",
+        "Changes, https://markupsafe.palletsprojects.com/page/changes/",
+        "Source, https://github.com/pallets/markupsafe/",
+        "Chat, https://discord.gg/pallets"
+      ],
+      "notices": []
+    },
+    {
+      "name": "mpmath",
+      "version": "1.3.0",
+      "build_only": true,
+      "license": "BSD",
+      "urls": [
+        "Source, https://github.com/fredrik-johansson/mpmath",
+        "Tracker, https://github.com/fredrik-johansson/mpmath/issues",
+        "Documentation, http://mpmath.org/doc/current/"
+      ],
+      "notices": []
+    },
+    {
+      "name": "networkx",
+      "version": "3.6.1",
+      "build_only": true,
+      "license": "BSD-3-Clause",
+      "urls": [
+        "Homepage, https://networkx.org/",
+        "Bug Tracker, https://github.com/networkx/networkx/issues",
+        "Documentation, https://networkx.org/documentation/stable/",
+        "Source Code, https://github.com/networkx/networkx"
+      ],
+      "notices": []
+    },
+    {
+      "name": "numpy",
+      "version": "2.5.3",
+      "build_only": false,
+      "license": "BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0",
+      "urls": [
+        "homepage, https://numpy.org",
+        "documentation, https://numpy.org/doc/",
+        "source, https://github.com/numpy/numpy",
+        "download, https://pypi.org/project/numpy/#files",
+        "tracker, https://github.com/numpy/numpy/issues",
+        "release notes, https://numpy.org/doc/stable/release"
+      ],
+      "notices": [
+        "numpy/0f552da7-LICENSE.txt",
+        "numpy/14c3180f-LICENSE.txt",
+        "numpy/70f18db2-COPYING",
+        "numpy/c38cab56-LICENSE",
+        "numpy/34e0a822-LICENSE.md",
+        "numpy/a62d8b74-LICENSE",
+        "numpy/237d5ce1-LICENSE.md",
+        "numpy/606163a5-LICENSE.txt",
+        "numpy/aefd6477-LICENSE",
+        "numpy/68188ef7-LICENSE.md",
+        "numpy/7d261385-LICENSE.md",
+        "numpy/caa67dbe-LICENSE.md",
+        "numpy/33f4c219-LICENSE.md",
+        "numpy/f384fe37-LICENSE.md",
+        "numpy/fa40db52-LICENSE.md",
+        "numpy/892e6e92-LICENSE.md",
+        "numpy/0f4ffb29-LICENSE.txt",
+        "numpy/ddfcf346-LICENSE",
+        "numpy/c21c9379-LICENSE.md"
+      ]
+    },
+    {
+      "name": "onnxruntime",
+      "version": "1.30.0",
+      "build_only": false,
+      "license": "MIT License",
+      "urls": [],
+      "notices": [
+        "onnxruntime/2eda921b-LICENSE",
+        "onnxruntime/7a60e2ce-ThirdPartyNotices.txt"
+      ]
+    },
+    {
+      "name": "packaging",
+      "version": "26.3",
+      "build_only": false,
+      "license": "Apache-2.0 OR BSD-2-Clause",
+      "urls": [
+        "Documentation, https://packaging.pypa.io/",
+        "Source, https://github.com/pypa/packaging"
+      ],
+      "notices": [
+        "packaging/11c854e2-LICENSE",
+        "packaging/e9a5bac8-LICENSE.APACHE",
+        "packaging/ef96a084-LICENSE.BSD"
+      ]
+    },
+    {
+      "name": "pip",
+      "version": "26.1.2",
+      "build_only": true,
+      "license": "MIT",
+      "urls": [
+        "Changelog, https://pip.pypa.io/en/stable/news/",
+        "Documentation, https://pip.pypa.io",
+        "Homepage, https://pip.pypa.io/",
+        "Source, https://github.com/pypa/pip"
+      ],
+      "notices": [
+        "pip/487b5786-LICENSE.txt",
+        "pip/dc2e3854-LICENSE.txt",
+        "pip/a2289613-LICENSE",
+        "pip/a41b1b7d-LICENSE.txt",
+        "pip/b98fe7f5-LICENSE",
+        "pip/1094cc25-LICENSE.md",
+        "pip/80c71ff3-COPYING",
+        "pip/0c57e3f8-LICENSE",
+        "pip/9a63a92b-LICENSE.APACHE",
+        "pip/5657445b-LICENSE.BSD",
+        "pip/2f4e229c-LICENSE",
+        "pip/6dc071e1-LICENSE",
+        "pip/92d2bcec-LICENSE",
+        "pip/4f0583f4-LICENSE",
+        "pip/a00bf73e-LICENSE",
+        "pip/b6c97716-LICENSE",
+        "pip/bba398b5-LICENSE",
+        "pip/3b02babe-LICENSE",
+        "pip/808ba5a8-LICENSE",
+        "pip/009f65fa-LICENSE",
+        "pip/89d37662-LICENSE.txt",
+        "pip/c41fdd4a-LICENSE.txt",
+        "pip/ba5c9fe9-LICENSE",
+        "pip/e976c6a8-LICENSE.txt",
+        "pip/a2ada580-LICENSE",
+        "pip/c983bbef-LICENSE.md",
+        "pip/28d0dd68-COPYING",
+        "pip/840f56b8-LICENSE",
+        "pip/eb332b84-LICENSE.APACHE",
+        "pip/6d4ee335-LICENSE.BSD",
+        "pip/e2746e42-LICENSE",
+        "pip/5847ccf1-LICENSE",
+        "pip/b04af226-LICENSE",
+        "pip/d9a107c5-LICENSE",
+        "pip/1ee72cc7-LICENSE",
+        "pip/9e7a953a-LICENSE",
+        "pip/c71e4af6-LICENSE",
+        "pip/1e6e78cd-LICENSE",
+        "pip/94559abf-LICENSE",
+        "pip/5049051d-LICENSE",
+        "pip/559b62f8-LICENSE.txt"
+      ]
+    },
+    {
+      "name": "protobuf",
+      "version": "7.36.1",
+      "build_only": false,
+      "license": "3-Clause BSD License",
+      "urls": [],
+      "notices": [
+        "protobuf/640be718-LICENSE"
+      ]
+    },
+    {
+      "name": "pyinstaller",
+      "version": "6.16.0",
+      "build_only": true,
+      "license": "GPLv2-or-later with a special exception which allows to use PyInstaller to build and distribute non-free programs (including commercial ones)",
+      "urls": [
+        "Homepage, https://pyinstaller.org",
+        "Documentation, https://pyinstaller.org",
+        "Source Code, https://github.com/pyinstaller/pyinstaller",
+        "Release Notes, https://pyinstaller.org/en/stable/CHANGES.html"
+      ],
+      "notices": [
+        "pyinstaller/469453db-COPYING.txt"
+      ]
+    },
+    {
+      "name": "pyinstaller-hooks-contrib",
+      "version": "2026.7",
+      "build_only": true,
+      "license": null,
+      "urls": [],
+      "notices": [
+        "pyinstaller-hooks-contrib/ee2d9816-LICENSE"
+      ]
+    },
+    {
+      "name": "PyYAML",
+      "version": "6.0.3",
+      "build_only": false,
+      "license": "MIT",
+      "urls": [
+        "Bug Tracker, https://github.com/yaml/pyyaml/issues",
+        "CI, https://github.com/yaml/pyyaml/actions",
+        "Documentation, https://pyyaml.org/wiki/PyYAMLDocumentation",
+        "Mailing lists, http://lists.sourceforge.net/lists/listinfo/yaml-core",
+        "Source Code, https://github.com/yaml/pyyaml"
+      ],
+      "notices": [
+        "PyYAML/1f5c9467-LICENSE"
+      ]
+    },
+    {
+      "name": "regex",
+      "version": "2026.9.10",
+      "build_only": true,
+      "license": "Apache-2.0 AND CNRI-Python",
+      "urls": [
+        "Homepage, https://github.com/mrabarnett/mrab-regex"
+      ],
+      "notices": []
+    },
+    {
+      "name": "requests",
+      "version": "2.34.2",
+      "build_only": false,
+      "license": "Apache-2.0",
+      "urls": [
+        "Documentation, https://requests.readthedocs.io",
+        "Source, https://github.com/psf/requests"
+      ],
+      "notices": [
+        "requests/fb0b720c-LICENSE",
+        "requests/bd7b91af-NOTICE"
+      ]
+    },
+    {
+      "name": "safetensors",
+      "version": "0.8.0",
+      "build_only": true,
+      "license": null,
+      "urls": [
+        "Homepage, https://github.com/huggingface/safetensors",
+        "Source, https://github.com/huggingface/safetensors"
+      ],
+      "notices": []
+    },
+    {
+      "name": "sentencepiece",
+      "version": "0.2.1",
+      "build_only": false,
+      "license": null,
+      "urls": [
+        "Homepage, https://github.com/google/sentencepiece"
+      ],
+      "notices": []
+    },
+    {
+      "name": "setuptools",
+      "version": "84.0.0",
+      "build_only": true,
+      "license": "MIT",
+      "urls": [
+        "Source, https://github.com/pypa/setuptools",
+        "Documentation, https://setuptools.pypa.io/",
+        "Changelog, https://setuptools.pypa.io/en/stable/history.html"
+      ],
+      "notices": [
+        "setuptools/aeab75b4-LICENSE",
+        "setuptools/b8b1f5f0-LICENSE",
+        "setuptools/c9e41e71-LICENSE",
+        "setuptools/4a7fd6a9-LICENSE",
+        "setuptools/9fe05a31-LICENSE",
+        "setuptools/4d09286a-LICENSE",
+        "setuptools/63a92caf-LICENSE",
+        "setuptools/6562dd76-LICENSE",
+        "setuptools/c2780f51-LICENSE",
+        "setuptools/123439bf-LICENSE.APACHE",
+        "setuptools/c80865de-LICENSE.BSD",
+        "setuptools/d6b8bc45-LICENSE",
+        "setuptools/1ab641e9-LICENSE",
+        "setuptools/8b28658c-LICENSE.txt",
+        "setuptools/0e45092c-LICENSE",
+        "setuptools/4094fd35-NOTICE",
+        "setuptools/e972ee51-NOTICE"
+      ]
+    },
+    {
+      "name": "sympy",
+      "version": "1.14.0",
+      "build_only": true,
+      "license": "BSD",
+      "urls": [
+        "Source, https://github.com/sympy/sympy"
+      ],
+      "notices": []
+    },
+    {
+      "name": "tokenizers",
+      "version": "0.22.2",
+      "build_only": false,
+      "license": null,
+      "urls": [
+        "Homepage, https://github.com/huggingface/tokenizers",
+        "Source, https://github.com/huggingface/tokenizers"
+      ],
+      "notices": []
+    },
+    {
+      "name": "torch",
+      "version": "2.14.0",
+      "build_only": true,
+      "license": "Apache-2.0 AND Apache-2.0 WITH LLVM-exception AND BSD-2-Clause AND BSD-3-Clause AND BSL-1.0 AND MIT",
+      "urls": [
+        "Homepage, https://pytorch.org",
+        "Repository, https://github.com/pytorch/pytorch",
+        "Documentation, https://pytorch.org/docs",
+        "Issue Tracker, https://github.com/pytorch/pytorch/issues",
+        "Forum, https://discuss.pytorch.org"
+      ],
+      "notices": []
+    },
+    {
+      "name": "tqdm",
+      "version": "4.70.1",
+      "build_only": false,
+      "license": "MPL-2.0 AND MIT",
+      "urls": [
+        "homepage, https://tqdm.github.io",
+        "repository, https://github.com/tqdm/tqdm",
+        "changelog, https://tqdm.github.io/releases",
+        "wiki, https://github.com/tqdm/tqdm/wiki"
+      ],
+      "notices": []
+    },
+    {
+      "name": "transformers",
+      "version": "4.57.6",
+      "build_only": true,
+      "license": "Apache 2.0 License",
+      "urls": [],
+      "notices": []
+    },
+    {
+      "name": "typing_extensions",
+      "version": "4.16.0",
+      "build_only": false,
+      "license": "PSF-2.0",
+      "urls": [
+        "Bug Tracker, https://github.com/python/typing_extensions/issues",
+        "Changes, https://github.com/python/typing_extensions/blob/main/CHANGELOG.md",
+        "Documentation, https://typing-extensions.readthedocs.io/",
+        "Home, https://github.com/python/typing_extensions",
+        "Q & A, https://github.com/python/typing/discussions",
+        "Repository, https://github.com/python/typing_extensions"
+      ],
+      "notices": [
+        "typing_extensions/2231b6c4-LICENSE"
+      ]
+    },
+    {
+      "name": "urllib3",
+      "version": "2.7.0",
+      "build_only": false,
+      "license": "MIT",
+      "urls": [
+        "Changelog, https://github.com/urllib3/urllib3/blob/main/CHANGES.rst",
+        "Documentation, https://urllib3.readthedocs.io",
+        "Code, https://github.com/urllib3/urllib3",
+        "Issue tracker, https://github.com/urllib3/urllib3/issues"
+      ],
+      "notices": [
+        "urllib3/0339980e-LICENSE.txt"
+      ]
+    }
+  ],
+  "scope": "Installed development packages; av, torch and transformers are deliberately excluded from the frozen runtime."
+}

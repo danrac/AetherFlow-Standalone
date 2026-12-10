@@ -1,0 +1,165 @@
+{
+  "apiVersion": 1,
+  "id": "com.aetherflow.builtin.ocio-cdl-transform",
+  "version": "1.0.0",
+  "name": "OCIO CDL Transform",
+  "category": "Color",
+  "description": "Apply ASC CDL slope, offset, power, and saturation in the comp working space.",
+  "inputs": [
+    {
+      "id": "image",
+      "valueType": "image.rgba32f.premultiplied",
+      "description": "Premultiplied linear RGBA image.",
+      "units": "pixels",
+      "coordinateSpace": "top-left pixel-edge origin",
+      "timeDomain": "composition rational seconds"
+    }
+  ],
+  "outputs": [
+    {
+      "id": "image",
+      "valueType": "image.rgba32f.premultiplied",
+      "description": "Premultiplied linear RGBA image.",
+      "units": "pixels",
+      "coordinateSpace": "top-left pixel-edge origin",
+      "timeDomain": "composition rational seconds"
+    }
+  ],
+  "parameters": [
+    {
+      "id": "sloper",
+      "name": "Slope Red",
+      "valueType": "number",
+      "default": 1,
+      "minimum": 0,
+      "maximum": 32,
+      "units": "scalar",
+      "description": "Slope Red."
+    },
+    {
+      "id": "slopeg",
+      "name": "Slope Green",
+      "valueType": "number",
+      "default": 1,
+      "minimum": 0,
+      "maximum": 32,
+      "units": "scalar",
+      "description": "Slope Green."
+    },
+    {
+      "id": "slopeb",
+      "name": "Slope Blue",
+      "valueType": "number",
+      "default": 1,
+      "minimum": 0,
+      "maximum": 32,
+      "units": "scalar",
+      "description": "Slope Blue."
+    },
+    {
+      "id": "offsetr",
+      "name": "Offset Red",
+      "valueType": "number",
+      "default": 0,
+      "minimum": -16,
+      "maximum": 16,
+      "units": "scalar",
+      "description": "Offset Red."
+    },
+    {
+      "id": "offsetg",
+      "name": "Offset Green",
+      "valueType": "number",
+      "default": 0,
+      "minimum": -16,
+      "maximum": 16,
+      "units": "scalar",
+      "description": "Offset Green."
+    },
+    {
+      "id": "offsetb",
+      "name": "Offset Blue",
+      "valueType": "number",
+      "default": 0,
+      "minimum": -16,
+      "maximum": 16,
+      "units": "scalar",
+      "description": "Offset Blue."
+    },
+    {
+      "id": "powerr",
+      "name": "Power Red",
+      "valueType": "number",
+      "default": 1,
+      "minimum": 0.01,
+      "maximum": 16,
+      "units": "scalar",
+      "description": "Power Red."
+    },
+    {
+      "id": "powerg",
+      "name": "Power Green",
+      "valueType": "number",
+      "default": 1,
+      "minimum": 0.01,
+      "maximum": 16,
+      "units": "scalar",
+      "description": "Power Green."
+    },
+    {
+      "id": "powerb",
+      "name": "Power Blue",
+      "valueType": "number",
+      "default": 1,
+      "minimum": 0.01,
+      "maximum": 16,
+      "units": "scalar",
+      "description": "Power Blue."
+    },
+    {
+      "id": "saturation",
+      "name": "Saturation",
+      "valueType": "number",
+      "default": 1,
+      "minimum": 0,
+      "maximum": 4,
+      "units": "scalar",
+      "description": "Saturation."
+    },
+    {
+      "id": "clamp",
+      "name": "Clamp CDL Range",
+      "valueType": "integer",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "boolean",
+      "description": "Clamp CDL Range."
+    }
+  ],
+  "preconditions": [
+    "Input dimensions must be non-zero and image data finite."
+  ],
+  "sideEffects": [],
+  "permissions": [
+    "render.image.read",
+    "render.image.write"
+  ],
+  "undoBehavior": "Parameter edits use one validated document command.",
+  "implementation": {
+    "kind": "gpu.compute.wgsl.v1",
+    "version": 1,
+    "command": "",
+    "args": []
+  },
+  "gpu": {
+    "shaderPath": "ocio_cdl_transform.wgsl",
+    "entryPoint": "main",
+    "workgroupSize": [
+      8,
+      8,
+      1
+    ],
+    "abi": "rgba32f-effect.v1"
+  }
+}

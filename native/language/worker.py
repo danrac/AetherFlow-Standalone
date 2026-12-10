@@ -1,0 +1,84 @@
+"""AetherFlow language protocol v1. Bundled code only; strictly local inference."""
+import os
+os.environ['HF_HUB_OFFLINE']='1'
+os.environ['TRANSFORMERS_OFFLINE']='1'
+os.environ['HF_HUB_DISABLE_TELEMETRY']='1'
+import sys,json,math
+from pathlib import Path
+
+def emit(value):
+    print(json.dumps(value,ensure_ascii=False,allow_nan=False),flush=True)
+
+def audio_region(path,start_ms,end_ms):
+    import numpy as np,subprocess,wave
+    if not Path(path).is_file(): raise ValueError('Local audio/video file missing')
+    if not (0<=start_ms<end_ms<=86400000 and end_ms-start_ms<=120000):
+        raise ValueError('Choose a source range of at most 120 seconds')
+    if sys.platform=='darwin':
+        helper=Path(sys.argv[1]).parent/'afs-movie'
+        process=subprocess.run([str(helper),'speech-pcm',path,str(start_ms),str(end_ms)],capture_output=True,timeout=120)
+        if process.returncode: raise ValueError(process.stderr.decode(errors='replace')[:2048])
+        if len(process.stdout)!=(end_ms-start_ms)*16*4: raise ValueError('Invalid native audio response')
+        return np.frombuffer(process.stdout,dtype='<f4').copy()
+    # Intentional portable fallback; other Windows codecs need a native decoder.
+    with wave.open(path,'rb') as source:
+        if source.getframerate()!=16000 or source.getnchannels()!=1 or source.getsampwidth()!=2:
+            raise ValueError('This platform currently requires 16 kHz mono PCM16 WAV')
+        source.setpos(start_ms*16);data=source.readframes((end_ms-start_ms)*16)
+        if not data: raise ValueError('No audio in source range')
+        return np.frombuffer(data,dtype='<i2').astype(np.float32)/32768.
+
+def run(req,root):
+    if req.get('version')!=1: raise ValueError('Unsupported language request')
+    mode=req['operation']
+    if mode=='transcribe':
+        import onnxruntime
+        onnxruntime.disable_telemetry_events()
+        from faster_whisper import WhisperModel
+        audio=audio_region(req['path'],req['start_ms'],req['end_ms'])
+        emit({'progress':'Loading speech model · CPU int8'})
+        model=WhisperModel(str(root/'whisper-tiny'),device='cpu',compute_type='int8',cpu_threads=4,local_files_only=True)
+        segments,info=model.transcribe(audio,language=req.get('language') or None,task='transcribe',beam_size=5,word_timestamps=True,condition_on_previous_text=False,vad_filter=True,vad_parameters={'speech_pad_ms':80,'min_silence_duration_ms':350})
+        cues=[];words=[]
+        for segment in segments:
+            text=segment.text.strip()
+            if not text: continue
+            start=round(segment.start*1000)+req['destination_ms'];end=round(segment.end*1000)+req['destination_ms']
+            if end<=start: continue
+            if cues and start<cues[-1]['end_ms']: raise ValueError('Overlapping speech timestamps; no captions applied')
+            cues.append({'id':f'cue-{len(cues)+1}','start_ms':start,'end_ms':end,'text':text})
+            words.extend({'text':w.word.strip(),'start_ms':round(w.start*1000)+req['destination_ms'],'end_ms':round(w.end*1000)+req['destination_ms']} for w in (segment.words or []))
+            if len(cues)>64: raise ValueError('More than 64 cues; choose a shorter range')
+            emit({'progress':f'Transcribed {len(cues)} segments'})
+        if not cues: raise ValueError('No speech detected; existing captions unchanged')
+        return {'cues':cues,'words':words,'language':info.language,'model':'Systran/faster-whisper-tiny@d90ca5fe260221311c53c58e660288d3deb8d356'}
+    if mode=='translate':
+        import ctranslate2,sentencepiece as sp
+        if req.get('language')!='en': raise ValueError('This package translates English to Spanish only')
+        source=sp.SentencePieceProcessor(model_file=str(root/'opus-en-es/source.spm'))
+        target=sp.SentencePieceProcessor(model_file=str(root/'opus-en-es/target.spm'))
+        model=ctranslate2.Translator(str(root/'opus-en-es'),device='cpu',compute_type='int8',inter_threads=1,intra_threads=4)
+        cues=req['cues']
+        if not 0<len(cues)<=64: raise ValueError('Expected 1–64 captions')
+        out=[]
+        for cue in cues:
+            tokens=source.encode(cue['text'],out_type=str)
+            if len(tokens)>400: raise ValueError('A caption is too long for translation; split it first')
+            result=model.translate_batch([tokens+['</s>']],beam_size=5,max_decoding_length=512)[0]
+            text=target.decode([t for t in result.hypotheses[0] if t!='</s>'])
+            if not text.strip(): raise ValueError('Empty translation; existing captions unchanged')
+            out.append(dict(cue,text=text))
+            emit({'progress':f'Translated {len(out)} / {len(cues)} captions'})
+        return {'cues':out,'words':[],'language':'es','model':'Helsinki-NLP/opus-mt-en-es@5bc4493d463cf000c1f0b50f8d56886a392ed4ab'}
+    raise ValueError('Unsupported language operation')
+
+if __name__=='__main__':
+    import multiprocessing
+    multiprocessing.freeze_support()
+    try:
+        raw=sys.stdin.buffer.readline(1048577)
+        if len(raw)>1048576: raise ValueError('Request exceeds 1 MiB')
+        root=Path(sys.argv[1]).resolve()
+        emit({'result':run(json.loads(raw),root)})
+    except Exception as e:
+        emit({'error':str(e)[:2048]});sys.exit(1)

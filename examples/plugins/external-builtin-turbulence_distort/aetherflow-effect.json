@@ -1,0 +1,98 @@
+{
+  "apiVersion": 1,
+  "id": "com.aetherflow.builtin.turbulence-distort",
+  "version": "1.0.0",
+  "name": "Turbulent Displace",
+  "category": "Distort",
+  "description": "External persistent-worker replacement preserving the legacy project effect ID.",
+  "inputs": [
+    {
+      "id": "image",
+      "valueType": "image.rgba32f.premultiplied",
+      "description": "Premultiplied linear RGBA image.",
+      "units": "pixels",
+      "coordinateSpace": "top-left pixel-edge origin",
+      "timeDomain": "composition rational seconds"
+    }
+  ],
+  "outputs": [
+    {
+      "id": "image",
+      "valueType": "image.rgba32f.premultiplied",
+      "description": "Color-gained premultiplied linear RGBA image.",
+      "units": "pixels",
+      "coordinateSpace": "top-left pixel-edge origin",
+      "timeDomain": "composition rational seconds"
+    }
+  ],
+  "parameters": [
+    {
+      "id": "amount",
+      "name": "Amount",
+      "valueType": "number",
+      "description": "Displacement distance in pixels.",
+      "units": "pixels",
+      "default": 20,
+      "minimum": 0,
+      "maximum": 200
+    },
+    {
+      "id": "scale",
+      "name": "Scale",
+      "valueType": "number",
+      "description": "Displacement feature scale.",
+      "units": "pixels",
+      "default": 70,
+      "minimum": 2,
+      "maximum": 1000
+    },
+    {
+      "id": "speed",
+      "name": "Evolution",
+      "valueType": "number",
+      "description": "Displacement evolution per second.",
+      "units": "cycles/s",
+      "default": 0.2,
+      "minimum": -10,
+      "maximum": 10
+    },
+    {
+      "id": "seed",
+      "name": "Seed",
+      "valueType": "integer",
+      "description": "Deterministic displacement seed.",
+      "units": "integer",
+      "default": 1,
+      "minimum": 0,
+      "maximum": 65535
+    }
+  ],
+  "preconditions": [
+    "Input dimensions must be non-zero and image data finite."
+  ],
+  "sideEffects": [],
+  "permissions": [
+    "render.image.read",
+    "render.image.write"
+  ],
+  "undoBehavior": "Parameter edits use one validated document command.",
+  "implementation": {
+    "kind": "gpu.compute.wgsl.v1",
+    "version": 1,
+    "command": "",
+    "args": []
+  },
+  "gpu": {
+    "shaderPath": "turbulence_distort.wgsl",
+    "entryPoint": "main",
+    "workgroupSize": [
+      8,
+      8,
+      1
+    ],
+    "abi": "rgba32f-effect.v1",
+    "passes": [
+      "main"
+    ]
+  }
+}

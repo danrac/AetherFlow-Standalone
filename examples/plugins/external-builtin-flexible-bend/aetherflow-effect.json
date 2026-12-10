@@ -1,0 +1,125 @@
+{
+  "apiVersion": 1,
+  "id": "com.aetherflow.builtin.flexible-bend",
+  "version": "1.0.0",
+  "name": "Flexible Bend",
+  "category": "Distort",
+  "description": "Bend or lean a layer along its base-to-top axis.",
+  "inputs": [
+    {
+      "id": "image",
+      "valueType": "image.rgba32f.premultiplied",
+      "description": "Premultiplied linear RGBA image.",
+      "units": "pixels",
+      "coordinateSpace": "top-left pixel-edge origin",
+      "timeDomain": "composition rational seconds"
+    }
+  ],
+  "outputs": [
+    {
+      "id": "image",
+      "valueType": "image.rgba32f.premultiplied",
+      "description": "Premultiplied linear RGBA image.",
+      "units": "pixels",
+      "coordinateSpace": "top-left pixel-edge origin",
+      "timeDomain": "composition rational seconds"
+    }
+  ],
+  "parameters": [
+    {
+      "id": "amount",
+      "name": "Amount",
+      "valueType": "number",
+      "default": 0,
+      "minimum": -200,
+      "maximum": 200,
+      "units": "percent",
+      "description": "Amount."
+    },
+    {
+      "id": "style",
+      "name": "Style",
+      "valueType": "integer",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 3,
+      "units": "enum",
+      "description": "Style."
+    },
+    {
+      "id": "adjust_distance",
+      "name": "Adjust to Distance",
+      "valueType": "integer",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "boolean",
+      "description": "Adjust to Distance."
+    },
+    {
+      "id": "top_x",
+      "name": "Top X",
+      "valueType": "number",
+      "default": 0.5,
+      "minimum": -8,
+      "maximum": 8,
+      "units": "normalized",
+      "description": "Top X."
+    },
+    {
+      "id": "top_y",
+      "name": "Top Y",
+      "valueType": "number",
+      "default": 0,
+      "minimum": -8,
+      "maximum": 8,
+      "units": "normalized",
+      "description": "Top Y."
+    },
+    {
+      "id": "base_x",
+      "name": "Base X",
+      "valueType": "number",
+      "default": 0.5,
+      "minimum": -8,
+      "maximum": 8,
+      "units": "normalized",
+      "description": "Base X."
+    },
+    {
+      "id": "base_y",
+      "name": "Base Y",
+      "valueType": "number",
+      "default": 1,
+      "minimum": -8,
+      "maximum": 8,
+      "units": "normalized",
+      "description": "Base Y."
+    }
+  ],
+  "preconditions": [
+    "Input dimensions must be non-zero and image data finite."
+  ],
+  "sideEffects": [],
+  "permissions": [
+    "render.image.read",
+    "render.image.write"
+  ],
+  "undoBehavior": "Parameter edits use one validated document command.",
+  "implementation": {
+    "kind": "gpu.compute.wgsl.v1",
+    "version": 1,
+    "command": "",
+    "args": []
+  },
+  "gpu": {
+    "shaderPath": "flexible_bend.wgsl",
+    "entryPoint": "main",
+    "workgroupSize": [
+      8,
+      8,
+      1
+    ],
+    "abi": "rgba32f-effect.v1"
+  }
+}

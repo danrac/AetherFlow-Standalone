@@ -1,0 +1,125 @@
+{
+  "apiVersion": 1,
+  "id": "com.aetherflow.builtin.cineon-converter",
+  "version": "1.0.0",
+  "name": "Cineon Converter",
+  "category": "Color",
+  "description": "Convert printing-density Cineon log values to and from linear light.",
+  "inputs": [
+    {
+      "id": "image",
+      "valueType": "image.rgba32f.premultiplied",
+      "description": "Premultiplied linear RGBA image.",
+      "units": "pixels",
+      "coordinateSpace": "top-left pixel-edge origin",
+      "timeDomain": "composition rational seconds"
+    }
+  ],
+  "outputs": [
+    {
+      "id": "image",
+      "valueType": "image.rgba32f.premultiplied",
+      "description": "Premultiplied linear RGBA image.",
+      "units": "pixels",
+      "coordinateSpace": "top-left pixel-edge origin",
+      "timeDomain": "composition rational seconds"
+    }
+  ],
+  "parameters": [
+    {
+      "id": "conversion",
+      "name": "Conversion Type",
+      "valueType": "integer",
+      "default": 1,
+      "minimum": 0,
+      "maximum": 2,
+      "units": "choice",
+      "description": "Conversion Type."
+    },
+    {
+      "id": "black_code",
+      "name": "10 Bit Black Point",
+      "valueType": "number",
+      "default": 95,
+      "minimum": 0,
+      "maximum": 1023,
+      "units": "scalar",
+      "description": "10 Bit Black Point."
+    },
+    {
+      "id": "white_code",
+      "name": "10 Bit White Point",
+      "valueType": "number",
+      "default": 685,
+      "minimum": 0,
+      "maximum": 1023,
+      "units": "scalar",
+      "description": "10 Bit White Point."
+    },
+    {
+      "id": "linear_black",
+      "name": "Internal Black Point",
+      "valueType": "number",
+      "default": 0,
+      "minimum": -1,
+      "maximum": 2,
+      "units": "scalar",
+      "description": "Internal Black Point."
+    },
+    {
+      "id": "linear_white",
+      "name": "Internal White Point",
+      "valueType": "number",
+      "default": 1,
+      "minimum": -1,
+      "maximum": 2,
+      "units": "scalar",
+      "description": "Internal White Point."
+    },
+    {
+      "id": "gamma",
+      "name": "Gamma",
+      "valueType": "number",
+      "default": 1,
+      "minimum": 0.05,
+      "maximum": 5,
+      "units": "scalar",
+      "description": "Gamma."
+    },
+    {
+      "id": "rolloff",
+      "name": "Highlight Rolloff",
+      "valueType": "number",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 99,
+      "units": "percent",
+      "description": "Highlight Rolloff."
+    }
+  ],
+  "preconditions": [
+    "Input dimensions must be non-zero and image data finite."
+  ],
+  "sideEffects": [],
+  "permissions": [
+    "render.image.read",
+    "render.image.write"
+  ],
+  "undoBehavior": "Parameter edits use one validated document command.",
+  "implementation": {
+    "kind": "gpu.compute.wgsl.v1",
+    "version": 1,
+    "command": "",
+    "args": []
+  },
+  "gpu": {
+    "shaderPath": "cineon_converter.wgsl",
+    "entryPoint": "main",
+    "workgroupSize": [
+      8,
+      8,
+      1
+    ],
+    "abi": "rgba32f-effect.v1"
+  }
+}

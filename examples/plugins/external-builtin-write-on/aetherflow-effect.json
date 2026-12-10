@@ -1,0 +1,165 @@
+{
+  "apiVersion": 1,
+  "id": "com.aetherflow.builtin.write-on",
+  "version": "1.0.0",
+  "name": "Write-on",
+  "category": "Generate",
+  "description": "Paint a persistent stroke along keyframed brush coordinates.",
+  "inputs": [
+    {
+      "id": "image",
+      "valueType": "image.rgba32f.premultiplied",
+      "description": "Premultiplied linear RGBA image.",
+      "units": "pixels",
+      "coordinateSpace": "top-left pixel-edge origin",
+      "timeDomain": "composition rational seconds"
+    }
+  ],
+  "outputs": [
+    {
+      "id": "image",
+      "valueType": "image.rgba32f.premultiplied",
+      "description": "Premultiplied linear RGBA image.",
+      "units": "pixels",
+      "coordinateSpace": "top-left pixel-edge origin",
+      "timeDomain": "composition rational seconds"
+    }
+  ],
+  "parameters": [
+    {
+      "id": "brush_x",
+      "name": "Brush Position X",
+      "valueType": "number",
+      "default": 0.5,
+      "minimum": -2,
+      "maximum": 3,
+      "units": "normalized",
+      "description": "Brush Position X."
+    },
+    {
+      "id": "brush_y",
+      "name": "Brush Position Y",
+      "valueType": "number",
+      "default": 0.5,
+      "minimum": -2,
+      "maximum": 3,
+      "units": "normalized",
+      "description": "Brush Position Y."
+    },
+    {
+      "id": "size",
+      "name": "Brush Size",
+      "valueType": "number",
+      "default": 6,
+      "minimum": 0,
+      "maximum": 200,
+      "units": "pixels",
+      "description": "Brush Size."
+    },
+    {
+      "id": "hardness",
+      "name": "Brush Hardness",
+      "valueType": "number",
+      "default": 75,
+      "minimum": 0,
+      "maximum": 100,
+      "units": "percent",
+      "description": "Brush Hardness."
+    },
+    {
+      "id": "opacity",
+      "name": "Brush Opacity",
+      "valueType": "number",
+      "default": 100,
+      "minimum": 0,
+      "maximum": 100,
+      "units": "percent",
+      "description": "Brush Opacity."
+    },
+    {
+      "id": "length",
+      "name": "Stroke Length",
+      "valueType": "number",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 30,
+      "units": "seconds",
+      "description": "Stroke Length."
+    },
+    {
+      "id": "color_r",
+      "name": "Color Red",
+      "valueType": "number",
+      "default": 1,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "scalar",
+      "description": "Color Red."
+    },
+    {
+      "id": "color_g",
+      "name": "Color Green",
+      "valueType": "number",
+      "default": 1,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "scalar",
+      "description": "Color Green."
+    },
+    {
+      "id": "color_b",
+      "name": "Color Blue",
+      "valueType": "number",
+      "default": 1,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "scalar",
+      "description": "Color Blue."
+    },
+    {
+      "id": "style",
+      "name": "Paint Style",
+      "valueType": "integer",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 2,
+      "units": "enum",
+      "description": "Paint Style."
+    },
+    {
+      "id": "spacing",
+      "name": "Brush Spacing",
+      "valueType": "number",
+      "default": 0.025,
+      "minimum": 0.005,
+      "maximum": 1,
+      "units": "seconds",
+      "description": "Brush Spacing."
+    }
+  ],
+  "preconditions": [
+    "Input dimensions must be non-zero and image data finite."
+  ],
+  "sideEffects": [],
+  "permissions": [
+    "render.image.read",
+    "render.image.write"
+  ],
+  "undoBehavior": "Parameter edits use one validated document command.",
+  "implementation": {
+    "kind": "gpu.compute.wgsl.v1",
+    "version": 1,
+    "command": "",
+    "args": []
+  },
+  "gpu": {
+    "shaderPath": "write_on.wgsl",
+    "entryPoint": "main",
+    "workgroupSize": [
+      8,
+      8,
+      1
+    ],
+    "abi": "rgba32f-effect.v1"
+  }
+}

@@ -1,0 +1,25 @@
+{
+  "asset": "openmvg-v21-cascade-projections.bin",
+  "asset_bytes": 96276,
+  "asset_sha256": "af46d231a55f40af89770c6449c30cc0e2405eeecee0160294006b3efeaa7773",
+  "byte_order": "little-endian",
+  "dimensions": {
+    "primary_hash_bits": 128,
+    "bucket_groups": 6,
+    "bucket_bits_per_group": 10,
+    "descriptor_dimensions": 128
+  },
+  "generator": {
+    "source": "tools/camera/openmvg_cascade_projection_v21.cpp",
+    "source_sha256": "1d5190fe4e90dcc3b69b7aa75f6893ac10462958a20681a833a3a36381e5de21",
+    "algorithm": "std::mt19937(default_seed) with std::normal_distribution<double>(0, 1), cast to float in row-major projection order",
+    "seed": "std::mt19937::default_seed (5489)",
+    "compiler": "/usr/bin/c++ (Apple clang 21.0.0, arm64-apple-darwin25.5.0)",
+    "flags": ["-std=c++14", "-O3"],
+    "runtime": "Pinned OpenMVG 2.1 release uses /usr/bin/c++, -std=c++14, -O3",
+    "openmvg_source_commit": "01193a245ee3c36458e650b1cf4402caad8983ef",
+    "openmvg_version": "2.1.0",
+    "projection_header_sha256": "990e8fdf837db4ff8ed4e0adb1e8b38f92d408179c4de1ddba652268442294c2"
+  },
+  "runtime_policy": "The checked-in asset is loaded by the GPU cascade matcher; production does not compile a helper or generate random coefficients at launch. This generator and standard-library distribution sequence are verified for the pinned macOS OpenMVG build only; other platforms require a separate coefficient-identity check."
+}

@@ -49,6 +49,50 @@ fn ms(t: Instant) -> f64 {
 fn fail(e: impl std::fmt::Display) -> crate::Error {
     error("GPU_ERROR", "gpu", &e.to_string())
 }
+
+/// Select only the native backend that is meaningful on the current target.
+///
+/// Keeping this platform-specific matters for diagnostics: asking a macOS
+/// instance for DX12 as well as Metal can produce a misleading "no suitable
+/// adapter" message when the host has no Metal device exposed to the process.
+pub(crate) fn native_backends() -> wgpu::Backends {
+    #[cfg(target_os = "macos")]
+    {
+        wgpu::Backends::METAL
+    }
+    #[cfg(target_os = "windows")]
+    {
+        wgpu::Backends::DX12
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        wgpu::Backends::METAL | wgpu::Backends::DX12
+    }
+}
+
+pub(crate) fn no_adapter_message(backends: wgpu::Backends, adapters: &[wgpu::Adapter]) -> String {
+    let host = if cfg!(target_os = "macos") {
+        "macOS/Metal"
+    } else if cfg!(target_os = "windows") {
+        "Windows/DX12"
+    } else {
+        "the native GPU backend"
+    };
+    let seen = adapters
+        .iter()
+        .map(|adapter| format!("{:?}", adapter.get_info()))
+        .collect::<Vec<_>>();
+    if seen.is_empty() {
+        format!(
+            "no {host} adapter was exposed by the host process (requested {backends:?}); run real GPU verification on an unlocked/display-capable host with a Metal or DX12 adapter; CPU validation remains available"
+        )
+    } else {
+        format!(
+            "native GPU adapters were enumerated but none could be selected (requested {backends:?}; seen: {})",
+            seen.join(", ")
+        )
+    }
+}
 // First pixel satisfying monotonic f64 predicate. Preserves the CPU oracle's
 // exact subtraction order even near half-pixel boundaries and large positions.
 fn lower_bound(limit: u32, predicate: impl Fn(u32) -> bool) -> u32 {
@@ -72,6 +116,8 @@ fn plan(doc: &Document, time: Time) -> Result<Vec<u8>> {
             "this document requires CPU compositing",
         ));
     }
+    let solo_scope = evaluate::solo_render_scope(doc);
+    let doc = solo_scope.as_ref().unwrap_or(doc);
     let time = time.validated()?;
     let c = doc.composition();
     if time.num < 0 || !time.compare(c.duration).is_lt() {
@@ -169,31 +215,92 @@ fn plan(doc: &Document, time: Time) -> Result<Vec<u8>> {
     words.resize(words.len().max(12), 0);
     Ok(words.into_iter().flat_map(u32::to_le_bytes).collect())
 }
-pub fn supports(doc: &Document) -> bool {
+pub fn unsupported_reason(doc: &Document) -> Option<&'static str> {
+    if crate::modifiers::active(doc) {
+        return Some("layer modifiers use the CPU compositor");
+    }
+    if crate::precision::explicit(doc) {
+        return Some("explicit 8/16/32-bit precision is outside the solid-scene shader");
+    } // Until integer/HDR stage semantics are mirrored in the solid compute path.
+    if !crate::roto::read(doc).is_empty() {
+        return Some("Roto Brush uses the CPU compositor");
+    }
+    if crate::node_graph::active(doc) {
+        return Some("node graphs use the CPU compositor with eligible GPU effect stages");
+    }
     if crate::parenting::active(doc) {
-        return false;
+        return Some("parented transforms use the CPU compositor");
+    }
+    if crate::motion_blur::active(doc) {
+        return Some("motion blur uses the CPU compositor");
     }
     if doc.composition().layers.iter().any(|l| {
-        l.camera.is_some()
-            || l.effects.iter().any(crate::effects::spatial)
-            || l.shape.is_some()
-            || !l.masks.is_empty()
-            || l.scene_3d
-            || l.matte.is_some()
-            || l.blend != "normal"
+        l.tracks
+            .iter()
+            .any(|t| crate::channels::axis(&t.property).is_some())
+            || l.effects.iter().any(|e| {
+                e.enabled
+                    && (["tint", "curves"].contains(&e.kind.as_str())
+                        || [
+                            crate::plugin_api::BUILTIN_LEVELS_ID,
+                            crate::plugin_api::BUILTIN_HUE_SATURATION_ID,
+                        ]
+                        .contains(&e.kind.as_str())
+                        || crate::gpu_effects::is_gpu_effect(&e.kind)
+                        || crate::render::is_gpu_particle_effect(&e.kind)
+                        || crate::render::is_cpu_frame_worker_effect(e))
+            })
     }) {
-        return false;
+        return Some("image effects or separated motion require a compositor stage");
     }
-    doc.composition().layers.iter().all(|l| {
-        l.source
-            .as_ref()
-            .is_none_or(|id| doc.assets.iter().any(|a| &a.id == id && a.kind == "solid"))
-    })
+    for layer in &doc.composition().layers {
+        if l_track_has_separate_axis(layer) {
+            return Some("separated motion requires the CPU compositor");
+        }
+        if layer.camera.is_some() {
+            return Some("camera layers are outside the solid-scene shader");
+        }
+        if layer.effects.iter().any(crate::effects::spatial) {
+            return Some("spatial effects are outside the solid-scene shader");
+        }
+        if layer.shape.is_some() || !layer.masks.is_empty() {
+            return Some("shapes and masks require the CPU compositor");
+        }
+        if layer.scene_3d {
+            return Some("3D scene layers require the scene renderer");
+        }
+        if layer.matte.is_some() || layer.blend != "normal" {
+            return Some("mattes and non-normal blends require compositing");
+        }
+    }
+    if doc.composition().layers.iter().any(|layer| {
+        layer.source.as_ref().is_some_and(|id| {
+            !doc.assets
+                .iter()
+                .any(|asset| &asset.id == id && asset.kind == "solid")
+        })
+    }) {
+        return Some("raster and composition inputs use the CPU compositor");
+    }
+    None
+}
+
+fn l_track_has_separate_axis(layer: &crate::document::Layer) -> bool {
+    layer
+        .tracks
+        .iter()
+        .any(|track| crate::channels::axis(&track.property).is_some())
+}
+
+pub fn supports(doc: &Document) -> bool {
+    unsupported_reason(doc).is_none()
 }
 
 pub struct Gpu {
-    device: wgpu::Device,
-    queue: wgpu::Queue,
+    pub(crate) context: Arc<crate::gpu_context::GpuContext>,
+    pub(crate) chroma: Option<crate::gpu_chroma::Resources>,
+    pub(crate) device: Arc<wgpu::Device>,
+    pub(crate) queue: Arc<crate::gpu_context::GpuQueue>,
     pipeline: wgpu::ComputePipeline,
     failures: Arc<Mutex<Vec<String>>>,
     pub info: serde_json::Value,
@@ -201,46 +308,26 @@ pub struct Gpu {
 impl Gpu {
     pub fn new() -> Result<Self> {
         let start = Instant::now();
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-            backends: wgpu::Backends::METAL | wgpu::Backends::DX12,
-            ..wgpu::InstanceDescriptor::new_without_display_handle()
-        });
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::HighPerformance,
-            force_fallback_adapter: false,
-            compatible_surface: None,
-            ..Default::default()
-        }))
-        .map_err(fail)?;
-        let identity = adapter.get_info();
-        if !matches!(identity.backend, wgpu::Backend::Metal | wgpu::Backend::Dx12)
-            || matches!(identity.device_type, wgpu::DeviceType::Cpu)
-        {
-            return Err(fail("real Metal/D3D12 GPU required"));
-        }
-        let format = adapter.get_texture_format_features(wgpu::TextureFormat::Rgba32Float);
-        if !format
-            .allowed_usages
-            .contains(wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::COPY_SRC)
-        {
-            return Err(fail("RGBA32F storage/copy unsupported"));
-        }
-        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-            label: Some("AFS-002"),
-            ..Default::default()
-        }))
-        .map_err(fail)?;
-        let failures = Arc::new(Mutex::new(Vec::new()));
-        let f = failures.clone();
-        device.on_uncaptured_error(Arc::new(move |e| {
-            f.lock().unwrap().push(format!("uncaptured: {e}"))
-        }));
-        let f = failures.clone();
-        device.set_device_lost_callback(move |reason, message| {
-            f.lock()
-                .unwrap()
-                .push(format!("device lost: {reason:?}: {message}"))
-        });
+        let context = crate::gpu_context::shared().map_err(fail)?;
+        Self::from_context(context, start)
+    }
+
+    /// Create a diagnostic renderer with an independently owned native device.
+    /// This does not replace or recover the process-wide Studio GPU context.
+    pub fn new_standalone() -> Result<Self> {
+        let start = Instant::now();
+        let context = crate::gpu_context::GpuContext::standalone().map_err(fail)?;
+        Self::from_context(context, start)
+    }
+
+    fn from_context(context: Arc<crate::gpu_context::GpuContext>, start: Instant) -> Result<Self> {
+        let _pipeline_guard = context
+            .pipeline_lock
+            .lock()
+            .map_err(|_| fail("GPU pipeline lock poisoned"))?;
+        let device = context.device.clone();
+        let queue = context.queue.clone();
+        let failures = context.failures.clone();
         let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("FP32 normal over"),
@@ -257,8 +344,11 @@ impl Gpu {
         if let Some(e) = pollster::block_on(scope.pop()) {
             return Err(fail(e));
         }
-        let info = serde_json::json!({"adapter":format!("{identity:?}"),"adapter_limits":format!("{:?}",adapter.limits()),"requested_limits":format!("{:?}",device.limits()),"features_available":format!("{:?}",adapter.features()),"features_requested":format!("{:?}",device.features()),"rgba32float":format!("{format:?}"),"initialization_pipeline_ms":ms(start),"wgpu":"30.0.1","precision":"FP32","gpu_timestamps":"not collected; CPU wall time waits for submitted compute, copy and successful map"});
+        let info = serde_json::json!({"adapter":format!("{:?}",context.adapter_info),"adapter_limits":format!("{:?}",context.adapter_limits),"requested_limits":format!("{:?}",device.limits()),"features_available":format!("{:?}",context.adapter_features),"features_requested":format!("{:?}",context.device_features),"rgba32float":format!("{:?}",context.format_features),"initialization_pipeline_ms":ms(start),"wgpu":"30.0.1","precision":"FP32","gpu_timestamps":{"status":context.queue_timestamp_status(),"capture":"opt-in worker queue interval; not per-kernel timing"}});
+        drop(_pipeline_guard);
         Ok(Self {
+            context,
+            chroma: None,
             device,
             queue,
             pipeline,
@@ -424,6 +514,7 @@ impl Gpu {
         };
         Ok((
             Image {
+                role: Default::default(),
                 width: c.width,
                 height: c.height,
                 time: time.validated()?,
@@ -431,5 +522,50 @@ impl Gpu {
             },
             timings,
         ))
+    }
+}
+
+#[cfg(test)]
+mod effect_support_tests {
+    use super::supports;
+    use crate::{document::Effect, editor};
+
+    #[test]
+    fn solid_scene_gpu_shortcut_refuses_unhandled_color_gpu_effects() {
+        for kind in [
+            crate::plugin_api::BUILTIN_LEVELS_ID,
+            crate::plugin_api::BUILTIN_HUE_SATURATION_ID,
+        ] {
+            let mut document = editor::blank();
+            document.composition_mut().layers[0]
+                .effects
+                .push(crate::effects::default_effect(kind));
+            assert!(!supports(&document), "{kind} must not be skipped on GPU");
+
+            let effect = document.composition_mut().layers[0]
+                .effects
+                .last_mut()
+                .unwrap();
+            effect.enabled = false;
+            assert!(supports(&document), "disabled {kind} has no GPU work");
+        }
+
+        let mut document = editor::blank();
+        document.composition_mut().layers[0].effects.push(Effect {
+            id: None,
+            animation: Default::default(),
+            expressions: Default::default(),
+            simulation_bake: None,
+            sprite_source: None,
+            curve_emitter: None,
+            emitter_source: None,
+            particle_appearance: None,
+            particle_over_life: None,
+            params: Default::default(),
+            kind: "invert".into(),
+            enabled: false,
+            amount: 1.0,
+        });
+        assert!(supports(&document));
     }
 }

@@ -1,0 +1,95 @@
+{
+  "apiVersion": 1,
+  "id": "com.aetherflow.builtin.shift-channels",
+  "version": "1.0.0",
+  "name": "Shift Channels",
+  "category": "Color",
+  "description": "Routes color, alpha, luminance and HSL components into output channels.",
+  "inputs": [
+    {
+      "id": "image",
+      "valueType": "image.rgba32f.premultiplied",
+      "description": "Premultiplied linear RGBA image.",
+      "units": "pixels",
+      "coordinateSpace": "top-left pixel-edge origin",
+      "timeDomain": "composition rational seconds"
+    }
+  ],
+  "outputs": [
+    {
+      "id": "image",
+      "valueType": "image.rgba32f.premultiplied",
+      "description": "Premultiplied linear RGBA image.",
+      "units": "pixels",
+      "coordinateSpace": "top-left pixel-edge origin",
+      "timeDomain": "composition rational seconds"
+    }
+  ],
+  "parameters": [
+    {
+      "id": "alpha_from",
+      "name": "Take Alpha From",
+      "valueType": "integer",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 10,
+      "units": "choice",
+      "description": "Take Alpha From."
+    },
+    {
+      "id": "red_from",
+      "name": "Take Red From",
+      "valueType": "integer",
+      "default": 1,
+      "minimum": 0,
+      "maximum": 10,
+      "units": "choice",
+      "description": "Take Red From."
+    },
+    {
+      "id": "green_from",
+      "name": "Take Green From",
+      "valueType": "integer",
+      "default": 2,
+      "minimum": 0,
+      "maximum": 10,
+      "units": "choice",
+      "description": "Take Green From."
+    },
+    {
+      "id": "blue_from",
+      "name": "Take Blue From",
+      "valueType": "integer",
+      "default": 3,
+      "minimum": 0,
+      "maximum": 10,
+      "units": "choice",
+      "description": "Take Blue From."
+    }
+  ],
+  "preconditions": [
+    "Input dimensions must be non-zero and image data finite."
+  ],
+  "sideEffects": [],
+  "permissions": [
+    "render.image.read",
+    "render.image.write"
+  ],
+  "undoBehavior": "Parameter edits use one validated document command.",
+  "implementation": {
+    "kind": "gpu.compute.wgsl.v1",
+    "version": 1,
+    "command": "",
+    "args": []
+  },
+  "gpu": {
+    "shaderPath": "shift_channels.wgsl",
+    "entryPoint": "main",
+    "workgroupSize": [
+      8,
+      8,
+      1
+    ],
+    "abi": "rgba32f-effect.v1"
+  }
+}

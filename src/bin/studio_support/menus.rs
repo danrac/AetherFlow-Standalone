@@ -4,11 +4,15 @@ use muda::{
     accelerator::{Accelerator, Code, Modifiers},
     Menu, MenuEvent, MenuItem, PredefinedMenuItem as Native, Submenu,
 };
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::sync::mpsc;
 
 pub struct Menus {
     _root: Menu,
     items: Vec<(String, MenuItem)>,
+    enabled: RefCell<HashMap<String, bool>>,
+    text: RefCell<HashMap<String, String>>,
     events: mpsc::Receiver<String>,
 }
 impl Menus {
@@ -19,15 +23,11 @@ impl Menus {
             Some("About AetherFlow Studio"),
             Some(muda::AboutMetadata {
                 name: Some("AetherFlow Studio".into()),
-                version: Some("0.21.0 alpha".into()),
+                version: Some(format!("{} · developer preview", crate::APP_VERSION)),
                 comments: Some("A motion workspace · Alpha".into()),
                 ..Default::default()
             }),
         ))?;
-        app.append(&Native::separator())?;
-        app.append(&Native::hide(None))?;
-        app.append(&Native::hide_others(None))?;
-        app.append(&Native::show_all(None))?;
         app.append(&Native::separator())?;
         root.append(&app)?;
         let mut items = vec![];
@@ -53,30 +53,57 @@ impl Menus {
         item(
             &app,
             &mut items,
-            "close",
-            "Quit AetherFlow Studio",
-            Some((cmd, Code::KeyQ)),
-        )?;
-        item(
-            &app,
-            &mut items,
             "preferences",
             "Preferences…",
             Some((cmd, Code::Comma)),
+        )?;
+        app.append(&Native::separator())?;
+        app.append(&Native::hide(None))?;
+        app.append(&Native::hide_others(None))?;
+        app.append(&Native::show_all(None))?;
+        app.append(&Native::separator())?;
+        item(
+            &app,
+            &mut items,
+            "close",
+            "Quit AetherFlow Studio",
+            Some((cmd, Code::KeyQ)),
         )?;
         let file = Submenu::new("File", true);
         for (id, label, key) in [
             ("new", "New Project", None),
             ("project_settings", "Project Settings…", None),
-            ("new_folder", "New Folder…", None),
+            ("new_folder", "New Folder", None),
             ("new_item", "New Solid Source", Some((shift, Code::KeyN))),
             ("import", "Import Assets…", Some((shift, Code::KeyI))),
-            ("open", "Open…", Some((cmd, Code::KeyO))),
+            ("open", "Open Project…", Some((cmd, Code::KeyO))),
+            ("recover", "Recover Project…", None),
+            ("crash_reports", "Crash Reports…", None),
+            ("scripts", "Scripts…", None),
+            ("storyboard", "Storyboard Pilot…", None),
+            ("open_render_project", "Open Project from Render…", None),
             ("save", "Save", Some((cmd, Code::KeyS))),
             ("save_as", "Save As…", Some((shift, Code::KeyS))),
         ] {
+            if ["import", "save"].contains(&id) {
+                file.append(&Native::separator())?;
+            }
             item(&file, &mut items, id, label, key)?;
         }
+        item(
+            &file,
+            &mut items,
+            "import_layered_psd",
+            "Import PSD as Composition…",
+            None,
+        )?;
+        item(
+            &file,
+            &mut items,
+            "import_vector",
+            "Import Editable Illustrator Paths…",
+            None,
+        )?;
         item(
             &file,
             &mut items,
@@ -85,13 +112,6 @@ impl Menus {
             None,
         )?;
         file.append(&Native::separator())?;
-        item(
-            &file,
-            &mut items,
-            "export",
-            "Export Animation…",
-            Some((cmd, Code::KeyE)),
-        )?;
         item(
             &file,
             &mut items,
@@ -156,30 +176,75 @@ impl Menus {
         item(
             &composition,
             &mut items,
-            "add_instance",
-            "Add Selected Project Item",
-            Some((cmd, Code::Slash)),
-        )?;
-        item(
-            &composition,
-            &mut items,
-            "demo",
-            "Example: First Motion Study",
+            "comp_marker",
+            "Add Composition Marker",
             None,
         )?;
         item(
             &composition,
             &mut items,
-            "rhythms",
-            "Example: Color Rhythms",
-            None,
+            "export",
+            "Add to Render Queue",
+            Some((cmd, Code::KeyE)),
         )?;
         root.append(&composition)?;
         let layer = Submenu::new("Layer", true);
-        item(&layer, &mut items, "add", "New Solid Layer", None)?;
+        layer.append(&MenuItem::new("Create", false, None))?;
+        item(&layer, &mut items, "add", "New Solid Layer…", None)?;
+        item(
+            &layer,
+            &mut items,
+            "adjustment",
+            "New Adjustment Layer",
+            None,
+        )?;
+        item(&layer, &mut items, "new_null", "New Null", None)?;
         item(&layer, &mut items, "new_text", "New Text Layer", None)?;
+        for (id, label) in [
+            ("new_cube", "New 3D Cube"),
+            ("new_sphere", "New 3D Sphere"),
+            ("new_cylinder", "New 3D Cylinder"),
+        ] {
+            item(&layer, &mut items, id, label, None)?;
+        }
+        item(
+            &layer,
+            &mut items,
+            "new_light_controller",
+            "New Key Light Controller",
+            None,
+        )?;
+        item(
+            &layer,
+            &mut items,
+            "new_directional_light",
+            "New Directional Light",
+            None,
+        )?;
+        item(
+            &layer,
+            &mut items,
+            "new_point_light",
+            "New Point Light",
+            None,
+        )?;
         item(&layer, &mut items, "new_camera", "New Camera", None)?;
-        item(&layer, &mut items, "toggle_3d", "Toggle 3D Layer", None)?;
+        layer.append(&Native::separator())?;
+        layer.append(&MenuItem::new("Edit", false, None))?;
+        item(
+            &layer,
+            &mut items,
+            "split_layer",
+            "Split at Playhead",
+            Some((cmd | Modifiers::SHIFT, Code::KeyD)),
+        )?;
+        item(
+            &layer,
+            &mut items,
+            "detect_shots",
+            "Detect Shot Changes…",
+            None,
+        )?;
         item(
             &layer,
             &mut items,
@@ -194,13 +259,6 @@ impl Menus {
             "Pre-compose Selected Layers",
             Some((cmd | Modifiers::SHIFT, Code::KeyC)),
         )?;
-        item(
-            &layer,
-            &mut items,
-            "graph_editor",
-            "Toggle Graph Editor",
-            None,
-        )?;
         for (id, label, key) in [
             ("duplicate", "Duplicate Layer", Some((cmd, Code::KeyD))),
             ("forward", "Move Layer Up", Some((cmd, Code::BracketRight))),
@@ -213,15 +271,28 @@ impl Menus {
         ] {
             item(&layer, &mut items, id, label, key)?;
         }
-        root.append(&layer)?;
-        let project = Submenu::new("Project Item", true);
-        for (id, label, key) in [
-            ("make_source", "Make Selected Layer a Project Item", None),
-            ("edit_item", "Source Properties…", None),
+        item(&layer, &mut items, "layer_marker", "Add Layer Marker", None)?;
+        layer.append(&Native::separator())?;
+        layer.append(&MenuItem::new("View", false, None))?;
+        item(&layer, &mut items, "toggle_3d", "Toggle 3D Layer", None)?;
+        item(
+            &layer,
+            &mut items,
+            "graph_editor",
+            "Toggle Graph Editor",
+            None,
+        )?;
+
+        let transform = Submenu::new("Transform", true);
+        for (id, label) in [
+            ("fit_layer_comp", "Fit to Comp"),
+            ("fit_layer_width", "Fit to Comp Width"),
+            ("fit_layer_height", "Fit to Comp Height"),
         ] {
-            item(&project, &mut items, id, label, key)?;
+            item(&transform, &mut items, id, label, None)?;
         }
-        root.append(&project)?;
+        layer.append(&transform)?;
+        root.append(&layer)?;
         let view = Submenu::new("View", true);
         for (id, label, key) in [
             ("fit", "Fit Composition", Some((cmd, Code::Digit0))),
@@ -230,16 +301,27 @@ impl Menus {
             ("inspector", "Hide Properties", Some((cmd, Code::KeyI))),
             ("layers", "Hide Project", Some((shift, Code::KeyL))),
             ("reset", "Reset Workspace", None),
-            ("render_queue", "Render Queue", None),
-            ("item_viewer", "Item Viewer", None),
-            ("split_item", "Split Composition and Item Views", None),
-            ("effects", "Effects", None),
         ] {
             item(&view, &mut items, id, label, key)?;
         }
         root.append(&view)?;
         let window = Submenu::new("Window", true);
-        item(&window, &mut items, "effects", "Effect Controls", None)?;
+        item(&window, &mut items, "captions", "Captions…", None)?;
+        item(
+            &window,
+            &mut items,
+            "runtime_manager",
+            "Runtime Manager…",
+            None,
+        )?;
+        item(
+            &window,
+            &mut items,
+            "plugin_manager",
+            "Plugin Manager…",
+            None,
+        )?;
+        item(&window, &mut items, "workspaces", "Saved Workspaces…", None)?;
         item(
             &window,
             &mut items,
@@ -251,12 +333,16 @@ impl Menus {
             ("project", "Project"),
             ("composition", "Composition"),
             ("timeline", "Timeline"),
+            ("preview", "Preview"),
+            ("history", "History"),
             ("properties", "Properties"),
             ("font", "Font"),
             ("effects", "Effects"),
             ("item", "Item viewer"),
             ("queue", "Render Queue"),
             ("nodes", "Node Editor"),
+            ("tracking", "Tracking"),
+            ("chroma", "Chroma Key"),
         ] {
             item(&window, &mut items, &format!("panel_{id}"), label, None)?;
         }
@@ -267,13 +353,24 @@ impl Menus {
         let effects = Submenu::new("Effects System", true);
         for (id, label) in [
             ("effects_system", "Browse Effects…"),
+            ("effect_picker", "Search and Apply Effect…"),
             ("effects", "Effect Controls"),
         ] {
             item(&effects, &mut items, id, label, None)?;
         }
-        for category in ["Blur & Glow", "Generate", "Distort", "Color"] {
+        for category in [
+            "Blur & Glow",
+            "Generate",
+            "Distort",
+            "Stylize",
+            "Transition",
+            "Color",
+            "Legacy Color",
+            "Keying",
+            "Tracking & Stabilization",
+        ] {
             let group = Submenu::new(category, true);
-            for &(id, label, kind) in aetherflow_headless::effects::CATALOG {
+            for (id, label, kind) in aetherflow_headless::effects::menu_catalog() {
                 if kind == category {
                     item(&group, &mut items, &format!("effect_{id}"), label, None)?;
                 }
@@ -290,6 +387,15 @@ impl Menus {
             "Preview Diagnostics",
             None,
         )?;
+        help.append(&Native::separator())?;
+        item(
+            &help,
+            &mut items,
+            "demo",
+            "Example: First Motion Study",
+            None,
+        )?;
+        item(&help, &mut items, "rhythms", "Example: Color Rhythms", None)?;
         root.append(&help)?;
         root.init_for_nsapp();
         window.set_as_windows_menu_for_nsapp();
@@ -302,6 +408,8 @@ impl Menus {
         Ok(Self {
             _root: root,
             items,
+            enabled: RefCell::new(HashMap::new()),
+            text: RefCell::new(HashMap::new()),
             events,
         })
     }
@@ -312,6 +420,10 @@ impl Menus {
         let State {
             blocked,
             text,
+            workflow_key_cut,
+            workflow_key_lane_focused,
+            workflow_key_duplicate,
+            workflow_node_editor_focused,
             undo,
             redo,
             layers,
@@ -321,36 +433,71 @@ impl Menus {
         } = state;
         for (id, item) in &self.items {
             let enabled = match id.as_str() {
-                "cut" => text,
+                "cut" => text || (!blocked && workflow_key_cut),
                 "copy" | "paste" => text || !blocked,
                 "select_all" => !blocked,
                 "undo" => text || (!blocked && undo),
                 "redo" => text || (!blocked && redo),
                 "export" => !blocked,
                 "delete" => !blocked && !text && layers > 0,
-                "add" | "duplicate" | "forward" | "backward" => !blocked && !text,
+                "duplicate" if workflow_key_lane_focused => {
+                    !blocked && !text && workflow_key_duplicate
+                }
+                "add" | "adjustment" | "duplicate" | "forward" | "backward" => !blocked && !text,
                 "help" | "diagnostics" => true,
                 _ => !blocked,
             };
-            item.set_enabled(enabled);
-            if let Some(key) = id.strip_prefix("panel_") {
-                if let Some((_, name, visible)) = panels.iter().find(|(k, _, _)| k == key) {
-                    item.set_text(format!("{} {name}", if *visible { "Hide" } else { "Show" }));
+            // Native macOS menu tracking can be dismissed when an NSMenuItem
+            // is reconfigured while the pointer scrolls over the app window.
+            // Apply changes only when the item state actually differs.
+            if self.enabled.borrow().get(id) != Some(&enabled) {
+                item.set_enabled(enabled);
+                self.enabled.borrow_mut().insert(id.clone(), enabled);
+            }
+            let label = if let Some(key) = id.strip_prefix("panel_") {
+                panels
+                    .iter()
+                    .find(|(k, _, _)| k == key)
+                    .map(|(_, name, visible)| {
+                        format!("{} {name}", if *visible { "Hide" } else { "Show" })
+                    })
+            } else if id == "inspector" {
+                Some(
+                    if inspector {
+                        "Hide Properties"
+                    } else {
+                        "Show Properties"
+                    }
+                    .to_owned(),
+                )
+            } else if id == "layers" {
+                Some(
+                    if show_layers {
+                        "Hide Project"
+                    } else {
+                        "Show Project"
+                    }
+                    .to_owned(),
+                )
+            } else if id == "duplicate" {
+                Some(
+                    if workflow_key_lane_focused {
+                        "Duplicate Keys"
+                    } else if workflow_node_editor_focused {
+                        "Duplicate Node"
+                    } else {
+                        "Duplicate Layer"
+                    }
+                    .to_owned(),
+                )
+            } else {
+                None
+            };
+            if let Some(label) = label {
+                if self.text.borrow().get(id) != Some(&label) {
+                    item.set_text(&label);
+                    self.text.borrow_mut().insert(id.clone(), label);
                 }
-            }
-            if id == "inspector" {
-                item.set_text(if inspector {
-                    "Hide Properties"
-                } else {
-                    "Show Properties"
-                });
-            }
-            if id == "layers" {
-                item.set_text(if show_layers {
-                    "Hide Project"
-                } else {
-                    "Show Project"
-                });
             }
         }
     }
@@ -359,6 +506,10 @@ impl Menus {
 pub struct State {
     pub blocked: bool,
     pub text: bool,
+    pub workflow_key_cut: bool,
+    pub workflow_key_lane_focused: bool,
+    pub workflow_key_duplicate: bool,
+    pub workflow_node_editor_focused: bool,
     pub undo: bool,
     pub redo: bool,
     pub layers: usize,

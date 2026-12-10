@@ -13,6 +13,54 @@ pub struct Snapshot {
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "op", rename_all = "camelCase", deny_unknown_fields)]
 pub enum Command {
+    AddSceneLight {
+        kind: crate::scene_lights::Kind,
+    },
+    LightSettings {
+        layer: String,
+        value: crate::scene_lights::Source,
+    },
+    AddLightController {},
+    Material {
+        layer: String,
+        surface: crate::lighting::Surface,
+        light: crate::lighting::Light,
+    },
+    SceneSamples {
+        samples: u32,
+    },
+    TextMaterial {
+        id: String,
+        value: Option<crate::text3d::materials::Material>,
+    },
+    TextExtrusion {
+        layer: String,
+        value: Option<crate::text3d::Extrusion>,
+    },
+    CameraFromView {
+        view: crate::editor_camera::Navigation,
+    },
+    CameraSolveApply {
+        result: crate::camera_solve::Solve,
+    },
+    ActivateCamera {
+        layer: Option<String>,
+    },
+    AddPrimitive {
+        kind: String,
+    },
+    Expression {
+        layer: String,
+        property: String,
+        value: Option<crate::expressions::Expression>,
+    },
+    Channels {
+        layer: String,
+        property: String,
+        value: serde_json::Value,
+        time: Time,
+        force_key: bool,
+    },
     Property {
         layer: String,
         property: String,
@@ -57,6 +105,14 @@ pub enum Command {
         layer: String,
         value: bool,
     },
+    Solo {
+        layer: String,
+        value: bool,
+    },
+    ScaleLink {
+        layer: String,
+        linked: bool,
+    },
     Position {
         layer: String,
         value: [f64; 2],
@@ -72,8 +128,18 @@ pub enum Command {
 }
 #[derive(Clone)]
 struct Change {
+    group: Option<u64>,
+    label: String,
     before: Document,
     after: Document,
+}
+pub const HISTORY_LIMIT: usize = 64;
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct History {
+    pub revision: u64,
+    pub current: usize,
+    pub limit: usize,
+    pub actions: Vec<String>,
 }
 /// The owner exposes cloned snapshots, never mutable references into its state.
 pub struct Session {
@@ -113,8 +179,75 @@ impl Session {
             document: self.document.clone(),
         }
     }
+    /// Return the stable identity for this editing session without cloning its document.
+    pub fn session_id(&self) -> u64 {
+        self.id
+    }
     pub fn revision(&self) -> u64 {
         self.revision
+    }
+    pub fn history(&self) -> History {
+        History {
+            revision: self.revision,
+            current: self.undo.len(),
+            limit: HISTORY_LIMIT,
+            actions: self
+                .undo
+                .iter()
+                .chain(self.redo.iter().rev())
+                .map(|c| c.label.clone())
+                .collect(),
+        }
+    }
+    /// Navigate the retained linear history in one revision change, preserving redo.
+    pub fn history_goto(&mut self, expected: u64, index: usize) -> Result<u64> {
+        self.expect(expected)?;
+        if index > self.undo.len() + self.redo.len() {
+            return Err(error(
+                "HISTORY_RANGE",
+                "index",
+                "History state is no longer retained",
+            ));
+        }
+        if index == self.undo.len() {
+            return Ok(self.revision);
+        }
+        let revision = self.next_revision()?;
+        let active = self.document.composition().id.clone();
+        while self.undo.len() > index {
+            let c = self.undo.pop().unwrap();
+            self.document = c.before.clone();
+            self.redo.push(c);
+        }
+        while self.undo.len() < index {
+            let c = self.redo.pop().unwrap();
+            self.document = c.after.clone();
+            self.undo.push(c);
+        }
+        if self.document.compositions.iter().any(|c| c.id == active) {
+            self.document.active_composition = Some(active);
+        }
+        for c in self.undo.iter_mut().chain(self.redo.iter_mut()) {
+            c.group = None;
+        }
+        self.revision = revision;
+        Ok(revision)
+    }
+    pub fn apply_named(&mut self, expected: u64, commands: &[Command], label: &str) -> Result<u64> {
+        if label.trim().is_empty()
+            || label.chars().count() > 160
+            || label.chars().any(char::is_control)
+        {
+            return Err(error("INVALID_VALUE", "label", "Use a short action name"));
+        }
+        let before = self.revision;
+        let revision = self.apply(expected, commands)?;
+        if revision != before {
+            if let Some(change) = self.undo.last_mut() {
+                change.label = label.into();
+            }
+        }
+        Ok(revision)
     }
     pub fn can_undo(&self) -> bool {
         !self.undo.is_empty()
@@ -140,6 +273,49 @@ impl Session {
             false
         }
     }
+
+    /// Adopt project-local bake paths after a successful save. This is a
+    /// runtime/persistence rebase rather than an authoring edit: matching
+    /// current and historical references move together without an undo entry,
+    /// while the revision advances so old immutable render snapshots expire.
+    pub fn saved_with_particle_bake_relocations(
+        &mut self,
+        snapshot: &Snapshot,
+        relocations: &[crate::storage::ParticleBakeRelocation],
+    ) -> bool {
+        if !self.current(snapshot) {
+            return false;
+        }
+
+        let mut rebased = self.document.clone();
+        let current_changed = relocate_particle_bakes(&mut rebased, relocations);
+        let next_revision = if current_changed {
+            match self.next_revision() {
+                Ok(revision) => Some(revision),
+                Err(_) => return false,
+            }
+        } else {
+            None
+        };
+
+        if let Some(revision) = next_revision {
+            self.document = rebased;
+            self.revision = revision;
+            for change in self.undo.iter_mut().chain(self.redo.iter_mut()) {
+                change.group = None;
+            }
+        }
+        for change in &mut self.undo {
+            relocate_particle_bakes(&mut change.before, relocations);
+            relocate_particle_bakes(&mut change.after, relocations);
+        }
+        for change in &mut self.redo {
+            relocate_particle_bakes(&mut change.before, relocations);
+            relocate_particle_bakes(&mut change.after, relocations);
+        }
+        self.saved = Some(self.document.clone());
+        true
+    }
     fn expect(&self, revision: u64) -> Result<()> {
         if revision == self.revision {
             Ok(())
@@ -161,6 +337,14 @@ impl Session {
         })
     }
     pub fn apply(&mut self, expected: u64, commands: &[Command]) -> Result<u64> {
+        self.apply_grouped(expected, commands, None)
+    }
+    pub fn apply_grouped(
+        &mut self,
+        expected: u64,
+        commands: &[Command],
+        group: Option<u64>,
+    ) -> Result<u64> {
         self.expect(expected)?;
         if commands.len() > 4096 {
             return Err(error(
@@ -188,7 +372,132 @@ impl Session {
                 crate::editor::feature(&mut next, "object-transform-3d.v1");
                 crate::editor::feature(&mut next, "animated-3d.v1");
             }
+            if property.is_some_and(|p| crate::channels::axis(p).is_some()) {
+                crate::editor::feature(&mut next, "separate-dimensions.v1");
+                crate::editor::feature(&mut next, "transform-2d.v1");
+            }
             match command {
+                Command::Material {
+                    layer,
+                    surface,
+                    light,
+                } => {
+                    if !next.composition().layers.iter().any(|l| &l.id == layer) {
+                        return Err(error(
+                            "MISSING_OBJECT",
+                            layer,
+                            "Layer not in active composition",
+                        ));
+                    }
+                    crate::lighting::set(&mut next, layer, surface.clone(), light.clone())?;
+                    continue;
+                }
+                Command::SceneSamples { samples } => {
+                    next.composition_mut().scene_samples = *samples;
+                    if *samples >= 16 {
+                        crate::editor::feature(&mut next, "scene-quality.v1");
+                    }
+                    if *samples != 1 {
+                        crate::editor::feature(&mut next, "scene-antialias.v1");
+                    }
+                    continue;
+                }
+                Command::TextMaterial { id, value } => {
+                    next = crate::text3d::materials::set(&next, id, value.clone())?;
+                    continue;
+                }
+                Command::TextExtrusion { layer, value } => {
+                    next = crate::text3d::set(&next, layer, value.clone())?;
+                    continue;
+                }
+                Command::AddSceneLight { kind } => {
+                    next = crate::scene_lights::create(&next, *kind)?.0;
+                    continue;
+                }
+                Command::LightSettings { layer, value } => {
+                    if value.softness > 0. {
+                        crate::editor::feature(&mut next, "soft-shadows.v1");
+                    }
+                    let l = next
+                        .composition_mut()
+                        .layers
+                        .iter_mut()
+                        .find(|l| &l.id == layer && l.light.is_some())
+                        .ok_or_else(|| error("MISSING_OBJECT", layer, "Light missing"))?;
+                    l.light = Some(value.clone());
+                    continue;
+                }
+                Command::AddLightController {} => {
+                    next = crate::lighting::create_controller(&next)?.0;
+                    continue;
+                }
+                Command::CameraFromView { view } => {
+                    next = crate::editor_camera::create_from_view(&next, view)?.0;
+                    continue;
+                }
+                Command::CameraSolveApply { result } => {
+                    if result.source_revision != self.revision {
+                        return Err(error(
+                            "REVISION_CONFLICT",
+                            "cameraSolve",
+                            "Solve was analyzed against an older project revision",
+                        ));
+                    }
+                    next = crate::camera_solve::apply(&next, result)?.0;
+                    continue;
+                }
+                Command::ActivateCamera { layer } => {
+                    next = crate::scene3d::activate_camera(&next, layer.as_deref())?;
+                    continue;
+                }
+                Command::AddPrimitive { kind } => {
+                    next = crate::primitives::add(&next, kind)?.0;
+                    continue;
+                }
+                Command::Expression {
+                    layer,
+                    property,
+                    value,
+                } => {
+                    if !crate::expressions::PROPERTIES.contains(&property.as_str()) {
+                        return Err(error(
+                            "UNSUPPORTED_PROPERTY",
+                            property,
+                            "Scalar expression property required",
+                        ));
+                    }
+                    let target = next
+                        .composition_mut()
+                        .layers
+                        .iter_mut()
+                        .find(|l| l.id == *layer)
+                        .ok_or_else(|| error("MISSING_OBJECT", layer, "layer not found"))?;
+                    if let Some(value) = value {
+                        target.expressions.insert(property.clone(), value.clone());
+                    } else {
+                        target.expressions.remove(property);
+                    }
+                    crate::editor::feature(&mut next, "scalar-expressions.v1");
+                    continue;
+                }
+                Command::Channels {
+                    layer,
+                    property,
+                    value,
+                    time,
+                    force_key,
+                } => {
+                    let target = next
+                        .composition_mut()
+                        .layers
+                        .iter_mut()
+                        .find(|l| l.id == *layer)
+                        .ok_or_else(|| error("MISSING_OBJECT", layer, "layer not found"))?;
+                    crate::channels::edit(target, property, value, time.validated()?, *force_key)?;
+                    crate::editor::feature(&mut next, "separate-dimensions.v1");
+                    crate::editor::feature(&mut next, "transform-2d.v1");
+                    continue;
+                }
                 Command::CompositionSettings {
                     name,
                     width,
@@ -202,6 +511,9 @@ impl Session {
                     c.height = *height;
                     c.fps = fps.validated()?;
                     c.duration = duration.validated()?;
+                    if u64::from(*width) * u64::from(*height) > crate::document::MAX_PIXELS as u64 {
+                        crate::editor::feature(&mut next, "gpu-large-canvas.v1");
+                    }
                     continue;
                 }
                 Command::LayerOrder { value } => {
@@ -222,11 +534,44 @@ impl Session {
                     if !next.composition().layers.iter().any(|l| &l.id == layer) {
                         return Err(error("MISSING_OBJECT", layer, "layer not found"));
                     }
+                    let target_composition = next.composition().id.clone();
+                    let bridges = crate::workflows::timeline_bridges(&next)
+                        .map_err(|message| error("INVALID_WORKFLOW_BRIDGE", layer, &message))?;
+                    if bridges.bridges.iter().any(|bridge| {
+                        bridge.target_composition == target_composition && bridge.layer_id == *layer
+                    }) {
+                        next = crate::workflows::remove_timeline_layer(
+                            &next,
+                            &target_composition,
+                            layer,
+                        )
+                        .map_err(|message| error("INVALID_WORKFLOW_BRIDGE", layer, &message))?;
+                    }
                     next.composition_mut().layers.retain(|l| &l.id != layer);
                     next.composition_mut().layer_order.retain(|id| id != layer);
                     continue;
                 }
                 _ => {}
+            }
+            let mask_property = match command {
+                Command::Property { property, .. } | Command::RemoveTrack { property, .. } => {
+                    crate::mask_animation::address(property)
+                }
+                Command::Track { value, .. } => crate::mask_animation::address(&value.property),
+                _ => None,
+            };
+            if mask_property.is_some() {
+                crate::editor::feature(&mut next, crate::mask_animation::FEATURE_IDENTITIES);
+            }
+            if matches!(command, Command::Track { value, .. } if crate::mask_animation::address(&value.property).is_some())
+            {
+                crate::editor::feature(&mut next, crate::mask_animation::FEATURE_ANIMATED);
+            }
+            if matches!(command, Command::Solo { value: true, .. }) {
+                crate::editor::feature(&mut next, "layer-solo.v1");
+            }
+            if matches!(command, Command::ScaleLink { linked: false, .. }) {
+                crate::editor::feature(&mut next, "scale-link.v1");
             }
             let target = match command {
                 Command::Property { layer, .. }
@@ -235,6 +580,8 @@ impl Session {
                 | Command::Color { layer, .. }
                 | Command::Size { layer, .. }
                 | Command::Visible { layer, .. }
+                | Command::Solo { layer, .. }
+                | Command::ScaleLink { layer, .. }
                 | Command::Position { layer, .. }
                 | Command::Opacity { layer, .. }
                 | Command::Track { layer, .. } => layer,
@@ -246,11 +593,41 @@ impl Session {
                 .iter_mut()
                 .find(|l| &l.id == target)
                 .ok_or_else(|| error("MISSING_OBJECT", target, "layer not found"))?;
+            let modifier_property = match command {
+                Command::Property { property, .. } | Command::RemoveTrack { property, .. } => {
+                    Some(property.as_str())
+                }
+                Command::Track { value, .. } => Some(value.property.as_str()),
+                _ => None,
+            };
+            if let Some((id, p)) = modifier_property.and_then(crate::modifiers::address) {
+                let m = layer
+                    .modifiers
+                    .iter_mut()
+                    .find(|m| m.id == id)
+                    .ok_or_else(|| error("MISSING_OBJECT", id, "Modifier missing"))?;
+                match command {
+                    Command::Property { value, .. } => {
+                        let v = value
+                            .as_f64()
+                            .ok_or_else(|| error("INVALID_VALUE", p, "Expected scalar"))?;
+                        m.values.insert(p.into(), v);
+                    }
+                    Command::RemoveTrack { .. } => m.tracks.retain(|t| t.property != p),
+                    Command::Track { value, .. } => crate::modifiers::set_track(layer, value)?,
+                    _ => unreachable!(),
+                }
+                continue;
+            }
             match command {
                 Command::Property {
                     property, value, ..
                 } => {
                     crate::document::property_value(property, value)?;
+                    if let Some((id, leaf)) = crate::mask_animation::address(property) {
+                        crate::mask_animation::set_base_property(layer, id, leaf, value)?;
+                        continue;
+                    }
                     match property.as_str() {
                         "position" => layer.position = crate::document::position(value)?,
                         "opacity" => layer.opacity = crate::document::opacity(value)?,
@@ -258,7 +635,28 @@ impl Session {
                         "scale" => layer.transform.scale = crate::document::position(value)?,
                         "rotation" => layer.transform.rotation = value.as_f64().unwrap(),
                         _ => {
-                            if let Some((group, axis)) = crate::document::object_property(property)
+                            if crate::document::path_track_bounds(property).is_some() {
+                                let style = layer.path_style.as_mut().ok_or_else(|| {
+                                    error("INVALID_PROPERTY", property, "Not a path layer")
+                                })?;
+                                let value = value.as_f64().unwrap();
+                                match property.as_str() {
+                                    "pathTrimStart" => style.trim_start = value,
+                                    "pathTrimEnd" => style.trim_end = value,
+                                    "pathTrimOffset" => style.trim_offset = value,
+                                    "pathTaperStartLength" => style.taper_start_length = value,
+                                    "pathTaperEndLength" => style.taper_end_length = value,
+                                    "pathStartTipWidth" => style.start_tip_width = value,
+                                    "pathEndTipWidth" => style.end_tip_width = value,
+                                    _ => unreachable!(),
+                                }
+                            } else if let Some(i) = crate::scene_lights::property(property) {
+                                let light = layer.light.as_mut().ok_or_else(|| {
+                                    error("INVALID_PROPERTY", property, "Not a light layer")
+                                })?;
+                                crate::scene_lights::set(light, i, value.as_f64().unwrap());
+                            } else if let Some((group, axis)) =
+                                crate::document::object_property(property)
                             {
                                 let tr =
                                     layer.object_transform.get_or_insert_with(Default::default);
@@ -268,6 +666,12 @@ impl Session {
                                     1 => tr.rotation[axis] = v,
                                     _ => tr.scale[axis] = v,
                                 }
+                            } else if let Some((base, axis)) = crate::channels::axis(property) {
+                                if base == "position" {
+                                    layer.position[axis] = value.as_f64().unwrap();
+                                } else {
+                                    layer.transform.scale[axis] = value.as_f64().unwrap();
+                                }
                             } else {
                                 unreachable!()
                             }
@@ -275,8 +679,24 @@ impl Session {
                     }
                 }
                 Command::RemoveTrack { property, .. } => {
+                    if let Some((mask_id, _)) = crate::mask_animation::address(property) {
+                        if layer
+                            .masks
+                            .iter()
+                            .all(|mask| mask.id.as_deref() != Some(mask_id))
+                        {
+                            return Err(error(
+                                "MISSING_OBJECT",
+                                mask_id,
+                                "mask track target not found",
+                            ));
+                        }
+                    }
                     if !crate::document::PROPERTIES.contains(&property.as_str())
                         && crate::document::object_property(property).is_none()
+                        && crate::channels::axis(property).is_none()
+                        && crate::document::path_track_bounds(property).is_none()
+                        && crate::mask_animation::address(property).is_none()
                     {
                         return Err(error("UNSUPPORTED_PROPERTY", property, "unsupported track"));
                     }
@@ -286,6 +706,8 @@ impl Session {
                 Command::Color { value, .. } => layer.color_linear = *value,
                 Command::Size { value, .. } => layer.size = *value,
                 Command::Visible { value, .. } => layer.visible = *value,
+                Command::Solo { value, .. } => layer.solo = *value,
+                Command::ScaleLink { linked, .. } => layer.scale_unlinked = !*linked,
                 Command::Position { value, .. } => layer.position = *value,
                 Command::Opacity { value, .. } => layer.opacity = *value,
                 Command::Track { value, .. } => {
@@ -295,17 +717,27 @@ impl Session {
                 _ => unreachable!(),
             }
         }
+        crate::lighting::prune(&mut next);
         next.validate()?;
         if next == self.document {
             return Ok(self.revision);
         }
         let revision = self.next_revision()?;
         let change = Change {
+            group,
+            label: action_label(&self.document, &next, commands),
             before: self.document.clone(),
             after: next.clone(),
         };
-        self.undo.push(change);
-        if self.undo.len() > 64 {
+        if group.is_some()
+            && self.redo.is_empty()
+            && self.undo.last().is_some_and(|c| c.group == group)
+        {
+            self.undo.last_mut().unwrap().after = change.after;
+        } else {
+            self.undo.push(change);
+        }
+        if self.undo.len() > HISTORY_LIMIT {
             self.undo.remove(0);
         }
         self.redo.clear();
@@ -319,8 +751,12 @@ impl Session {
             return Err(error("NO_UNDO", "history", "nothing to undo"));
         }
         let revision = self.next_revision()?;
-        let change = self.undo.pop().unwrap();
+        let mut change = self.undo.pop().unwrap();
+        change.group = None;
         let active = self.document.composition().id.clone();
+        for c in &mut self.undo {
+            c.group = None;
+        }
         self.document = change.before.clone();
         if self.document.composition().id != active
             && self.document.compositions.iter().any(|c| c.id == active)
@@ -337,7 +773,8 @@ impl Session {
             return Err(error("NO_REDO", "history", "nothing to redo"));
         }
         let revision = self.next_revision()?;
-        let change = self.redo.pop().unwrap();
+        let mut change = self.redo.pop().unwrap();
+        change.group = None;
         let active = self.document.composition().id.clone();
         self.document = change.after.clone();
         if self.document.composition().id != active
@@ -348,5 +785,488 @@ impl Session {
         self.undo.push(change);
         self.revision = revision;
         Ok(revision)
+    }
+}
+
+fn relocate_particle_bakes(
+    document: &mut Document,
+    relocations: &[crate::storage::ParticleBakeRelocation],
+) -> bool {
+    let mut changed = false;
+    for effect in document
+        .compositions
+        .iter_mut()
+        .flat_map(|composition| &mut composition.layers)
+        .flat_map(|layer| &mut layer.effects)
+    {
+        let Some(reference) = effect.simulation_bake.as_mut() else {
+            continue;
+        };
+        if let Some(relocation) = relocations.iter().find(|relocation| {
+            reference.resolved_project_root == relocation.source_root
+                && reference.path == relocation.source_path
+                && reference.sidecar_sha256 == relocation.sidecar_sha256
+        }) {
+            let destination_root = Some(relocation.destination_root.clone());
+            if reference.path != relocation.destination_path
+                || reference.resolved_project_root != destination_root
+            {
+                reference.path.clone_from(&relocation.destination_path);
+                reference.resolved_project_root = destination_root;
+                changed = true;
+            }
+        }
+    }
+    changed
+}
+
+fn action_label(before: &Document, after: &Document, commands: &[Command]) -> String {
+    if matches!(commands, [Command::AddSceneLight { .. }]) {
+        return "Create light".into();
+    }
+    if matches!(commands, [Command::LightSettings { .. }]) {
+        return "Edit light".into();
+    }
+    if matches!(commands, [Command::Material { .. }]) {
+        return "Edit material or lighting".into();
+    }
+    if matches!(commands, [Command::SceneSamples { .. }]) {
+        return "Change 3D antialiasing".into();
+    }
+    if matches!(commands, [Command::TextMaterial { .. }]) {
+        return "Edit shared text material".into();
+    }
+    if matches!(commands, [Command::TextExtrusion { .. }]) {
+        return "Edit text geometry".into();
+    }
+    if matches!(commands, [Command::AddLightController {}]) {
+        return "Create key light controller".into();
+    }
+    if matches!(commands, [Command::CameraFromView { .. }]) {
+        return "Create camera from view".into();
+    }
+    if matches!(commands, [Command::CameraSolveApply { .. }]) {
+        return "Apply 3D camera solve".into();
+    }
+    if matches!(commands, [Command::ActivateCamera { .. }]) {
+        return "Select render camera".into();
+    }
+    let count = |d: &Document| d.compositions.iter().map(|c| c.layers.len()).sum::<usize>();
+    if before.compositions.len() != after.compositions.len() {
+        return "Change compositions".into();
+    }
+    if before.assets != after.assets {
+        return "Edit project items".into();
+    }
+    if count(before) != count(after) {
+        return if count(after) > count(before) {
+            "Add layers"
+        } else {
+            "Remove layers"
+        }
+        .into();
+    }
+    if before.extensions != after.extensions {
+        for (key, label) in [
+            (crate::lighting::EXT, "Edit material or lighting"),
+            (crate::workflows::EXT, "Edit node workflow"),
+            (crate::precision::EXT, "Change project precision"),
+        ] {
+            if before.extensions.get(key) != after.extensions.get(key) {
+                return label.into();
+            }
+        }
+        return "Edit project settings or analysis".into();
+    }
+    for (a, b) in before.compositions.iter().zip(&after.compositions) {
+        if a.layer_order != b.layer_order {
+            return "Reorder layers".into();
+        }
+        for (a, b) in a.layers.iter().zip(&b.layers) {
+            let action = if a.expressions != b.expressions {
+                Some("Edit expression")
+            } else if a.effects != b.effects {
+                Some("Edit effects")
+            } else if a.tracks != b.tracks {
+                Some("Edit keyframes")
+            } else if a.name != b.name {
+                Some("Rename layer")
+            } else if a.shape != b.shape || a.masks != b.masks {
+                Some("Edit path or mask")
+            } else if a != b {
+                Some("Edit layer properties")
+            } else {
+                None
+            };
+            if let Some(action) = action {
+                return format!("{action} · {}", b.name).chars().take(160).collect();
+            }
+        }
+    }
+    if commands.len() > 1 {
+        format!("Edit batch · {} commands", commands.len())
+    } else {
+        "Edit composition".into()
+    }
+}
+
+#[cfg(test)]
+mod timeline_bridge_lifecycle_tests {
+    use super::*;
+
+    #[test]
+    fn remove_layer_command_disconnects_owned_timeline_bridge_and_undoes_atomically() {
+        let mut doc = crate::editor::blank();
+        crate::editor::materialize_sources(&mut doc).unwrap();
+        let target = doc.composition().id.clone();
+        let mut workflow =
+            crate::workflows::new_workflow("session-delete-flow", "Session Delete Flow");
+        let mut composition = crate::workflows::new_node(&workflow, "composition");
+        crate::workflows::bind(&doc, &mut composition, &target).unwrap();
+        composition.timeline_inputs = vec![None];
+        let target_node = composition.id.clone();
+        workflow.nodes.push(composition);
+        let mut source = crate::workflows::new_node(&workflow, "object");
+        crate::workflows::bind(&doc, &mut source, &doc.assets[0].id).unwrap();
+        let source_node = source.id.clone();
+        workflow.nodes.push(source);
+        crate::workflows::store(
+            &mut doc,
+            &crate::workflows::Book {
+                version: 1,
+                workflows: vec![workflow],
+            },
+        )
+        .unwrap();
+        let connected = crate::workflows::connect_timeline_input(
+            &doc,
+            "session-delete-flow",
+            &target_node,
+            0,
+            &source_node,
+            "Image",
+        )
+        .unwrap();
+        let owner = crate::workflows::timeline_bridges(&connected)
+            .unwrap()
+            .bridges[0]
+            .layer_id
+            .clone();
+        let mut session = Session::new(connected.clone()).unwrap();
+        session
+            .apply(
+                session.revision(),
+                &[Command::RemoveLayer {
+                    layer: owner.clone(),
+                }],
+            )
+            .unwrap();
+        let deleted = session.snapshot().document;
+        assert!(crate::workflows::timeline_bridges(&deleted)
+            .unwrap()
+            .bridges
+            .is_empty());
+        let workflow = crate::workflows::read(&deleted).unwrap();
+        let composition_node = workflow.workflows[0]
+            .nodes
+            .iter()
+            .find(|node| node.kind == "composition")
+            .unwrap();
+        assert!(composition_node
+            .timeline_inputs
+            .first()
+            .is_none_or(Option::is_none));
+        session.undo(session.revision()).unwrap();
+        assert_eq!(session.snapshot().document, connected);
+    }
+}
+
+#[cfg(test)]
+mod particle_bake_relocation_tests {
+    use super::*;
+    use crate::{document::Time, particle_bake::ParticleBakeRef, storage::ParticleBakeRelocation};
+    use std::path::PathBuf;
+
+    fn document_with_bake(root: PathBuf) -> (Document, String) {
+        let mut document = Document::parse(include_bytes!(
+            "../examples/particle-system-v1-demo.aetherflow.json"
+        ))
+        .unwrap();
+        if !document
+            .required_features
+            .iter()
+            .any(|feature| feature == "particle-bake.v1")
+        {
+            document.required_features.push("particle-bake.v1".into());
+        }
+        let layer = document
+            .compositions
+            .iter_mut()
+            .flat_map(|composition| &mut composition.layers)
+            .find(|layer| {
+                layer
+                    .effects
+                    .iter()
+                    .any(|effect| effect.kind == "particles")
+            })
+            .unwrap();
+        let reference = ParticleBakeRef {
+            path: "Particle Cache/particle-old.afspb".into(),
+            format_version: 1,
+            algorithm_version: crate::particle_bake::ALGORITHM_VERSION,
+            start_frame: 0,
+            end_frame_exclusive: 2,
+            fps: Time::new(24, 1).unwrap(),
+            width: 8,
+            height: 8,
+            fingerprint_sha256: "11".repeat(32),
+            binding_fingerprint_sha256: None,
+            sidecar_sha256: "22".repeat(32),
+            frozen: true,
+            resolved_project_root: Some(root),
+        };
+        layer
+            .effects
+            .iter_mut()
+            .find(|effect| effect.kind == "particles")
+            .unwrap()
+            .simulation_bake = Some(reference);
+        let layer_id = layer.id.clone();
+        document.validate().unwrap();
+        (document, layer_id)
+    }
+
+    fn relocation(source_root: PathBuf, destination_root: PathBuf) -> ParticleBakeRelocation {
+        ParticleBakeRelocation {
+            source_root: Some(source_root),
+            source_path: "Particle Cache/particle-old.afspb".into(),
+            sidecar_sha256: "22".repeat(32),
+            destination_root,
+            destination_path: "Particle Cache/particle-new.afspb".into(),
+        }
+    }
+
+    fn reference(document: &Document) -> &ParticleBakeRef {
+        document
+            .compositions
+            .iter()
+            .flat_map(|composition| &composition.layers)
+            .flat_map(|layer| &layer.effects)
+            .find_map(|effect| effect.simulation_bake.as_ref())
+            .unwrap()
+    }
+
+    #[test]
+    fn save_rebase_preserves_clean_baseline_and_relocates_same_bake_undo_history() {
+        let source_root = PathBuf::from("/tmp/particle-save-as-source");
+        let destination_root = PathBuf::from("/tmp/particle-save-as-destination");
+        let (document, layer_id) = document_with_bake(source_root.clone());
+        let mut session = Session::new(document).unwrap();
+        let initial = session.snapshot();
+        session.saved(&initial);
+        session
+            .apply(
+                session.revision(),
+                &[Command::Name {
+                    layer: layer_id,
+                    value: "renamed particle layer".into(),
+                }],
+            )
+            .unwrap();
+        let snapshot = session.snapshot();
+        let history_len = session.history().current;
+        let revision = snapshot.revision;
+
+        assert!(session.saved_with_particle_bake_relocations(
+            &snapshot,
+            &[relocation(source_root.clone(), destination_root.clone())],
+        ));
+        assert_eq!(session.revision(), revision + 1);
+        assert_eq!(session.history().current, history_len);
+        assert!(!session.dirty());
+        assert_eq!(
+            reference(&session.snapshot().document).path,
+            "Particle Cache/particle-new.afspb"
+        );
+        assert_eq!(
+            reference(&session.snapshot().document).resolved_project_root,
+            Some(destination_root.clone())
+        );
+
+        session.undo(session.revision()).unwrap();
+        assert_eq!(
+            reference(&session.snapshot().document).path,
+            "Particle Cache/particle-new.afspb"
+        );
+        assert_eq!(
+            reference(&session.snapshot().document).resolved_project_root,
+            Some(destination_root.clone())
+        );
+        session.redo(session.revision()).unwrap();
+        assert_eq!(
+            reference(&session.snapshot().document).path,
+            "Particle Cache/particle-new.afspb"
+        );
+        assert_eq!(
+            reference(&session.snapshot().document).resolved_project_root,
+            Some(destination_root)
+        );
+        assert!(!session.dirty());
+    }
+
+    #[test]
+    fn stale_snapshot_cannot_rebase_current_or_historical_references() {
+        let source_root = PathBuf::from("/tmp/particle-stale-source");
+        let (document, layer_id) = document_with_bake(source_root.clone());
+        let mut session = Session::new(document).unwrap();
+        let stale = session.snapshot();
+        session
+            .apply(
+                session.revision(),
+                &[Command::Name {
+                    layer: layer_id,
+                    value: "newer edit".into(),
+                }],
+            )
+            .unwrap();
+        let before_document = session.snapshot().document;
+        let before_history = session.history();
+        let before_saved = session.saved.clone();
+        let before_revision = session.revision();
+
+        assert!(!session.saved_with_particle_bake_relocations(
+            &stale,
+            &[relocation(
+                source_root.clone(),
+                PathBuf::from("/tmp/particle-stale-destination"),
+            )],
+        ));
+        assert_eq!(session.snapshot().document, before_document);
+        assert_eq!(session.history().current, before_history.current);
+        assert_eq!(session.revision(), before_revision);
+        assert_eq!(session.saved, before_saved);
+        assert_eq!(
+            reference(&session.snapshot().document).resolved_project_root,
+            Some(source_root)
+        );
+    }
+
+    #[test]
+    fn same_root_save_binds_unresolved_runtime_root_without_dirtying_history() {
+        let destination_root = PathBuf::from("/tmp/particle-same-root-destination");
+        let (mut document, layer_id) = document_with_bake(PathBuf::from("/tmp/unused"));
+        let bake = document
+            .compositions
+            .iter_mut()
+            .flat_map(|composition| &mut composition.layers)
+            .find(|layer| layer.id == layer_id)
+            .unwrap()
+            .effects
+            .iter_mut()
+            .find(|effect| effect.kind == "particles")
+            .unwrap()
+            .simulation_bake
+            .as_mut()
+            .unwrap();
+        bake.resolved_project_root = None;
+        let original_path = bake.path.clone();
+
+        let mut session = Session::new(document).unwrap();
+        let snapshot = session.snapshot();
+        session.saved(&snapshot);
+        let revision = session.revision();
+        let history_len = session.history().current;
+        let relocation = ParticleBakeRelocation {
+            source_root: None,
+            source_path: original_path.clone(),
+            sidecar_sha256: "22".repeat(32),
+            destination_root: destination_root.clone(),
+            destination_path: original_path.clone(),
+        };
+
+        assert!(session.saved_with_particle_bake_relocations(&snapshot, &[relocation]));
+        assert_eq!(session.revision(), revision + 1);
+        assert_eq!(session.history().current, history_len);
+        assert!(!session.dirty());
+        let rebound_snapshot = session.snapshot();
+        let rebound = reference(&rebound_snapshot.document);
+        assert_eq!(rebound.path, original_path);
+        assert_eq!(rebound.resolved_project_root, Some(destination_root));
+    }
+
+    #[test]
+    fn no_op_save_updates_baseline_without_advancing_revision() {
+        let (document, _) = document_with_bake(PathBuf::from("/tmp/no-op-save"));
+        let mut session = Session::new(document).unwrap();
+        let snapshot = session.snapshot();
+        session.saved(&snapshot);
+        let revision = session.revision();
+        let history_len = session.history().current;
+
+        assert!(session.saved_with_particle_bake_relocations(&snapshot, &[]));
+        assert_eq!(session.revision(), revision);
+        assert_eq!(session.history().current, history_len);
+        assert!(!session.dirty());
+    }
+}
+
+#[cfg(test)]
+mod mask_track_remove_refusal_tests {
+    use super::*;
+
+    #[test]
+    fn removing_a_track_for_a_missing_mask_refuses_without_session_changes() {
+        let mut document = crate::editor::demo();
+        let layer = &mut document.composition_mut().layers[0];
+        layer.masks.push(crate::document::Mask {
+            id: Some("mask-existing".into()),
+            name: Some("Mask 1".into()),
+            shape: crate::document::Shape {
+                kind: "rectangle".into(),
+                points: vec![[0., 0.], [10., 10.]],
+            },
+            inverted: false,
+            enabled: true,
+            mode: "intersect".into(),
+            opacity: 1.,
+            feather: 0.,
+            expansion: 0.,
+        });
+        crate::editor::feature(&mut document, "shape-masks.v1");
+        crate::editor::feature(&mut document, crate::mask_animation::FEATURE_IDENTITIES);
+        let mut session = Session::new(document.clone()).unwrap();
+        let before = session.snapshot();
+        let history_before = session.history();
+        let error = session
+            .apply(
+                before.revision,
+                &[Command::RemoveTrack {
+                    layer: before.document.composition().layers[0].id.clone(),
+                    property: crate::mask_animation::property("missing-mask", "opacity"),
+                }],
+            )
+            .unwrap_err();
+        assert_eq!(error.code, "MISSING_OBJECT");
+        assert_eq!(session.snapshot().document, before.document);
+        assert_eq!(session.revision(), before.revision);
+        assert_eq!(session.history().current, history_before.current);
+        assert_eq!(session.history().actions, history_before.actions);
+        assert_eq!(
+            session.snapshot().document.required_features,
+            document.required_features
+        );
+
+        let unsupported = session
+            .apply(
+                before.revision,
+                &[Command::RemoveTrack {
+                    layer: before.document.composition().layers[0].id.clone(),
+                    property: "mask/mask-existing/unknown".into(),
+                }],
+            )
+            .unwrap_err();
+        assert_eq!(unsupported.code, "UNSUPPORTED_PROPERTY");
+        assert_eq!(session.snapshot().document, before.document);
+        assert_eq!(session.history().current, history_before.current);
     }
 }

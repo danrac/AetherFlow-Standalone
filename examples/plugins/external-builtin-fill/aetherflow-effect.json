@@ -1,0 +1,129 @@
+{
+  "apiVersion": 1,
+  "id": "com.aetherflow.builtin.fill",
+  "version": "1.0.0",
+  "name": "Fill",
+  "category": "Generate",
+  "description": "Replace visible image color with a solid color while preserving its alpha silhouette.",
+  "inputs": [
+    {
+      "id": "image",
+      "valueType": "image.rgba32f.premultiplied",
+      "description": "Premultiplied linear RGBA image whose alpha defines the fill silhouette.",
+      "units": "pixels",
+      "coordinateSpace": "top-left pixel-edge origin",
+      "timeDomain": "composition rational seconds"
+    }
+  ],
+  "outputs": [
+    {
+      "id": "image",
+      "valueType": "image.rgba32f.premultiplied",
+      "description": "Solid-color premultiplied image with opacity applied.",
+      "units": "pixels",
+      "coordinateSpace": "top-left pixel-edge origin",
+      "timeDomain": "composition rational seconds"
+    }
+  ],
+  "parameters": [
+    {
+      "id": "color_r",
+      "name": "Color Red",
+      "valueType": "number",
+      "description": "Linear red component of the fill color.",
+      "units": "linear RGB",
+      "default": 1,
+      "minimum": 0,
+      "maximum": 1
+    },
+    {
+      "id": "color_g",
+      "name": "Color Green",
+      "valueType": "number",
+      "description": "Linear green component of the fill color.",
+      "units": "linear RGB",
+      "default": 1,
+      "minimum": 0,
+      "maximum": 1
+    },
+    {
+      "id": "color_b",
+      "name": "Color Blue",
+      "valueType": "number",
+      "description": "Linear blue component of the fill color.",
+      "units": "linear RGB",
+      "default": 1,
+      "minimum": 0,
+      "maximum": 1
+    },
+    {
+      "id": "invert",
+      "name": "Invert",
+      "valueType": "integer",
+      "description": "Invert the input alpha silhouette.",
+      "units": "boolean",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1
+    },
+    {
+      "id": "horizontal_feather",
+      "name": "Horizontal Feather",
+      "valueType": "number",
+      "description": "Centered box-feather radius in pixels; bounded for predictable GPU work.",
+      "units": "pixels",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 128
+    },
+    {
+      "id": "vertical_feather",
+      "name": "Vertical Feather",
+      "valueType": "number",
+      "description": "Centered box-feather radius in pixels; bounded for predictable GPU work.",
+      "units": "pixels",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 128
+    },
+    {
+      "id": "opacity",
+      "name": "Opacity",
+      "valueType": "number",
+      "description": "Opacity multiplier applied to fill coverage.",
+      "units": "normalized",
+      "default": 1,
+      "minimum": 0,
+      "maximum": 1
+    }
+  ],
+  "preconditions": [
+    "Input dimensions must be non-zero and image data finite."
+  ],
+  "sideEffects": [],
+  "permissions": [
+    "render.image.read",
+    "render.image.write"
+  ],
+  "undoBehavior": "Parameter edits use one validated document command.",
+  "implementation": {
+    "kind": "gpu.compute.wgsl.v1",
+    "version": 1,
+    "command": "",
+    "args": []
+  },
+  "gpu": {
+    "shaderPath": "fill.wgsl",
+    "entryPoint": "main",
+    "workgroupSize": [
+      8,
+      8,
+      1
+    ],
+    "abi": "rgba32f-effect.v1",
+    "passes": [
+      "main",
+      "main"
+    ]
+  }
+}

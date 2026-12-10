@@ -1,0 +1,305 @@
+{
+  "apiVersion": 1,
+  "id": "com.aetherflow.builtin.bezier-warp",
+  "version": "1.0.0",
+  "name": "Bezier Warp",
+  "category": "Distort",
+  "description": "Map the source onto a patch with four cubic Bezier boundaries.",
+  "inputs": [
+    {
+      "id": "image",
+      "valueType": "image.rgba32f.premultiplied",
+      "description": "Premultiplied linear RGBA image.",
+      "units": "pixels",
+      "coordinateSpace": "top-left pixel-edge origin",
+      "timeDomain": "composition rational seconds"
+    }
+  ],
+  "outputs": [
+    {
+      "id": "image",
+      "valueType": "image.rgba32f.premultiplied",
+      "description": "Premultiplied linear RGBA image.",
+      "units": "pixels",
+      "coordinateSpace": "top-left pixel-edge origin",
+      "timeDomain": "composition rational seconds"
+    }
+  ],
+  "parameters": [
+    {
+      "id": "top_left_vertex_x",
+      "name": "Top Left Vertex X",
+      "valueType": "number",
+      "default": 0,
+      "minimum": -2,
+      "maximum": 3,
+      "units": "normalized",
+      "description": "Top Left Vertex X."
+    },
+    {
+      "id": "top_left_vertex_y",
+      "name": "Top Left Vertex Y",
+      "valueType": "number",
+      "default": 0,
+      "minimum": -2,
+      "maximum": 3,
+      "units": "normalized",
+      "description": "Top Left Vertex Y."
+    },
+    {
+      "id": "top_left_tangent_x",
+      "name": "Top Left Tangent X",
+      "valueType": "number",
+      "default": 0.3333333333333333,
+      "minimum": -2,
+      "maximum": 3,
+      "units": "normalized",
+      "description": "Top Left Tangent X."
+    },
+    {
+      "id": "top_left_tangent_y",
+      "name": "Top Left Tangent Y",
+      "valueType": "number",
+      "default": 0,
+      "minimum": -2,
+      "maximum": 3,
+      "units": "normalized",
+      "description": "Top Left Tangent Y."
+    },
+    {
+      "id": "top_right_tangent_x",
+      "name": "Top Right Tangent X",
+      "valueType": "number",
+      "default": 0.6666666666666666,
+      "minimum": -2,
+      "maximum": 3,
+      "units": "normalized",
+      "description": "Top Right Tangent X."
+    },
+    {
+      "id": "top_right_tangent_y",
+      "name": "Top Right Tangent Y",
+      "valueType": "number",
+      "default": 0,
+      "minimum": -2,
+      "maximum": 3,
+      "units": "normalized",
+      "description": "Top Right Tangent Y."
+    },
+    {
+      "id": "right_top_vertex_x",
+      "name": "Right Top Vertex X",
+      "valueType": "number",
+      "default": 1,
+      "minimum": -2,
+      "maximum": 3,
+      "units": "normalized",
+      "description": "Right Top Vertex X."
+    },
+    {
+      "id": "right_top_vertex_y",
+      "name": "Right Top Vertex Y",
+      "valueType": "number",
+      "default": 0,
+      "minimum": -2,
+      "maximum": 3,
+      "units": "normalized",
+      "description": "Right Top Vertex Y."
+    },
+    {
+      "id": "right_top_tangent_x",
+      "name": "Right Top Tangent X",
+      "valueType": "number",
+      "default": 1,
+      "minimum": -2,
+      "maximum": 3,
+      "units": "normalized",
+      "description": "Right Top Tangent X."
+    },
+    {
+      "id": "right_top_tangent_y",
+      "name": "Right Top Tangent Y",
+      "valueType": "number",
+      "default": 0.3333333333333333,
+      "minimum": -2,
+      "maximum": 3,
+      "units": "normalized",
+      "description": "Right Top Tangent Y."
+    },
+    {
+      "id": "right_bottom_tangent_x",
+      "name": "Right Bottom Tangent X",
+      "valueType": "number",
+      "default": 1,
+      "minimum": -2,
+      "maximum": 3,
+      "units": "normalized",
+      "description": "Right Bottom Tangent X."
+    },
+    {
+      "id": "right_bottom_tangent_y",
+      "name": "Right Bottom Tangent Y",
+      "valueType": "number",
+      "default": 0.6666666666666666,
+      "minimum": -2,
+      "maximum": 3,
+      "units": "normalized",
+      "description": "Right Bottom Tangent Y."
+    },
+    {
+      "id": "bottom_right_vertex_x",
+      "name": "Bottom Right Vertex X",
+      "valueType": "number",
+      "default": 1,
+      "minimum": -2,
+      "maximum": 3,
+      "units": "normalized",
+      "description": "Bottom Right Vertex X."
+    },
+    {
+      "id": "bottom_right_vertex_y",
+      "name": "Bottom Right Vertex Y",
+      "valueType": "number",
+      "default": 1,
+      "minimum": -2,
+      "maximum": 3,
+      "units": "normalized",
+      "description": "Bottom Right Vertex Y."
+    },
+    {
+      "id": "bottom_right_tangent_x",
+      "name": "Bottom Right Tangent X",
+      "valueType": "number",
+      "default": 0.6666666666666666,
+      "minimum": -2,
+      "maximum": 3,
+      "units": "normalized",
+      "description": "Bottom Right Tangent X."
+    },
+    {
+      "id": "bottom_right_tangent_y",
+      "name": "Bottom Right Tangent Y",
+      "valueType": "number",
+      "default": 1,
+      "minimum": -2,
+      "maximum": 3,
+      "units": "normalized",
+      "description": "Bottom Right Tangent Y."
+    },
+    {
+      "id": "bottom_left_tangent_x",
+      "name": "Bottom Left Tangent X",
+      "valueType": "number",
+      "default": 0.3333333333333333,
+      "minimum": -2,
+      "maximum": 3,
+      "units": "normalized",
+      "description": "Bottom Left Tangent X."
+    },
+    {
+      "id": "bottom_left_tangent_y",
+      "name": "Bottom Left Tangent Y",
+      "valueType": "number",
+      "default": 1,
+      "minimum": -2,
+      "maximum": 3,
+      "units": "normalized",
+      "description": "Bottom Left Tangent Y."
+    },
+    {
+      "id": "left_bottom_vertex_x",
+      "name": "Left Bottom Vertex X",
+      "valueType": "number",
+      "default": 0,
+      "minimum": -2,
+      "maximum": 3,
+      "units": "normalized",
+      "description": "Left Bottom Vertex X."
+    },
+    {
+      "id": "left_bottom_vertex_y",
+      "name": "Left Bottom Vertex Y",
+      "valueType": "number",
+      "default": 1,
+      "minimum": -2,
+      "maximum": 3,
+      "units": "normalized",
+      "description": "Left Bottom Vertex Y."
+    },
+    {
+      "id": "left_bottom_tangent_x",
+      "name": "Left Bottom Tangent X",
+      "valueType": "number",
+      "default": 0,
+      "minimum": -2,
+      "maximum": 3,
+      "units": "normalized",
+      "description": "Left Bottom Tangent X."
+    },
+    {
+      "id": "left_bottom_tangent_y",
+      "name": "Left Bottom Tangent Y",
+      "valueType": "number",
+      "default": 0.6666666666666666,
+      "minimum": -2,
+      "maximum": 3,
+      "units": "normalized",
+      "description": "Left Bottom Tangent Y."
+    },
+    {
+      "id": "left_top_tangent_x",
+      "name": "Left Top Tangent X",
+      "valueType": "number",
+      "default": 0,
+      "minimum": -2,
+      "maximum": 3,
+      "units": "normalized",
+      "description": "Left Top Tangent X."
+    },
+    {
+      "id": "left_top_tangent_y",
+      "name": "Left Top Tangent Y",
+      "valueType": "number",
+      "default": 0.3333333333333333,
+      "minimum": -2,
+      "maximum": 3,
+      "units": "normalized",
+      "description": "Left Top Tangent Y."
+    },
+    {
+      "id": "quality",
+      "name": "Solver Iterations",
+      "valueType": "integer",
+      "default": 6,
+      "minimum": 2,
+      "maximum": 10,
+      "units": "integer",
+      "description": "Solver Iterations."
+    }
+  ],
+  "preconditions": [
+    "Input dimensions must be non-zero and image data finite."
+  ],
+  "sideEffects": [],
+  "permissions": [
+    "render.image.read",
+    "render.image.write"
+  ],
+  "undoBehavior": "Parameter edits use one validated document command.",
+  "implementation": {
+    "kind": "gpu.compute.wgsl.v1",
+    "version": 1,
+    "command": "",
+    "args": []
+  },
+  "gpu": {
+    "shaderPath": "bezier_warp.wgsl",
+    "entryPoint": "main",
+    "workgroupSize": [
+      8,
+      8,
+      1
+    ],
+    "abi": "rgba32f-effect.v1"
+  }
+}

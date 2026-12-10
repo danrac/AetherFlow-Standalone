@@ -19,6 +19,21 @@ pub(super) fn work_area(doc: &Document) -> (i64, i64) {
     (first, last)
 }
 impl Studio {
+    /// Separates the composition tab strip from the timeline controls below it.
+    /// This is intentionally a visual-only boundary; the layer/time divider
+    /// remains the draggable vertical control inside the timeline body.
+    pub(super) fn timeline_header_divider(&mut self, ui: &mut egui::Ui) {
+        let (rect, _) = ui.allocate_exact_size(
+            egui::vec2(ui.available_width().max(1.), 1.),
+            egui::Sense::hover(),
+        );
+        ui.painter().line_segment(
+            [rect.left_center(), rect.right_center()],
+            egui::Stroke::new(1., Color32::from_rgb(67, 74, 86)),
+        );
+        ui.add_space(3.);
+    }
+
     pub(super) fn timeline_divider(&mut self, ui: &mut egui::Ui) {
         let min = 24.;
         let max = (ui.available_width() - 32.).max(min);
@@ -44,7 +59,7 @@ impl Studio {
                 (self.ux.prefs.timeline_width + response.drag_delta().x).clamp(min, max);
         }
     }
-    fn set_work_area(&mut self, doc: &Document, first: i64, last: i64) {
+    pub(super) fn set_work_area(&mut self, doc: &Document, first: i64, last: i64) {
         self.playing = false;
         let mut document = doc.clone();
         let id = document.composition().id.clone();
@@ -73,28 +88,64 @@ impl Studio {
             ui.allocate_exact_size(egui::vec2(offset,20.),egui::Sense::hover());
             let (rect,response) = ui.allocate_exact_size(egui::vec2((ui.available_width()-if self.authoring.graph {45.} else {6.}).max(1.),20.),egui::Sense::click_and_drag());
             let painter=ui.painter().with_clip_rect(rect);
+            let frame_at = |pointer_x: f32| (view_start + f64::from((pointer_x - rect.left()) / rect.width()) * view_span).round() as i64;
             let x = |f:i64| rect.left()+rect.width()*(f as f64-view_start) as f32/view_span as f32;
             painter.rect_filled(rect,0.,Color32::from_rgb(18,21,27));
-            for (frame,_,_) in &self.preview_cache.frames {
-                painter.rect_filled(Rect::from_min_max(egui::pos2(x(*frame),rect.top()),egui::pos2(x(frame+1).max(x(*frame)+1.),rect.top()+3.)),0.,Color32::from_rgb(87,190,136));
+            let visible_first = view_start.floor() as i64 - 1;
+            let visible_last = (view_start + view_span).ceil() as i64 + 1;
+            for (first_cached, last_cached) in preview::cached_ranges(
+                self.preview_cache.frames.iter().map(|(frame, _, _)| *frame),
+                visible_first,
+                visible_last,
+            ) {
+                let left = x(first_cached);
+                painter.rect_filled(
+                    Rect::from_min_max(
+                        egui::pos2(left, rect.top()),
+                        egui::pos2(x(last_cached + 1).max(left + 1.), rect.top() + 3.),
+                    ),
+                    0.,
+                    Color32::from_rgb(87, 190, 136),
+                );
             }
             let band = Rect::from_min_max(egui::pos2(x(first),rect.top()+7.),egui::pos2(x(last+1),rect.bottom()));
             painter.rect_filled(band,2.,Color32::from_rgb(70,76,95));
-            for edge in [band.left(),band.right()] { painter.rect_filled(Rect::from_center_size(egui::pos2(edge,band.center().y),egui::vec2(5.,band.height())),1.,Color32::from_rgb(162,173,201)); }
-            if response.drag_started() && !self.dialog_open() {
-                if let Some(p) = response.interact_pointer_pos() { self.authoring.work_drag = Some((first,last,if (p.x-band.left()).abs() < (p.x-band.right()).abs() {0} else {1})); }
-            }
-            if let Some((a,b,edge)) = self.authoring.work_drag {
-                if let Some(p) = response.interact_pointer_pos() {
-                    let frame = (view_start as f32+((p.x-rect.left())/rect.width())*view_span as f32).round() as i64;
-                    self.authoring.work_drag=Some(if edge==0 {(frame.clamp(0,b),b,edge)} else {(a,(frame-1).clamp(a,frames-1),edge)});
+            for (edge, position) in [(0, band.left()), (1, band.right())] {
+                let painted = Rect::from_center_size(egui::pos2(position, band.center().y), egui::vec2(5., band.height()));
+                painter.rect_filled(painted, 1., Color32::from_rgb(162,173,201));
+                let handle = ui.interact(painted.expand2(egui::vec2(3., 0.)).intersect(rect),
+                    response.id.with(edge), egui::Sense::drag()).on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
+                if handle.drag_started() && !self.dialog_open() {
+                    self.authoring.work_drag = Some((first,last,edge));
                 }
-                if response.drag_stopped() {
-                    let (a,b,_) = self.authoring.work_drag.take().unwrap();
-                    self.set_work_area(doc,a,b);
+                if let Some((a,b,active)) = self.authoring.work_drag.filter(|(_,_,active)| *active == edge) {
+                    if let Some(p) = ui.input(|input| input.pointer.latest_pos()) {
+                        let frame = frame_at(p.x);
+                        self.authoring.work_drag = Some(if active == 0 {(frame.clamp(0,b),b,active)}
+                            else {(a,(frame-1).clamp(a,frames-1),active)});
+                    }
+                    if handle.drag_stopped() {
+                        let (a,b,_) = self.authoring.work_drag.take().unwrap();
+                        self.set_work_area(doc,a,b);
+                    }
                 }
             }
-            response.clone().on_hover_text(format!("Work area: {first}–{last} (inclusive) · Drag ends · Right-click for range commands\nGreen: cached frames; dark: not cached"));
+            let press = ui.input(|i| i.pointer.press_origin().filter(|p| i.pointer.primary_pressed()
+                && rect.contains(*p)
+                && ![band.left(), band.right()].iter().any(|edge| (*edge - p.x).abs() <= 5.5 && p.y >= band.top())));
+            if !self.dialog_open() && self.authoring.work_drag.is_none()
+                && ((response.is_pointer_button_down_on() && press.is_some()) || response.dragged() || response.drag_stopped() || response.clicked())
+                && self.flush_fields()
+            {
+                if let Some(p) = press.or_else(|| ui.input(|i| i.pointer.latest_pos())) {
+                    self.playing = false;
+                    self.frame = frame_at(p.x).clamp(0, frames - 1);
+                    self.last_timeline_scrub = Some(Instant::now());
+                    ui.ctx().request_repaint();
+                }
+            }
+            painter.vline(x(self.frame), rect.y_range(), egui::Stroke::new(1.5, Color32::from_rgb(245,180,113)));
+            response.clone().on_hover_text(format!("Work area: {first}–{last} (inclusive) · Click or drag to scrub · Drag handles to trim · Right-click for range commands\nGreen: cached frames; dark: not cached"));
             response.context_menu(|ui| {
                 if ui.button("Set work area in at playhead").clicked() { self.set_work_area(doc,self.frame.min(last),last); ui.close(); }
                 if ui.button("Set work area out at playhead").clicked() { self.set_work_area(doc,first,self.frame.max(first)); ui.close(); }
@@ -137,6 +188,57 @@ mod tests {
         assert!(s.ux.timeline_ruler.unwrap().left() < 100.);
         out.textures_delta.clear();
     }
+    #[test]
+    fn work_area_strip_seeks_on_press_and_scrubs_without_changing_range() {
+        let mut studio = studio();
+        let ctx = egui::Context::default();
+        let mut run = |events: Vec<egui::Event>| {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(800., 100.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    let doc = studio.session.snapshot().document;
+                    studio.timeline_range_strip(ui, &doc, 80.);
+                },
+            );
+            out.textures_delta.clear();
+            let rect = out
+                .shapes
+                .iter()
+                .find_map(|clipped| match &clipped.shape {
+                    egui::Shape::Rect(shape) if shape.fill == Color32::from_rgb(18, 21, 27) => {
+                        Some(shape.rect)
+                    }
+                    _ => None,
+                })
+                .unwrap();
+            (rect, studio.frame, studio.session.revision())
+        };
+        let (rect, _, revision) = run(vec![]);
+        let start = egui::pos2(rect.left() + rect.width() * 0.25, rect.center().y);
+        let finish = egui::pos2(rect.left() + rect.width() * 0.75, rect.center().y);
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            pressed,
+            button: egui::PointerButton::Primary,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let (_, starting_frame, _) =
+            run(vec![egui::Event::PointerMoved(start), button(start, true)]);
+        assert!(starting_frame > 0);
+        let (_, scrubbed_frame, _) = run(vec![egui::Event::PointerMoved(finish)]);
+        assert!(scrubbed_frame > starting_frame);
+        let (_, released, after) = run(vec![button(finish, false)]);
+        assert_eq!(released, scrubbed_frame);
+        assert_eq!(revision, after);
+    }
+
     #[test]
     fn work_area_persists_undoes_and_defaults_export() {
         let mut s = studio();
@@ -188,8 +290,14 @@ mod tests {
                 .filter_map(|shape| {
                     if let egui::Shape::Text(t) = &shape.shape {
                         let text = t.galley.text();
-                        (["Moving violet", "Midnight background", "Position"].contains(&text))
-                            .then_some((text.to_owned(), t.pos))
+                        ([
+                            "Moving violet",
+                            "Midnight background",
+                            "Position X",
+                            "Position Y",
+                        ]
+                        .contains(&text))
+                        .then_some((text.to_owned(), t.pos))
                     } else {
                         None
                     }

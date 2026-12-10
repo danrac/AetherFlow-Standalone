@@ -1,0 +1,1995 @@
+//! Explicit, profile-scoped bindings for installed model components.
+//!
+//! Choosing a root only defines where Runtime Manager searches. Binding a
+//! component is a separate user action; neither operation copies, moves, or
+//! removes model bytes. Presence and qualification are deliberately distinct.
+
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs::{self, OpenOptions},
+    io::{Read, Write},
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    sync::{Arc, Mutex, OnceLock},
+};
+
+const FORMAT: &str = "aetherflow.runtime-locations";
+const VERSION: u32 = 2;
+const READABLE_VERSIONS: [u32; 2] = [1, VERSION];
+const CONFIG_NAME: &str = "runtime-locations.json";
+const MAX_CONFIG_BYTES: u64 = 1024 * 1024;
+const QUALIFIED_FLUX_MODEL_DIGEST: &str =
+    "a359788d232a30a242f73bd4573a7a4bc4a31e8aab1a8c8a1478d2f47e318434";
+const QUALIFIED_MFLUX_RUNTIME_DIGEST: &str =
+    "364aa1495392a884a3c176675d2d8a0f520b1829957a09d7f3435e70a752c90a";
+
+/// Tests that redirect process-wide profile variables share this lock across
+/// modules so the two-thread validation run cannot cross-route fixtures.
+#[cfg(test)]
+pub(crate) static PROCESS_ENV_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+/// Source-embedded qualification evidence from actual offline MLX Metal jobs.
+/// These records only qualify the exact model/runtime/adapter inventory above.
+pub const FLUX_NODE_QUALIFICATIONS: [FluxNodeQualification; 2] = [
+    FluxNodeQualification {
+        width: 128,
+        height: 128,
+        seed: 1707,
+        steps: 4,
+        prompt: "A quiet geometric landscape study in muted natural colors",
+        output_sha256: "3dc74060f6665663cbc0e39df8f96540705a69d695be56d6677ba1f2cb227560",
+        peak_mlx_bytes: 4_659_273_556,
+    },
+    FluxNodeQualification {
+        width: 512,
+        height: 512,
+        seed: 1707,
+        steps: 4,
+        prompt: "A quiet geometric landscape study in muted natural colors",
+        output_sha256: "bba112bb9dafb817e23edf4462032bdd310fb30a61918779d6201878741507e9",
+        peak_mlx_bytes: 4_772_858_708,
+    },
+];
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct FluxNodeQualification {
+    pub width: u32,
+    pub height: u32,
+    pub seed: u64,
+    pub steps: u32,
+    pub prompt: &'static str,
+    pub output_sha256: &'static str,
+    pub peak_mlx_bytes: u64,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, Eq, PartialEq, Ord, PartialOrd)]
+#[serde(rename_all = "snake_case")]
+pub enum ComponentId {
+    Flux2KleinModel,
+    MfluxRuntime,
+    ZImageModel,
+    CaptionPackage,
+    RotoSamSmall,
+}
+
+impl ComponentId {
+    const ALL: [Self; 5] = [
+        Self::Flux2KleinModel,
+        Self::MfluxRuntime,
+        Self::ZImageModel,
+        Self::CaptionPackage,
+        Self::RotoSamSmall,
+    ];
+}
+
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum ImageProvider {
+    #[default]
+    LegacySelectedPackage,
+    Flux2Klein,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum ComponentStatus {
+    Missing,
+    Detected,
+    Verified,
+    Qualified,
+    RuntimeMissing,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, Eq, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Config {
+    pub format: String,
+    pub version: u32,
+    pub models_root: Option<PathBuf>,
+    #[serde(default)]
+    pub backup_root: Option<PathBuf>,
+    pub bindings: BTreeMap<ComponentId, PathBuf>,
+    #[serde(default)]
+    disabled_components: BTreeSet<ComponentId>,
+    #[serde(default)]
+    pub image_provider: ImageProvider,
+    #[serde(default)]
+    verification_receipts: BTreeMap<ComponentId, VerificationReceipt>,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            format: FORMAT.into(),
+            version: VERSION,
+            models_root: None,
+            backup_root: None,
+            bindings: BTreeMap::new(),
+            disabled_components: BTreeSet::new(),
+            image_provider: ImageProvider::LegacySelectedPackage,
+            verification_receipts: BTreeMap::new(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, Eq, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct VerificationReceipt {
+    path: PathBuf,
+    component_digest: String,
+    file_stamps: Vec<FileStamp>,
+    #[serde(default)]
+    caption_components: Vec<crate::caption_runtime::CaptionComponent>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, Eq, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct FileStamp {
+    relative_path: String,
+    bytes: u64,
+    #[serde(default)]
+    kind: String,
+    modified_nanos: Option<u128>,
+    device: Option<u64>,
+    inode: Option<u64>,
+    changed_nanos: Option<i128>,
+}
+
+type CachedConfig = Option<(PathBuf, Option<FileStamp>, Arc<Config>)>;
+static CONFIG_CACHE: OnceLock<Mutex<CachedConfig>> = OnceLock::new();
+
+#[derive(Clone, Debug, Serialize, Deserialize, Eq, PartialEq)]
+pub struct ComponentResolution {
+    pub id: ComponentId,
+    pub path: Option<PathBuf>,
+    pub status: ComponentStatus,
+    pub bytes: Option<u64>,
+    pub detail: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, Eq, PartialEq)]
+pub struct Snapshot {
+    pub models_root: Option<PathBuf>,
+    pub image_provider: ImageProvider,
+    pub components: Vec<ComponentResolution>,
+    pub caption_transcribe: ComponentStatus,
+    pub caption_translate: ComponentStatus,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ResolvedImageProvider {
+    LegacySelectedPackage {
+        package_root: PathBuf,
+        worker: PathBuf,
+        models: PathBuf,
+    },
+    Flux2Klein {
+        model_root: PathBuf,
+        venv_root: PathBuf,
+        python: PathBuf,
+    },
+}
+
+fn config_path() -> Result<PathBuf, String> {
+    if let Some(profile) = std::env::var_os("AETHERFLOW_LOCAL_TEST_PROFILE") {
+        let root = PathBuf::from(profile);
+        validate_profile_root(&root)?;
+        return Ok(root.join("AetherFlow").join(CONFIG_NAME));
+    }
+    let base = if cfg!(windows) {
+        std::env::var_os("APPDATA").map(PathBuf::from)
+    } else if cfg!(target_os = "macos") {
+        std::env::var_os("HOME").map(|path| PathBuf::from(path).join("Library/Application Support"))
+    } else {
+        std::env::var_os("XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .or_else(|| {
+                std::env::var_os("HOME").map(|path| PathBuf::from(path).join(".local/share"))
+            })
+    };
+    Ok(base
+        .ok_or("User application data directory unavailable")?
+        .join("AetherFlow")
+        .join(CONFIG_NAME))
+}
+
+fn validate_profile_root(root: &Path) -> Result<(), String> {
+    const MARKER: &[u8] = b"AetherFlow local test profile v1\n";
+    if !root.is_absolute()
+        || root
+            .components()
+            .any(|part| part == std::path::Component::ParentDir)
+    {
+        return Err("local test profile must be absolute and normalized".into());
+    }
+    if root.canonicalize().map_err(|error| error.to_string())? != root {
+        return Err("local test profile must not contain symlinked path components".into());
+    }
+    if fs::read(root.join(".aetherflow-local-test-profile"))
+        .map_err(|_| "local test profile marker is unavailable")?
+        != MARKER
+    {
+        return Err("local test profile marker is invalid".into());
+    }
+    Ok(())
+}
+
+fn load_at(path: &Path) -> Result<Config, String> {
+    let metadata = match fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Config::default()),
+        Err(error) => return Err(format!("Could not inspect runtime locations: {error}")),
+    };
+    if !metadata.file_type().is_file() || metadata.len() > MAX_CONFIG_BYTES {
+        return Err("Runtime locations file is invalid or oversized".into());
+    }
+    let bytes =
+        fs::read(path).map_err(|error| format!("Could not read runtime locations: {error}"))?;
+    if bytes.len() as u64 != metadata.len() || bytes.len() as u64 > MAX_CONFIG_BYTES {
+        return Err("Runtime locations file changed while reading".into());
+    }
+    let config: Config = serde_json::from_slice(&bytes)
+        .map_err(|error| format!("Invalid runtime locations file: {error}"))?;
+    validate_config(&config)?;
+    Ok(config)
+}
+
+fn cached_config() -> Result<Arc<Config>, String> {
+    let path = config_path()?;
+    let stamp = match fs::symlink_metadata(&path) {
+        Ok(metadata) if metadata.is_file() && !metadata.file_type().is_symlink() => {
+            Some(stamp_for(&path, ".")?)
+        }
+        Ok(_) => return Err("Runtime locations file is invalid".into()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => return Err(format!("Could not inspect runtime locations: {error}")),
+    };
+    let cache = CONFIG_CACHE.get_or_init(|| Mutex::new(None));
+    if let Some((cached_path, cached_stamp, config)) = cache
+        .lock()
+        .map_err(|_| "Runtime locations cache is unavailable")?
+        .as_ref()
+    {
+        if *cached_path == path && *cached_stamp == stamp {
+            return Ok(Arc::clone(config));
+        }
+    }
+    let config = Arc::new(load_at(&path)?);
+    *cache
+        .lock()
+        .map_err(|_| "Runtime locations cache is unavailable")? =
+        Some((path, stamp, Arc::clone(&config)));
+    Ok(config)
+}
+
+fn validate_config(config: &Config) -> Result<(), String> {
+    if config.format != FORMAT || !READABLE_VERSIONS.contains(&config.version) {
+        return Err("Unsupported runtime locations format".into());
+    }
+    if config
+        .bindings
+        .keys()
+        .any(|id| !ComponentId::ALL.contains(id))
+        || config
+            .verification_receipts
+            .keys()
+            .any(|id| !ComponentId::ALL.contains(id))
+    {
+        return Err("Runtime locations contains an unsupported component".into());
+    }
+    for (id, path) in &config.bindings {
+        if !path.is_absolute()
+            || path
+                .components()
+                .any(|part| part == std::path::Component::ParentDir)
+        {
+            return Err(format!("Invalid canonical path for {id:?}"));
+        }
+    }
+    if let Some(root) = &config.models_root {
+        if !root.is_absolute()
+            || root
+                .components()
+                .any(|part| part == std::path::Component::ParentDir)
+        {
+            return Err("Invalid canonical models root".into());
+        }
+    }
+    if let Some(root) = &config.backup_root {
+        if !root.is_absolute()
+            || root
+                .components()
+                .any(|part| part == std::path::Component::ParentDir)
+        {
+            return Err("Invalid canonical model backup root".into());
+        }
+    }
+    if config.version == 1
+        && (!config.disabled_components.is_empty() || config.backup_root.is_some())
+    {
+        return Err("Version 1 runtime locations contains version 2 settings".into());
+    }
+    Ok(())
+}
+
+fn save_at(path: &Path, config: &Config) -> Result<(), String> {
+    let mut config = config.clone();
+    config.version = VERSION;
+    validate_config(&config)?;
+    let parent = path
+        .parent()
+        .ok_or("Runtime locations path has no parent")?;
+    fs::create_dir_all(parent)
+        .map_err(|error| format!("Could not create runtime settings directory: {error}"))?;
+    if parent.canonicalize().map_err(|error| error.to_string())? != parent {
+        return Err("Runtime settings directory must be canonical".into());
+    }
+    let bytes = serde_json::to_vec(&config).map_err(|error| error.to_string())?;
+    if bytes.len() as u64 > MAX_CONFIG_BYTES {
+        return Err("Runtime locations file exceeds its size limit".into());
+    }
+    let temporary = path.with_extension(format!("tmp-{}", std::process::id()));
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temporary)
+        .map_err(|error| format!("Could not create runtime settings transaction: {error}"))?;
+    let result = (|| {
+        file.write_all(&bytes).map_err(|error| error.to_string())?;
+        file.sync_all().map_err(|error| error.to_string())?;
+        drop(file);
+        fs::rename(&temporary, path).map_err(|error| error.to_string())?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    result
+}
+
+fn canonical_existing(path: &Path, want_directory: bool) -> Result<PathBuf, String> {
+    let canonical = path
+        .canonicalize()
+        .map_err(|error| format!("Selected path is unavailable: {error}"))?;
+    let metadata = fs::metadata(&canonical).map_err(|error| error.to_string())?;
+    if (want_directory && !metadata.is_dir()) || (!want_directory && !metadata.is_file()) {
+        return Err("Selected path has the wrong file type".into());
+    }
+    Ok(canonical)
+}
+
+fn clear_receipt(config: &mut Config, id: ComponentId) {
+    config.verification_receipts.remove(&id);
+}
+
+pub fn snapshot() -> Result<Snapshot, String> {
+    let config = load_at(&config_path()?)?;
+    snapshot_for(&config)
+}
+
+/// Return the application-level provider choice without scanning or hashing
+/// model trees. Safe for small UI labels; readiness comes from `snapshot`.
+pub fn selected_image_provider() -> Result<ImageProvider, String> {
+    Ok(cached_config()?.image_provider)
+}
+
+/// Resolve the explicitly bound component path for runtime launchers.
+/// Invalid profile/config state is an error; callers must not fall back globally.
+pub fn component_binding(id: ComponentId) -> Result<Option<PathBuf>, String> {
+    Ok(cached_config()?.bindings.get(&id).cloned())
+}
+
+pub fn bindings_snapshot() -> Result<BTreeMap<ComponentId, PathBuf>, String> {
+    Ok(cached_config()?.bindings.clone())
+}
+
+fn snapshot_for(config: &Config) -> Result<Snapshot, String> {
+    let receipt_current = config
+        .verification_receipts
+        .iter()
+        .map(|(id, receipt)| {
+            (
+                *id,
+                receipt.path == *config.bindings.get(id).unwrap_or(&receipt.path)
+                    && receipt_is_current(&receipt.path, &receipt.file_stamps),
+            )
+        })
+        .collect::<BTreeMap<_, _>>();
+    let mut components = Vec::with_capacity(ComponentId::ALL.len());
+    for id in ComponentId::ALL {
+        let path = config.bindings.get(&id).cloned();
+        let (status, bytes, detail) = match path.as_ref() {
+            None => (
+                ComponentStatus::Missing,
+                None,
+                "No component path is bound".into(),
+            ),
+            Some(path) => component_status(
+                config,
+                id,
+                path,
+                receipt_current.get(&id).copied().unwrap_or(false),
+                receipt_current
+                    .get(&ComponentId::MfluxRuntime)
+                    .copied()
+                    .unwrap_or(false),
+            ),
+        };
+        components.push(ComponentResolution {
+            id,
+            path,
+            status,
+            bytes,
+            detail,
+        });
+    }
+    let transcribe =
+        caption_component_status(config, crate::caption_runtime::CaptionComponent::Transcribe);
+    let translate =
+        caption_component_status(config, crate::caption_runtime::CaptionComponent::Translate);
+    Ok(Snapshot {
+        models_root: config.models_root.clone(),
+        image_provider: config.image_provider,
+        components,
+        caption_transcribe: transcribe,
+        caption_translate: translate,
+    })
+}
+
+fn component_status(
+    config: &Config,
+    id: ComponentId,
+    path: &Path,
+    receipt_current: bool,
+    runtime_receipt_current: bool,
+) -> (ComponentStatus, Option<u64>, String) {
+    let Ok(metadata) = fs::symlink_metadata(path) else {
+        return (
+            ComponentStatus::Missing,
+            None,
+            "Bound component path is not available".into(),
+        );
+    };
+    let want_directory = id != ComponentId::RotoSamSmall;
+    if metadata.file_type().is_symlink()
+        || (want_directory && !metadata.is_dir())
+        || (!want_directory && !metadata.is_file())
+    {
+        return (
+            ComponentStatus::Detected,
+            Some(metadata.len()),
+            "Bound path has an unexpected file type".into(),
+        );
+    }
+    let bytes = if metadata.is_file() {
+        Some(metadata.len())
+    } else {
+        directory_bytes(path)
+    };
+    let receipt = config.verification_receipts.get(&id);
+    if let Some(receipt) = receipt {
+        if receipt.path == path && receipt_current {
+            if id == ComponentId::Flux2KleinModel
+                && flux_qualification_is_current(config, path, true, runtime_receipt_current)
+            {
+                return (
+                    ComponentStatus::Qualified,
+                    bytes,
+                    "Qualified by exact 128×128 and 512×512 MLX Metal receipts for the pinned model, runtime, and adapter sources".into(),
+                );
+            }
+            return (
+                ComponentStatus::Verified,
+                bytes,
+                format!("Verified content digest {}", receipt.component_digest),
+            );
+        }
+    }
+    if id == ComponentId::MfluxRuntime && !mflux_runtime_shape(path) {
+        return (
+            ComponentStatus::RuntimeMissing,
+            bytes,
+            "Expected MFLUX virtual environment launcher or pyvenv.cfg is missing".into(),
+        );
+    }
+    if id == ComponentId::Flux2KleinModel && flux_model_sentinels(path) {
+        return (
+            ComponentStatus::Detected,
+            bytes,
+            "Pinned FLUX files found; run background verification before use".into(),
+        );
+    }
+    if id == ComponentId::RotoSamSmall && !metadata.len().eq(&184_416_285) {
+        return (
+            ComponentStatus::Detected,
+            bytes,
+            "SAM 2.1 small checkpoint size differs from the enrolled manifest".into(),
+        );
+    }
+    (
+        ComponentStatus::Detected,
+        bytes,
+        "Files detected; content hashes have not been verified".into(),
+    )
+}
+
+fn directory_bytes(path: &Path) -> Option<u64> {
+    let _ = path;
+    // A shallow directory sum is not a complete package size. Only show bytes
+    // from a verified inventory receipt, which covers its exact enrolled files.
+    None
+}
+
+fn flux_qualification_is_current(
+    config: &Config,
+    model_path: &Path,
+    model_receipt_current: bool,
+    runtime_receipt_current: bool,
+) -> bool {
+    let Some(model_receipt) = config
+        .verification_receipts
+        .get(&ComponentId::Flux2KleinModel)
+    else {
+        return false;
+    };
+    let Some(runtime_path) = config.bindings.get(&ComponentId::MfluxRuntime) else {
+        return false;
+    };
+    let Some(runtime_receipt) = config.verification_receipts.get(&ComponentId::MfluxRuntime) else {
+        return false;
+    };
+    model_receipt.path == model_path
+        && model_receipt.component_digest == QUALIFIED_FLUX_MODEL_DIGEST
+        && model_receipt_current
+        && runtime_receipt.path == *runtime_path
+        && runtime_receipt.component_digest == QUALIFIED_MFLUX_RUNTIME_DIGEST
+        && runtime_receipt_current
+        && crate::generation::flux_node_sources_match_qualification()
+        && FLUX_NODE_QUALIFICATIONS.len() == 2
+}
+
+fn mflux_runtime_shape(path: &Path) -> bool {
+    path.join("pyvenv.cfg").is_file()
+        && path
+            .join("bin/python")
+            .metadata()
+            .is_ok_and(|metadata| metadata.is_file())
+}
+
+fn flux_model_sentinels(path: &Path) -> bool {
+    [
+        "text_encoder/0.safetensors",
+        "text_encoder/1.safetensors",
+        "transformer/0.safetensors",
+        "transformer/1.safetensors",
+        "vae/0.safetensors",
+        "tokenizer/tokenizer.json",
+    ]
+    .iter()
+    .all(|relative| path.join(relative).is_file())
+}
+
+fn receipt_is_current(path: &Path, stamps: &[FileStamp]) -> bool {
+    if stamps.is_empty() {
+        return false;
+    }
+    stamps.iter().all(|stamp| {
+        let relative = Path::new(&stamp.relative_path);
+        let root_stamp = stamp.relative_path == ".";
+        if !root_stamp
+            && relative
+                .components()
+                .any(|part| !matches!(part, std::path::Component::Normal(_)))
+        {
+            return false;
+        }
+        let mut parent = path.to_path_buf();
+        for component in relative.components().take(if root_stamp {
+            0
+        } else {
+            relative.components().count().saturating_sub(1)
+        }) {
+            parent.push(component);
+            if !fs::symlink_metadata(&parent)
+                .is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink())
+            {
+                return false;
+            }
+        }
+        let file = if root_stamp {
+            path.to_path_buf()
+        } else {
+            path.join(&stamp.relative_path)
+        };
+        let Ok(metadata) = fs::symlink_metadata(&file) else {
+            return false;
+        };
+        if metadata.file_type().is_symlink()
+            || metadata.len() != stamp.bytes
+            || (stamp.kind == "dir" && !metadata.is_dir())
+            || (stamp.kind != "dir" && !metadata.is_file())
+        {
+            return false;
+        }
+        let modified_nanos = metadata
+            .modified()
+            .ok()
+            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_nanos());
+        if modified_nanos != stamp.modified_nanos {
+            return false;
+        }
+        let (device, inode, changed_nanos) = metadata_identity(&metadata);
+        device == stamp.device && inode == stamp.inode && changed_nanos == stamp.changed_nanos
+    })
+}
+
+fn stamp_for(path: &Path, relative_path: &str) -> Result<FileStamp, String> {
+    let metadata = fs::symlink_metadata(path).map_err(|error| error.to_string())?;
+    let modified_nanos = metadata
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|duration| duration.as_nanos());
+    let (device, inode, changed_nanos) = metadata_identity(&metadata);
+    Ok(FileStamp {
+        relative_path: relative_path.to_owned(),
+        bytes: metadata.len(),
+        kind: if metadata.is_dir() { "dir" } else { "file" }.into(),
+        modified_nanos,
+        device,
+        inode,
+        changed_nanos,
+    })
+}
+
+fn stamps_from_worker(root: &Path, value: &serde_json::Value) -> Result<Vec<FileStamp>, String> {
+    let files = value
+        .get("files")
+        .and_then(serde_json::Value::as_array)
+        .filter(|files| !files.is_empty() && files.len() <= 4096)
+        .ok_or("Verifier returned an invalid bounded file inventory")?;
+    let mut stamps = Vec::with_capacity(files.len() + 16);
+    let mut directories = std::collections::BTreeSet::new();
+    for row in files {
+        let relative = row
+            .get("path")
+            .and_then(serde_json::Value::as_str)
+            .ok_or("Verifier inventory path is missing")?;
+        let relative_path = Path::new(relative);
+        if relative_path.as_os_str().is_empty()
+            || relative_path
+                .components()
+                .any(|part| !matches!(part, std::path::Component::Normal(_)))
+        {
+            return Err("Verifier returned an unsafe inventory path".into());
+        }
+        let path = root.join(relative_path);
+        let metadata = fs::symlink_metadata(&path).map_err(|error| error.to_string())?;
+        if metadata.file_type().is_symlink()
+            || !metadata.is_file()
+            || row.get("bytes").and_then(serde_json::Value::as_u64) != Some(metadata.len())
+        {
+            return Err("Verified component changed before receipt enrollment".into());
+        }
+        for parent in relative_path
+            .parent()
+            .into_iter()
+            .flat_map(Path::ancestors)
+            .take_while(|parent| !parent.as_os_str().is_empty())
+        {
+            directories.insert(parent.to_path_buf());
+        }
+        stamps.push(stamp_for(&path, relative)?);
+    }
+    for relative in directories {
+        let path = root.join(&relative);
+        let metadata = fs::symlink_metadata(&path).map_err(|error| error.to_string())?;
+        if metadata.file_type().is_symlink() || !metadata.is_dir() {
+            return Err("Verified component directory changed before receipt enrollment".into());
+        }
+        stamps.push(stamp_for(
+            &path,
+            relative.to_str().ok_or("Invalid inventory path")?,
+        )?);
+    }
+    stamps.sort_by(|left, right| left.relative_path.cmp(&right.relative_path));
+    Ok(stamps)
+}
+
+fn run_flux_verifier(
+    python: &Path,
+    worker: &Path,
+    args: &[&str],
+) -> Result<serde_json::Value, String> {
+    if !python.is_file() {
+        return Err("The bound MFLUX runtime or verified FLUX worker is unavailable".into());
+    }
+    crate::generation::verify_flux_node_sources(worker)?;
+    let mut child = Command::new("/usr/bin/sandbox-exec")
+        .arg("-p")
+        .arg("(version 1) (allow default) (deny network*)")
+        .arg(python)
+        .args(["-I", "-B"])
+        .arg(worker)
+        .args(args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|error| format!("Could not start FLUX verifier: {error}"))?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or("FLUX verifier output is unavailable")?;
+    let stderr = child
+        .stderr
+        .take()
+        .ok_or("FLUX verifier diagnostics are unavailable")?;
+    let stdout_thread = std::thread::spawn(move || read_verifier_output(stdout));
+    let stderr_thread = std::thread::spawn(move || read_verifier_output(stderr));
+    let started = std::time::Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait().map_err(|error| error.to_string())? {
+            break status;
+        }
+        if started.elapsed() > std::time::Duration::from_secs(30 * 60) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("FLUX verification exceeded its 30 minute bound".into());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+    let stdout = stdout_thread
+        .join()
+        .map_err(|_| "FLUX verifier output reader stopped")??;
+    let stderr = stderr_thread
+        .join()
+        .map_err(|_| "FLUX verifier diagnostic reader stopped")??;
+    if !status.success() {
+        let detail = String::from_utf8_lossy(&stderr);
+        return Err(format!(
+            "FLUX verification failed: {}",
+            detail.trim().chars().take(1024).collect::<String>()
+        ));
+    }
+    let value: serde_json::Value = serde_json::from_slice(&stdout)
+        .map_err(|_| "FLUX verifier returned invalid JSON".to_string())?;
+    value.get("verified").cloned().ok_or_else(|| {
+        value
+            .get("error")
+            .and_then(|e| e.as_str())
+            .unwrap_or("FLUX verification did not complete")
+            .to_owned()
+    })
+}
+
+fn read_verifier_output(mut reader: impl Read) -> Result<Vec<u8>, String> {
+    const MAX_OUTPUT: u64 = 1024 * 1024;
+    let mut bytes = Vec::new();
+    reader
+        .by_ref()
+        .take(MAX_OUTPUT + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| error.to_string())?;
+    if bytes.len() as u64 > MAX_OUTPUT {
+        return Err("FLUX verifier output exceeded 1 MiB".into());
+    }
+    Ok(bytes)
+}
+
+/// Verify one explicitly bound component. Call from a background task: model
+/// hashing and the signed SAM capability check may take several seconds.
+pub fn verify_component(id: ComponentId) -> Result<Snapshot, String> {
+    let path = config_path()?;
+    let mut config = load_at(&path)?;
+    let bound = config
+        .bindings
+        .get(&id)
+        .cloned()
+        .ok_or_else(|| format!("Bind {id:?} before verifying it"))?;
+    let mut caption_components = Vec::new();
+    let (component_digest, file_stamps) = match id {
+        ComponentId::Flux2KleinModel | ComponentId::MfluxRuntime => {
+            let runtime_root = config
+                .bindings
+                .get(&ComponentId::MfluxRuntime)
+                .ok_or("Bind the MFLUX virtual environment first")?;
+            if !mflux_runtime_shape(runtime_root) {
+                return Err("The bound MFLUX virtual environment is incomplete".into());
+            }
+            let python = runtime_root.join("bin/python");
+            let worker = crate::generation::flux_node_worker_location()?;
+            let result = if id == ComponentId::Flux2KleinModel {
+                run_flux_verifier(
+                    &python,
+                    &worker,
+                    &[
+                        "--verify-model",
+                        bound.to_str().ok_or("Invalid FLUX model path")?,
+                    ],
+                )?
+            } else {
+                run_flux_verifier(
+                    &python,
+                    &worker,
+                    &[
+                        "--verify-runtime",
+                        runtime_root.to_str().ok_or("Invalid MFLUX path")?,
+                    ],
+                )?
+            };
+            let digest_key = if id == ComponentId::Flux2KleinModel {
+                "model_inventory_sha256"
+            } else {
+                "runtime_identity_sha256"
+            };
+            let digest = result
+                .get(digest_key)
+                .and_then(serde_json::Value::as_str)
+                .filter(|value| {
+                    value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+                })
+                .ok_or("Verifier omitted its pinned identity digest")?
+                .to_owned();
+            if id == ComponentId::Flux2KleinModel
+                && (result.get("model").and_then(serde_json::Value::as_str)
+                    != Some("mlx-community/flux2-klein-4b-4bit")
+                    || result.get("revision").and_then(serde_json::Value::as_str)
+                        != Some("860e87183ceb29e39627c0612ebd66d8ea66e68c"))
+            {
+                return Err(
+                    "Bound model identity differs from the enrolled FLUX.2 Klein revision".into(),
+                );
+            }
+            if id == ComponentId::MfluxRuntime
+                && (result
+                    .pointer("/versions/mflux")
+                    .and_then(serde_json::Value::as_str)
+                    != Some("0.24.0")
+                    || result
+                        .pointer("/versions/mlx")
+                        .and_then(serde_json::Value::as_str)
+                        != Some("0.32.5"))
+            {
+                return Err(
+                    "Bound MFLUX runtime versions differ from the enrolled environment".into(),
+                );
+            }
+            (digest, stamps_from_worker(&bound, &result)?)
+        }
+        ComponentId::CaptionPackage => {
+            let (bytes, components) = crate::caption_runtime::managed_info(&bound)?;
+            if components.is_empty() || bytes == 0 {
+                return Err("The bound caption package has no installed components".into());
+            }
+            caption_components = components;
+            let stamps = stamp_tree(&bound)?;
+            let digest_input = serde_json::to_vec(&stamps).map_err(|error| error.to_string())?;
+            (
+                crate::particle_bake::hex(&crate::particle_bake::sha256(&digest_input)),
+                stamps,
+            )
+        }
+        ComponentId::RotoSamSmall => {
+            const EXPECTED_BYTES: u64 = 184_416_285;
+            const EXPECTED_SHA256: &str =
+                "6d1aa6f30de5c92224f8172114de081d104bbd23dd9dc5c58996f0cad5dc4d38";
+            crate::roto_broker::capability_status()
+                .map_err(|error| format!("Signed Roto helper verification failed: {error}"))?;
+            let before = stamp_for(&bound, ".")?;
+            if before.kind != "file" || before.bytes != EXPECTED_BYTES {
+                return Err(
+                    "SAM 2.1 small checkpoint size differs from the enrolled manifest".into(),
+                );
+            }
+            let mut options = OpenOptions::new();
+            options.read(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
+            }
+            let mut file = options.open(&bound).map_err(|error| error.to_string())?;
+            let metadata = file.metadata().map_err(|error| error.to_string())?;
+            if !metadata.is_file()
+                || metadata.len() != EXPECTED_BYTES
+                || metadata_identity(&metadata)
+                    != (before.device, before.inode, before.changed_nanos)
+            {
+                return Err(
+                    "SAM 2.1 small checkpoint size differs from the enrolled manifest".into(),
+                );
+            }
+            let mut bytes = Vec::with_capacity(metadata.len() as usize);
+            Read::by_ref(&mut file)
+                .take(EXPECTED_BYTES + 1)
+                .read_to_end(&mut bytes)
+                .map_err(|error| error.to_string())?;
+            let digest = crate::particle_bake::hex(&crate::particle_bake::sha256(&bytes));
+            if bytes.len() as u64 != EXPECTED_BYTES
+                || digest != EXPECTED_SHA256
+                || stamp_for(&bound, ".")? != before
+            {
+                return Err(
+                    "SAM 2.1 small checkpoint hash differs from the enrolled manifest".into(),
+                );
+            }
+            (digest, vec![stamp_for(&bound, ".")?])
+        }
+        ComponentId::ZImageModel => {
+            return Err("No pinned Z-Image model verifier is enrolled; the legacy package remains authoritative".into());
+        }
+    };
+    config.verification_receipts.insert(
+        id,
+        VerificationReceipt {
+            path: bound,
+            component_digest,
+            file_stamps,
+            caption_components,
+        },
+    );
+    save_at(&path, &config)?;
+    snapshot_for(&config)
+}
+
+fn stamp_tree(root: &Path) -> Result<Vec<FileStamp>, String> {
+    fn walk(root: &Path, dir: &Path, found: &mut Vec<FileStamp>) -> Result<(), String> {
+        for entry in fs::read_dir(dir).map_err(|error| error.to_string())? {
+            let entry = entry.map_err(|error| error.to_string())?;
+            let metadata = fs::symlink_metadata(entry.path()).map_err(|error| error.to_string())?;
+            if metadata.file_type().is_symlink() {
+                return Err("Caption package contains a symlink".into());
+            }
+            let relative = entry
+                .path()
+                .strip_prefix(root)
+                .map_err(|error| error.to_string())?
+                .to_str()
+                .ok_or("Invalid caption package path")?
+                .to_owned();
+            if metadata.is_dir() {
+                found.push(stamp_for(&entry.path(), &relative)?);
+                walk(root, &entry.path(), found)?;
+            } else if metadata.is_file() {
+                found.push(stamp_for(&entry.path(), &relative)?);
+            } else {
+                return Err("Caption package contains an unsupported file type".into());
+            }
+            if found.len() > 4096 {
+                return Err("Caption package exceeds the Runtime Manager inventory bound".into());
+            }
+        }
+        Ok(())
+    }
+    let mut found = vec![stamp_for(root, ".")?];
+    walk(root, root, &mut found)?;
+    found.sort_by(|left, right| left.relative_path.cmp(&right.relative_path));
+    Ok(found)
+}
+
+#[cfg(unix)]
+fn metadata_identity(metadata: &fs::Metadata) -> (Option<u64>, Option<u64>, Option<i128>) {
+    use std::os::unix::fs::MetadataExt;
+    let changed = i128::from(metadata.ctime())
+        .checked_mul(1_000_000_000)
+        .and_then(|value| value.checked_add(i128::from(metadata.ctime_nsec())));
+    (Some(metadata.dev()), Some(metadata.ino()), changed)
+}
+
+#[cfg(not(unix))]
+fn metadata_identity(_: &fs::Metadata) -> (Option<u64>, Option<u64>, Option<i128>) {
+    (None, None, None)
+}
+
+fn caption_component_status(
+    config: &Config,
+    component: crate::caption_runtime::CaptionComponent,
+) -> ComponentStatus {
+    let Some(root) = config.bindings.get(&ComponentId::CaptionPackage) else {
+        return ComponentStatus::Missing;
+    };
+    if !root.is_dir() {
+        return ComponentStatus::Missing;
+    }
+    let Some(receipt) = config
+        .verification_receipts
+        .get(&ComponentId::CaptionPackage)
+        .filter(|receipt| receipt.path == *root && receipt_is_current(root, &receipt.file_stamps))
+    else {
+        return ComponentStatus::Detected;
+    };
+    if receipt.caption_components.contains(&component) {
+        ComponentStatus::Verified
+    } else {
+        ComponentStatus::Missing
+    }
+}
+
+pub fn choose_models_root(path: &Path) -> Result<Snapshot, String> {
+    let root = canonical_existing(path, true)?;
+    let path = config_path()?;
+    let mut config = load_at(&path)?;
+    if config
+        .backup_root
+        .as_ref()
+        .is_some_and(|backup| root.starts_with(backup) || backup.starts_with(&root))
+    {
+        return Err("Model library and backup folder must be disjoint".into());
+    }
+    config.models_root = Some(root);
+    save_at(&path, &config)?;
+    snapshot_for(&config)
+}
+
+/// Set the optional destination for an explicit library backup. This does not
+/// create the destination or copy any model data.
+pub fn choose_backup_root(path: &Path) -> Result<Snapshot, String> {
+    let root = canonical_existing(path, true)?;
+    let path = config_path()?;
+    let mut config = load_at(&path)?;
+    if config
+        .models_root
+        .as_ref()
+        .is_some_and(|library| root.starts_with(library) || library.starts_with(&root))
+    {
+        return Err("Backup folder and model library must be disjoint".into());
+    }
+    config.backup_root = Some(root);
+    save_at(&path, &config)?;
+    snapshot_for(&config)
+}
+
+pub fn backup_root() -> Result<Option<PathBuf>, String> {
+    Ok(cached_config()?.backup_root.clone())
+}
+
+pub fn library_root() -> Result<Option<PathBuf>, String> {
+    Ok(cached_config()?.models_root.clone())
+}
+
+pub fn component_enabled(id: ComponentId) -> Result<bool, String> {
+    let config = cached_config()?;
+    Ok(component_enabled_in(config.as_ref(), id))
+}
+
+fn component_enabled_in(config: &Config, id: ComponentId) -> bool {
+    !config.disabled_components.contains(&id)
+}
+
+/// Disable only blocks new work. Existing jobs retain their process/resource
+/// lifetime and report busy until the worker exits.
+pub fn set_component_enabled(id: ComponentId, enabled: bool) -> Result<Snapshot, String> {
+    let path = config_path()?;
+    let mut config = load_at(&path)?;
+    set_component_enabled_for_config(&mut config, id, enabled)?;
+    save_at(&path, &config)?;
+    snapshot_for(&config)
+}
+
+fn set_component_enabled_for_config(
+    config: &mut Config,
+    id: ComponentId,
+    enabled: bool,
+) -> Result<(), String> {
+    if id == ComponentId::ZImageModel {
+        return Err("Z-Image is controlled by its accepted legacy generation package".into());
+    }
+    if enabled {
+        config.disabled_components.remove(&id);
+    } else {
+        config.disabled_components.insert(id);
+    }
+    Ok(())
+}
+
+/// Resolve a bound directory or a managed child of the chosen library. A
+/// configured but unavailable library is an error; it never falls back to the
+/// internal application-support folder.
+pub fn managed_component_directory(
+    id: ComponentId,
+    child: &str,
+) -> Result<Option<PathBuf>, String> {
+    let config = cached_config()?;
+    require_configured_library_available(&config)?;
+    if let Some(path) = config.bindings.get(&id) {
+        return Ok(Some(path.clone()));
+    }
+    let Some(root) = config.models_root.as_ref() else {
+        return Ok(None);
+    };
+    if child.is_empty()
+        || Path::new(child)
+            .components()
+            .any(|part| !matches!(part, std::path::Component::Normal(_)))
+    {
+        return Err("Invalid managed component directory".into());
+    }
+    Ok(Some(root.join(child)))
+}
+
+/// Resolve a library-owned subdirectory for explicit imports or bounded job
+/// scratch. With no library configured, callers retain their legacy default.
+pub fn library_subdirectory(child: &str) -> Result<Option<PathBuf>, String> {
+    let config = cached_config()?;
+    library_subdirectory_for(&config, child)
+}
+
+fn library_subdirectory_for(config: &Config, child: &str) -> Result<Option<PathBuf>, String> {
+    require_configured_library_available(config)?;
+    let Some(root) = config.models_root.as_ref() else {
+        return Ok(None);
+    };
+    let child = Path::new(child);
+    if child.as_os_str().is_empty()
+        || child
+            .components()
+            .any(|part| !matches!(part, std::path::Component::Normal(_)))
+    {
+        return Err("Invalid model library subdirectory".into());
+    }
+    Ok(Some(root.join(child)))
+}
+
+fn require_configured_library_available(config: &Config) -> Result<(), String> {
+    if let Some(root) = config.models_root.as_ref() {
+        let canonical = root.canonicalize().map_err(|_| {
+            "Configured model library is unavailable; reconnect its volume".to_string()
+        })?;
+        if canonical != *root || !root.is_dir() {
+            return Err("Configured model library is unavailable; reconnect its volume".into());
+        }
+    }
+    Ok(())
+}
+
+/// Return an existing library-owned scratch parent, or the historical system
+/// temp directory when no library has been selected. A configured but missing
+/// library is always an error.
+pub fn generation_scratch_root() -> Result<PathBuf, String> {
+    if let Some(root) = library_subdirectory(".aetherflow/cache/jobs")? {
+        fs::create_dir_all(&root)
+            .map_err(|_| "Could not create scratch in the configured model library".to_string())?;
+        let canonical = root.canonicalize().map_err(|error| error.to_string())?;
+        if canonical != root {
+            return Err("Model-library scratch path must not contain symlinks".into());
+        }
+        Ok(root)
+    } else {
+        Ok(std::env::temp_dir())
+    }
+}
+
+pub fn ensure_component_enabled(id: ComponentId) -> Result<(), String> {
+    let config = cached_config()?;
+    ensure_component_enabled_in(config.as_ref(), id)
+}
+
+fn ensure_component_enabled_in(config: &Config, id: ComponentId) -> Result<(), String> {
+    if component_enabled_in(config, id) {
+        Ok(())
+    } else {
+        Err(format!("{id:?} is disabled in the model library"))
+    }
+}
+
+pub fn bind_component(id: ComponentId, path: &Path) -> Result<Snapshot, String> {
+    let directory = id != ComponentId::RotoSamSmall;
+    let canonical = canonical_existing(path, directory)?;
+    let config_path = config_path()?;
+    let mut config = load_at(&config_path)?;
+    if config.models_root.is_none() {
+        return Err("Choose the common models root before binding a component".into());
+    }
+    config.bindings.insert(id, canonical);
+    clear_receipt(&mut config, id);
+    save_at(&config_path, &config)?;
+    snapshot_for(&config)
+}
+
+pub fn unbind_component(id: ComponentId) -> Result<Snapshot, String> {
+    let path = config_path()?;
+    let mut config = load_at(&path)?;
+    config.bindings.remove(&id);
+    clear_receipt(&mut config, id);
+    save_at(&path, &config)?;
+    snapshot_for(&config)
+}
+
+pub fn select_image_provider(provider: ImageProvider) -> Result<Snapshot, String> {
+    let path = config_path()?;
+    let mut config = load_at(&path)?;
+    if provider == ImageProvider::Flux2Klein {
+        ensure_flux_binding_for_selection(&config)?;
+    }
+    config.image_provider = provider;
+    save_at(&path, &config)?;
+    snapshot_for(&config)
+}
+
+fn ensure_flux_binding(config: &Config) -> Result<(PathBuf, PathBuf), String> {
+    require_configured_library_available(config)?;
+    let model = config
+        .bindings
+        .get(&ComponentId::Flux2KleinModel)
+        .ok_or("Bind the verified FLUX.2 Klein model first")?;
+    let runtime = config
+        .bindings
+        .get(&ComponentId::MfluxRuntime)
+        .ok_or("Bind the pinned MFLUX runtime first")?;
+    if config
+        .disabled_components
+        .contains(&ComponentId::Flux2KleinModel)
+        || config
+            .disabled_components
+            .contains(&ComponentId::MfluxRuntime)
+    {
+        return Err("FLUX.2 Klein is disabled in the model library".into());
+    }
+    if !flux_model_sentinels(model) {
+        return Err("The selected FLUX model is incomplete".into());
+    }
+    if !mflux_runtime_shape(runtime) {
+        return Err("The selected MFLUX runtime is incomplete".into());
+    }
+    let model_receipt_current = config
+        .verification_receipts
+        .get(&ComponentId::Flux2KleinModel)
+        .is_some_and(|receipt| {
+            receipt.path == *model && receipt_is_current(model, &receipt.file_stamps)
+        });
+    let runtime_receipt_current = config
+        .verification_receipts
+        .get(&ComponentId::MfluxRuntime)
+        .is_some_and(|receipt| {
+            receipt.path == *runtime && receipt_is_current(runtime, &receipt.file_stamps)
+        });
+    if !flux_qualification_is_current(
+        config,
+        model,
+        model_receipt_current,
+        runtime_receipt_current,
+    ) {
+        return Err("FLUX is verified as present, but its pinned 128×128 and 512×512 MLX Metal qualification is missing or stale. Verify both bound components and use the enrolled adapter sources before selecting it.".into());
+    }
+    Ok((model.clone(), runtime.clone()))
+}
+
+fn ensure_flux_binding_for_selection(config: &Config) -> Result<(PathBuf, PathBuf), String> {
+    require_configured_library_available(config)?;
+    let model = config
+        .bindings
+        .get(&ComponentId::Flux2KleinModel)
+        .ok_or("Bind the verified FLUX.2 Klein model first")?;
+    let runtime = config
+        .bindings
+        .get(&ComponentId::MfluxRuntime)
+        .ok_or("Bind the pinned MFLUX runtime first")?;
+    if config
+        .disabled_components
+        .contains(&ComponentId::Flux2KleinModel)
+        || config
+            .disabled_components
+            .contains(&ComponentId::MfluxRuntime)
+    {
+        return Err("FLUX.2 Klein is disabled in the model library".into());
+    }
+    if !flux_qualification_receipts_match(config, model, runtime) {
+        return Err("FLUX is not enrolled as qualified for the bound model, runtime, and adapter sources. Verify both bound components and use the enrolled adapter sources before selecting it.".into());
+    }
+    Ok((model.clone(), runtime.clone()))
+}
+
+fn flux_qualification_receipts_match(
+    config: &Config,
+    model_path: &Path,
+    runtime_path: &Path,
+) -> bool {
+    let Some(model_receipt) = config
+        .verification_receipts
+        .get(&ComponentId::Flux2KleinModel)
+    else {
+        return false;
+    };
+    let Some(runtime_receipt) = config.verification_receipts.get(&ComponentId::MfluxRuntime) else {
+        return false;
+    };
+    model_receipt.path == model_path
+        && model_receipt.component_digest == QUALIFIED_FLUX_MODEL_DIGEST
+        && runtime_receipt.path == runtime_path
+        && runtime_receipt.component_digest == QUALIFIED_MFLUX_RUNTIME_DIGEST
+        && crate::generation::flux_node_embedded_sources_match_qualification()
+}
+
+/// Recheck the selected provider and its full file-stamp receipts from the
+/// background generation-admission worker before the inference process starts.
+pub(crate) fn validate_flux_job_binding(
+    model_path: &Path,
+    runtime_path: &Path,
+) -> Result<(), String> {
+    let config = load_at(&config_path()?)?;
+    if config.image_provider != ImageProvider::Flux2Klein
+        || config.bindings.get(&ComponentId::Flux2KleinModel) != Some(&model_path.to_path_buf())
+        || config.bindings.get(&ComponentId::MfluxRuntime) != Some(&runtime_path.to_path_buf())
+    {
+        return Err(
+            "Selected FLUX provider or bound component paths changed before generation".into(),
+        );
+    }
+    ensure_flux_binding(&config).map(|_| ())
+}
+
+pub fn resolve_image_provider() -> Result<ResolvedImageProvider, String> {
+    let config = load_at(&config_path()?)?;
+    match config.image_provider {
+        ImageProvider::LegacySelectedPackage => {
+            let (worker, models) = crate::generation::location()?;
+            let package_root = worker
+                .parent()
+                .and_then(Path::parent)
+                .ok_or("Generation package root unavailable")?
+                .to_path_buf();
+            Ok(ResolvedImageProvider::LegacySelectedPackage {
+                package_root,
+                worker,
+                models,
+            })
+        }
+        ImageProvider::Flux2Klein => {
+            let (model_root, venv_root) = ensure_flux_binding_for_selection(&config)?;
+            let python = venv_root.join("bin/python");
+            Ok(ResolvedImageProvider::Flux2Klein {
+                model_root,
+                venv_root,
+                python,
+            })
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+
+    fn root(label: &str) -> PathBuf {
+        let path = std::env::temp_dir().join(format!(
+            "afs-runtime-locations-{label}-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&path).unwrap();
+        path.canonicalize().unwrap()
+    }
+
+    #[test]
+    fn default_is_legacy_and_empty_roots_are_not_auto_bound() {
+        let config = Config::default();
+        assert_eq!(config.image_provider, ImageProvider::LegacySelectedPackage);
+        let view = snapshot_for(&config).unwrap();
+        assert_eq!(view.components.len(), ComponentId::ALL.len());
+        assert!(view
+            .components
+            .iter()
+            .all(|component| component.status == ComponentStatus::Missing));
+    }
+
+    #[test]
+    fn malformed_or_wrong_version_settings_fail_closed() {
+        let dir = root("malformed");
+        let path = dir.join(CONFIG_NAME);
+        fs::write(
+            &path,
+            br#"{"format":"other","version":1,"models_root":null,"bindings":{}}"#,
+        )
+        .unwrap();
+        assert!(load_at(&path)
+            .unwrap_err()
+            .contains("Unsupported runtime locations"));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn root_choice_does_not_bind_detected_components() {
+        let dir = root("root-only");
+        fs::create_dir_all(dir.join("flux2-klein-4b-4bit")).unwrap();
+        let config_path = dir.join("settings.json");
+        let config = Config {
+            models_root: Some(dir.clone()),
+            ..Config::default()
+        };
+        save_at(&config_path, &config).unwrap();
+        let loaded = load_at(&config_path).unwrap();
+        assert_eq!(loaded.models_root, Some(dir.clone()));
+        assert!(loaded.bindings.is_empty());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn version_one_config_reads_without_mutation_and_upgrades_only_on_explicit_save() {
+        let dir = root("version-one");
+        let path = dir.join("runtime-locations.json");
+        let original = serde_json::json!({
+            "format": FORMAT,
+            "version": 1,
+            "models_root": dir,
+            "bindings": {},
+            "image_provider": "legacy_selected_package",
+            "verification_receipts": {}
+        });
+        let original_bytes = serde_json::to_vec(&original).unwrap();
+        fs::write(&path, &original_bytes).unwrap();
+        let mut config = load_at(&path).unwrap();
+        assert_eq!(config.version, 1);
+        assert_eq!(config.backup_root, None);
+        assert!(config.disabled_components.is_empty());
+        assert_eq!(fs::read(&path).unwrap(), original_bytes);
+
+        config.backup_root = Some(dir.clone());
+        config
+            .disabled_components
+            .insert(ComponentId::CaptionPackage);
+        save_at(&path, &config).unwrap();
+        let written: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(written["version"], 2);
+        assert_eq!(written["backup_root"], serde_json::json!(dir));
+        assert_eq!(
+            written["disabled_components"],
+            serde_json::json!(["caption_package"])
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn component_enablement_defaults_on_and_disable_refuses_jobs() {
+        let mut config = Config::default();
+        assert!(component_enabled_in(&config, ComponentId::Flux2KleinModel));
+        assert!(ensure_component_enabled_in(&config, ComponentId::CaptionPackage).is_ok());
+        config
+            .disabled_components
+            .insert(ComponentId::CaptionPackage);
+        assert!(!component_enabled_in(&config, ComponentId::CaptionPackage));
+        assert!(
+            ensure_component_enabled_in(&config, ComponentId::CaptionPackage)
+                .unwrap_err()
+                .contains("disabled")
+        );
+        assert!(
+            set_component_enabled_for_config(&mut config, ComponentId::ZImageModel, false).is_err()
+        );
+    }
+
+    #[test]
+    fn unavailable_configured_library_never_falls_back_to_internal_directory() {
+        let dir = root("offline-library");
+        let library = dir.join("library");
+        fs::create_dir(&library).unwrap();
+        let config = Config {
+            models_root: Some(library.clone()),
+            ..Config::default()
+        };
+        assert_eq!(
+            library_subdirectory_for(&config, "captions-runtime").unwrap(),
+            Some(library.join("captions-runtime"))
+        );
+        fs::remove_dir_all(&library).unwrap();
+        assert!(library_subdirectory_for(&config, "captions-runtime")
+            .unwrap_err()
+            .contains("reconnect"));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn removed_bindings_are_missing_and_do_not_rebind_after_remount() {
+        let dir = root("disappeared");
+        let models = dir.join("models");
+        let package = dir.join("caption-package");
+        fs::create_dir_all(&models).unwrap();
+        fs::create_dir_all(&package).unwrap();
+        let mut config = Config {
+            models_root: Some(models),
+            ..Config::default()
+        };
+        config
+            .bindings
+            .insert(ComponentId::CaptionPackage, package.clone());
+        assert_eq!(
+            component_status(&config, ComponentId::CaptionPackage, &package, false, false).0,
+            ComponentStatus::Detected
+        );
+        fs::remove_dir_all(&package).unwrap();
+        assert_eq!(
+            component_status(&config, ComponentId::CaptionPackage, &package, false, false).0,
+            ComponentStatus::Missing
+        );
+        fs::create_dir_all(&package).unwrap();
+        assert_eq!(
+            component_status(&config, ComponentId::CaptionPackage, &package, false, false).0,
+            ComponentStatus::Detected
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn mflux_binding_keeps_venv_directory_context() {
+        let dir = root("venv");
+        fs::write(
+            dir.join("pyvenv.cfg"),
+            "home = /Library/Frameworks/Python.framework\n",
+        )
+        .unwrap();
+        fs::create_dir_all(dir.join("bin")).unwrap();
+        fs::write(dir.join("bin/python"), "test launcher").unwrap();
+        assert!(mflux_runtime_shape(&dir));
+        assert_eq!(
+            dir.join("bin/python").parent().unwrap().parent().unwrap(),
+            dir
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn invalid_profile_marker_fails_closed_without_a_global_fallback() {
+        let dir = root("invalid-marker");
+        assert!(validate_profile_root(&dir).unwrap_err().contains("marker"));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn verification_receipt_invalidates_after_same_size_file_replacement() {
+        let dir = root("receipt-invalidation");
+        let path = dir.join("component.bin");
+        fs::write(&path, b"first").unwrap();
+        let original = stamp_for(&path, "component.bin").unwrap();
+        assert!(receipt_is_current(&dir, std::slice::from_ref(&original)));
+        let replacement = dir.join("replacement.bin");
+        fs::write(&replacement, b"other").unwrap();
+        fs::rename(replacement, &path).unwrap();
+        assert!(!receipt_is_current(&dir, std::slice::from_ref(&original)));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn caption_component_status_tracks_receipt_membership_without_implying_other_component() {
+        let dir = root("caption-receipt-membership");
+        fs::write(dir.join("transcribe-model.bin"), b"verified fixture").unwrap();
+        let stamps = stamp_tree(&dir).unwrap();
+        let mut config = Config::default();
+        config
+            .bindings
+            .insert(ComponentId::CaptionPackage, dir.clone());
+        config.verification_receipts.insert(
+            ComponentId::CaptionPackage,
+            VerificationReceipt {
+                path: dir.clone(),
+                component_digest: "a".repeat(64),
+                file_stamps: stamps,
+                caption_components: vec![crate::caption_runtime::CaptionComponent::Transcribe],
+            },
+        );
+        let view = snapshot_for(&config).unwrap();
+        assert_eq!(view.caption_transcribe, ComponentStatus::Verified);
+        assert_eq!(view.caption_translate, ComponentStatus::Missing);
+
+        fs::write(dir.join("additional-unverified.bin"), b"changed inventory").unwrap();
+        let changed = snapshot_for(&config).unwrap();
+        assert_eq!(changed.caption_transcribe, ComponentStatus::Detected);
+        assert_eq!(changed.caption_translate, ComponentStatus::Detected);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn flux_selection_rejects_detected_and_unqualified_model_receipts() {
+        let dir = root("flux-not-qualified");
+        let model = dir.join("model");
+        let runtime = dir.join("runtime");
+        for relative in [
+            "text_encoder/0.safetensors",
+            "text_encoder/1.safetensors",
+            "transformer/0.safetensors",
+            "transformer/1.safetensors",
+            "vae/0.safetensors",
+            "tokenizer/tokenizer.json",
+        ] {
+            let path = model.join(relative);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, b"detected only").unwrap();
+        }
+        fs::create_dir_all(&runtime).unwrap();
+        fs::write(runtime.join("pyvenv.cfg"), "home = fixture\n").unwrap();
+        fs::create_dir_all(runtime.join("bin")).unwrap();
+        fs::write(runtime.join("bin/python"), b"fixture launcher").unwrap();
+        let mut config = Config {
+            models_root: Some(dir.clone()),
+            ..Config::default()
+        };
+        config
+            .bindings
+            .insert(ComponentId::Flux2KleinModel, model.clone());
+        config
+            .bindings
+            .insert(ComponentId::MfluxRuntime, runtime.clone());
+        assert!(ensure_flux_binding(&config)
+            .unwrap_err()
+            .contains("qualification is missing or stale"));
+
+        for (id, path) in [
+            (ComponentId::Flux2KleinModel, &model),
+            (ComponentId::MfluxRuntime, &runtime),
+        ] {
+            config.verification_receipts.insert(
+                id,
+                VerificationReceipt {
+                    path: path.clone(),
+                    component_digest: "0".repeat(64),
+                    file_stamps: stamp_tree(path).unwrap(),
+                    caption_components: Vec::new(),
+                },
+            );
+        }
+        assert!(ensure_flux_binding(&config)
+            .unwrap_err()
+            .contains("qualification is missing or stale"));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "requires the existing pinned FrameFusion_C MFLUX runtime and FLUX model"]
+    fn pinned_flux_verify_saves_bounded_receipts_for_real_bindings() {
+        let _env_guard = PROCESS_ENV_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let profile = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("out/local-test/runtime-connect-review-20261207/verified-profile");
+        fs::create_dir_all(&profile).unwrap();
+        fs::write(
+            profile.join(".aetherflow-local-test-profile"),
+            b"AetherFlow local test profile v1\n",
+        )
+        .unwrap();
+        std::env::set_var("AETHERFLOW_LOCAL_TEST_PROFILE", &profile);
+        std::env::set_var(
+            "AETHERFLOW_GENERATION_DEVELOPMENT_ROOT",
+            env!("CARGO_MANIFEST_DIR"),
+        );
+        let models = PathBuf::from("/Volumes/FrameFusion_C/AetherFlow-Local-AI/models");
+        let flux = models.join("flux2-klein-4b-4bit");
+        let runtime =
+            PathBuf::from("/Volumes/FrameFusion_C/AetherFlow-Local-AI/runtime/flux2-klein-4b");
+        choose_models_root(&models).unwrap();
+        bind_component(ComponentId::Flux2KleinModel, &flux).unwrap();
+        bind_component(ComponentId::MfluxRuntime, &runtime).unwrap();
+        let mut phase = std::time::Instant::now();
+        let runtime_snapshot = verify_component(ComponentId::MfluxRuntime).unwrap();
+        eprintln!("phase mflux runtime verify: {:?}", phase.elapsed());
+        assert_eq!(
+            runtime_snapshot
+                .components
+                .iter()
+                .find(|component| component.id == ComponentId::MfluxRuntime)
+                .unwrap()
+                .status,
+            ComponentStatus::Verified
+        );
+        phase = std::time::Instant::now();
+        let model_snapshot = verify_component(ComponentId::Flux2KleinModel).unwrap();
+        eprintln!("phase FLUX model verify: {:?}", phase.elapsed());
+        assert_eq!(
+            model_snapshot
+                .components
+                .iter()
+                .find(|component| component.id == ComponentId::Flux2KleinModel)
+                .unwrap()
+                .status,
+            ComponentStatus::Qualified
+        );
+        let resources = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(
+            "out/local-test/perf-optimized-2026-10-06/output/AetherFlow Studio Local Test.app/Contents/Resources",
+        );
+        let caption_payload = resources.join("language-install-payload");
+        let caption_manifest = resources.join("language-install-manifest.json");
+        let caption_root = profile.join("AetherFlow/captions-runtime");
+        phase = std::time::Instant::now();
+        let already_installed =
+            crate::caption_runtime::managed_info(&caption_root).is_ok_and(|(_, components)| {
+                components.contains(&crate::caption_runtime::CaptionComponent::Transcribe)
+                    && components.contains(&crate::caption_runtime::CaptionComponent::Translate)
+            });
+        if !already_installed {
+            crate::caption_runtime::install_at(
+                &caption_payload,
+                &caption_manifest,
+                &caption_root,
+                false,
+            )
+            .unwrap();
+        }
+        eprintln!("phase caption install: {:?}", phase.elapsed());
+        bind_component(ComponentId::CaptionPackage, &caption_root).unwrap();
+        phase = std::time::Instant::now();
+        let captions = verify_component(ComponentId::CaptionPackage).unwrap();
+        eprintln!("phase caption verify: {:?}", phase.elapsed());
+        assert_eq!(captions.caption_transcribe, ComponentStatus::Verified);
+        assert_eq!(captions.caption_translate, ComponentStatus::Verified);
+
+        let sam =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".tooling/roto/sam2.1_hiera_small.pt");
+        bind_component(ComponentId::RotoSamSmall, &sam).unwrap();
+        let config_bytes = fs::metadata(config_path().unwrap()).unwrap().len();
+        assert!(
+            config_bytes <= MAX_CONFIG_BYTES,
+            "receipt config is {config_bytes} bytes"
+        );
+        phase = std::time::Instant::now();
+        let reloaded = snapshot().unwrap();
+        eprintln!("phase final snapshot: {:?}", phase.elapsed());
+        assert_eq!(
+            reloaded
+                .components
+                .iter()
+                .find(|component| component.id == ComponentId::Flux2KleinModel)
+                .unwrap()
+                .status,
+            ComponentStatus::Qualified
+        );
+        for id in [
+            ComponentId::Flux2KleinModel,
+            ComponentId::MfluxRuntime,
+            ComponentId::CaptionPackage,
+            ComponentId::RotoSamSmall,
+        ] {
+            assert_eq!(
+                reloaded
+                    .components
+                    .iter()
+                    .find(|component| component.id == id)
+                    .unwrap()
+                    .status,
+                if id == ComponentId::RotoSamSmall {
+                    ComponentStatus::Detected
+                } else if id == ComponentId::Flux2KleinModel {
+                    ComponentStatus::Qualified
+                } else {
+                    ComponentStatus::Verified
+                }
+            );
+        }
+        phase = std::time::Instant::now();
+        let selected = select_image_provider(ImageProvider::Flux2Klein).unwrap();
+        eprintln!("phase select provider: {:?}", phase.elapsed());
+        assert_eq!(selected.image_provider, ImageProvider::Flux2Klein);
+        phase = std::time::Instant::now();
+        assert!(matches!(
+            resolve_image_provider().unwrap(),
+            ResolvedImageProvider::Flux2Klein { .. }
+        ));
+        eprintln!("phase resolve provider: {:?}", phase.elapsed());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "requires the prepared verified Runtime Manager test profile and pinned FLUX MLX Metal runtime"]
+    fn selected_flux_provider_starts_and_accepts_real_image_generator_result() {
+        let _env_guard = PROCESS_ENV_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let review_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("out/local-test/runtime-connect-review-20261207");
+        let source_profile = review_root.join("verified-profile");
+        let profile = review_root.join(format!(
+            "selected-provider-profile-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(profile.join("AetherFlow")).unwrap();
+        fs::write(
+            profile.join(".aetherflow-local-test-profile"),
+            b"AetherFlow local test profile v1\n",
+        )
+        .unwrap();
+        fs::copy(
+            source_profile.join("AetherFlow").join(CONFIG_NAME),
+            profile.join("AetherFlow").join(CONFIG_NAME),
+        )
+        .unwrap();
+        std::env::set_var("AETHERFLOW_LOCAL_TEST_PROFILE", &profile);
+        std::env::set_var(
+            "AETHERFLOW_GENERATION_DEVELOPMENT_ROOT",
+            env!("CARGO_MANIFEST_DIR"),
+        );
+        let initial = load_at(&config_path().unwrap()).unwrap();
+        assert_eq!(initial.image_provider, ImageProvider::Flux2Klein);
+        let (model_root, runtime_root) = ensure_flux_binding_for_selection(&initial).unwrap();
+
+        let mut settings = crate::generation::Settings {
+            prompt: "A quiet geometric landscape study in muted natural colors".into(),
+            seed: 1707,
+            width: 128,
+            height: 128,
+            versions: Vec::new(),
+        };
+        let run_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!(
+            "out/local-test/runtime-connect-review-20261207/selected-provider-run-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&run_root).unwrap();
+        let mut doc = crate::editor::demo();
+        crate::editor::feature(&mut doc, "generation-nodes.v1");
+        let node = crate::workflows::Node {
+            material: None,
+            generation: Some(settings.clone()),
+            maps: None,
+            id: "qualified-flux-node".into(),
+            name: "Image Generator".into(),
+            kind: "image_generate".into(),
+            position: [0.0, 0.0],
+            item: None,
+            item_name: String::new(),
+            item_kind: String::new(),
+            object_layer: None,
+            effect: None,
+            inputs: Vec::new(),
+            timeline_inputs: Vec::new(),
+            mode: "normal".into(),
+            segments: Vec::new(),
+            sequence_audio: false,
+            overlap_frames: 0,
+            sequencer_slots: Vec::new(),
+            instance: crate::workflows::Instance::default(),
+            caption_style: None,
+            caption_key: String::new(),
+        };
+        let book = crate::workflows::Book {
+            version: 1,
+            workflows: vec![crate::workflows::Workflow {
+                id: "qualified-flux-workflow".into(),
+                name: "Qualified FLUX Image Generator".into(),
+                width: 128,
+                height: 128,
+                fps: 24,
+                frames: 1,
+                nodes: vec![node],
+            }],
+        };
+        crate::workflows::store(&mut doc, &book).unwrap();
+
+        for (width, height, output_label, expected_sha256) in [
+            (
+                128,
+                128,
+                "selected-provider-128-gpu-final",
+                "3dc74060f6665663cbc0e39df8f96540705a69d695be56d6677ba1f2cb227560",
+            ),
+            (
+                512,
+                512,
+                "selected-provider-512-gpu-final",
+                "bba112bb9dafb817e23edf4462032bdd310fb30a61918779d6201878741507e9",
+            ),
+        ] {
+            settings.width = width;
+            settings.height = height;
+            let mut book = crate::workflows::read(&doc).unwrap();
+            let node = &mut book.workflows[0].nodes[0];
+            let mut next_settings = node.generation.clone().unwrap();
+            next_settings.width = width;
+            next_settings.height = height;
+            node.generation = Some(next_settings.clone());
+            settings = next_settings;
+            crate::workflows::store(&mut doc, &book).unwrap();
+
+            let output = run_root.join(output_label);
+            assert!(!output.exists());
+            let phase = std::time::Instant::now();
+            let mut job = crate::generation::start("image_generate", &settings, &output).unwrap();
+            let start_elapsed = phase.elapsed();
+            eprintln!("phase generation::start {width}×{height}: {start_elapsed:?}");
+            assert!(start_elapsed < std::time::Duration::from_millis(500));
+            let phase = std::time::Instant::now();
+            let worker_event = loop {
+                if let Some(event) = job.poll() {
+                    if event.get("progress").is_some() {
+                        continue;
+                    }
+                    break event;
+                }
+                assert!(
+                    phase.elapsed() < std::time::Duration::from_secs(600),
+                    "selected-provider generation did not finish within ten minutes"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            };
+            eprintln!(
+                "phase selected-provider generation worker {width}×{height}: {:?}",
+                phase.elapsed()
+            );
+            assert!(worker_event.get("error").is_none(), "{worker_event}");
+            let worker_result = &worker_event["result"];
+            assert_eq!(worker_result["backend"], "mlx-metal");
+            assert_eq!(
+                worker_result["image_output_conversion"],
+                "mlx-metal-imageutil-to-pil"
+            );
+            assert_eq!(worker_result["image_util_to_pil_calls"], 1);
+            assert_eq!(worker_result["cpu_image_conversion_forbidden"], true);
+            assert_eq!(
+                worker_result["model_inventory_sha256"],
+                QUALIFIED_FLUX_MODEL_DIGEST
+            );
+            assert_eq!(
+                worker_result["runtime_identity_sha256"],
+                QUALIFIED_MFLUX_RUNTIME_DIGEST
+            );
+            let adapter_sha = &worker_result["adapter_sha256"];
+            for (name, digest) in crate::generation::QUALIFIED_FLUX_NODE_SOURCE_DIGESTS {
+                assert_eq!(adapter_sha[name], digest);
+            }
+            let provider = worker_result["provider"].as_str().unwrap();
+            let generated_file = output.join(worker_result["file"].as_str().unwrap());
+            assert!(generated_file.is_file());
+            let generated_sha = crate::generation::hex_digest(
+                &fs::read(&generated_file).expect("read generated PNG for receipt comparison"),
+            );
+            assert_eq!(generated_sha, expected_sha256);
+            doc = crate::generation::accept(
+                &doc,
+                "qualified-flux-workflow",
+                "qualified-flux-node",
+                &generated_file,
+                &output,
+                provider,
+            )
+            .unwrap();
+            let accepted_book = crate::workflows::read(&doc).unwrap();
+            let accepted_node = &accepted_book.workflows[0].nodes[0];
+            let versions = &accepted_node.generation.as_ref().unwrap().versions;
+            assert_eq!(versions.len(), if width == 128 { 1 } else { 2 });
+            assert_eq!(versions.last().unwrap().provider, provider);
+            assert!(provider.contains(&format!("shape={width}x{height}")));
+        }
+        let saved = doc.serialize().unwrap();
+        let reopened = crate::document::Document::parse(&saved).unwrap();
+        let saved_book = crate::workflows::read(&reopened).unwrap();
+        assert_eq!(
+            saved_book.workflows[0].nodes[0]
+                .generation
+                .as_ref()
+                .unwrap()
+                .versions
+                .len(),
+            2
+        );
+        assert_eq!(model_root, initial.bindings[&ComponentId::Flux2KleinModel]);
+        assert_eq!(runtime_root, initial.bindings[&ComponentId::MfluxRuntime]);
+    }
+}

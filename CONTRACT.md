@@ -305,3 +305,56 @@ scene preparation, including normal preparation and selection cages. Expansion
 uses disposable instance IDs and copies material bindings. Authored layers,
 source items and project files remain unexpanded. Existing modifiers, keyframe
 validation, bounds and excluded matte/Roto/camera/light contracts remain in force.
+
+## Local workflow, effect keys, and 3D parenting (2026-10-04)
+
+Workflow timeline refresh fingerprints referenced composition dependencies within
+bounded traversal and size limits, so edits to those compositions invalidate the
+bridge output. The fingerprint does not cover bytes or changed content of external
+assets referenced by a composition; callers still need to manage those changes.
+
+The standard effect inspector can add or remove a key at the current composition
+time for the effect's bounded numeric `amount` and supported numeric parameters.
+Chroma and Luma expose their specialized numeric controls through their own key
+controls; the Roto Brush effect's `amount` is keyable as well. Roto brush/analysis
+controls and Camera controls are outside these effect-key authoring paths.
+Particle-system v2 exposes current-time keys for `emitter_x`, `emitter_y`,
+`emitter_width`, `emitter_height`, `velocity_x`, `velocity_y`, `lifetime`, `seed`,
+and `sprite_size`. Emission scheduling controls, enum controls, and legacy v1
+particle controls remain static. Existing per-effect schema and animation
+validation remain authoritative.
+
+`scene-3d-translation-parenting.v1` gates legacy same-composition parent links
+for 3D visual child layers. A child inherits translation from a same-composition
+3D visual or null parent; camera and light layers are excluded. Under this legacy
+feature alone, rotation and scale are not inherited.
+
+`scene-3d-affine-parenting.v1` adds full affine parenting for the same eligible
+3D visual layers and parents. The child world transform is parent world × bind
+offset × child local transform, so parent translation, rotation, and scale are
+inherited. Assigning a parent computes an offset that preserves the child's
+current world pose. The new feature accepts 16-value affine offsets; legacy
+3-value translation offsets remain readable with translation-only semantics
+when only the legacy feature is declared. This does not replace the separate 2D
+affine `layer-parenting.v1` contract.
+
+## Persistent mask metadata and animation (local development, 2026-12-05)
+
+`mask-identities.v1` gates optional mask IDs/names; IDs are unique within their
+layer, and absent legacy fields remain omitted. Naming/stack/animation edits
+assign missing IDs atomically. Duplication allocates a new ID and remaps copied
+tracks; deletion prunes the deleted mask's tracks. Whole-layer copies retain
+local mask IDs under their new layer ID.
+
+`animated-masks.v1` permits `mask/<id>/opacity`, `feather`, `expansion`, and `path`
+in existing `Layer.tracks`. Existing rational time, interpolation, tangent and
+key budgets apply. Scalar values retain the static mask bounds. Path values are
+finite flattened cubic coordinates with topology matching the base mask; point
+insertion/deletion is refused until Path animation is removed. IDs/names are not
+render inputs. A common evaluator supplies sampled geometry and controls to the
+native GPU mask stack and CPU reference oracle, with a borrowed static fast path
+and existing nested-source/render-time clocks. 3D mask animation is explicitly
+refused because current scene source-plane preparation strips those tracks;
+static 3D masks retain their prior scope. See `docs/MASK-ANIMATION.md` for the
+complete schema, authoring behavior, and validation status. No release or version
+change is implied.

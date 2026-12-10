@@ -1,0 +1,169 @@
+{
+  "apiVersion": 1,
+  "id": "com.aetherflow.builtin.turbulence-noise",
+  "version": "1.2.0",
+  "name": "Turbulence Noise",
+  "category": "Generate",
+  "description": "Deterministic multi-octave noise mixed over the layer color.",
+  "inputs": [
+    {
+      "id": "image",
+      "valueType": "image.rgba32f.premultiplied",
+      "description": "Premultiplied linear RGBA image.",
+      "units": "pixels",
+      "coordinateSpace": "top-left pixel-edge origin",
+      "timeDomain": "composition rational seconds"
+    }
+  ],
+  "outputs": [
+    {
+      "id": "image",
+      "valueType": "image.rgba32f.premultiplied",
+      "description": "Color-gained premultiplied linear RGBA image.",
+      "units": "pixels",
+      "coordinateSpace": "top-left pixel-edge origin",
+      "timeDomain": "composition rational seconds"
+    }
+  ],
+  "parameters": [
+    {
+      "id": "amount",
+      "name": "Amount",
+      "valueType": "number",
+      "description": "Blend generated grayscale noise over the source layer.",
+      "units": "ratio",
+      "default": 1,
+      "minimum": 0,
+      "maximum": 1
+    },
+    {
+      "id": "scale",
+      "name": "Scale",
+      "valueType": "number",
+      "description": "Noise feature scale in pixels.",
+      "units": "pixels",
+      "default": 70,
+      "minimum": 2,
+      "maximum": 1000
+    },
+    {
+      "id": "offset_x",
+      "name": "Offset X",
+      "valueType": "number",
+      "description": "Horizontal translation in generator-canvas pixels.",
+      "units": "pixels",
+      "default": 0,
+      "minimum": -100000,
+      "maximum": 100000
+    },
+    {
+      "id": "offset_y",
+      "name": "Offset Y",
+      "valueType": "number",
+      "description": "Vertical translation in generator-canvas pixels.",
+      "units": "pixels",
+      "default": 0,
+      "minimum": -100000,
+      "maximum": 100000
+    },
+    {
+      "id": "rotation",
+      "name": "Rotation",
+      "valueType": "number",
+      "description": "Texture rotation around the input-image center.",
+      "units": "degrees",
+      "default": 0,
+      "minimum": -360,
+      "maximum": 360
+    },
+    {
+      "id": "speed",
+      "name": "Evolution",
+      "valueType": "number",
+      "description": "Evolution rate added to the horizontal noise-field coordinate.",
+      "units": "noise-field units/s",
+      "default": 0.2,
+      "minimum": -10,
+      "maximum": 10
+    },
+    {
+      "id": "phase",
+      "name": "Phase",
+      "valueType": "number",
+      "description": "Additive offset into the evolving noise field; this pattern is not periodic.",
+      "units": "noise-field units",
+      "default": 0,
+      "minimum": -1000,
+      "maximum": 1000
+    },
+    {
+      "id": "seed",
+      "name": "Seed",
+      "valueType": "integer",
+      "description": "Deterministic noise seed.",
+      "units": "integer",
+      "default": 1,
+      "minimum": 0,
+      "maximum": 65535
+    },
+    {
+      "id": "octaves",
+      "name": "Octaves",
+      "valueType": "integer",
+      "description": "Number of deterministic noise detail layers.",
+      "units": "octaves",
+      "default": 4,
+      "minimum": 1,
+      "maximum": 8
+    },
+    {
+      "id": "lacunarity",
+      "name": "Lacunarity",
+      "valueType": "number",
+      "description": "Frequency multiplier between detail layers.",
+      "units": "ratio",
+      "default": 2,
+      "minimum": 1,
+      "maximum": 4
+    },
+    {
+      "id": "persistence",
+      "name": "Persistence",
+      "valueType": "number",
+      "description": "Amplitude multiplier between detail layers.",
+      "units": "ratio",
+      "default": 0.5,
+      "minimum": 0,
+      "maximum": 1
+    }
+  ],
+  "preconditions": [
+    "Input dimensions must be non-zero and image data finite."
+  ],
+  "sideEffects": [],
+  "permissions": [
+    "render.image.read",
+    "render.image.write"
+  ],
+  "undoBehavior": "Parameter edits use one validated document command.",
+  "implementation": {
+    "kind": "gpu.compute.wgsl.v1",
+    "version": 1,
+    "command": "",
+    "args": []
+  },
+  "gpu": {
+    "shaderPath": "turbulence_noise.wgsl",
+    "entryPoint": "main",
+    "workgroupSize": [
+      8,
+      8,
+      1
+    ],
+    "abi": "rgba32f-effect.v1",
+    "passes": [
+      "prepare",
+      "main"
+    ]
+  }
+}

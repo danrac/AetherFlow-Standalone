@@ -1,0 +1,85 @@
+{
+  "apiVersion": 1,
+  "id": "com.aetherflow.builtin.source-composite",
+  "version": "1.0.0",
+  "name": "Source Composite",
+  "category": "Color",
+  "description": "Blend the original image back into the result of a contiguous GPU effect stack.",
+  "inputs": [
+    {
+      "id": "image",
+      "valueType": "image.rgba32f.premultiplied",
+      "description": "Premultiplied linear RGBA image.",
+      "units": "pixels",
+      "coordinateSpace": "top-left pixel-edge origin",
+      "timeDomain": "composition rational seconds"
+    }
+  ],
+  "outputs": [
+    {
+      "id": "image",
+      "valueType": "image.rgba32f.premultiplied",
+      "description": "Premultiplied linear RGBA image.",
+      "units": "pixels",
+      "coordinateSpace": "top-left pixel-edge origin",
+      "timeDomain": "composition rational seconds"
+    }
+  ],
+  "parameters": [
+    {
+      "id": "opacity",
+      "name": "Opacity",
+      "valueType": "number",
+      "default": 100,
+      "minimum": 0,
+      "maximum": 100,
+      "units": "percent",
+      "description": "Opacity."
+    },
+    {
+      "id": "composite",
+      "name": "Composite Original",
+      "valueType": "integer",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 15,
+      "units": "choice",
+      "description": "Composite Original."
+    },
+    {
+      "id": "rgb_only",
+      "name": "RGB Only",
+      "valueType": "integer",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "toggle",
+      "description": "RGB Only."
+    }
+  ],
+  "preconditions": [
+    "Input dimensions must be non-zero and image data finite."
+  ],
+  "sideEffects": [],
+  "permissions": [
+    "render.image.read",
+    "render.image.write"
+  ],
+  "undoBehavior": "Parameter edits use one validated document command.",
+  "implementation": {
+    "kind": "gpu.compute.wgsl.v1",
+    "version": 1,
+    "command": "",
+    "args": []
+  },
+  "gpu": {
+    "shaderPath": "source_composite.wgsl",
+    "entryPoint": "main",
+    "workgroupSize": [
+      8,
+      8,
+      1
+    ],
+    "abi": "rgba32f-effect.v1"
+  }
+}

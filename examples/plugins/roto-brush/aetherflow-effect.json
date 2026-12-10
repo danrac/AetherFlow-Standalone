@@ -1,0 +1,21 @@
+{
+  "apiVersion": 1,
+  "id": "com.aetherflow.builtin.roto-brush",
+  "version": "0.1.0",
+  "name": "Roto Brush",
+  "category": "Keying",
+  "description": "Trusted analysis-job adapter for AetherFlow's offline Roto runtime.",
+  "inputs": [],
+  "outputs": [],
+  "parameters": [],
+  "preconditions": ["A compatible packaged AetherFlow Roto runtime and approved model are installed."],
+  "sideEffects": ["Writes matte artifacts only to the host-created job scratch directory."],
+  "permissions": ["media.read", "files.scratch.read", "files.scratch.write"],
+  "undoBehavior": "Analysis remains unapplied until the host validates and commits matte results through document undo.",
+  "implementation": {
+    "kind": "worker.job.stdio.v1",
+    "version": 1,
+    "command": "python3",
+    "args": ["roto_job_worker.py"]
+  }
+}

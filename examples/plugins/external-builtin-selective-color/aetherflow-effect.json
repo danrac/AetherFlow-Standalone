@@ -1,0 +1,425 @@
+{
+  "apiVersion": 1,
+  "id": "com.aetherflow.builtin.selective-color",
+  "version": "1.0.0",
+  "name": "Selective Color",
+  "category": "Color",
+  "description": "Adjust cyan, magenta, yellow and black in nine color ranges.",
+  "inputs": [
+    {
+      "id": "image",
+      "valueType": "image.rgba32f.premultiplied",
+      "description": "Premultiplied linear RGBA image.",
+      "units": "pixels",
+      "coordinateSpace": "top-left pixel-edge origin",
+      "timeDomain": "composition rational seconds"
+    }
+  ],
+  "outputs": [
+    {
+      "id": "image",
+      "valueType": "image.rgba32f.premultiplied",
+      "description": "Premultiplied linear RGBA image.",
+      "units": "pixels",
+      "coordinateSpace": "top-left pixel-edge origin",
+      "timeDomain": "composition rational seconds"
+    }
+  ],
+  "parameters": [
+    {
+      "id": "method",
+      "name": "Method",
+      "valueType": "integer",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "enum",
+      "description": "Method."
+    },
+    {
+      "id": "reds_cyan",
+      "name": "Reds Cyan",
+      "valueType": "number",
+      "default": 0,
+      "minimum": -100,
+      "maximum": 100,
+      "units": "percent",
+      "description": "Reds Cyan."
+    },
+    {
+      "id": "reds_magenta",
+      "name": "Reds Magenta",
+      "valueType": "number",
+      "default": 0,
+      "minimum": -100,
+      "maximum": 100,
+      "units": "percent",
+      "description": "Reds Magenta."
+    },
+    {
+      "id": "reds_yellow",
+      "name": "Reds Yellow",
+      "valueType": "number",
+      "default": 0,
+      "minimum": -100,
+      "maximum": 100,
+      "units": "percent",
+      "description": "Reds Yellow."
+    },
+    {
+      "id": "reds_black",
+      "name": "Reds Black",
+      "valueType": "number",
+      "default": 0,
+      "minimum": -100,
+      "maximum": 100,
+      "units": "percent",
+      "description": "Reds Black."
+    },
+    {
+      "id": "yellows_cyan",
+      "name": "Yellows Cyan",
+      "valueType": "number",
+      "default": 0,
+      "minimum": -100,
+      "maximum": 100,
+      "units": "percent",
+      "description": "Yellows Cyan."
+    },
+    {
+      "id": "yellows_magenta",
+      "name": "Yellows Magenta",
+      "valueType": "number",
+      "default": 0,
+      "minimum": -100,
+      "maximum": 100,
+      "units": "percent",
+      "description": "Yellows Magenta."
+    },
+    {
+      "id": "yellows_yellow",
+      "name": "Yellows Yellow",
+      "valueType": "number",
+      "default": 0,
+      "minimum": -100,
+      "maximum": 100,
+      "units": "percent",
+      "description": "Yellows Yellow."
+    },
+    {
+      "id": "yellows_black",
+      "name": "Yellows Black",
+      "valueType": "number",
+      "default": 0,
+      "minimum": -100,
+      "maximum": 100,
+      "units": "percent",
+      "description": "Yellows Black."
+    },
+    {
+      "id": "greens_cyan",
+      "name": "Greens Cyan",
+      "valueType": "number",
+      "default": 0,
+      "minimum": -100,
+      "maximum": 100,
+      "units": "percent",
+      "description": "Greens Cyan."
+    },
+    {
+      "id": "greens_magenta",
+      "name": "Greens Magenta",
+      "valueType": "number",
+      "default": 0,
+      "minimum": -100,
+      "maximum": 100,
+      "units": "percent",
+      "description": "Greens Magenta."
+    },
+    {
+      "id": "greens_yellow",
+      "name": "Greens Yellow",
+      "valueType": "number",
+      "default": 0,
+      "minimum": -100,
+      "maximum": 100,
+      "units": "percent",
+      "description": "Greens Yellow."
+    },
+    {
+      "id": "greens_black",
+      "name": "Greens Black",
+      "valueType": "number",
+      "default": 0,
+      "minimum": -100,
+      "maximum": 100,
+      "units": "percent",
+      "description": "Greens Black."
+    },
+    {
+      "id": "cyans_cyan",
+      "name": "Cyans Cyan",
+      "valueType": "number",
+      "default": 0,
+      "minimum": -100,
+      "maximum": 100,
+      "units": "percent",
+      "description": "Cyans Cyan."
+    },
+    {
+      "id": "cyans_magenta",
+      "name": "Cyans Magenta",
+      "valueType": "number",
+      "default": 0,
+      "minimum": -100,
+      "maximum": 100,
+      "units": "percent",
+      "description": "Cyans Magenta."
+    },
+    {
+      "id": "cyans_yellow",
+      "name": "Cyans Yellow",
+      "valueType": "number",
+      "default": 0,
+      "minimum": -100,
+      "maximum": 100,
+      "units": "percent",
+      "description": "Cyans Yellow."
+    },
+    {
+      "id": "cyans_black",
+      "name": "Cyans Black",
+      "valueType": "number",
+      "default": 0,
+      "minimum": -100,
+      "maximum": 100,
+      "units": "percent",
+      "description": "Cyans Black."
+    },
+    {
+      "id": "blues_cyan",
+      "name": "Blues Cyan",
+      "valueType": "number",
+      "default": 0,
+      "minimum": -100,
+      "maximum": 100,
+      "units": "percent",
+      "description": "Blues Cyan."
+    },
+    {
+      "id": "blues_magenta",
+      "name": "Blues Magenta",
+      "valueType": "number",
+      "default": 0,
+      "minimum": -100,
+      "maximum": 100,
+      "units": "percent",
+      "description": "Blues Magenta."
+    },
+    {
+      "id": "blues_yellow",
+      "name": "Blues Yellow",
+      "valueType": "number",
+      "default": 0,
+      "minimum": -100,
+      "maximum": 100,
+      "units": "percent",
+      "description": "Blues Yellow."
+    },
+    {
+      "id": "blues_black",
+      "name": "Blues Black",
+      "valueType": "number",
+      "default": 0,
+      "minimum": -100,
+      "maximum": 100,
+      "units": "percent",
+      "description": "Blues Black."
+    },
+    {
+      "id": "magentas_cyan",
+      "name": "Magentas Cyan",
+      "valueType": "number",
+      "default": 0,
+      "minimum": -100,
+      "maximum": 100,
+      "units": "percent",
+      "description": "Magentas Cyan."
+    },
+    {
+      "id": "magentas_magenta",
+      "name": "Magentas Magenta",
+      "valueType": "number",
+      "default": 0,
+      "minimum": -100,
+      "maximum": 100,
+      "units": "percent",
+      "description": "Magentas Magenta."
+    },
+    {
+      "id": "magentas_yellow",
+      "name": "Magentas Yellow",
+      "valueType": "number",
+      "default": 0,
+      "minimum": -100,
+      "maximum": 100,
+      "units": "percent",
+      "description": "Magentas Yellow."
+    },
+    {
+      "id": "magentas_black",
+      "name": "Magentas Black",
+      "valueType": "number",
+      "default": 0,
+      "minimum": -100,
+      "maximum": 100,
+      "units": "percent",
+      "description": "Magentas Black."
+    },
+    {
+      "id": "whites_cyan",
+      "name": "Whites Cyan",
+      "valueType": "number",
+      "default": 0,
+      "minimum": -100,
+      "maximum": 100,
+      "units": "percent",
+      "description": "Whites Cyan."
+    },
+    {
+      "id": "whites_magenta",
+      "name": "Whites Magenta",
+      "valueType": "number",
+      "default": 0,
+      "minimum": -100,
+      "maximum": 100,
+      "units": "percent",
+      "description": "Whites Magenta."
+    },
+    {
+      "id": "whites_yellow",
+      "name": "Whites Yellow",
+      "valueType": "number",
+      "default": 0,
+      "minimum": -100,
+      "maximum": 100,
+      "units": "percent",
+      "description": "Whites Yellow."
+    },
+    {
+      "id": "whites_black",
+      "name": "Whites Black",
+      "valueType": "number",
+      "default": 0,
+      "minimum": -100,
+      "maximum": 100,
+      "units": "percent",
+      "description": "Whites Black."
+    },
+    {
+      "id": "neutrals_cyan",
+      "name": "Neutrals Cyan",
+      "valueType": "number",
+      "default": 0,
+      "minimum": -100,
+      "maximum": 100,
+      "units": "percent",
+      "description": "Neutrals Cyan."
+    },
+    {
+      "id": "neutrals_magenta",
+      "name": "Neutrals Magenta",
+      "valueType": "number",
+      "default": 0,
+      "minimum": -100,
+      "maximum": 100,
+      "units": "percent",
+      "description": "Neutrals Magenta."
+    },
+    {
+      "id": "neutrals_yellow",
+      "name": "Neutrals Yellow",
+      "valueType": "number",
+      "default": 0,
+      "minimum": -100,
+      "maximum": 100,
+      "units": "percent",
+      "description": "Neutrals Yellow."
+    },
+    {
+      "id": "neutrals_black",
+      "name": "Neutrals Black",
+      "valueType": "number",
+      "default": 0,
+      "minimum": -100,
+      "maximum": 100,
+      "units": "percent",
+      "description": "Neutrals Black."
+    },
+    {
+      "id": "blacks_cyan",
+      "name": "Blacks Cyan",
+      "valueType": "number",
+      "default": 0,
+      "minimum": -100,
+      "maximum": 100,
+      "units": "percent",
+      "description": "Blacks Cyan."
+    },
+    {
+      "id": "blacks_magenta",
+      "name": "Blacks Magenta",
+      "valueType": "number",
+      "default": 0,
+      "minimum": -100,
+      "maximum": 100,
+      "units": "percent",
+      "description": "Blacks Magenta."
+    },
+    {
+      "id": "blacks_yellow",
+      "name": "Blacks Yellow",
+      "valueType": "number",
+      "default": 0,
+      "minimum": -100,
+      "maximum": 100,
+      "units": "percent",
+      "description": "Blacks Yellow."
+    },
+    {
+      "id": "blacks_black",
+      "name": "Blacks Black",
+      "valueType": "number",
+      "default": 0,
+      "minimum": -100,
+      "maximum": 100,
+      "units": "percent",
+      "description": "Blacks Black."
+    }
+  ],
+  "preconditions": [
+    "Input dimensions must be non-zero and image data finite."
+  ],
+  "sideEffects": [],
+  "permissions": [
+    "render.image.read",
+    "render.image.write"
+  ],
+  "undoBehavior": "Parameter edits use one validated document command.",
+  "implementation": {
+    "kind": "gpu.compute.wgsl.v1",
+    "version": 1,
+    "command": "",
+    "args": []
+  },
+  "gpu": {
+    "shaderPath": "selective_color.wgsl",
+    "entryPoint": "main",
+    "workgroupSize": [
+      8,
+      8,
+      1
+    ],
+    "abi": "rgba32f-effect.v1"
+  }
+}

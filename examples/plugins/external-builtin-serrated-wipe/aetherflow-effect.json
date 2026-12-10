@@ -1,0 +1,125 @@
+{
+  "apiVersion": 1,
+  "id": "com.aetherflow.builtin.serrated-wipe",
+  "version": "1.0.0",
+  "name": "Serrated Wipe",
+  "category": "Transition",
+  "description": "Separate both halves of the image along a configurable jagged seam.",
+  "inputs": [
+    {
+      "id": "image",
+      "valueType": "image.rgba32f.premultiplied",
+      "description": "Premultiplied linear RGBA image.",
+      "units": "pixels",
+      "coordinateSpace": "top-left pixel-edge origin",
+      "timeDomain": "composition rational seconds"
+    }
+  ],
+  "outputs": [
+    {
+      "id": "image",
+      "valueType": "image.rgba32f.premultiplied",
+      "description": "Premultiplied linear RGBA image.",
+      "units": "pixels",
+      "coordinateSpace": "top-left pixel-edge origin",
+      "timeDomain": "composition rational seconds"
+    }
+  ],
+  "parameters": [
+    {
+      "id": "completion",
+      "name": "Completion",
+      "valueType": "number",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 100,
+      "units": "percent",
+      "description": "Completion."
+    },
+    {
+      "id": "center_x",
+      "name": "Center X",
+      "valueType": "number",
+      "default": 0.5,
+      "minimum": -4,
+      "maximum": 5,
+      "units": "scalar",
+      "description": "Center X."
+    },
+    {
+      "id": "center_y",
+      "name": "Center Y",
+      "valueType": "number",
+      "default": 0.5,
+      "minimum": -4,
+      "maximum": 5,
+      "units": "scalar",
+      "description": "Center Y."
+    },
+    {
+      "id": "direction",
+      "name": "Direction",
+      "valueType": "number",
+      "default": 0,
+      "minimum": -36000,
+      "maximum": 36000,
+      "units": "degrees",
+      "description": "Direction."
+    },
+    {
+      "id": "height",
+      "name": "Height",
+      "valueType": "number",
+      "default": 50,
+      "minimum": 0,
+      "maximum": 100,
+      "units": "percent",
+      "description": "Height."
+    },
+    {
+      "id": "width",
+      "name": "Width",
+      "valueType": "number",
+      "default": 50,
+      "minimum": 1,
+      "maximum": 1000,
+      "units": "pixels",
+      "description": "Width."
+    },
+    {
+      "id": "shape",
+      "name": "Shape",
+      "valueType": "integer",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 3,
+      "units": "choice",
+      "description": "Shape."
+    }
+  ],
+  "preconditions": [
+    "Input dimensions must be non-zero and image data finite."
+  ],
+  "sideEffects": [],
+  "permissions": [
+    "render.image.read",
+    "render.image.write"
+  ],
+  "undoBehavior": "Parameter edits use one validated document command.",
+  "implementation": {
+    "kind": "gpu.compute.wgsl.v1",
+    "version": 1,
+    "command": "",
+    "args": []
+  },
+  "gpu": {
+    "shaderPath": "serrated_wipe.wgsl",
+    "entryPoint": "main",
+    "workgroupSize": [
+      8,
+      8,
+      1
+    ],
+    "abi": "rgba32f-effect.v1"
+  }
+}

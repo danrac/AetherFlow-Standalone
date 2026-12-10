@@ -493,3 +493,7 @@ to the locally configured OpenMVG or app-installed Roto runtime. These are
 explicitly trusted developer-preview packages, not sandboxed plugins. A
 distributable embedded Python runtime, license notices for any redistributed
 interpreter, and OS capability isolation remain release work.
+
+The local egui-wgpu source in vendor/egui-wgpu shares a queue lock with
+AetherFlow during surface reconfiguration. It replaces the same dependency
+version. Upstream licenses and patch scope are included in that directory.

@@ -1,0 +1,185 @@
+{
+  "apiVersion": 1,
+  "id": "com.aetherflow.builtin.convolution-kernel",
+  "version": "1.0.0",
+  "name": "Convolution Kernel",
+  "category": "Color",
+  "description": "Apply a custom 3\u00d73 color kernel with gain, offset, and an original blend.",
+  "inputs": [
+    {
+      "id": "image",
+      "valueType": "image.rgba32f.premultiplied",
+      "description": "Premultiplied linear RGBA image.",
+      "units": "pixels",
+      "coordinateSpace": "top-left pixel-edge origin",
+      "timeDomain": "composition rational seconds"
+    }
+  ],
+  "outputs": [
+    {
+      "id": "image",
+      "valueType": "image.rgba32f.premultiplied",
+      "description": "Premultiplied linear RGBA image.",
+      "units": "pixels",
+      "coordinateSpace": "top-left pixel-edge origin",
+      "timeDomain": "composition rational seconds"
+    }
+  ],
+  "parameters": [
+    {
+      "id": "k1",
+      "name": "Top Left",
+      "valueType": "number",
+      "default": 0,
+      "minimum": -100,
+      "maximum": 100,
+      "units": "scalar",
+      "description": "Top Left."
+    },
+    {
+      "id": "k2",
+      "name": "Top",
+      "valueType": "number",
+      "default": 0,
+      "minimum": -100,
+      "maximum": 100,
+      "units": "scalar",
+      "description": "Top."
+    },
+    {
+      "id": "k3",
+      "name": "Top Right",
+      "valueType": "number",
+      "default": 0,
+      "minimum": -100,
+      "maximum": 100,
+      "units": "scalar",
+      "description": "Top Right."
+    },
+    {
+      "id": "k4",
+      "name": "Left",
+      "valueType": "number",
+      "default": 0,
+      "minimum": -100,
+      "maximum": 100,
+      "units": "scalar",
+      "description": "Left."
+    },
+    {
+      "id": "k5",
+      "name": "Center",
+      "valueType": "number",
+      "default": 1,
+      "minimum": -100,
+      "maximum": 100,
+      "units": "scalar",
+      "description": "Center."
+    },
+    {
+      "id": "k6",
+      "name": "Right",
+      "valueType": "number",
+      "default": 0,
+      "minimum": -100,
+      "maximum": 100,
+      "units": "scalar",
+      "description": "Right."
+    },
+    {
+      "id": "k7",
+      "name": "Bottom Left",
+      "valueType": "number",
+      "default": 0,
+      "minimum": -100,
+      "maximum": 100,
+      "units": "scalar",
+      "description": "Bottom Left."
+    },
+    {
+      "id": "k8",
+      "name": "Bottom",
+      "valueType": "number",
+      "default": 0,
+      "minimum": -100,
+      "maximum": 100,
+      "units": "scalar",
+      "description": "Bottom."
+    },
+    {
+      "id": "k9",
+      "name": "Bottom Right",
+      "valueType": "number",
+      "default": 0,
+      "minimum": -100,
+      "maximum": 100,
+      "units": "scalar",
+      "description": "Bottom Right."
+    },
+    {
+      "id": "scale",
+      "name": "Scale",
+      "valueType": "number",
+      "default": 1,
+      "minimum": -100,
+      "maximum": 100,
+      "units": "scalar",
+      "description": "Scale."
+    },
+    {
+      "id": "offset",
+      "name": "Offset",
+      "valueType": "number",
+      "default": 0,
+      "minimum": -1,
+      "maximum": 1,
+      "units": "scalar",
+      "description": "Offset."
+    },
+    {
+      "id": "absolute",
+      "name": "Absolute Value",
+      "valueType": "integer",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "boolean",
+      "description": "Absolute Value."
+    },
+    {
+      "id": "blend_original",
+      "name": "Blend With Original",
+      "valueType": "number",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 100,
+      "units": "percent",
+      "description": "Blend With Original."
+    }
+  ],
+  "preconditions": [
+    "Input dimensions must be non-zero and image data finite."
+  ],
+  "sideEffects": [],
+  "permissions": [
+    "render.image.read",
+    "render.image.write"
+  ],
+  "undoBehavior": "Parameter edits use one validated document command.",
+  "implementation": {
+    "kind": "gpu.compute.wgsl.v1",
+    "version": 1,
+    "command": "",
+    "args": []
+  },
+  "gpu": {
+    "shaderPath": "convolution_kernel.wgsl",
+    "entryPoint": "main",
+    "workgroupSize": [
+      8,
+      8,
+      1
+    ],
+    "abi": "rgba32f-effect.v1"
+  }
+}

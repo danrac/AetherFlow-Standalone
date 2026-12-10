@@ -1,0 +1,115 @@
+{
+  "apiVersion": 1,
+  "id": "com.aetherflow.builtin.bevel-edges",
+  "version": "1.0.0",
+  "name": "Bevel Edges",
+  "category": "Perspective",
+  "description": "Shade an inner border along the layer's local rectangular bounds.",
+  "inputs": [
+    {
+      "id": "image",
+      "valueType": "image.rgba32f.premultiplied",
+      "description": "Premultiplied linear RGBA image.",
+      "units": "pixels",
+      "coordinateSpace": "top-left pixel-edge origin",
+      "timeDomain": "composition rational seconds"
+    }
+  ],
+  "outputs": [
+    {
+      "id": "image",
+      "valueType": "image.rgba32f.premultiplied",
+      "description": "Premultiplied linear RGBA image.",
+      "units": "pixels",
+      "coordinateSpace": "top-left pixel-edge origin",
+      "timeDomain": "composition rational seconds"
+    }
+  ],
+  "parameters": [
+    {
+      "id": "thickness",
+      "name": "Edge Thickness",
+      "valueType": "number",
+      "default": 0.1,
+      "minimum": 0,
+      "maximum": 0.5,
+      "units": "scalar",
+      "description": "Edge Thickness."
+    },
+    {
+      "id": "angle",
+      "name": "Light Angle",
+      "valueType": "number",
+      "default": -60,
+      "minimum": -360,
+      "maximum": 360,
+      "units": "degrees",
+      "description": "Light Angle."
+    },
+    {
+      "id": "light_r",
+      "name": "Light Red",
+      "valueType": "number",
+      "default": 1,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "scalar",
+      "description": "Light Red."
+    },
+    {
+      "id": "light_g",
+      "name": "Light Green",
+      "valueType": "number",
+      "default": 1,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "scalar",
+      "description": "Light Green."
+    },
+    {
+      "id": "light_b",
+      "name": "Light Blue",
+      "valueType": "number",
+      "default": 1,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "scalar",
+      "description": "Light Blue."
+    },
+    {
+      "id": "intensity",
+      "name": "Light Intensity",
+      "valueType": "number",
+      "default": 0.25,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "scalar",
+      "description": "Light Intensity."
+    }
+  ],
+  "preconditions": [
+    "Input dimensions must be non-zero and image data finite."
+  ],
+  "sideEffects": [],
+  "permissions": [
+    "render.image.read",
+    "render.image.write"
+  ],
+  "undoBehavior": "Parameter edits use one validated document command.",
+  "implementation": {
+    "kind": "gpu.compute.wgsl.v1",
+    "version": 1,
+    "command": "",
+    "args": []
+  },
+  "gpu": {
+    "shaderPath": "bevel_edges.wgsl",
+    "entryPoint": "main",
+    "workgroupSize": [
+      8,
+      8,
+      1
+    ],
+    "abi": "rgba32f-effect.v1"
+  }
+}

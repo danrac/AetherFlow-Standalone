@@ -1,0 +1,95 @@
+{
+  "format": "aetherflow.project",
+  "schemaVersion": 1,
+  "requiredFeatures": [
+    "composition.v1",
+    "solid.v1",
+    "linear-tracks.v1",
+    "normal-over.v1",
+    "image-effects.v1",
+    "color-effects.v1"
+  ],
+  "documentId": "doc-fixture-001",
+  "assets": [],
+  "compositions": [
+    {
+      "motionBlur": {
+        "enabled": false,
+        "samples": 8,
+        "shutterAngle": 180.0
+      },
+      "id": "comp-001",
+      "name": "Untitled composition",
+      "width": 960,
+      "height": 540,
+      "fps": {
+        "num": 24,
+        "den": 1
+      },
+      "duration": {
+        "num": 4,
+        "den": 1
+      },
+      "workingSpace": "linear-srgb",
+      "coverage": "pixel-center-point-v1",
+      "layerOrder": [
+        "solid-blue"
+      ],
+      "layers": [
+        {
+          "spatialCoordinates": false,
+          "spatialAnchor": [
+            0.0,
+            0.0
+          ],
+          "motionBlur": false,
+          "effects": [
+            {
+              "params": {
+                "burst_count": 180.0,
+                "burst_time": 0.0,
+                "emission_mode": 1.0,
+                "emitter_height": 380.0,
+                "emitter_shape": 1.0,
+                "emitter_width": 760.0,
+                "emitter_x": 0.0,
+                "emitter_y": 0.0,
+                "lifetime": 10.0,
+                "particle_system_version": 1.0,
+                "seed": 37.0,
+                "sprite_size": 2.4,
+                "velocity_x": 0.0,
+                "velocity_y": 0.0
+              },
+              "kind": "particles",
+              "enabled": true,
+              "amount": 80.0
+            }
+          ],
+          "id": "solid-blue",
+          "type": "solid",
+          "name": "Particle System v1",
+          "size": [
+            960.0,
+            540.0
+          ],
+          "colorLinear": [
+            0.02,
+            0.03,
+            0.06,
+            1.0
+          ],
+          "position": [
+            0.0,
+            0.0
+          ],
+          "opacity": 1.0,
+          "visible": true,
+          "blend": "normal",
+          "tracks": []
+        }
+      ]
+    }
+  ],
+  "extensions": {}
+}

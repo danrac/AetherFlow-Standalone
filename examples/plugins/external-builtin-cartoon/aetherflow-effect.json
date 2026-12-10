@@ -1,0 +1,165 @@
+{
+  "apiVersion": 1,
+  "id": "com.aetherflow.builtin.cartoon",
+  "version": "1.0.0",
+  "name": "Cartoon",
+  "category": "Stylize",
+  "description": "Stylize luma into shading bands with edge-preserving smoothing and optional outlines.",
+  "inputs": [
+    {
+      "id": "image",
+      "valueType": "image.rgba32f.premultiplied",
+      "description": "Premultiplied linear RGBA image.",
+      "units": "pixels",
+      "coordinateSpace": "top-left pixel-edge origin",
+      "timeDomain": "composition rational seconds"
+    }
+  ],
+  "outputs": [
+    {
+      "id": "image",
+      "valueType": "image.rgba32f.premultiplied",
+      "description": "Premultiplied linear RGBA image.",
+      "units": "pixels",
+      "coordinateSpace": "top-left pixel-edge origin",
+      "timeDomain": "composition rational seconds"
+    }
+  ],
+  "parameters": [
+    {
+      "id": "render",
+      "name": "Render",
+      "valueType": "integer",
+      "default": 2,
+      "minimum": 0,
+      "maximum": 2,
+      "units": "choice",
+      "description": "Render."
+    },
+    {
+      "id": "detail_radius",
+      "name": "Detail Radius",
+      "valueType": "number",
+      "default": 8,
+      "minimum": 0,
+      "maximum": 50,
+      "units": "pixels",
+      "description": "Detail Radius."
+    },
+    {
+      "id": "detail_threshold",
+      "name": "Detail Threshold",
+      "valueType": "number",
+      "default": 10,
+      "minimum": 0,
+      "maximum": 100,
+      "units": "percent",
+      "description": "Detail Threshold."
+    },
+    {
+      "id": "shading_steps",
+      "name": "Shading Steps",
+      "valueType": "number",
+      "default": 8,
+      "minimum": 1,
+      "maximum": 64,
+      "units": "scalar",
+      "description": "Shading Steps."
+    },
+    {
+      "id": "shading_smoothness",
+      "name": "Shading Smoothness",
+      "valueType": "number",
+      "default": 70,
+      "minimum": 0,
+      "maximum": 100,
+      "units": "percent",
+      "description": "Shading Smoothness."
+    },
+    {
+      "id": "edge_threshold",
+      "name": "Edge Threshold",
+      "valueType": "number",
+      "default": 1.5,
+      "minimum": 0,
+      "maximum": 5,
+      "units": "scalar",
+      "description": "Edge Threshold."
+    },
+    {
+      "id": "edge_width",
+      "name": "Edge Width",
+      "valueType": "number",
+      "default": 1.5,
+      "minimum": 0,
+      "maximum": 10,
+      "units": "pixels",
+      "description": "Edge Width."
+    },
+    {
+      "id": "edge_softness",
+      "name": "Edge Softness",
+      "valueType": "number",
+      "default": 60,
+      "minimum": 0,
+      "maximum": 100,
+      "units": "percent",
+      "description": "Edge Softness."
+    },
+    {
+      "id": "edge_opacity",
+      "name": "Edge Opacity",
+      "valueType": "number",
+      "default": 100,
+      "minimum": 0,
+      "maximum": 100,
+      "units": "percent",
+      "description": "Edge Opacity."
+    },
+    {
+      "id": "edge_black_level",
+      "name": "Edge Black Level",
+      "valueType": "number",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 100,
+      "units": "percent",
+      "description": "Edge Black Level."
+    },
+    {
+      "id": "edge_contrast",
+      "name": "Edge Contrast",
+      "valueType": "number",
+      "default": 0.5,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "scalar",
+      "description": "Edge Contrast."
+    }
+  ],
+  "preconditions": [
+    "Input dimensions must be non-zero and image data finite."
+  ],
+  "sideEffects": [],
+  "permissions": [
+    "render.image.read",
+    "render.image.write"
+  ],
+  "undoBehavior": "Parameter edits use one validated document command.",
+  "implementation": {
+    "kind": "gpu.compute.wgsl.v1",
+    "version": 1,
+    "command": "",
+    "args": []
+  },
+  "gpu": {
+    "shaderPath": "cartoon.wgsl",
+    "entryPoint": "main",
+    "workgroupSize": [
+      8,
+      8,
+      1
+    ],
+    "abi": "rgba32f-effect.v1"
+  }
+}

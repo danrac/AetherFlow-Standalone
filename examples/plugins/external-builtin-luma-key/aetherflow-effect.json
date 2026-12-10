@@ -1,0 +1,164 @@
+{
+  "apiVersion": 1,
+  "id": "com.aetherflow.builtin.luma-key",
+  "version": "1.0.0",
+  "name": "Luma Key",
+  "category": "Keying",
+  "description": "External image worker replacement for the legacy keying effect; returns the keyed premultiplied image.",
+  "inputs": [
+    {
+      "id": "image",
+      "valueType": "image.rgba32f.premultiplied",
+      "description": "Premultiplied linear RGBA image.",
+      "units": "pixels",
+      "coordinateSpace": "top-left pixel-edge origin",
+      "timeDomain": "composition rational seconds"
+    }
+  ],
+  "outputs": [
+    {
+      "id": "image",
+      "valueType": "image.rgba32f.premultiplied",
+      "description": "Color-gained premultiplied linear RGBA image.",
+      "units": "pixels",
+      "coordinateSpace": "top-left pixel-edge origin",
+      "timeDomain": "composition rational seconds"
+    }
+  ],
+  "parameters": [
+    {
+      "id": "amount",
+      "name": "Key Strength",
+      "valueType": "number",
+      "description": "Blend between the source and keyed result.",
+      "units": "ratio",
+      "default": 1,
+      "minimum": 0,
+      "maximum": 1
+    },
+    {
+      "id": "lower",
+      "name": "Minimum luminance",
+      "valueType": "number",
+      "description": "Minimum luminance parameter.",
+      "units": "effect units",
+      "default": 0.1,
+      "minimum": 0.0,
+      "maximum": 64.0
+    },
+    {
+      "id": "upper",
+      "name": "Maximum luminance",
+      "valueType": "number",
+      "description": "Maximum luminance parameter.",
+      "units": "effect units",
+      "default": 16.0,
+      "minimum": 0.0,
+      "maximum": 64.0
+    },
+    {
+      "id": "softness",
+      "name": "Transition width",
+      "valueType": "number",
+      "description": "Transition width parameter.",
+      "units": "effect units",
+      "default": 0.1,
+      "minimum": 0.0,
+      "maximum": 16.0
+    },
+    {
+      "id": "invert",
+      "name": "Invert matte",
+      "valueType": "number",
+      "description": "Invert matte parameter.",
+      "units": "effect units",
+      "default": 0.0,
+      "minimum": 0.0,
+      "maximum": 1.0
+    },
+    {
+      "id": "black",
+      "name": "Clip black",
+      "valueType": "number",
+      "description": "Clip black parameter.",
+      "units": "effect units",
+      "default": 0.0,
+      "minimum": 0.0,
+      "maximum": 1.0
+    },
+    {
+      "id": "white",
+      "name": "Clip white",
+      "valueType": "number",
+      "description": "Clip white parameter.",
+      "units": "effect units",
+      "default": 1.0,
+      "minimum": 0.0,
+      "maximum": 1.0
+    },
+    {
+      "id": "gamma",
+      "name": "Matte gamma",
+      "valueType": "number",
+      "description": "Matte gamma parameter.",
+      "units": "effect units",
+      "default": 1.0,
+      "minimum": 0.1,
+      "maximum": 10.0
+    },
+    {
+      "id": "grow",
+      "name": "Grow / shrink px",
+      "valueType": "number",
+      "description": "Grow / shrink px parameter.",
+      "units": "effect units",
+      "default": 0.0,
+      "minimum": -16.0,
+      "maximum": 16.0
+    },
+    {
+      "id": "feather",
+      "name": "Feather radius px",
+      "valueType": "number",
+      "description": "Feather radius px parameter.",
+      "units": "effect units",
+      "default": 0.0,
+      "minimum": 0.0,
+      "maximum": 16.0
+    }
+  ],
+  "preconditions": [
+    "Input dimensions must be non-zero and image data finite."
+  ],
+  "sideEffects": [],
+  "permissions": [
+    "render.image.read",
+    "render.image.write"
+  ],
+  "undoBehavior": "Parameter edits use one validated document command.",
+  "implementation": {
+    "kind": "gpu.compute.wgsl.v1",
+    "version": 1,
+    "command": "",
+    "args": []
+  },
+  "gpu": {
+    "shaderPath": "luma_key.wgsl",
+    "entryPoint": "main",
+    "workgroupSize": [
+      8,
+      8,
+      1
+    ],
+    "abi": "rgba32f-effect.v1",
+    "passes": [
+      "main",
+      "main",
+      "main",
+      "main",
+      "main",
+      "main",
+      "main"
+    ]
+  }
+}

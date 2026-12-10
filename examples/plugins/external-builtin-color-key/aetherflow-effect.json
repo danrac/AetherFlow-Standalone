@@ -1,0 +1,122 @@
+{
+  "apiVersion": 1,
+  "id": "com.aetherflow.builtin.color-key",
+  "version": "1.0.0",
+  "name": "Color Key",
+  "category": "Keying",
+  "description": "Remove colors within a tolerance, with optional matte contraction and feather.",
+  "inputs": [
+    {
+      "id": "image",
+      "valueType": "image.rgba32f.premultiplied",
+      "description": "Premultiplied linear RGBA image.",
+      "units": "pixels",
+      "coordinateSpace": "top-left pixel-edge origin",
+      "timeDomain": "composition rational seconds"
+    }
+  ],
+  "outputs": [
+    {
+      "id": "image",
+      "valueType": "image.rgba32f.premultiplied",
+      "description": "Premultiplied linear RGBA image.",
+      "units": "pixels",
+      "coordinateSpace": "top-left pixel-edge origin",
+      "timeDomain": "composition rational seconds"
+    }
+  ],
+  "parameters": [
+    {
+      "id": "keyr",
+      "name": "Key Color Red",
+      "valueType": "number",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "scalar",
+      "description": "Key Color Red."
+    },
+    {
+      "id": "keyg",
+      "name": "Key Color Green",
+      "valueType": "number",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "scalar",
+      "description": "Key Color Green."
+    },
+    {
+      "id": "keyb",
+      "name": "Key Color Blue",
+      "valueType": "number",
+      "default": 1,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "scalar",
+      "description": "Key Color Blue."
+    },
+    {
+      "id": "tolerance",
+      "name": "Color Tolerance",
+      "valueType": "number",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 255,
+      "units": "scalar",
+      "description": "Color Tolerance."
+    },
+    {
+      "id": "thin",
+      "name": "Edge Thin",
+      "valueType": "number",
+      "default": 0,
+      "minimum": -5,
+      "maximum": 5,
+      "units": "pixels",
+      "description": "Edge Thin."
+    },
+    {
+      "id": "feather",
+      "name": "Edge Feather",
+      "valueType": "number",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 16,
+      "units": "pixels",
+      "description": "Edge Feather."
+    }
+  ],
+  "preconditions": [
+    "Input dimensions must be non-zero and image data finite."
+  ],
+  "sideEffects": [],
+  "permissions": [
+    "render.image.read",
+    "render.image.write"
+  ],
+  "undoBehavior": "Parameter edits use one validated document command.",
+  "implementation": {
+    "kind": "gpu.compute.wgsl.v1",
+    "version": 1,
+    "command": "",
+    "args": []
+  },
+  "gpu": {
+    "shaderPath": "color_key.wgsl",
+    "entryPoint": "main",
+    "workgroupSize": [
+      8,
+      8,
+      1
+    ],
+    "abi": "rgba32f-effect.v1",
+    "passes": [
+      "main",
+      "main",
+      "main",
+      "main",
+      "main"
+    ]
+  }
+}

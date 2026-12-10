@@ -1,0 +1,168 @@
+{
+  "format": "aetherflow.project",
+  "schemaVersion": 1,
+  "requiredFeatures": [
+    "composition.v1",
+    "solid.v1",
+    "linear-tracks.v1",
+    "normal-over.v1",
+    "layer-modifiers.v1",
+    "transform-2d.v1"
+  ],
+  "documentId": "modifier-stack-demo",
+  "assets": [],
+  "compositions": [
+    {
+      "id": "comp-001",
+      "name": "Array \u00b7 individual rotation \u00b7 group drift",
+      "width": 640,
+      "height": 360,
+      "fps": {
+        "num": 24,
+        "den": 1
+      },
+      "duration": {
+        "num": 4,
+        "den": 1
+      },
+      "workingSpace": "linear-srgb",
+      "coverage": "pixel-center-point-v1",
+      "layerOrder": [
+        "solid-blue",
+        "solid-red"
+      ],
+      "layers": [
+        {
+          "id": "solid-blue",
+          "type": "solid",
+          "name": "Blue base",
+          "size": [
+            640,
+            360
+          ],
+          "colorLinear": [
+            0.015,
+            0.02,
+            0.035,
+            1
+          ],
+          "position": [
+            0,
+            0
+          ],
+          "opacity": 1,
+          "visible": true,
+          "blend": "normal",
+          "tracks": []
+        },
+        {
+          "id": "solid-red",
+          "type": "solid",
+          "name": "Editable modifier stack",
+          "size": [
+            28,
+            28
+          ],
+          "colorLinear": [
+            0.45,
+            0.15,
+            0.85,
+            1
+          ],
+          "position": [
+            100,
+            160
+          ],
+          "opacity": 1,
+          "visible": true,
+          "blend": "normal",
+          "tracks": [],
+          "modifiers": [
+            {
+              "version": 1,
+              "id": "array",
+              "kind": "array",
+              "enabled": true,
+              "per_instance": true,
+              "copies": 6,
+              "seed": 4,
+              "shuffle": false,
+              "values": {
+                "x": 65,
+                "y": 0,
+                "rotation": 0,
+                "scale": 1,
+                "opacity": 1,
+                "frequency": 1,
+                "delay": 0
+              },
+              "tracks": []
+            },
+            {
+              "version": 1,
+              "id": "spin",
+              "kind": "transform",
+              "enabled": true,
+              "per_instance": true,
+              "copies": 6,
+              "seed": 4,
+              "shuffle": false,
+              "values": {
+                "x": 0,
+                "y": 0,
+                "rotation": 0,
+                "scale": 1,
+                "opacity": 1,
+                "frequency": 1,
+                "delay": 0.12
+              },
+              "tracks": [
+                {
+                  "property": "rotation",
+                  "interpolation": "linear",
+                  "keys": [
+                    {
+                      "time": {
+                        "num": 0,
+                        "den": 1
+                      },
+                      "value": 0
+                    },
+                    {
+                      "time": {
+                        "num": 4,
+                        "den": 1
+                      },
+                      "value": 360
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "version": 1,
+              "id": "group-wiggle",
+              "kind": "wiggle",
+              "enabled": true,
+              "per_instance": false,
+              "copies": 6,
+              "seed": 4,
+              "shuffle": false,
+              "values": {
+                "x": 12,
+                "y": 28,
+                "rotation": 0,
+                "scale": 1,
+                "opacity": 1,
+                "frequency": 0.6,
+                "delay": 0
+              },
+              "tracks": []
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "extensions": {}
+}

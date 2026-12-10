@@ -1,0 +1,155 @@
+{
+  "apiVersion": 1,
+  "id": "com.aetherflow.builtin.gamma-pedestal-gain",
+  "version": "1.0.0",
+  "name": "Gamma/Pedestal/Gain",
+  "category": "Color",
+  "description": "Adjust per-channel gamma, pedestal and gain with a shared black stretch.",
+  "inputs": [
+    {
+      "id": "image",
+      "valueType": "image.rgba32f.premultiplied",
+      "description": "Premultiplied linear RGBA image.",
+      "units": "pixels",
+      "coordinateSpace": "top-left pixel-edge origin",
+      "timeDomain": "composition rational seconds"
+    }
+  ],
+  "outputs": [
+    {
+      "id": "image",
+      "valueType": "image.rgba32f.premultiplied",
+      "description": "Premultiplied linear RGBA image.",
+      "units": "pixels",
+      "coordinateSpace": "top-left pixel-edge origin",
+      "timeDomain": "composition rational seconds"
+    }
+  ],
+  "parameters": [
+    {
+      "id": "black_stretch",
+      "name": "Black Stretch",
+      "valueType": "number",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 4,
+      "units": "scalar",
+      "description": "Black Stretch."
+    },
+    {
+      "id": "red_gamma",
+      "name": "Red Gamma",
+      "valueType": "number",
+      "default": 1,
+      "minimum": 0.1,
+      "maximum": 10,
+      "units": "scalar",
+      "description": "Red Gamma."
+    },
+    {
+      "id": "red_pedestal",
+      "name": "Red Pedestal",
+      "valueType": "number",
+      "default": 0,
+      "minimum": -2,
+      "maximum": 2,
+      "units": "scalar",
+      "description": "Red Pedestal."
+    },
+    {
+      "id": "red_gain",
+      "name": "Red Gain",
+      "valueType": "number",
+      "default": 1,
+      "minimum": 0,
+      "maximum": 4,
+      "units": "scalar",
+      "description": "Red Gain."
+    },
+    {
+      "id": "green_gamma",
+      "name": "Green Gamma",
+      "valueType": "number",
+      "default": 1,
+      "minimum": 0.1,
+      "maximum": 10,
+      "units": "scalar",
+      "description": "Green Gamma."
+    },
+    {
+      "id": "green_pedestal",
+      "name": "Green Pedestal",
+      "valueType": "number",
+      "default": 0,
+      "minimum": -2,
+      "maximum": 2,
+      "units": "scalar",
+      "description": "Green Pedestal."
+    },
+    {
+      "id": "green_gain",
+      "name": "Green Gain",
+      "valueType": "number",
+      "default": 1,
+      "minimum": 0,
+      "maximum": 4,
+      "units": "scalar",
+      "description": "Green Gain."
+    },
+    {
+      "id": "blue_gamma",
+      "name": "Blue Gamma",
+      "valueType": "number",
+      "default": 1,
+      "minimum": 0.1,
+      "maximum": 10,
+      "units": "scalar",
+      "description": "Blue Gamma."
+    },
+    {
+      "id": "blue_pedestal",
+      "name": "Blue Pedestal",
+      "valueType": "number",
+      "default": 0,
+      "minimum": -2,
+      "maximum": 2,
+      "units": "scalar",
+      "description": "Blue Pedestal."
+    },
+    {
+      "id": "blue_gain",
+      "name": "Blue Gain",
+      "valueType": "number",
+      "default": 1,
+      "minimum": 0,
+      "maximum": 4,
+      "units": "scalar",
+      "description": "Blue Gain."
+    }
+  ],
+  "preconditions": [
+    "Input dimensions must be non-zero and image data finite."
+  ],
+  "sideEffects": [],
+  "permissions": [
+    "render.image.read",
+    "render.image.write"
+  ],
+  "undoBehavior": "Parameter edits use one validated document command.",
+  "implementation": {
+    "kind": "gpu.compute.wgsl.v1",
+    "version": 1,
+    "command": "",
+    "args": []
+  },
+  "gpu": {
+    "shaderPath": "gamma_pedestal_gain.wgsl",
+    "entryPoint": "main",
+    "workgroupSize": [
+      8,
+      8,
+      1
+    ],
+    "abi": "rgba32f-effect.v1"
+  }
+}

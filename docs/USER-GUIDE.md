@@ -36,11 +36,38 @@ Also available: [2D tracked attachment](TRACKED-ATTACHMENT-WORKFLOW.md) and [Run
 
 ## Workspace
 
-Use **Window** to show or hide panels, including Render Queue and Node Editor. Drag a panel heading to another panel’s edge to split the area, its center to stack panels, or a gutter to float it inside the application. Click a heading to collapse it. Save Workspace in the workspace controls stores the arrangement.
+Save As relocates particle bake references used by the current document after
+the new project file is saved successfully. Matching references in Undo/Redo
+history follow that current bake, so the session can keep using it if the old
+project folder is removed. Save As does not collect unrelated media or distinct
+older bakes that are absent from the current document.
+
+Studio opens maximized. In a fresh workspace, the Node Editor is to the right of Composition, and Timeline and Render Queue share a tab strip below. Use **Window** to show or hide panels, including Render Queue and Node Editor. Drag a panel heading to another panel’s edge to split the area, its center to stack panels, or a gutter to float it inside the application. Click a heading to collapse it. Save Workspace in the workspace controls stores the arrangement.
 
 The Project panel holds imported assets, shapes, folders and compositions. File provides New and Import commands. Composition provides composition creation. Drag assets into Composition or anywhere below the timeline tab. Items are instanced, so one source can appear in several layers. Text is presented as composition-local content.
 
-Click a Project item label to rename it; click its icon to open it. Shift/Cmd-click selects multiple items. Drag into folders to organize. Right-click a file-backed item for Reveal in Finder. Select a composition in Project to edit its name, dimensions, frame rate and duration in Properties.
+Click a Project item to select it or click its icon to open it. Shift/Cmd-click selects multiple items. Drag items into folders to organize them. Right-click an item to rename it or reveal its source file in Finder, when available. Select a composition to edit its name, dimensions, frame rate, and duration in Properties.
+
+With the pointer over Project, press Delete or Backspace, use **Delete** at the bottom of the panel, or right-click an item and choose **Delete**. A right-click on a selected row applies to the selection. Source files stay on disk. Clear timeline and Node Editor references before deleting an item in use. Move or select a folder's contents before deleting the folder, and keep at least one composition in the project. Use Cmd+Z to undo a deletion.
+
+## Timeline and effect shortcuts
+
+Select one or more layers and press **Control+Space** to search effects.
+**Effects System → Search and Apply Effect** also opens the search.
+Use ↑/↓ and Enter, or click a result
+to apply it to the selected layers. Escape dismisses the search.
+
+Click the Timeline ruler or the body of the work-area strip to jump to a
+frame, then drag to scrub. Drag the work-area handles to change the range.
+Scale starts linked per layer. Use the chain next to Scale in the Timeline or
+Properties to unlink or relink the axes. Linked edits preserve the layer’s
+current proportions. The switch saves with the project.
+
+With the Timeline focused, **U** reveals keyframed properties on the selected
+layers, or on all layers when nothing is selected. Press it again to collapse
+the targeted layers. **A/P/S/R/T** reveal Anchor, Position, Scale, Rotation,
+and Opacity. **E/M/F/L** reveal Effects, Masks, Mask Feather, and Audio Levels.
+These use the same toggle. **Ctrl+Backtick** toggles full layer disclosure.
 
 ## View navigation and tools
 
@@ -50,7 +77,49 @@ Use the Text tool to create text, then edit text in Composition. Font controls a
 
 The toolbar’s expandable Pen tools icon contains Pen, Point Selection, and Convert Point as an icon-only dropdown. Hover an icon for its name; choosing one closes the menu and remembers that tool on the toolbar.
 
-Pen draws a mask on a selected 2D layer, or a shape with nothing selected. Click for corners and drag for tangents. Close at the first point, with Enter, or with Close path in Properties. Point Selection edits existing anchors/handles; Shift-click or marquee selects multiple points. Convert Point removes tangents on click or pulls them out on drag. Escape cancels an edit, and undo restores committed changes.
+Pen draws a mask on a selected 2D layer, or a shape with nothing selected. Click for corners and drag for tangents. Close at the first point, with Enter, or with Close path in Properties. Point Selection edits existing anchors/handles; Shift-click or marquee selects multiple points. Convert Point removes tangents on click or pulls them out on drag. Option-click a path segment to insert an anchor while preserving the curve. Delete removes selected anchors only when at least two remain. Escape cancels an edit, and undo restores committed changes. These shortcuts apply to the focused Composition point editor; Timeline Delete continues to delete the selected layer or timeline item.
+
+Press **M** with the Timeline focused to reveal Masks on selected layers.
+Click a mask row name in Timeline or Properties to select its path for editing.
+Use the disclosure arrow to expand its controls; double-click the name to rename
+it. Names and IDs are saved with the project. Older static masks gain persistent
+metadata on their first naming, animation, or stack edit, rather than on open.
+Unfinished point edits must be committed or cancelled before another mask edit.
+
+Right-click a mask row name in Timeline or Properties for **Duplicate mask** or
+**Remove mask**. A duplicate is inserted after its source with the same settings
+and animation, a new ID, and its path selected. Removal also removes that mask's
+tracks. Each action is one undo step. Use ↑/↓ to reorder the stack; names and
+tracks follow their masks. A clean point selection follows an immediate reorder.
+After an unrelated document revision or Undo/Redo, select the path again before
+editing if its old target was cleared. A layer supports up to 32 masks. Stack
+and point-edit actions refuse unfinished or stale drafts and are unavailable on
+3D layers.
+
+On 2D layers, expanded masks expose **Opacity**, **Feather**, **Expansion**, and
+**Mask Path** with inline key controls and Timeline lanes. Move the playhead,
+add a key with the diamond, and edit the value. Once a property has a track,
+edits write a key at the playhead. Opacity displays 0–100%; Feather and Expansion
+use source pixels. Scalar mask tracks are also available in Value and Speed
+graphs under their mask names. Mode, inversion, and visibility remain static.
+
+Adding the first Path key converts a rectangle or ellipse to an editable cubic
+contour. Select the path, move to the desired frame, then edit its anchors or
+handles. Clean overlays follow scrubbing; a draft made at another time must be
+cancelled before editing. Every key must keep the same point order and count.
+Use **Remove Path Animation** to retain the current evaluated contour and enable
+point insertion/deletion again. Double-click a Path key on a composition frame
+to edit it on the canvas; subframe Path keys can be moved in time but cannot be
+opened in the frame-based canvas editor. Paths do not use a scalar value dialog
+or graph. See [Persistent masks and animation](MASK-ANIMATION.md) for bounds,
+compatibility, and the exact validation/build status.
+
+For an editable Trim Path, the Stroke section in Properties has an **Open path**/**Close path** control. It changes only the typed path's open/closed contour state; shared path sources are copied before the change so other instances keep their geometry. Opening suppresses fill while preserving the stored fill-style setting; closing does not turn fill on if it was previously off. The control is unavailable during an active or stale point-edit gesture, and ignores an inactive cached point target. It does not change legacy Bézier masks or ordinary legacy shapes.
+
+For selected shape strokes, Properties exposes inherited or custom RGBA color,
+cap, join, and miter-limit controls. Straight paths with a collapsed endpoint
+handle preserve the exact line locus for stroke joins; this focused rendering
+case does not imply broader path-editor parity.
 
 ## Layers and animation
 
@@ -60,15 +129,21 @@ Scrub the master ruler without expanding a layer. Shift-wheel zooms time; the ra
 
 Expand Transform to edit values and keyframes. The circle between key-navigation arrows adds/removes a key. Click a property label to select its keys. Key selection and edits work across timeline and graph views.
 
-Graph Editor replaces the time lanes while keeping the layer controls. Choose the property/axis beside Linear, Smooth, Hold and Weighted. Select keys and choose Weighted to expose incoming/outgoing handles: horizontal movement changes time influence, vertical movement changes value influence. A drag commits one undo step; Escape cancels. Weighted curves currently stay within endpoint values and share easing across vector axes.
+Graph Editor replaces the time lanes while keeping the layer controls. Choose a property and, for vector value graphs, an axis. **Fit Selected Keys** frames the selected keys on the displayed track. With no keys selected on that track, it frames all its keys. Fitting changes the view only.
+
+Switch between **Value** and **Speed**. Speed shows how fast the property changes per second. A scalar curve retains its direction of change, while vector speed shows the combined magnitude. Holds have zero speed between keys. In Speed, you can select keys and drag them in time. Use Value to change values or edit Weighted handles.
+
+In the Value graph, choose Linear, Smooth, Hold, or Weighted where supported. Weighted handles control time influence horizontally and value influence vertically. A drag commits one undo step. Escape cancels. Weighted curves stay within endpoint values and share easing across vector axes.
 
 ## Effects and nodes
 
 Browse **Effects System** for Blur/Glow, Generate, Distort and Color categories. Effects controls expose parameters, bypass, removal and order. Effects render in their listed order. Noise and particles use deterministic seeds and time-based evolution.
 
-External effect packages are a constrained developer preview, not a general native plug-in ABI. The local source includes a Plugin Manager, versioned manifests, supported frame-worker execution and package compatibility handling. The last staged 1.02.33 test app lists 25 packages, but dates to 2026-09-30 and was not proven to include all current source edits; its manifest marks the frame helper verified and the Camera/Roto helpers absent. macOS strict sandboxing covers only enrolled helpers. It does not confine arbitrary third-party native code, and development builds without the strict marker use an unconfined legacy path. Windows/Linux enforcement is not established. Camera Tracker and Roto have separate analysis paths and brokers, but the current staged bundle lacks their strict helpers and neither has current live-footage acceptance. See [sandbox evidence](PLUGIN-SANDBOX-ENFORCEMENT.md) and the [implementation audit](IMPLEMENTATION-AUDIT-2026-10-03.md) before enabling or distributing packages.
+External effect packages are a constrained developer preview, not a general native plug-in ABI. The local source includes a Plugin Manager, versioned manifests, supported frame-worker execution and package compatibility handling. The earlier staged 1.02.33 test app lists 25 packages, includes the v1 grouped caption payload, and records Frame, Camera, and Roto helpers as verified. It is ad-hoc signed and received a startup-only check; the Runtime Manager and feature interactions were not exercised there. The newer per-operation caption manager source is validated but not staged in that app. macOS strict sandboxing covers only enrolled helpers. It does not confine arbitrary third-party native code, and development builds without the strict marker use an unconfined legacy path. Windows/Linux enforcement is not established. Camera Tracker and Roto have separate analysis paths and brokers, but helper presence does not establish live-footage acceptance. See [sandbox evidence](PLUGIN-SANDBOX-ENFORCEMENT.md) and the [implementation audit](IMPLEMENTATION-AUDIT-2026-10-03.md) before enabling or distributing packages.
 
 Worker manifests and reference examples live under `examples/plugins/`; their existence does not mean the matching helper/runtime is installed in the staged application. The current matrix lists which tests exercise worker parity, package upgrades and sandbox brokers, and which real-media or native UI checks remain open.
+
+The current local source also includes unpublished **Levels** and **Hue/Saturation** worker effects. Their controls, linear working-space behavior, package availability, and verification limits are described in the [color-adjustments guide](COLOR-ADJUSTMENTS.md).
 
 **Window → Node Editor** exposes the Composition image graph and project Workflow graph. The Composition graph has supported image branches and specialized stable-layer contribution inputs; it is not a universal typed graph. Workflow nodes include supported Composition Input, Pre-comp and Sequencer operations. Sequencer accepts compositions, preserves their durations, and applies per-slot frame offsets. Selected workflow connections bridge to canonical timeline layers for a constrained set of operations, including reorder, disconnect and live output refresh. Not every graph node becomes a live timeline layer, and unsupported source edits are rejected. See [Node Editor model](NODE-EDITOR-OVERHAUL.md), [workflow guide](NATIVE-PROJECTS-WORKFLOWS.md), and the [status matrix](IMPLEMENTATION-AUDIT-2026-10-03.md).
 
@@ -82,16 +157,16 @@ Use a layer’s 3D switch, Properties → 3D Layer, or Layer → Toggle 3D Layer
 
 Open export, choose an inclusive frame range and output parent folder, enable video if needed, and choose a codec. Add to Render Queue creates a job with an immutable project snapshot. Click **Render** to start enabled jobs; Pause after current pauses following jobs. Continue editing while a job renders.
 
-Each job has an enable switch and expandable **Render Settings** and **Output Module** rows. Render Settings chooses Work Area, Full Composition, or custom start/end frames and shutter settings. Output Module selects PNG, H.264, ProRes 422 or ProRes 4444. Click **Output To** to choose a new output parent folder. Save/Load Queue preserves jobs and codecs. Changing the active composition after queuing does not update that job’s snapshot.
+Each job has an enable switch and expandable **Render Settings** and **Output Module** rows. Render Settings chooses Work Area, Full Composition, or custom start/end frames and shutter settings. Output Module offers PNG or EXR sequences and H.264, HEVC, ProRes 422 or ProRes 4444 video. Use **Manage presets** to save a named output preset for reuse. Applying a preset leaves the job destination and frame range intact. The current render shows frame progress, elapsed time and estimated time left while rendering. Click **Output To** to choose a new output parent folder. Save/Load Queue preserves jobs and codecs. Changing the active composition after queuing does not update that job’s snapshot.
 
 | Output | Container | Transparency |
 | --- | --- | --- |
 | PNG sequence | Individual PNG files | Preserved |
-| H.264 | MP4 | Flattened over black |
+| H.264 / HEVC | MP4 | Flattened over black |
 | Apple ProRes 422 | MOV | Flattened over black |
 | Apple ProRes 4444 | MOV | Preserved |
 
-PNG frames are retained alongside video. Video currently starts from 8-bit RGBA and needs even dimensions. Each export uses a new folder with timing/completion metadata and the source snapshot. Existing exports are not overwritten.
+Enable **Keep PNG sequence** to retain PNG frames alongside video. Video currently starts from 8-bit RGBA and needs even dimensions. Each export uses a new folder with timing/completion metadata and the source snapshot. Existing exports are not overwritten.
 
 See [Known limits](LIMITATIONS.md) before using the alpha for a larger project.
 
@@ -105,11 +180,93 @@ New 2D timeline rows expose Position X/Y and Scale X/Y separately. Editing one a
 
 ## Effects and connected composition graphs
 
-Effects append to the stack. Click an effect name to select its component; Shift/Cmd-click adds another. Drag selected names up or down to reorder the group; a line marks the drop location. Delete or Backspace while hovering Effects deletes selected effects, never the layer. Each effect has a disclosure and eye icon. Add effects through Effects System. Eye icons enable/bypass effects. Tint maps luminance between black/white colors. The current local Curves implementation supports master/RGB/alpha curve channels and editable points; interpolation and the exact exposed controls depend on the effect schema. Automated curves tests passed in the 2026-10-03 run, but native visual acceptance was not performed. This updated implementation is not included in the GitHub 0.21.0 alpha.
+Effects append to the stack. Click an effect name to select its component; Shift/Cmd-click adds another. Drag selected names up or down to reorder the group; a line marks the drop location. Delete or Backspace while hovering Effects deletes selected effects, never the layer. Use the disclosure arrow to expand or collapse an effect. Add effects through Effects System. Eye icons enable/bypass effects. Tint maps luminance between black/white colors. The current local Curves implementation supports master/RGB/alpha curve channels and editable points; interpolation and the exact exposed controls depend on the effect schema. Automated curves tests passed in the 2026-10-03 run, but native visual acceptance was not performed. This updated implementation is not included in the GitHub 0.21.0 alpha.
+
+To animate an ordinary layer effect, expand **Effects** under that layer in the Timeline, then expand the effect. Each supported scalar parameter has its value control, key toggle and key lane on the same row; the lane is present before its first key. The key toggle samples the value at the current time indicator (CTI). In Effects or Properties, double-click the label of a supported effect parameter to reveal its exact instance and row in the Timeline. The Timeline opens the layer and effect, scrolls to the row, and highlights it without adding a key. Chroma screen color has separate R, G and B child rows, each with a matching lane. Particle System v2 exposes keyable emitter position/size, velocity, lifetime, seed and sprite size. In v2 Continuous mode, **Rate** is also keyable from the Timeline; its positive range is 0.001–1000 particles per second and the Graph Editor permits Hold or Linear interpolation. Start/end times and burst timing remain static. Select or drag keys; Delete removes selected keys, and double-click opens the key editor. Turn on **Graph Editor** to choose an effect property and interpolation, or drag weighted tangent handles where supported. J/K moves between timeline keys, including effect keys. Undo restores each completed edit.
 
 In Node Editor, switch from **Layer Effects** to **Composition Graph**. Add Layer Sources from selected timeline layers; add Effect, Composite, Matte Layer and Viewer / Output nodes. Drag an Image output onto a named input to connect them; clicking output then input also works. Right-click an input to disconnect. Select a node to edit its source, effect or blend/matte mode. Composite combines Background with Foreground. Matte Layer uses alpha or luma, optionally inverted.
 
 Enable **Use connected output** when the Viewer / Output is connected. That result drives the composition preview and newly queued renders. Cycles and incomplete enabled output graphs are rejected. The layer-effect view remains available. Composition graph nodes flatten each source layer to an image; they do not share a 3D depth buffer across source nodes.
+
+In a Workflow, select an effect node to show its inspector. Supported numeric
+properties and grouped color controls can be keyed at the Workflow Preview
+Frame; the sampled values and keys use the Workflow's frame rate and are saved
+in the canonical Workflow Book's effect. The Workflow output evaluates those
+keys. Each supported property has a compact key lane with previous/next-key
+controls. Clicking a lane selects the nearest exact key while preview seeks to
+the rounded, range-clamped frame; later value and key-toggle edits use that
+preview frame. Drag a visible key to a snapped, clamped Workflow frame; with a group selected,
+the visible anchor moves and the other keys keep their exact relative offsets.
+An occupied-frame collision is refused, and Escape cancels. Delete/Backspace
+removes the exact selected key. Accepted moves/deletes are one undoable edit;
+blank-lane, text-field, and outside-lane focus clears the target. Out-of-range
+keys remain accessible for selection/navigation/deletion through their badges
+but their badges cannot be dragged directly. A selected out-of-range key can
+move with a group when a visible key is the drag anchor. Lane navigation does
+not create a content undo entry.
+Shift-select multiple keys in one property lane, then Copy and Paste from the
+lane shortcuts or Edit menu. Paste aligns the earliest copied key to the
+current Workflow preview frame and preserves exact relative times, values,
+tangents, and interpolation. The destination must match effect kind, plug-in
+identity when applicable, and property. Existing tracks keep their
+interpolation; new tracks inherit the copied interpolation. A time collision
+rejects the paste atomically. Group paste and drag use a common exact time
+delta bounded by ±86,400 seconds. For drag, the visible anchor snaps to a
+rounded, range-clamped frame while other selected keys retain exact offsets and
+may move beyond the visible lane. An out-of-range badge cannot itself be
+dragged, though that key can move as a selected group member. Delete removes
+selected keys without moving them. Each accepted action is one undo step. Empty
+focused lanes consume Delete without changing the node or layer. Drag in blank
+space within a Workflow effect lane to select its visible keys: a plain drag
+replaces the selection and Shift-drag unions it with the current selection for
+that same property. The horizontal band spans the lane height and is clipped to
+the lane. It selects no clipped out-of-range badges. Selection changes no
+document, preview frame, or undo history; Escape, stale revisions, text focus,
+and modal state cancel the selection without editing the project. Marker drags
+remain separate. Cross-property selection, value-batch editing, and the Workflow
+curve editor remain unavailable.
+
+To edit one key's value directly, select its marker and use the selected-key
+value field in the Workflow inspector. It edits that exact numeric or R/G/B key,
+including off-frame keys; the regular property value controls still edit at the
+rounded preview frame. Enter, Tab, or a valid same-inspector blur commits a
+changed value as one undoable edit; confirming an unchanged value leaves
+history unchanged. Escape cancels; invalid input or stale context cannot write.
+The exact key time and neighboring key metadata are preserved, and the
+canonical Workflow output is rebuilt. This does not provide multi-key value
+editing or the full Workflow curve/tangent editor.
+
+Press Cmd+D or choose **Edit → Duplicate Keys** to duplicate the selected keys
+in the focused property. The first copy lands one Workflow frame after the
+last selected key; exact group offsets and key metadata are preserved. A
+collision refuses the entire edit, and Duplicate leaves the Copy/Paste
+clipboard unchanged. The native menu labels this action **Duplicate Keys**;
+otherwise Duplicate keeps its node/layer meaning. Text-focused and stale lane
+actions are consumed without duplicating a layer.
+
+Select **Edit → Select All** or press Cmd+A while a Workflow effect property
+lane has focus to select that property's keys. This selection does not change
+the document, preview frame, or undo history. In a focused Workflow lane, Cmd+X
+copies the exact selected keys to the session clipboard and removes them in one
+undoable edit. The clipboard changes only after the document commit succeeds;
+an empty or stale selection is a no-op. Text fields retain normal Select All
+and Cut behavior, and node clipboard shortcuts remain independent.
+Separately, for a bridged
+generated composition, supported inline effect edits in its
+timeline/graph mirror write through to the canonical Workflow effect by stable
+node ID and refresh the bridged instances. Stale edits are rejected atomically
+and node layout is preserved. Structural edits to a generated graph must be
+made in the Workflow editor. Manual graphs, ordinary Layer.effects, and
+nonbridged outputs are not synchronized into the Workflow Book. These controls
+cover supported numeric/color properties on the selected native effect node;
+they do not make every Workflow property animatable.
+
+When a Workflow refresh rebuilds a bridged composition, effect stacks on its
+generated child layers are retained only when their exact prior graph/node to
+layer ownership and compiled source identity still match. Separate bridge
+branches keep separate stacks; uncertain ownership rejects the refresh. This
+retains bridge-owned layer effects and does not make ordinary `Layer.effects`
+write through to the Workflow Book.
 
 ## Preview panel and timeline toolbar
 
@@ -119,7 +276,7 @@ The Timeline’s bottom toolbar contains Graph Editor, global Motion Blur, Combi
 
 ## Project sources and effect editing (0.24)
 
-Starter solids and imported legacy inline solids/shapes appear as Project items. Creating a solid creates both its reusable source and timeline instance in one undo step. Double-click a timeline layer name to inspect its source in Item viewer. Double-click artwork in Composition to open its source; double-click text still edits text live.
+Starter solids and imported legacy inline solids/shapes appear as Project items. Creating a solid creates both its reusable source and timeline instance in one undo step. Double-click a non-text layer in the Timeline or Composition to inspect its source. Double-click 2D text to edit on the canvas. Click away, press Escape, or press Command-Return to finish. The canvas editor uses its own font metrics for caret placement.
 
 Expand a timeline layer’s Effects disclosure to edit the same effect components as the Effects panel. Click effect names, Shift-click to add, drag to reorder, and Delete to remove the selected effects. Collapse state belongs to each layer. Cmd+C copies selected effects; select one or more destination layers and Cmd+V appends copies, including parameters and eye state. Copying a layer or Project item switches the clipboard back to that type.
 
@@ -132,6 +289,24 @@ Select keyframes and press Cmd+C. Move the playhead, then Cmd+V: the earliest co
 Shift-click adds/removes keys. Shift-drag from empty time space draws an additive selection rectangle in either the timeline or graph editor. It selects visible keys across the enclosed rows without scrubbing or moving clips. Release to finish; Escape cancels the selection gesture. Click a property label to select that property’s keys.
 
 Pasting replaces keys at matching property/time positions and is one undoable edit. Groups that violate the destination’s duration or property limits are rejected without partial changes. Times preserve seconds when copying between frame rates. Existing destination tracks retain their interpolation mode; new tracks inherit the copied mode, and tangent values are retained. Copying a layer, Project item or effect switches away from the keyframe clipboard.
+
+### Effect keyframe copy, cut and paste
+
+Select keys from one effect instance in the Timeline or Graph Editor and press
+Cmd+C. The clipboard stores the selected parameter names, relative key times,
+values, interpolation and tangents, so the source effect can be removed after
+Copy or Cut. Select the destination effect’s actual parameter row in the
+Timeline before pasting. The destination must be on the selected layer and have
+the same effect kind; plug-in effects also require the matching available
+plug-in. A single-property copy can only paste onto that same property. A
+multi-property copy maps each property by its original name. Clicking an
+unkeyed supported parameter row creates its track on paste. The earliest key
+lands at the CTI; invalid or out-of-range times reject the whole operation.
+
+Copy/Cut refuses a selection that mixes layer keys with effect keys or includes
+more than one effect instance. In a non-text-focused Timeline, Cmd+X copies and
+deletes the selected keys as one undoable document edit. Text fields keep their
+normal Cut behavior, and node clipboard shortcuts remain independent.
 
 ### Deselecting keyframes (0.25.1)
 

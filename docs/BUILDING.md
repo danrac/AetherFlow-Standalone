@@ -15,7 +15,7 @@ sh tools/build_movie.sh
 cargo run --offline --locked --bin aetherflow-studio
 ```
 
-`tools/cargo.sh` uses the isolated `.tooling` runtime when present, otherwise the installed Cargo on PATH. Build output stays in this checkout’s `target` directory. The app’s Rust package version is currently 0.1.0; desktop releases have separate versions, currently 0.21.0.
+`tools/cargo.sh` uses the isolated `.tooling` runtime when present, otherwise the installed Cargo on PATH. Build output stays in this checkout’s `target` directory. The app’s Rust package version is currently 0.1.0; the development application version is recorded separately in `APP_VERSION` (currently 1.02.33). The historical alpha source tag is `v0.21.0`.
 
 The media helper must be beside the studio executable. For development with the release helper, launch `target/release/aetherflow-studio`. A `cargo run` debug launch can omit native video functionality unless `afs-movie` is also copied beside that debug executable.
 
@@ -38,6 +38,22 @@ For local testing, the executables above are sufficient. To reproduce a publishe
 ### Fast local macOS test path
 
 For iterative Studio changes, use `python3 tools/build_local_test.py`. It incrementally builds the release executables, stages a side-by-side `out/local-test/AetherFlow Studio Local Test.app`, refreshes bundled effect workers from the checkout, and verifies the app bundle signature. It does not build a DMG or write to `/Applications`. To also create a direct, no-DMG installer package for an install-path check, use `python3 tools/build_local_test.py --pkg`; macOS Installer will require administrator authorization to install that package. Use `--skip-build` only when the release executables have already been rebuilt from the current source. The staging script replaces only its own marked local-test app; it preserves unrecognized files. When the local test is accepted, use the separate installer pipeline to build the full DMG.
+
+The grouped offline caption package is omitted from the fast local bundle by
+default. Pass `--with-caption-install-payload` to stage its verified payload and
+manifest under app Resources for testing Runtime Manager Install/Remove. The
+current payload is about 305 MiB; staging it does not install it into the user
+profile or download models.
+
+Camera and Roto sandbox helpers are opt-in staging inputs. Pass
+`--camera-helper-app /path/to/AetherFlowCameraSandbox.app` and/or
+`--roto-helper-app /path/to/AetherFlowRotoSandbox.app` to include and verify the
+corresponding helper. Use `--require-sandbox-helpers` with both paths when both
+must be present; staging fails if a requested helper is incomplete or fails
+presence/signature verification. This verifies packaged helper presence and
+signatures, not sandbox runtime behavior or artist acceptance. A previously
+staged app does not acquire helpers or later source changes automatically;
+rebuild and stage it again to validate the current code.
 
 ## Repository hygiene
 

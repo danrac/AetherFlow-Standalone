@@ -1,0 +1,255 @@
+{
+  "apiVersion": 1,
+  "id": "com.aetherflow.builtin.advanced-lightning",
+  "version": "1.0.0",
+  "name": "Advanced Lightning",
+  "category": "Generate",
+  "description": "Generate seeded lightning with two pinned endpoints, forks, and independent core and glow.",
+  "inputs": [
+    {
+      "id": "image",
+      "valueType": "image.rgba32f.premultiplied",
+      "description": "Premultiplied linear RGBA image.",
+      "units": "pixels",
+      "coordinateSpace": "top-left pixel-edge origin",
+      "timeDomain": "composition rational seconds"
+    }
+  ],
+  "outputs": [
+    {
+      "id": "image",
+      "valueType": "image.rgba32f.premultiplied",
+      "description": "Premultiplied linear RGBA image.",
+      "units": "pixels",
+      "coordinateSpace": "top-left pixel-edge origin",
+      "timeDomain": "composition rational seconds"
+    }
+  ],
+  "parameters": [
+    {
+      "id": "origin_x",
+      "name": "Origin X",
+      "valueType": "number",
+      "default": 0.25,
+      "minimum": -4,
+      "maximum": 5,
+      "units": "scalar",
+      "description": "Origin X."
+    },
+    {
+      "id": "origin_y",
+      "name": "Origin Y",
+      "valueType": "number",
+      "default": 0.2,
+      "minimum": -4,
+      "maximum": 5,
+      "units": "scalar",
+      "description": "Origin Y."
+    },
+    {
+      "id": "direction_x",
+      "name": "Direction X",
+      "valueType": "number",
+      "default": 0.75,
+      "minimum": -4,
+      "maximum": 5,
+      "units": "scalar",
+      "description": "Direction X."
+    },
+    {
+      "id": "direction_y",
+      "name": "Direction Y",
+      "valueType": "number",
+      "default": 0.8,
+      "minimum": -4,
+      "maximum": 5,
+      "units": "scalar",
+      "description": "Direction Y."
+    },
+    {
+      "id": "conductivity",
+      "name": "Conductivity State",
+      "valueType": "number",
+      "default": 10,
+      "minimum": 0,
+      "maximum": 100000,
+      "units": "scalar",
+      "description": "Conductivity State."
+    },
+    {
+      "id": "core_radius",
+      "name": "Core Radius",
+      "valueType": "number",
+      "default": 3,
+      "minimum": 0,
+      "maximum": 100,
+      "units": "pixels",
+      "description": "Core Radius."
+    },
+    {
+      "id": "core_opacity",
+      "name": "Core Opacity",
+      "valueType": "number",
+      "default": 75,
+      "minimum": 0,
+      "maximum": 100,
+      "units": "percent",
+      "description": "Core Opacity."
+    },
+    {
+      "id": "corer",
+      "name": "Core Color Red",
+      "valueType": "number",
+      "default": 1,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "scalar",
+      "description": "Core Color Red."
+    },
+    {
+      "id": "coreg",
+      "name": "Core Color Green",
+      "valueType": "number",
+      "default": 1,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "scalar",
+      "description": "Core Color Green."
+    },
+    {
+      "id": "coreb",
+      "name": "Core Color Blue",
+      "valueType": "number",
+      "default": 1,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "scalar",
+      "description": "Core Color Blue."
+    },
+    {
+      "id": "glow_radius",
+      "name": "Glow Radius",
+      "valueType": "number",
+      "default": 50,
+      "minimum": 0,
+      "maximum": 250,
+      "units": "pixels",
+      "description": "Glow Radius."
+    },
+    {
+      "id": "glow_opacity",
+      "name": "Glow Opacity",
+      "valueType": "number",
+      "default": 50,
+      "minimum": 0,
+      "maximum": 100,
+      "units": "percent",
+      "description": "Glow Opacity."
+    },
+    {
+      "id": "glowr",
+      "name": "Glow Color Red",
+      "valueType": "number",
+      "default": 0.25,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "scalar",
+      "description": "Glow Color Red."
+    },
+    {
+      "id": "glowg",
+      "name": "Glow Color Green",
+      "valueType": "number",
+      "default": 0.35,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "scalar",
+      "description": "Glow Color Green."
+    },
+    {
+      "id": "glowb",
+      "name": "Glow Color Blue",
+      "valueType": "number",
+      "default": 1,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "scalar",
+      "description": "Glow Color Blue."
+    },
+    {
+      "id": "turbulence",
+      "name": "Turbulence",
+      "valueType": "number",
+      "default": 1,
+      "minimum": 0,
+      "maximum": 4,
+      "units": "scalar",
+      "description": "Turbulence."
+    },
+    {
+      "id": "forking",
+      "name": "Forking",
+      "valueType": "number",
+      "default": 25,
+      "minimum": 0,
+      "maximum": 100,
+      "units": "percent",
+      "description": "Forking."
+    },
+    {
+      "id": "decay",
+      "name": "Decay",
+      "valueType": "number",
+      "default": 0.3,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "scalar",
+      "description": "Decay."
+    },
+    {
+      "id": "complexity",
+      "name": "Complexity",
+      "valueType": "integer",
+      "default": 12,
+      "minimum": 2,
+      "maximum": 32,
+      "units": "scalar",
+      "description": "Complexity."
+    },
+    {
+      "id": "composite",
+      "name": "Composite On Original",
+      "valueType": "integer",
+      "default": 1,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "toggle",
+      "description": "Composite On Original."
+    }
+  ],
+  "preconditions": [
+    "Input dimensions must be non-zero and image data finite."
+  ],
+  "sideEffects": [],
+  "permissions": [
+    "render.image.read",
+    "render.image.write"
+  ],
+  "undoBehavior": "Parameter edits use one validated document command.",
+  "implementation": {
+    "kind": "gpu.compute.wgsl.v1",
+    "version": 1,
+    "command": "",
+    "args": []
+  },
+  "gpu": {
+    "shaderPath": "advanced_lightning.wgsl",
+    "entryPoint": "main",
+    "workgroupSize": [
+      8,
+      8,
+      1
+    ],
+    "abi": "rgba32f-effect.v1"
+  }
+}

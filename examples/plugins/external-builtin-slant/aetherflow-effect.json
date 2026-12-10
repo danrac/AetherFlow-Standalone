@@ -1,0 +1,155 @@
+{
+  "apiVersion": 1,
+  "id": "com.aetherflow.builtin.slant",
+  "version": "1.0.0",
+  "name": "Slant",
+  "category": "Distort",
+  "description": "Lean the layer around a floor point and fill uncovered areas if desired.",
+  "inputs": [
+    {
+      "id": "image",
+      "valueType": "image.rgba32f.premultiplied",
+      "description": "Premultiplied linear RGBA image.",
+      "units": "pixels",
+      "coordinateSpace": "top-left pixel-edge origin",
+      "timeDomain": "composition rational seconds"
+    }
+  ],
+  "outputs": [
+    {
+      "id": "image",
+      "valueType": "image.rgba32f.premultiplied",
+      "description": "Premultiplied linear RGBA image.",
+      "units": "pixels",
+      "coordinateSpace": "top-left pixel-edge origin",
+      "timeDomain": "composition rational seconds"
+    }
+  ],
+  "parameters": [
+    {
+      "id": "slant",
+      "name": "Slant",
+      "valueType": "number",
+      "default": 0,
+      "minimum": -1000,
+      "maximum": 1000,
+      "units": "percent",
+      "description": "Slant."
+    },
+    {
+      "id": "stretch",
+      "name": "Stretching",
+      "valueType": "integer",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "boolean",
+      "description": "Stretching."
+    },
+    {
+      "id": "height",
+      "name": "Height",
+      "valueType": "number",
+      "default": 100,
+      "minimum": -1000,
+      "maximum": 1000,
+      "units": "percent",
+      "description": "Height."
+    },
+    {
+      "id": "floor_x",
+      "name": "Floor X",
+      "valueType": "number",
+      "default": 0.5,
+      "minimum": -8,
+      "maximum": 8,
+      "units": "normalized",
+      "description": "Floor X."
+    },
+    {
+      "id": "floor_y",
+      "name": "Floor Y",
+      "valueType": "number",
+      "default": 1,
+      "minimum": -8,
+      "maximum": 8,
+      "units": "normalized",
+      "description": "Floor Y."
+    },
+    {
+      "id": "set_color",
+      "name": "Set Color",
+      "valueType": "integer",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "boolean",
+      "description": "Set Color."
+    },
+    {
+      "id": "fillr",
+      "name": "Color Red",
+      "valueType": "number",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "scalar",
+      "description": "Color Red."
+    },
+    {
+      "id": "fillg",
+      "name": "Color Green",
+      "valueType": "number",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "scalar",
+      "description": "Color Green."
+    },
+    {
+      "id": "fillb",
+      "name": "Color Blue",
+      "valueType": "number",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "scalar",
+      "description": "Color Blue."
+    },
+    {
+      "id": "fill_alpha",
+      "name": "Color Opacity",
+      "valueType": "number",
+      "default": 100,
+      "minimum": 0,
+      "maximum": 100,
+      "units": "percent",
+      "description": "Color Opacity."
+    }
+  ],
+  "preconditions": [
+    "Input dimensions must be non-zero and image data finite."
+  ],
+  "sideEffects": [],
+  "permissions": [
+    "render.image.read",
+    "render.image.write"
+  ],
+  "undoBehavior": "Parameter edits use one validated document command.",
+  "implementation": {
+    "kind": "gpu.compute.wgsl.v1",
+    "version": 1,
+    "command": "",
+    "args": []
+  },
+  "gpu": {
+    "shaderPath": "slant.wgsl",
+    "entryPoint": "main",
+    "workgroupSize": [
+      8,
+      8,
+      1
+    ],
+    "abi": "rgba32f-effect.v1"
+  }
+}

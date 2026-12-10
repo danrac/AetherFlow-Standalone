@@ -1,0 +1,158 @@
+{
+  "apiVersion": 1,
+  "id": "com.aetherflow.builtin.roughen-edges",
+  "version": "1.0.0",
+  "name": "Roughen Edges",
+  "category": "Stylize",
+  "description": "Break up an existing alpha edge with deterministic fractal erosion.",
+  "inputs": [
+    {
+      "id": "image",
+      "valueType": "image.rgba32f.premultiplied",
+      "description": "Premultiplied linear RGBA image.",
+      "units": "pixels",
+      "coordinateSpace": "top-left pixel-edge origin",
+      "timeDomain": "composition rational seconds"
+    }
+  ],
+  "outputs": [
+    {
+      "id": "image",
+      "valueType": "image.rgba32f.premultiplied",
+      "description": "Processed premultiplied linear RGBA image.",
+      "units": "pixels",
+      "coordinateSpace": "top-left pixel-edge origin",
+      "timeDomain": "composition rational seconds"
+    }
+  ],
+  "parameters": [
+    {
+      "id": "amount",
+      "name": "Border",
+      "valueType": "number",
+      "description": "Border.",
+      "units": "pixels",
+      "default": 8,
+      "minimum": 0,
+      "maximum": 128
+    },
+    {
+      "id": "scale",
+      "name": "Scale",
+      "valueType": "number",
+      "description": "Scale.",
+      "units": "pixels",
+      "default": 32,
+      "minimum": 1,
+      "maximum": 1024
+    },
+    {
+      "id": "sharpness",
+      "name": "Edge Sharpness",
+      "valueType": "number",
+      "description": "Edge Sharpness.",
+      "units": "normalized",
+      "default": 3,
+      "minimum": 0.1,
+      "maximum": 10
+    },
+    {
+      "id": "influence",
+      "name": "Fractal Influence",
+      "valueType": "number",
+      "description": "Fractal Influence.",
+      "units": "normalized",
+      "default": 0.75,
+      "minimum": 0,
+      "maximum": 1
+    },
+    {
+      "id": "stretch",
+      "name": "Width / Height",
+      "valueType": "number",
+      "description": "Width / Height.",
+      "units": "normalized",
+      "default": 1,
+      "minimum": 0.1,
+      "maximum": 10
+    },
+    {
+      "id": "offset_x",
+      "name": "Offset X",
+      "valueType": "number",
+      "description": "Offset X.",
+      "units": "pixels",
+      "default": 0,
+      "minimum": -8192,
+      "maximum": 8192
+    },
+    {
+      "id": "offset_y",
+      "name": "Offset Y",
+      "valueType": "number",
+      "description": "Offset Y.",
+      "units": "pixels",
+      "default": 0,
+      "minimum": -8192,
+      "maximum": 8192
+    },
+    {
+      "id": "complexity",
+      "name": "Complexity",
+      "valueType": "integer",
+      "description": "Complexity.",
+      "units": "integer",
+      "default": 3,
+      "minimum": 1,
+      "maximum": 6
+    },
+    {
+      "id": "evolution",
+      "name": "Evolution",
+      "valueType": "number",
+      "description": "Evolution.",
+      "units": "revolutions",
+      "default": 0,
+      "minimum": -1000,
+      "maximum": 1000
+    },
+    {
+      "id": "seed",
+      "name": "Random Seed",
+      "valueType": "integer",
+      "description": "Random Seed.",
+      "units": "integer",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 65535
+    }
+  ],
+  "preconditions": [
+    "Input dimensions must be non-zero and image data finite."
+  ],
+  "sideEffects": [],
+  "permissions": [
+    "render.image.read",
+    "render.image.write"
+  ],
+  "undoBehavior": "Parameter edits use one validated document command.",
+  "implementation": {
+    "kind": "gpu.compute.wgsl.v1",
+    "version": 1,
+    "command": "",
+    "args": []
+  },
+  "gpu": {
+    "shaderPath": "roughen_edges.wgsl",
+    "entryPoint": "main",
+    "workgroupSize": [
+      8,
+      8,
+      1
+    ],
+    "abi": "rgba32f-effect.v1",
+    "passes": [
+      "main"
+    ]
+  }
+}

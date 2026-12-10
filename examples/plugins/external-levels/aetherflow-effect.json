@@ -1,0 +1,405 @@
+{
+  "apiVersion": 1,
+  "id": "studio.aetherflow.levels",
+  "version": "1.0.0",
+  "name": "Levels",
+  "category": "Color",
+  "description": "Master RGB, per-channel, and alpha input/output levels with gamma and independent clipping.",
+  "inputs": [
+    {
+      "id": "image",
+      "valueType": "image.rgba32f.premultiplied",
+      "description": "Premultiplied linear RGBA image.",
+      "units": "pixels",
+      "coordinateSpace": "top-left pixel-edge origin",
+      "timeDomain": "composition rational seconds"
+    }
+  ],
+  "outputs": [
+    {
+      "id": "image",
+      "valueType": "image.rgba32f.premultiplied",
+      "description": "Levels-adjusted image.",
+      "units": "pixels",
+      "coordinateSpace": "top-left pixel-edge origin",
+      "timeDomain": "composition rational seconds"
+    }
+  ],
+  "parameters": [
+    {
+      "id": "rgbInputBlack",
+      "name": "RGB Input Black",
+      "valueType": "number",
+      "description": "Levels input black point for the RGB channel.",
+      "units": "scene-linear",
+      "default": 0.0,
+      "minimum": -16.0,
+      "maximum": 16.0
+    },
+    {
+      "id": "rgbInputWhite",
+      "name": "RGB Input White",
+      "valueType": "number",
+      "description": "Levels input white point for the RGB channel.",
+      "units": "scene-linear",
+      "default": 1.0,
+      "minimum": -16.0,
+      "maximum": 16.0
+    },
+    {
+      "id": "rgbGamma",
+      "name": "RGB Gamma",
+      "valueType": "number",
+      "description": "Levels gamma point for the RGB channel.",
+      "units": "scene-linear",
+      "default": 1.0,
+      "minimum": 0.01,
+      "maximum": 10.0
+    },
+    {
+      "id": "rgbOutputBlack",
+      "name": "RGB Output Black",
+      "valueType": "number",
+      "description": "Levels output black point for the RGB channel.",
+      "units": "scene-linear",
+      "default": 0.0,
+      "minimum": -16.0,
+      "maximum": 16.0
+    },
+    {
+      "id": "rgbOutputWhite",
+      "name": "RGB Output White",
+      "valueType": "number",
+      "description": "Levels output white point for the RGB channel.",
+      "units": "scene-linear",
+      "default": 1.0,
+      "minimum": -16.0,
+      "maximum": 16.0
+    },
+    {
+      "id": "rgbClipBlack",
+      "name": "RGB Clip Black",
+      "valueType": "integer",
+      "description": "Boolean clip control represented as 0 or 1.",
+      "units": "boolean",
+      "default": 1,
+      "minimum": 0,
+      "maximum": 1
+    },
+    {
+      "id": "rgbClipWhite",
+      "name": "RGB Clip White",
+      "valueType": "integer",
+      "description": "Boolean clip control represented as 0 or 1.",
+      "units": "boolean",
+      "default": 1,
+      "minimum": 0,
+      "maximum": 1
+    },
+    {
+      "id": "redInputBlack",
+      "name": "Red Input Black",
+      "valueType": "number",
+      "description": "Levels input black point for the Red channel.",
+      "units": "scene-linear",
+      "default": 0.0,
+      "minimum": -16.0,
+      "maximum": 16.0
+    },
+    {
+      "id": "redInputWhite",
+      "name": "Red Input White",
+      "valueType": "number",
+      "description": "Levels input white point for the Red channel.",
+      "units": "scene-linear",
+      "default": 1.0,
+      "minimum": -16.0,
+      "maximum": 16.0
+    },
+    {
+      "id": "redGamma",
+      "name": "Red Gamma",
+      "valueType": "number",
+      "description": "Levels gamma point for the Red channel.",
+      "units": "scene-linear",
+      "default": 1.0,
+      "minimum": 0.01,
+      "maximum": 10.0
+    },
+    {
+      "id": "redOutputBlack",
+      "name": "Red Output Black",
+      "valueType": "number",
+      "description": "Levels output black point for the Red channel.",
+      "units": "scene-linear",
+      "default": 0.0,
+      "minimum": -16.0,
+      "maximum": 16.0
+    },
+    {
+      "id": "redOutputWhite",
+      "name": "Red Output White",
+      "valueType": "number",
+      "description": "Levels output white point for the Red channel.",
+      "units": "scene-linear",
+      "default": 1.0,
+      "minimum": -16.0,
+      "maximum": 16.0
+    },
+    {
+      "id": "redClipBlack",
+      "name": "Red Clip Black",
+      "valueType": "integer",
+      "description": "Boolean clip control represented as 0 or 1.",
+      "units": "boolean",
+      "default": 1,
+      "minimum": 0,
+      "maximum": 1
+    },
+    {
+      "id": "redClipWhite",
+      "name": "Red Clip White",
+      "valueType": "integer",
+      "description": "Boolean clip control represented as 0 or 1.",
+      "units": "boolean",
+      "default": 1,
+      "minimum": 0,
+      "maximum": 1
+    },
+    {
+      "id": "greenInputBlack",
+      "name": "Green Input Black",
+      "valueType": "number",
+      "description": "Levels input black point for the Green channel.",
+      "units": "scene-linear",
+      "default": 0.0,
+      "minimum": -16.0,
+      "maximum": 16.0
+    },
+    {
+      "id": "greenInputWhite",
+      "name": "Green Input White",
+      "valueType": "number",
+      "description": "Levels input white point for the Green channel.",
+      "units": "scene-linear",
+      "default": 1.0,
+      "minimum": -16.0,
+      "maximum": 16.0
+    },
+    {
+      "id": "greenGamma",
+      "name": "Green Gamma",
+      "valueType": "number",
+      "description": "Levels gamma point for the Green channel.",
+      "units": "scene-linear",
+      "default": 1.0,
+      "minimum": 0.01,
+      "maximum": 10.0
+    },
+    {
+      "id": "greenOutputBlack",
+      "name": "Green Output Black",
+      "valueType": "number",
+      "description": "Levels output black point for the Green channel.",
+      "units": "scene-linear",
+      "default": 0.0,
+      "minimum": -16.0,
+      "maximum": 16.0
+    },
+    {
+      "id": "greenOutputWhite",
+      "name": "Green Output White",
+      "valueType": "number",
+      "description": "Levels output white point for the Green channel.",
+      "units": "scene-linear",
+      "default": 1.0,
+      "minimum": -16.0,
+      "maximum": 16.0
+    },
+    {
+      "id": "greenClipBlack",
+      "name": "Green Clip Black",
+      "valueType": "integer",
+      "description": "Boolean clip control represented as 0 or 1.",
+      "units": "boolean",
+      "default": 1,
+      "minimum": 0,
+      "maximum": 1
+    },
+    {
+      "id": "greenClipWhite",
+      "name": "Green Clip White",
+      "valueType": "integer",
+      "description": "Boolean clip control represented as 0 or 1.",
+      "units": "boolean",
+      "default": 1,
+      "minimum": 0,
+      "maximum": 1
+    },
+    {
+      "id": "blueInputBlack",
+      "name": "Blue Input Black",
+      "valueType": "number",
+      "description": "Levels input black point for the Blue channel.",
+      "units": "scene-linear",
+      "default": 0.0,
+      "minimum": -16.0,
+      "maximum": 16.0
+    },
+    {
+      "id": "blueInputWhite",
+      "name": "Blue Input White",
+      "valueType": "number",
+      "description": "Levels input white point for the Blue channel.",
+      "units": "scene-linear",
+      "default": 1.0,
+      "minimum": -16.0,
+      "maximum": 16.0
+    },
+    {
+      "id": "blueGamma",
+      "name": "Blue Gamma",
+      "valueType": "number",
+      "description": "Levels gamma point for the Blue channel.",
+      "units": "scene-linear",
+      "default": 1.0,
+      "minimum": 0.01,
+      "maximum": 10.0
+    },
+    {
+      "id": "blueOutputBlack",
+      "name": "Blue Output Black",
+      "valueType": "number",
+      "description": "Levels output black point for the Blue channel.",
+      "units": "scene-linear",
+      "default": 0.0,
+      "minimum": -16.0,
+      "maximum": 16.0
+    },
+    {
+      "id": "blueOutputWhite",
+      "name": "Blue Output White",
+      "valueType": "number",
+      "description": "Levels output white point for the Blue channel.",
+      "units": "scene-linear",
+      "default": 1.0,
+      "minimum": -16.0,
+      "maximum": 16.0
+    },
+    {
+      "id": "blueClipBlack",
+      "name": "Blue Clip Black",
+      "valueType": "integer",
+      "description": "Boolean clip control represented as 0 or 1.",
+      "units": "boolean",
+      "default": 1,
+      "minimum": 0,
+      "maximum": 1
+    },
+    {
+      "id": "blueClipWhite",
+      "name": "Blue Clip White",
+      "valueType": "integer",
+      "description": "Boolean clip control represented as 0 or 1.",
+      "units": "boolean",
+      "default": 1,
+      "minimum": 0,
+      "maximum": 1
+    },
+    {
+      "id": "alphaInputBlack",
+      "name": "Alpha Input Black",
+      "valueType": "number",
+      "description": "Levels input black point for the Alpha channel.",
+      "units": "alpha",
+      "default": 0.0,
+      "minimum": 0.0,
+      "maximum": 1.0
+    },
+    {
+      "id": "alphaInputWhite",
+      "name": "Alpha Input White",
+      "valueType": "number",
+      "description": "Levels input white point for the Alpha channel.",
+      "units": "alpha",
+      "default": 1.0,
+      "minimum": 0.0,
+      "maximum": 1.0
+    },
+    {
+      "id": "alphaGamma",
+      "name": "Alpha Gamma",
+      "valueType": "number",
+      "description": "Levels gamma point for the Alpha channel.",
+      "units": "alpha",
+      "default": 1.0,
+      "minimum": 0.01,
+      "maximum": 10.0
+    },
+    {
+      "id": "alphaOutputBlack",
+      "name": "Alpha Output Black",
+      "valueType": "number",
+      "description": "Levels output black point for the Alpha channel.",
+      "units": "alpha",
+      "default": 0.0,
+      "minimum": 0.0,
+      "maximum": 1.0
+    },
+    {
+      "id": "alphaOutputWhite",
+      "name": "Alpha Output White",
+      "valueType": "number",
+      "description": "Levels output white point for the Alpha channel.",
+      "units": "alpha",
+      "default": 1.0,
+      "minimum": 0.0,
+      "maximum": 1.0
+    },
+    {
+      "id": "alphaClipBlack",
+      "name": "Alpha Clip Black",
+      "valueType": "integer",
+      "description": "Boolean clip control represented as 0 or 1.",
+      "units": "boolean",
+      "default": 1,
+      "minimum": 0,
+      "maximum": 1
+    },
+    {
+      "id": "alphaClipWhite",
+      "name": "Alpha Clip White",
+      "valueType": "integer",
+      "description": "Boolean clip control represented as 0 or 1.",
+      "units": "boolean",
+      "default": 1,
+      "minimum": 0,
+      "maximum": 1
+    }
+  ],
+  "preconditions": [
+    "Input dimensions must be non-zero and image data finite."
+  ],
+  "sideEffects": [],
+  "permissions": [
+    "render.image.read",
+    "render.image.write"
+  ],
+  "undoBehavior": "Parameter edits use a validated document command.",
+  "implementation": {
+    "kind": "gpu.compute.wgsl.v1",
+    "version": 1,
+    "command": "",
+    "args": []
+  },
+  "gpu": {
+    "shaderPath": "levels.wgsl",
+    "entryPoint": "main",
+    "workgroupSize": [
+      8,
+      8,
+      1
+    ],
+    "abi": "rgba32f-effect.v1"
+  }
+}

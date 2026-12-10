@@ -1,0 +1,245 @@
+{
+  "apiVersion": 1,
+  "id": "com.aetherflow.builtin.paint-beads",
+  "version": "1.0.0",
+  "name": "Paint Beads",
+  "category": "Generate",
+  "description": "Paint a seeded cluster of highlighted beads at an animatable brush position.",
+  "inputs": [
+    {
+      "id": "image",
+      "valueType": "image.rgba32f.premultiplied",
+      "description": "Premultiplied linear RGBA image.",
+      "units": "pixels",
+      "coordinateSpace": "top-left pixel-edge origin",
+      "timeDomain": "composition rational seconds"
+    }
+  ],
+  "outputs": [
+    {
+      "id": "image",
+      "valueType": "image.rgba32f.premultiplied",
+      "description": "Premultiplied linear RGBA image.",
+      "units": "pixels",
+      "coordinateSpace": "top-left pixel-edge origin",
+      "timeDomain": "composition rational seconds"
+    }
+  ],
+  "parameters": [
+    {
+      "id": "brush_x",
+      "name": "Brush Position X",
+      "valueType": "number",
+      "default": 0.5,
+      "minimum": -2,
+      "maximum": 3,
+      "units": "normalized",
+      "description": "Brush Position X."
+    },
+    {
+      "id": "brush_y",
+      "name": "Brush Position Y",
+      "valueType": "number",
+      "default": 0.5,
+      "minimum": -2,
+      "maximum": 3,
+      "units": "normalized",
+      "description": "Brush Position Y."
+    },
+    {
+      "id": "width",
+      "name": "Stroke Width",
+      "valueType": "number",
+      "default": 25,
+      "minimum": 0,
+      "maximum": 500,
+      "units": "pixels",
+      "description": "Stroke Width."
+    },
+    {
+      "id": "density",
+      "name": "Density",
+      "valueType": "integer",
+      "default": 5,
+      "minimum": 0,
+      "maximum": 32,
+      "units": "integer",
+      "description": "Density."
+    },
+    {
+      "id": "reflection",
+      "name": "Reflection Direction",
+      "valueType": "number",
+      "default": 45,
+      "minimum": -360,
+      "maximum": 360,
+      "units": "degrees",
+      "description": "Reflection Direction."
+    },
+    {
+      "id": "strength",
+      "name": "Strength",
+      "valueType": "number",
+      "default": 100,
+      "minimum": 0,
+      "maximum": 100,
+      "units": "percent",
+      "description": "Strength."
+    },
+    {
+      "id": "style",
+      "name": "Style",
+      "valueType": "integer",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "enum",
+      "description": "Style."
+    },
+    {
+      "id": "wobble_x",
+      "name": "Wobble Width",
+      "valueType": "number",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 300,
+      "units": "pixels",
+      "description": "Wobble Width."
+    },
+    {
+      "id": "wobble_y",
+      "name": "Wobble Height",
+      "valueType": "number",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 300,
+      "units": "pixels",
+      "description": "Wobble Height."
+    },
+    {
+      "id": "speed",
+      "name": "Wobble Speed",
+      "valueType": "number",
+      "default": 1,
+      "minimum": -10,
+      "maximum": 10,
+      "units": "scalar",
+      "description": "Wobble Speed."
+    },
+    {
+      "id": "ambient",
+      "name": "Ambient",
+      "valueType": "number",
+      "default": 0.55,
+      "minimum": 0,
+      "maximum": 2,
+      "units": "scalar",
+      "description": "Ambient."
+    },
+    {
+      "id": "seed",
+      "name": "Random Seed",
+      "valueType": "integer",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 10000,
+      "units": "integer",
+      "description": "Random Seed."
+    },
+    {
+      "id": "height",
+      "name": "Light Elevation",
+      "valueType": "number",
+      "default": 45,
+      "minimum": -90,
+      "maximum": 90,
+      "units": "degrees",
+      "description": "Light Elevation."
+    },
+    {
+      "id": "diffuse",
+      "name": "Diffuse",
+      "valueType": "number",
+      "default": 0.4,
+      "minimum": 0,
+      "maximum": 2,
+      "units": "scalar",
+      "description": "Diffuse."
+    },
+    {
+      "id": "specular",
+      "name": "Specular",
+      "valueType": "number",
+      "default": 0.65,
+      "minimum": 0,
+      "maximum": 2,
+      "units": "scalar",
+      "description": "Specular."
+    },
+    {
+      "id": "gloss",
+      "name": "Gloss",
+      "valueType": "number",
+      "default": 24,
+      "minimum": 1,
+      "maximum": 100,
+      "units": "scalar",
+      "description": "Gloss."
+    },
+    {
+      "id": "color_r",
+      "name": "Color Red",
+      "valueType": "number",
+      "default": 0.9,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "scalar",
+      "description": "Color Red."
+    },
+    {
+      "id": "color_g",
+      "name": "Color Green",
+      "valueType": "number",
+      "default": 0.9,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "scalar",
+      "description": "Color Green."
+    },
+    {
+      "id": "color_b",
+      "name": "Color Blue",
+      "valueType": "number",
+      "default": 0.9,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "scalar",
+      "description": "Color Blue."
+    }
+  ],
+  "preconditions": [
+    "Input dimensions must be non-zero and image data finite."
+  ],
+  "sideEffects": [],
+  "permissions": [
+    "render.image.read",
+    "render.image.write"
+  ],
+  "undoBehavior": "Parameter edits use one validated document command.",
+  "implementation": {
+    "kind": "gpu.compute.wgsl.v1",
+    "version": 1,
+    "command": "",
+    "args": []
+  },
+  "gpu": {
+    "shaderPath": "paint_beads.wgsl",
+    "entryPoint": "main",
+    "workgroupSize": [
+      8,
+      8,
+      1
+    ],
+    "abi": "rgba32f-effect.v1"
+  }
+}

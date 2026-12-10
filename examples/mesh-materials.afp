@@ -1,0 +1,215 @@
+AETHERFLOW PROJECT 1
+{
+  "format": "aetherflow.project",
+  "schemaVersion": 1,
+  "requiredFeatures": [
+    "color-effects.v1",
+    "composition-instances.v1",
+    "composition.v1",
+    "eased-tracks.v1",
+    "linear-tracks.v1",
+    "media-sources.v1",
+    "normal-over.v1",
+    "project-items.v1",
+    "solid.v1",
+    "transform-2d.v1",
+    "layer-timing.v1",
+    "object-transform-3d.v1",
+    "surface-lighting.v1",
+    "scene-3d.v1"
+  ],
+  "documentId": "timeline-playground",
+  "assets": [
+    {
+      "id": "cube",
+      "name": "Cube geometry",
+      "type": "mesh",
+      "size": [
+        512,
+        512
+      ],
+      "colorLinear": [
+        1,
+        1,
+        1,
+        1
+      ],
+      "path": "media/Cube.obj"
+    }
+  ],
+  "compositions": [
+    {
+      "id": "main",
+      "name": "Mesh materials",
+      "width": 640,
+      "height": 360,
+      "fps": {
+        "num": 24,
+        "den": 1
+      },
+      "duration": {
+        "num": 4,
+        "den": 1
+      },
+      "workingSpace": "linear-srgb",
+      "coverage": "pixel-center-point-v1",
+      "layerOrder": [
+        "copper-mesh",
+        "blue-mesh"
+      ],
+      "layers": [
+        {
+          "id": "copper-mesh",
+          "type": "solid",
+          "name": "Warm material",
+          "size": [
+            512,
+            512
+          ],
+          "colorLinear": [
+            1,
+            1,
+            1,
+            1
+          ],
+          "position": [
+            200,
+            180
+          ],
+          "opacity": 1,
+          "visible": true,
+          "blend": "normal",
+          "tracks": [],
+          "source": "cube",
+          "transform": {
+            "rotation": 0,
+            "scale": [
+              0.65,
+              0.65
+            ],
+            "anchor": [
+              256,
+              256
+            ]
+          },
+          "objectTransform": {
+            "position": [
+              0,
+              0,
+              0
+            ],
+            "rotation": [
+              20,
+              35,
+              0
+            ],
+            "scale": [
+              1,
+              1,
+              1
+            ]
+          },
+          "scene3d": true
+        },
+        {
+          "id": "blue-mesh",
+          "type": "solid",
+          "name": "Cool material",
+          "size": [
+            512,
+            512
+          ],
+          "colorLinear": [
+            1,
+            1,
+            1,
+            1
+          ],
+          "position": [
+            440,
+            180
+          ],
+          "opacity": 1,
+          "visible": true,
+          "blend": "normal",
+          "tracks": [],
+          "source": "cube",
+          "transform": {
+            "rotation": 0,
+            "scale": [
+              0.65,
+              0.65
+            ],
+            "anchor": [
+              256,
+              256
+            ]
+          },
+          "objectTransform": {
+            "position": [
+              0,
+              0,
+              0
+            ],
+            "rotation": [
+              20,
+              35,
+              0
+            ],
+            "scale": [
+              1,
+              1,
+              1
+            ]
+          },
+          "scene3d": true
+        }
+      ]
+    }
+  ],
+  "extensions": {
+    "org.aetherflow.surface-lighting": {
+      "version": 1,
+      "materials": {
+        "copper-mesh": {
+          "enabled": true,
+          "color": [
+            0.7,
+            0.2,
+            0.04
+          ],
+          "roughness": 0.6,
+          "specular": 0.15,
+          "emission": 0
+        },
+        "blue-mesh": {
+          "enabled": true,
+          "color": [
+            0.05,
+            0.3,
+            0.7
+          ],
+          "roughness": 0.25,
+          "specular": 0.6,
+          "emission": 0
+        }
+      },
+      "lights": {
+        "main": {
+          "ambient": 0.15,
+          "intensity": 1,
+          "color": [
+            1,
+            1,
+            1
+          ],
+          "direction": [
+            0.3,
+            -0.5,
+            0.8
+          ]
+        }
+      }
+    }
+  }
+}

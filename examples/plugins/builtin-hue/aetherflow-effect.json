@@ -1,0 +1,55 @@
+{
+  "apiVersion": 1,
+  "id": "studio.aetherflow.hue",
+  "version": "1.0.0",
+  "name": "Hue",
+  "category": "Color",
+  "description": "Rotate linear RGB hue around the neutral axis, in degrees.",
+  "inputs": [
+    {
+      "id": "image",
+      "valueType": "image.rgba32f.premultiplied",
+      "description": "Premultiplied linear RGBA image.",
+      "units": "pixels",
+      "coordinateSpace": "top-left pixel-edge origin",
+      "timeDomain": "composition rational seconds"
+    }
+  ],
+  "outputs": [
+    {
+      "id": "image",
+      "valueType": "image.rgba32f.premultiplied",
+      "description": "Hue output with alpha preserved.",
+      "units": "pixels",
+      "coordinateSpace": "top-left pixel-edge origin",
+      "timeDomain": "composition rational seconds"
+    }
+  ],
+  "parameters": [
+    {
+      "id": "amount",
+      "name": "Hue",
+      "valueType": "number",
+      "description": "Rotate linear RGB hue around the neutral axis, in degrees.",
+      "units": "degrees",
+      "default": 0.0,
+      "minimum": -180.0,
+      "maximum": 180.0
+    }
+  ],
+  "preconditions": [
+    "Input dimensions must be non-zero and image data finite."
+  ],
+  "sideEffects": [],
+  "permissions": [
+    "render.image.read",
+    "render.image.write"
+  ],
+  "undoBehavior": "Parameter edits use a validated document command.",
+  "implementation": {
+    "kind": "host.builtin.image.v1",
+    "version": 1,
+    "command": "hue",
+    "args": []
+  }
+}
