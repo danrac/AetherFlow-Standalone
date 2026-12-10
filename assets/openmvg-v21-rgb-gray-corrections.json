@@ -1,0 +1,17 @@
+{
+  "format": "OMVGGRAY21 + 524288 little-endian u32 correction words",
+  "gray_formula": "floor((30*R + 59*G + 11*B)/100) - correction_bit[R*65536 + G*256 + B]",
+  "correction_count": 38381,
+  "upward_correction_count": 0,
+  "source": "OpenMVG v2.1 openMVG/image/image_converter.hpp Convert<RGBColor, unsigned char>",
+  "source_sha256": "112ba66fa14e631b8d23d658c47b14a9e3491735c9bdfec6dede3c2a0fe7d699",
+  "source_license": "Mozilla Public License 2.0 (header notice)",
+  "generator": "tools/camera/openmvg_rgb_gray_corrections_v21.cpp",
+  "generator_sha256": "6c9201e41116216bc9cf4e59ecd660d70d2de9cc01b5e140b1e084aad7a63ab4",
+  "compiler": "Apple clang 21.0.0 (clang-2100.1.1.101), macOS arm64",
+  "compiler_flags": "-std=c++17 -O3 -DNDEBUG; matches pinned OpenMVG CMake Release flags -O3 -DNDEBUG",
+  "floating_point_contraction": "compiler default; no explicit FMA/contraction override",
+  "asset_sha256": "c4b19917da45160b3376f8d4cd66e7e5293061ba684209062b9654da84a37569",
+  "asset_bytes": 2097162,
+  "scope": "Pinned macOS Release RGBColor-to-u8 converter behavior; does not assert equivalent optimized conversion on other compiler targets."
+}

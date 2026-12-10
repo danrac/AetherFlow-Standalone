@@ -1,0 +1,225 @@
+{
+  "apiVersion": 1,
+  "id": "com.aetherflow.builtin.multi-tone-tint",
+  "version": "1.0.0",
+  "name": "Multi-Tone Tint",
+  "category": "Color",
+  "description": "Map image luminance to two, three, five, or a single color.",
+  "inputs": [
+    {
+      "id": "image",
+      "valueType": "image.rgba32f.premultiplied",
+      "description": "Premultiplied linear RGBA image.",
+      "units": "pixels",
+      "coordinateSpace": "top-left pixel-edge origin",
+      "timeDomain": "composition rational seconds"
+    }
+  ],
+  "outputs": [
+    {
+      "id": "image",
+      "valueType": "image.rgba32f.premultiplied",
+      "description": "Premultiplied linear RGBA image.",
+      "units": "pixels",
+      "coordinateSpace": "top-left pixel-edge origin",
+      "timeDomain": "composition rational seconds"
+    }
+  ],
+  "parameters": [
+    {
+      "id": "tones",
+      "name": "Tones",
+      "valueType": "integer",
+      "default": 1,
+      "minimum": 0,
+      "maximum": 3,
+      "units": "enum",
+      "description": "Tones."
+    },
+    {
+      "id": "highlightsr",
+      "name": "Highlights Red",
+      "valueType": "number",
+      "default": 1,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "scalar",
+      "description": "Highlights Red."
+    },
+    {
+      "id": "highlightsg",
+      "name": "Highlights Green",
+      "valueType": "number",
+      "default": 1,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "scalar",
+      "description": "Highlights Green."
+    },
+    {
+      "id": "highlightsb",
+      "name": "Highlights Blue",
+      "valueType": "number",
+      "default": 1,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "scalar",
+      "description": "Highlights Blue."
+    },
+    {
+      "id": "brightsr",
+      "name": "Brights Red",
+      "valueType": "number",
+      "default": 0.86,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "scalar",
+      "description": "Brights Red."
+    },
+    {
+      "id": "brightsg",
+      "name": "Brights Green",
+      "valueType": "number",
+      "default": 0.78,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "scalar",
+      "description": "Brights Green."
+    },
+    {
+      "id": "brightsb",
+      "name": "Brights Blue",
+      "valueType": "number",
+      "default": 0.64,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "scalar",
+      "description": "Brights Blue."
+    },
+    {
+      "id": "midtonesr",
+      "name": "Midtones Red",
+      "valueType": "number",
+      "default": 0.55,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "scalar",
+      "description": "Midtones Red."
+    },
+    {
+      "id": "midtonesg",
+      "name": "Midtones Green",
+      "valueType": "number",
+      "default": 0.43,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "scalar",
+      "description": "Midtones Green."
+    },
+    {
+      "id": "midtonesb",
+      "name": "Midtones Blue",
+      "valueType": "number",
+      "default": 0.28,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "scalar",
+      "description": "Midtones Blue."
+    },
+    {
+      "id": "darktonesr",
+      "name": "Darktones Red",
+      "valueType": "number",
+      "default": 0.26,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "scalar",
+      "description": "Darktones Red."
+    },
+    {
+      "id": "darktonesg",
+      "name": "Darktones Green",
+      "valueType": "number",
+      "default": 0.18,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "scalar",
+      "description": "Darktones Green."
+    },
+    {
+      "id": "darktonesb",
+      "name": "Darktones Blue",
+      "valueType": "number",
+      "default": 0.1,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "scalar",
+      "description": "Darktones Blue."
+    },
+    {
+      "id": "shadowsr",
+      "name": "Shadows Red",
+      "valueType": "number",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "scalar",
+      "description": "Shadows Red."
+    },
+    {
+      "id": "shadowsg",
+      "name": "Shadows Green",
+      "valueType": "number",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "scalar",
+      "description": "Shadows Green."
+    },
+    {
+      "id": "shadowsb",
+      "name": "Shadows Blue",
+      "valueType": "number",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "scalar",
+      "description": "Shadows Blue."
+    },
+    {
+      "id": "blend_original",
+      "name": "Blend With Original",
+      "valueType": "number",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 100,
+      "units": "percent",
+      "description": "Blend With Original."
+    }
+  ],
+  "preconditions": [
+    "Input dimensions must be non-zero and image data finite."
+  ],
+  "sideEffects": [],
+  "permissions": [
+    "render.image.read",
+    "render.image.write"
+  ],
+  "undoBehavior": "Parameter edits use one validated document command.",
+  "implementation": {
+    "kind": "gpu.compute.wgsl.v1",
+    "version": 1,
+    "command": "",
+    "args": []
+  },
+  "gpu": {
+    "shaderPath": "multi_tone_tint.wgsl",
+    "entryPoint": "main",
+    "workgroupSize": [
+      8,
+      8,
+      1
+    ],
+    "abi": "rgba32f-effect.v1"
+  }
+}

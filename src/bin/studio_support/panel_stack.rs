@@ -55,24 +55,20 @@ impl Studio {
                         let start = ui.cursor().min;
                         let closed = self.ux.prefs.collapsed_panels.contains(name);
                         ui.horizontal(|ui| {
-                            if ui
-                                .add_sized(
-                                    [(ui.available_width() - 52.).max(60.), 26.],
-                                    egui::Button::new("")
-                                        .left_text(format!(
-                                            "{}  {name}",
-                                            if closed { "▸" } else { "▾" }
-                                        ))
-                                        .frame(false),
-                                )
-                                .clicked()
-                            {
+                            if ui.small_button(if closed { "▸" } else { "▾" }).clicked() {
                                 if closed {
                                     self.ux.prefs.collapsed_panels.remove(name);
                                 } else {
                                     self.ux.prefs.collapsed_panels.insert(name.into());
                                 }
                             }
+                            if ui.small_button("×").clicked() {
+                                self.ux.prefs.hidden_panels.insert(name.into());
+                            }
+                            ui.add_sized(
+                                [(ui.available_width() - 26.).max(60.), 26.],
+                                egui::Button::new(name).frame(false),
+                            );
                             ui.menu_button("⋯", |ui| {
                                 for (dock, label) in [
                                     ("left", "Dock left"),
@@ -85,9 +81,6 @@ impl Studio {
                                     }
                                 }
                             });
-                            if ui.small_button("×").clicked() {
-                                self.ux.prefs.hidden_panels.insert(name.into());
-                            }
                         });
                         if !closed {
                             egui::ScrollArea::vertical()
@@ -103,13 +96,11 @@ impl Studio {
                         self.ux
                             .panel_regions
                             .insert(name.into(), (rect, ui.layer_id()));
-                        if ctx.pointer_hover_pos().is_some_and(|p| {
-                            rect.contains(p) && ctx.layer_id_at(p) == Some(ui.layer_id())
-                        }) {
+                        if self.ux.selected_panel == name {
                             ui.painter().rect_stroke(
                                 rect,
                                 1.,
-                                egui::Stroke::new(1., Color32::from_rgb(126, 108, 180)),
+                                egui::Stroke::new(1., Color32::WHITE),
                                 egui::StrokeKind::Inside,
                             );
                         }
@@ -135,9 +126,9 @@ impl Studio {
             }
         }
     }
-    fn authoring_content(&mut self, name: &str, ui: &mut egui::Ui, doc: &Document, frames: i64) {
+    fn authoring_content(&mut self, name: &str, ui: &mut egui::Ui, _doc: &Document, _frames: i64) {
         match name {
-            "Properties" => self.inspector_ui(ui, doc.composition(), frames),
+            "Properties" => self.inspector_ui(ui),
             "Font" => self.font_panel(ui),
             "Effects" => self.effects_controls(ui),
             _ => (),

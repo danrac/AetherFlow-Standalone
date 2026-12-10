@@ -1,0 +1,275 @@
+{
+  "apiVersion": 1,
+  "id": "com.aetherflow.builtin.colorama",
+  "version": "1.0.0",
+  "name": "Colorama",
+  "category": "Color",
+  "description": "Remap input color through a cyclic palette with matching and channel controls.",
+  "inputs": [
+    {
+      "id": "image",
+      "valueType": "image.rgba32f.premultiplied",
+      "description": "Premultiplied linear RGBA image.",
+      "units": "pixels",
+      "coordinateSpace": "top-left pixel-edge origin",
+      "timeDomain": "composition rational seconds"
+    }
+  ],
+  "outputs": [
+    {
+      "id": "image",
+      "valueType": "image.rgba32f.premultiplied",
+      "description": "Premultiplied linear RGBA image.",
+      "units": "pixels",
+      "coordinateSpace": "top-left pixel-edge origin",
+      "timeDomain": "composition rational seconds"
+    }
+  ],
+  "parameters": [
+    {
+      "id": "phase_from",
+      "name": "Get Phase From",
+      "valueType": "integer",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 9,
+      "units": "enum",
+      "description": "Get Phase From."
+    },
+    {
+      "id": "phase_shift",
+      "name": "Phase Shift",
+      "valueType": "number",
+      "default": 0,
+      "minimum": -36000,
+      "maximum": 36000,
+      "units": "degrees",
+      "description": "Phase Shift."
+    },
+    {
+      "id": "palette",
+      "name": "Output Palette",
+      "valueType": "integer",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 8,
+      "units": "enum",
+      "description": "Output Palette."
+    },
+    {
+      "id": "cycles",
+      "name": "Cycle Repetitions",
+      "valueType": "number",
+      "default": 1,
+      "minimum": 0,
+      "maximum": 100,
+      "units": "scalar",
+      "description": "Cycle Repetitions."
+    },
+    {
+      "id": "interpolate",
+      "name": "Interpolate Palette",
+      "valueType": "integer",
+      "default": 1,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "boolean",
+      "description": "Interpolate Palette."
+    },
+    {
+      "id": "modify",
+      "name": "Modify",
+      "valueType": "integer",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 11,
+      "units": "enum",
+      "description": "Modify."
+    },
+    {
+      "id": "match_mode",
+      "name": "Matching Mode",
+      "valueType": "integer",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 3,
+      "units": "enum",
+      "description": "Matching Mode."
+    },
+    {
+      "id": "keyr",
+      "name": "Matching Color Red",
+      "valueType": "number",
+      "default": 1,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "scalar",
+      "description": "Matching Color Red."
+    },
+    {
+      "id": "keyg",
+      "name": "Matching Color Green",
+      "valueType": "number",
+      "default": 1,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "scalar",
+      "description": "Matching Color Green."
+    },
+    {
+      "id": "keyb",
+      "name": "Matching Color Blue",
+      "valueType": "number",
+      "default": 1,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "scalar",
+      "description": "Matching Color Blue."
+    },
+    {
+      "id": "tolerance",
+      "name": "Matching Tolerance",
+      "valueType": "number",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 100,
+      "units": "percent",
+      "description": "Matching Tolerance."
+    },
+    {
+      "id": "softness",
+      "name": "Matching Softness",
+      "valueType": "number",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 100,
+      "units": "percent",
+      "description": "Matching Softness."
+    },
+    {
+      "id": "blend_original",
+      "name": "Blend With Original",
+      "valueType": "number",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 100,
+      "units": "percent",
+      "description": "Blend With Original."
+    },
+    {
+      "id": "stop_ar",
+      "name": "Custom Stop 1 Red",
+      "valueType": "number",
+      "default": 1,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "scalar",
+      "description": "Custom Stop 1 Red."
+    },
+    {
+      "id": "stop_ag",
+      "name": "Custom Stop 1 Green",
+      "valueType": "number",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "scalar",
+      "description": "Custom Stop 1 Green."
+    },
+    {
+      "id": "stop_ab",
+      "name": "Custom Stop 1 Blue",
+      "valueType": "number",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "scalar",
+      "description": "Custom Stop 1 Blue."
+    },
+    {
+      "id": "stop_br",
+      "name": "Custom Stop 2 Red",
+      "valueType": "number",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "scalar",
+      "description": "Custom Stop 2 Red."
+    },
+    {
+      "id": "stop_bg",
+      "name": "Custom Stop 2 Green",
+      "valueType": "number",
+      "default": 1,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "scalar",
+      "description": "Custom Stop 2 Green."
+    },
+    {
+      "id": "stop_bb",
+      "name": "Custom Stop 2 Blue",
+      "valueType": "number",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "scalar",
+      "description": "Custom Stop 2 Blue."
+    },
+    {
+      "id": "stop_cr",
+      "name": "Custom Stop 3 Red",
+      "valueType": "number",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "scalar",
+      "description": "Custom Stop 3 Red."
+    },
+    {
+      "id": "stop_cg",
+      "name": "Custom Stop 3 Green",
+      "valueType": "number",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "scalar",
+      "description": "Custom Stop 3 Green."
+    },
+    {
+      "id": "stop_cb",
+      "name": "Custom Stop 3 Blue",
+      "valueType": "number",
+      "default": 1,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "scalar",
+      "description": "Custom Stop 3 Blue."
+    }
+  ],
+  "preconditions": [
+    "Input dimensions must be non-zero and image data finite."
+  ],
+  "sideEffects": [],
+  "permissions": [
+    "render.image.read",
+    "render.image.write"
+  ],
+  "undoBehavior": "Parameter edits use one validated document command.",
+  "implementation": {
+    "kind": "gpu.compute.wgsl.v1",
+    "version": 1,
+    "command": "",
+    "args": []
+  },
+  "gpu": {
+    "shaderPath": "colorama.wgsl",
+    "entryPoint": "main",
+    "workgroupSize": [
+      8,
+      8,
+      1
+    ],
+    "abi": "rgba32f-effect.v1"
+  }
+}

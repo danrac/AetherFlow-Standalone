@@ -175,7 +175,7 @@ fn eased_documents_require_explicit_feature_and_roundtrip() {
 fn sequence_exports_all_frames_with_source_and_timing() {
     let p = path();
     let d = tiny();
-    let r = export::sequence(&d, 7, &p, 0, 2, &AtomicBool::new(false), |_| {}).unwrap();
+    let r = export::sequence_reference(&d, 7, &p, 0, 2, &AtomicBool::new(false), |_| {}).unwrap();
     assert_eq!(r.completed_frames, 3);
     assert_eq!(r.status, "complete");
     assert_eq!(r.source_revision, 7);
@@ -195,7 +195,7 @@ fn sequence_exports_all_frames_with_source_and_timing() {
 fn cancelled_sequence_retains_only_completed_frames_and_marks_manifest() {
     let p = path();
     let cancel = AtomicBool::new(false);
-    let r = export::sequence(&tiny(), 0, &p, 0, 5, &cancel, |done| {
+    let r = export::sequence_reference(&tiny(), 0, &p, 0, 5, &cancel, |done| {
         if done == 2 {
             cancel.store(true, Ordering::Release);
         }
@@ -213,11 +213,11 @@ fn cancelled_sequence_retains_only_completed_frames_and_marks_manifest() {
 fn invalid_range_and_existing_destination_never_overwrite() {
     let p = path();
     let cancel = AtomicBool::new(false);
-    assert!(export::sequence(&tiny(), 0, &p, 0, 24, &cancel, |_| {}).is_err());
+    assert!(export::sequence_reference(&tiny(), 0, &p, 0, 24, &cancel, |_| {}).is_err());
     assert!(!p.exists());
     std::fs::create_dir(&p).unwrap();
     std::fs::write(p.join("keep.txt"), "keep").unwrap();
-    assert!(export::sequence(&tiny(), 0, &p, 0, 1, &cancel, |_| {}).is_err());
+    assert!(export::sequence_reference(&tiny(), 0, &p, 0, 1, &cancel, |_| {}).is_err());
     assert_eq!(std::fs::read_to_string(p.join("keep.txt")).unwrap(), "keep");
     assert!(!p.join("manifest.json").exists());
     std::fs::remove_dir_all(p).unwrap();
@@ -225,11 +225,12 @@ fn invalid_range_and_existing_destination_never_overwrite() {
 #[test]
 fn write_failure_marks_sequence_failed() {
     let p = path();
-    let result = export::sequence(&tiny(), 0, &p, 0, 3, &AtomicBool::new(false), |done| {
-        if done == 1 {
-            std::fs::create_dir(p.join("frame-000001.png")).unwrap();
-        }
-    });
+    let result =
+        export::sequence_reference(&tiny(), 0, &p, 0, 3, &AtomicBool::new(false), |done| {
+            if done == 1 {
+                std::fs::create_dir(p.join("frame-000001.png")).unwrap();
+            }
+        });
     assert!(result.is_err());
     let manifest: serde_json::Value =
         serde_json::from_slice(&std::fs::read(p.join("manifest.json")).unwrap()).unwrap();

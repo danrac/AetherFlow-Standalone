@@ -1,0 +1,191 @@
+{
+  "apiVersion": 1,
+  "id": "com.aetherflow.builtin.screen-key",
+  "version": "1.0.0",
+  "name": "Screen Key",
+  "category": "Keying",
+  "description": "Key a colored screen with matte diagnostics, edge treatment and despill.",
+  "inputs": [
+    {
+      "id": "image",
+      "valueType": "image.rgba32f.premultiplied",
+      "description": "Premultiplied linear RGBA image.",
+      "units": "pixels",
+      "coordinateSpace": "top-left pixel-edge origin",
+      "timeDomain": "composition rational seconds"
+    }
+  ],
+  "outputs": [
+    {
+      "id": "image",
+      "valueType": "image.rgba32f.premultiplied",
+      "description": "Premultiplied linear RGBA image.",
+      "units": "pixels",
+      "coordinateSpace": "top-left pixel-edge origin",
+      "timeDomain": "composition rational seconds"
+    }
+  ],
+  "parameters": [
+    {
+      "id": "view",
+      "name": "View",
+      "valueType": "integer",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 3,
+      "units": "enum",
+      "description": "View."
+    },
+    {
+      "id": "screen_r",
+      "name": "Screen Red",
+      "valueType": "number",
+      "default": 0.15,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "scalar",
+      "description": "Screen Red."
+    },
+    {
+      "id": "screen_g",
+      "name": "Screen Green",
+      "valueType": "number",
+      "default": 0.75,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "scalar",
+      "description": "Screen Green."
+    },
+    {
+      "id": "screen_b",
+      "name": "Screen Blue",
+      "valueType": "number",
+      "default": 0.25,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "scalar",
+      "description": "Screen Blue."
+    },
+    {
+      "id": "gain",
+      "name": "Screen Gain",
+      "valueType": "number",
+      "default": 100,
+      "minimum": 0,
+      "maximum": 200,
+      "units": "percent",
+      "description": "Screen Gain."
+    },
+    {
+      "id": "balance",
+      "name": "Screen Balance",
+      "valueType": "number",
+      "default": 50,
+      "minimum": 0,
+      "maximum": 100,
+      "units": "percent",
+      "description": "Screen Balance."
+    },
+    {
+      "id": "despill",
+      "name": "Despill",
+      "valueType": "number",
+      "default": 100,
+      "minimum": 0,
+      "maximum": 100,
+      "units": "percent",
+      "description": "Despill."
+    },
+    {
+      "id": "clip_black",
+      "name": "Clip Black",
+      "valueType": "number",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 100,
+      "units": "percent",
+      "description": "Clip Black."
+    },
+    {
+      "id": "clip_white",
+      "name": "Clip White",
+      "valueType": "number",
+      "default": 100,
+      "minimum": 0,
+      "maximum": 100,
+      "units": "percent",
+      "description": "Clip White."
+    },
+    {
+      "id": "preblur",
+      "name": "Screen Preblur",
+      "valueType": "number",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 32,
+      "units": "pixels",
+      "description": "Screen Preblur."
+    },
+    {
+      "id": "grow",
+      "name": "Screen Shrink / Grow",
+      "valueType": "number",
+      "default": 0,
+      "minimum": -16,
+      "maximum": 16,
+      "units": "pixels",
+      "description": "Screen Shrink / Grow."
+    },
+    {
+      "id": "softness",
+      "name": "Screen Softness",
+      "valueType": "number",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 32,
+      "units": "pixels",
+      "description": "Screen Softness."
+    },
+    {
+      "id": "edge",
+      "name": "Edge Color",
+      "valueType": "integer",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "enum",
+      "description": "Edge Color."
+    }
+  ],
+  "preconditions": [
+    "Input dimensions must be non-zero and image data finite."
+  ],
+  "sideEffects": [],
+  "permissions": [
+    "render.image.read",
+    "render.image.write"
+  ],
+  "undoBehavior": "Parameter edits use one validated document command.",
+  "implementation": {
+    "kind": "gpu.compute.wgsl.v1",
+    "version": 1,
+    "command": "",
+    "args": []
+  },
+  "gpu": {
+    "shaderPath": "screen_key.wgsl",
+    "entryPoint": "main",
+    "workgroupSize": [
+      8,
+      8,
+      1
+    ],
+    "abi": "rgba32f-effect.v1",
+    "passes": [
+      "main",
+      "main",
+      "main",
+      "main"
+    ]
+  }
+}

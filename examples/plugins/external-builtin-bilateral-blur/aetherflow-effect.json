@@ -1,0 +1,85 @@
+{
+  "apiVersion": 1,
+  "id": "com.aetherflow.builtin.bilateral-blur",
+  "version": "1.0.0",
+  "name": "Bilateral Blur",
+  "category": "Blur & Glow",
+  "description": "Smooth nearby colors while keeping high-contrast edges.",
+  "inputs": [
+    {
+      "id": "image",
+      "valueType": "image.rgba32f.premultiplied",
+      "description": "Premultiplied linear RGBA image.",
+      "units": "pixels",
+      "coordinateSpace": "top-left pixel-edge origin",
+      "timeDomain": "composition rational seconds"
+    }
+  ],
+  "outputs": [
+    {
+      "id": "image",
+      "valueType": "image.rgba32f.premultiplied",
+      "description": "Premultiplied linear RGBA image.",
+      "units": "pixels",
+      "coordinateSpace": "top-left pixel-edge origin",
+      "timeDomain": "composition rational seconds"
+    }
+  ],
+  "parameters": [
+    {
+      "id": "radius",
+      "name": "Radius",
+      "valueType": "number",
+      "default": 5,
+      "minimum": 0,
+      "maximum": 24,
+      "units": "pixels",
+      "description": "Radius."
+    },
+    {
+      "id": "threshold",
+      "name": "Threshold",
+      "valueType": "number",
+      "default": 10,
+      "minimum": 0,
+      "maximum": 100,
+      "units": "percent",
+      "description": "Threshold."
+    },
+    {
+      "id": "colorize",
+      "name": "Colorize",
+      "valueType": "integer",
+      "default": 1,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "boolean",
+      "description": "Colorize."
+    }
+  ],
+  "preconditions": [
+    "Input dimensions must be non-zero and image data finite."
+  ],
+  "sideEffects": [],
+  "permissions": [
+    "render.image.read",
+    "render.image.write"
+  ],
+  "undoBehavior": "Parameter edits use one validated document command.",
+  "implementation": {
+    "kind": "gpu.compute.wgsl.v1",
+    "version": 1,
+    "command": "",
+    "args": []
+  },
+  "gpu": {
+    "shaderPath": "bilateral_blur.wgsl",
+    "entryPoint": "main",
+    "workgroupSize": [
+      8,
+      8,
+      1
+    ],
+    "abi": "rgba32f-effect.v1"
+  }
+}

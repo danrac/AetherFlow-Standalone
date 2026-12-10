@@ -1,0 +1,35 @@
+--- faster_whisper/audio.py
++++ faster_whisper/audio.py
+@@ -12,7 +12,7 @@
+ 
+ from typing import BinaryIO, Union
+ 
+-import av
++# AetherFlow lazy optional decoder
+ import numpy as np
+ 
+ 
+@@ -34,6 +34,7 @@
+       If `split_stereo` is enabled, the function returns a 2-tuple with the
+       separated left and right channels.
+     """
++    import av
+     resampler = av.audio.resampler.AudioResampler(
+         format="s16",
+         layout="mono" if not split_stereo else "stereo",
+@@ -77,6 +78,7 @@
+ 
+ 
+ def _ignore_invalid_frames(frames):
++    import av
+     iterator = iter(frames)
+ 
+     while True:
+@@ -89,6 +91,7 @@
+ 
+ 
+ def _group_frames(frames, num_samples=None):
++    import av
+     fifo = av.audio.fifo.AudioFifo()
+ 
+     for frame in frames:

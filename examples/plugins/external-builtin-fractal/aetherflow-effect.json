@@ -1,0 +1,255 @@
+{
+  "apiVersion": 1,
+  "id": "com.aetherflow.builtin.fractal",
+  "version": "1.0.0",
+  "name": "Fractal",
+  "category": "Generate",
+  "description": "Render Mandelbrot and Julia sets with adjustable formulas, palettes, and overlays.",
+  "inputs": [
+    {
+      "id": "image",
+      "valueType": "image.rgba32f.premultiplied",
+      "description": "Premultiplied linear RGBA image.",
+      "units": "pixels",
+      "coordinateSpace": "top-left pixel-edge origin",
+      "timeDomain": "composition rational seconds"
+    }
+  ],
+  "outputs": [
+    {
+      "id": "image",
+      "valueType": "image.rgba32f.premultiplied",
+      "description": "Premultiplied linear RGBA image.",
+      "units": "pixels",
+      "coordinateSpace": "top-left pixel-edge origin",
+      "timeDomain": "composition rational seconds"
+    }
+  ],
+  "parameters": [
+    {
+      "id": "set",
+      "name": "Set Choice",
+      "valueType": "integer",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 5,
+      "units": "enum",
+      "description": "Set Choice."
+    },
+    {
+      "id": "equation",
+      "name": "Equation",
+      "valueType": "integer",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 2,
+      "units": "enum",
+      "description": "Equation."
+    },
+    {
+      "id": "m_x",
+      "name": "Mandelbrot X",
+      "valueType": "number",
+      "default": -0.74,
+      "minimum": -2,
+      "maximum": 2,
+      "units": "scalar",
+      "description": "Mandelbrot X."
+    },
+    {
+      "id": "m_y",
+      "name": "Mandelbrot Y",
+      "valueType": "number",
+      "default": 0.15,
+      "minimum": -2,
+      "maximum": 2,
+      "units": "scalar",
+      "description": "Mandelbrot Y."
+    },
+    {
+      "id": "m_zoom",
+      "name": "Mandelbrot Magnification",
+      "valueType": "number",
+      "default": 0,
+      "minimum": -5,
+      "maximum": 17,
+      "units": "scalar",
+      "description": "Mandelbrot Magnification."
+    },
+    {
+      "id": "m_escape",
+      "name": "Mandelbrot Escape Limit",
+      "valueType": "number",
+      "default": 4,
+      "minimum": 1.01,
+      "maximum": 1000,
+      "units": "scalar",
+      "description": "Mandelbrot Escape Limit."
+    },
+    {
+      "id": "j_x",
+      "name": "Julia X",
+      "valueType": "number",
+      "default": 0,
+      "minimum": -2,
+      "maximum": 2,
+      "units": "scalar",
+      "description": "Julia X."
+    },
+    {
+      "id": "j_y",
+      "name": "Julia Y",
+      "valueType": "number",
+      "default": 0,
+      "minimum": -2,
+      "maximum": 2,
+      "units": "scalar",
+      "description": "Julia Y."
+    },
+    {
+      "id": "j_zoom",
+      "name": "Julia Magnification",
+      "valueType": "number",
+      "default": 0,
+      "minimum": -5,
+      "maximum": 17,
+      "units": "scalar",
+      "description": "Julia Magnification."
+    },
+    {
+      "id": "j_escape",
+      "name": "Julia Escape Limit",
+      "valueType": "number",
+      "default": 4,
+      "minimum": 1.01,
+      "maximum": 1000,
+      "units": "scalar",
+      "description": "Julia Escape Limit."
+    },
+    {
+      "id": "post_x",
+      "name": "Post-Inversion Offset X",
+      "valueType": "number",
+      "default": 0,
+      "minimum": -2,
+      "maximum": 2,
+      "units": "scalar",
+      "description": "Post-Inversion Offset X."
+    },
+    {
+      "id": "post_y",
+      "name": "Post-Inversion Offset Y",
+      "valueType": "number",
+      "default": 0,
+      "minimum": -2,
+      "maximum": 2,
+      "units": "scalar",
+      "description": "Post-Inversion Offset Y."
+    },
+    {
+      "id": "overlay",
+      "name": "Overlay",
+      "valueType": "integer",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "boolean",
+      "description": "Overlay."
+    },
+    {
+      "id": "transparency",
+      "name": "Transparency",
+      "valueType": "integer",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "boolean",
+      "description": "Transparency."
+    },
+    {
+      "id": "palette",
+      "name": "Palette",
+      "valueType": "integer",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 3,
+      "units": "enum",
+      "description": "Palette."
+    },
+    {
+      "id": "hue",
+      "name": "Hue",
+      "valueType": "number",
+      "default": 0,
+      "minimum": -36000,
+      "maximum": 36000,
+      "units": "degrees",
+      "description": "Hue."
+    },
+    {
+      "id": "cycle_steps",
+      "name": "Cycle Steps",
+      "valueType": "number",
+      "default": 32,
+      "minimum": 1,
+      "maximum": 1000,
+      "units": "scalar",
+      "description": "Cycle Steps."
+    },
+    {
+      "id": "cycle_offset",
+      "name": "Cycle Offset",
+      "valueType": "number",
+      "default": 0,
+      "minimum": -36000,
+      "maximum": 36000,
+      "units": "degrees",
+      "description": "Cycle Offset."
+    },
+    {
+      "id": "edge",
+      "name": "Edge Highlight",
+      "valueType": "integer",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "boolean",
+      "description": "Edge Highlight."
+    },
+    {
+      "id": "iterations",
+      "name": "Maximum Iterations",
+      "valueType": "integer",
+      "default": 64,
+      "minimum": 8,
+      "maximum": 256,
+      "units": "scalar",
+      "description": "Maximum Iterations."
+    }
+  ],
+  "preconditions": [
+    "Input dimensions must be non-zero and image data finite."
+  ],
+  "sideEffects": [],
+  "permissions": [
+    "render.image.read",
+    "render.image.write"
+  ],
+  "undoBehavior": "Parameter edits use one validated document command.",
+  "implementation": {
+    "kind": "gpu.compute.wgsl.v1",
+    "version": 1,
+    "command": "",
+    "args": []
+  },
+  "gpu": {
+    "shaderPath": "fractal.wgsl",
+    "entryPoint": "main",
+    "workgroupSize": [
+      8,
+      8,
+      1
+    ],
+    "abi": "rgba32f-effect.v1"
+  }
+}

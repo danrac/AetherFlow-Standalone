@@ -1,5 +1,5 @@
 use aetherflow_headless::{
-    document::{Document, Time, MAX_JSON_BYTES},
+    document::{Document, Time, MAX_JSON_BYTES, MAX_KEYS},
     evaluate, render,
     session::{Command, Session},
     storage::{self, Fault, SaveTarget},
@@ -119,6 +119,7 @@ fn opacity_scales_all_channels() {
 #[test]
 fn color_transfer_expected_bytes() {
     let i = render::Image {
+        role: Default::default(),
         width: 3,
         height: 1,
         time: t(0, 1),
@@ -426,7 +427,7 @@ fn oversized_pixel_and_key_counts_are_refused_before_render() {
     let mut d = fixture();
     let track = &mut d.compositions[0].layers[1].tracks[0];
     let key = track.keys[0].clone();
-    track.keys = vec![key; 4097];
+    track.keys = vec![key; MAX_KEYS + 1];
     assert_eq!(d.validate().unwrap_err().code, "LIMIT_EXCEEDED");
 }
 

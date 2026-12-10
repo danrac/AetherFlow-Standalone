@@ -1,0 +1,117 @@
+{
+  "format": "aetherflow.project",
+  "schemaVersion": 1,
+  "requiredFeatures": [
+    "composition.v1",
+    "solid.v1",
+    "linear-tracks.v1",
+    "normal-over.v1",
+    "image-effects.v1",
+    "color-effects.v1"
+  ],
+  "documentId": "doc-fixture-001",
+  "assets": [],
+  "compositions": [
+    {
+      "id": "comp-001",
+      "name": "Turbulence Noise Octave Comparison",
+      "width": 640,
+      "height": 320,
+      "fps": {
+        "num": 24,
+        "den": 1
+      },
+      "duration": {
+        "num": 1,
+        "den": 1
+      },
+      "workingSpace": "linear-srgb",
+      "coverage": "pixel-center-point-v1",
+      "layerOrder": [
+        "noise-default",
+        "noise-custom"
+      ],
+      "layers": [
+        {
+          "id": "noise-default",
+          "type": "solid",
+          "name": "Legacy Default \u00b7 4 Octaves",
+          "size": [
+            320,
+            320
+          ],
+          "colorLinear": [
+            0.025,
+            0.035,
+            0.08,
+            1
+          ],
+          "position": [
+            0,
+            0
+          ],
+          "opacity": 1,
+          "visible": true,
+          "blend": "normal",
+          "tracks": [],
+          "effects": [
+            {
+              "kind": "turbulence_noise",
+              "enabled": true,
+              "amount": 0.92,
+              "params": {
+                "scale": 36,
+                "speed": 0,
+                "seed": 17
+              }
+            }
+          ]
+        },
+        {
+          "id": "noise-custom",
+          "type": "solid",
+          "name": "Custom \u00b7 6 Octaves / 2.2 / 0.65",
+          "size": [
+            320,
+            320
+          ],
+          "colorLinear": [
+            0.025,
+            0.035,
+            0.08,
+            1
+          ],
+          "position": [
+            320,
+            0
+          ],
+          "opacity": 1,
+          "visible": true,
+          "blend": "normal",
+          "tracks": [],
+          "effects": [
+            {
+              "kind": "turbulence_noise",
+              "enabled": true,
+              "amount": 0.92,
+              "params": {
+                "scale": 36,
+                "speed": 0,
+                "seed": 17,
+                "octaves": 6,
+                "lacunarity": 2.2,
+                "persistence": 0.65
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "extensions": {
+    "org.aetherflow.foundation": {
+      "status": "Deterministic effect comparison fixture",
+      "packageVersion": "1.2.0"
+    }
+  }
+}

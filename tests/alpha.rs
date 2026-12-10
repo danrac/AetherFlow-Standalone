@@ -1,3 +1,5 @@
+#[path = "gpu_test_support.rs"]
+mod gpu_test_support;
 use aetherflow_headless::{
     document::{Document, Effect, Mask, Shape, Time},
     editor, evaluate, render,
@@ -27,12 +29,18 @@ fn ellipse_and_inverted_mask_have_independent_pixel_oracle() {
         points: vec![[0., 0.], [4., 4.]],
     });
     l.masks.push(Mask {
+        id: None,
+        name: None,
         shape: Shape {
             kind: "rectangle".into(),
             points: vec![[0., 0.], [2., 4.]],
         },
         inverted: true,
         enabled: true,
+        mode: "intersect".into(),
+        opacity: 1.,
+        feather: 0.,
+        expansion: 0.,
     });
     let image = render::at_frame(&d, 0).unwrap();
     for y in 0..4 {
@@ -57,6 +65,77 @@ fn ellipse_and_inverted_mask_have_independent_pixel_oracle() {
         }
     }
     assert!(!aetherflow_headless::gpu::supports(&d));
+}
+
+fn rect_mask(x0: f64, x1: f64, mode: &str, opacity: f64) -> Mask {
+    Mask {
+        id: None,
+        name: None,
+        shape: Shape {
+            kind: "rectangle".into(),
+            points: vec![[x0, 0.], [x1, 4.]],
+        },
+        inverted: false,
+        enabled: true,
+        mode: mode.into(),
+        opacity,
+        feather: 0.,
+        expansion: 0.,
+    }
+}
+
+#[test]
+fn mask_stack_modes_and_opacity_change_rendered_coverage() {
+    let mut d = small();
+    editor::feature(&mut d, "shape-masks.v1");
+    d.composition_mut().layers[0].masks =
+        vec![rect_mask(0., 2., "add", 1.), rect_mask(2., 4., "add", 1.)];
+    let added = render::at_frame(&d, 0).unwrap();
+    assert!(added
+        .pixels
+        .iter()
+        .all(|pixel| (pixel[3] - 1.).abs() < 0.01));
+
+    d.composition_mut().layers[0].masks[1].mode = "intersect".into();
+    let intersected = render::at_frame(&d, 0).unwrap();
+    assert!(intersected.pixels.iter().all(|pixel| pixel[3] < 0.01));
+
+    d.composition_mut().layers[0].masks[1].mode = "subtract".into();
+    let subtracted = render::at_frame(&d, 0).unwrap();
+    assert!((subtracted.pixels[0][3] - 1.).abs() < 0.01);
+    assert!(subtracted.pixels[3][3] < 0.01);
+
+    d.composition_mut().layers[0].masks = vec![
+        rect_mask(0., 4., "add", 1.),
+        rect_mask(0., 4., "intersect", 0.5),
+    ];
+    let softened = render::at_frame(&d, 0).unwrap();
+    assert!((softened.pixels[5][3] - 0.5).abs() < 0.02);
+
+    d.composition_mut().layers[0].masks = vec![rect_mask(1., 3., "add", 1.)];
+    let crisp = render::at_frame(&d, 0).unwrap();
+    d.composition_mut().layers[0].masks[0].expansion = 1.;
+    let expanded = render::at_frame(&d, 0).unwrap();
+    assert!(expanded.pixels[4][3] > crisp.pixels[4][3]);
+    d.composition_mut().layers[0].masks[0].expansion = 0.;
+    d.composition_mut().layers[0].masks[0].feather = 1.;
+    let feathered = render::at_frame(&d, 0).unwrap();
+    assert!(feathered.pixels[0][3] > crisp.pixels[0][3]);
+    assert!(feathered.pixels[5][3] > 0. && feathered.pixels[5][3] < 1.);
+}
+
+#[test]
+fn masks_without_new_fields_keep_legacy_intersection_defaults() {
+    let serialized = serde_json::json!({
+        "shape": {"kind":"rectangle", "points":[[0.0,0.0],[4.0,4.0]]},
+        "inverted": false,
+        "enabled": true
+    });
+    let mask: Mask = serde_json::from_value(serialized).unwrap();
+    assert_eq!(mask.mode, "intersect");
+    assert_eq!(mask.opacity, 1.0);
+    assert_eq!(mask.feather, 0.0);
+    assert_eq!(mask.expansion, 0.0);
 }
 #[test]
 fn invalid_shape_and_missing_feature_are_refused_atomically() {
@@ -146,13 +225,25 @@ fn xyz_tracks_interpolate_and_survive_save_undo() {
     assert_eq!(s.snapshot().document.composition().layers[0].id, id);
 }
 #[test]
+#[ignore = "requires native GPU; run explicitly with isolated WGSL package fixture"]
 fn shared_depth_occludes_by_geometry_instead_of_layer_order() {
+    let _gpu_registry = gpu_test_support::GpuRegistry::new(&["studio.aetherflow.invert"]);
+    _gpu_registry.enable(&["studio.aetherflow.invert"]);
     let mut d = mesh_doc();
     let near = d.composition().layers[0].clone();
     let mut far = near.clone();
     far.id = "far-cube".into();
     far.object_transform.as_mut().unwrap().position[2] = -2.;
     far.effects = vec![Effect {
+        id: None,
+        animation: Default::default(),
+        expressions: Default::default(),
+        simulation_bake: None,
+        sprite_source: None,
+        curve_emitter: None,
+        emitter_source: None,
+        particle_appearance: None,
+        particle_over_life: None,
         params: Default::default(),
         kind: "invert".into(),
         enabled: true,

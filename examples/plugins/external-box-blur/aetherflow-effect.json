@@ -1,0 +1,80 @@
+{
+  "apiVersion": 1,
+  "id": "com.aetherflow.example.box-blur",
+  "version": "0.1.0",
+  "name": "External Box Blur",
+  "category": "Blur & Glow",
+  "description": "Separable box blur over premultiplied linear RGBA pixels.",
+  "inputs": [
+    {
+      "id": "image",
+      "valueType": "image.rgba32f.premultiplied",
+      "description": "Premultiplied linear RGBA image.",
+      "units": "pixels",
+      "coordinateSpace": "top-left pixel-edge origin",
+      "timeDomain": "composition rational seconds"
+    }
+  ],
+  "outputs": [
+    {
+      "id": "image",
+      "valueType": "image.rgba32f.premultiplied",
+      "description": "Blurred premultiplied linear RGBA image.",
+      "units": "pixels",
+      "coordinateSpace": "top-left pixel-edge origin",
+      "timeDomain": "composition rational seconds"
+    }
+  ],
+  "parameters": [
+    {
+      "id": "amount",
+      "name": "Amount",
+      "valueType": "number",
+      "description": "Blend from the original to the blurred image.",
+      "units": "ratio",
+      "default": 1,
+      "minimum": 0,
+      "maximum": 1
+    },
+    {
+      "id": "radius",
+      "name": "Radius",
+      "valueType": "integer",
+      "description": "Box half-width in pixels.",
+      "units": "pixels",
+      "default": 1,
+      "minimum": 1,
+      "maximum": 8
+    }
+  ],
+  "preconditions": [
+    "Image dimensions must be non-zero and pixels finite."
+  ],
+  "sideEffects": [],
+  "permissions": [
+    "render.image.read",
+    "render.image.write"
+  ],
+  "undoBehavior": "Parameter edits are part of the host effect-stack command.",
+  "implementation": {
+    "kind": "gpu.compute.wgsl.v1",
+    "version": 1,
+    "command": "",
+    "args": []
+  },
+  "gpu": {
+    "shaderPath": "box_blur.wgsl",
+    "entryPoint": "main",
+    "workgroupSize": [
+      8,
+      8,
+      1
+    ],
+    "abi": "rgba32f-effect.v1",
+    "passes": [
+      "main",
+      "main",
+      "main"
+    ]
+  }
+}

@@ -1,0 +1,225 @@
+{
+  "apiVersion": 1,
+  "id": "com.aetherflow.builtin.glass-relief",
+  "version": "1.0.0",
+  "name": "Glass Relief",
+  "category": "Stylize",
+  "description": "Image-derived height field with configurable relief lighting and refraction.",
+  "inputs": [
+    {
+      "id": "image",
+      "valueType": "image.rgba32f.premultiplied",
+      "description": "Premultiplied linear RGBA image.",
+      "units": "pixels",
+      "coordinateSpace": "top-left pixel-edge origin",
+      "timeDomain": "composition rational seconds"
+    }
+  ],
+  "outputs": [
+    {
+      "id": "image",
+      "valueType": "image.rgba32f.premultiplied",
+      "description": "Premultiplied linear RGBA image.",
+      "units": "pixels",
+      "coordinateSpace": "top-left pixel-edge origin",
+      "timeDomain": "composition rational seconds"
+    }
+  ],
+  "parameters": [
+    {
+      "id": "channel",
+      "name": "Property",
+      "valueType": "integer",
+      "default": 4,
+      "minimum": 0,
+      "maximum": 7,
+      "units": "choice",
+      "description": "Property."
+    },
+    {
+      "id": "softness",
+      "name": "Softness",
+      "valueType": "number",
+      "default": 8,
+      "minimum": 0,
+      "maximum": 100,
+      "units": "percent",
+      "description": "Softness."
+    },
+    {
+      "id": "height",
+      "name": "Height",
+      "valueType": "number",
+      "default": 50,
+      "minimum": -100,
+      "maximum": 100,
+      "units": "percent",
+      "description": "Height."
+    },
+    {
+      "id": "displacement",
+      "name": "Displacement",
+      "valueType": "number",
+      "default": 20,
+      "minimum": -125,
+      "maximum": 125,
+      "units": "pixels",
+      "description": "Displacement."
+    },
+    {
+      "id": "light_angle",
+      "name": "Light Direction",
+      "valueType": "number",
+      "default": -45,
+      "minimum": -360,
+      "maximum": 360,
+      "units": "degrees",
+      "description": "Light Direction."
+    },
+    {
+      "id": "light_elevation",
+      "name": "Light Elevation",
+      "valueType": "number",
+      "default": 55,
+      "minimum": 1,
+      "maximum": 90,
+      "units": "degrees",
+      "description": "Light Elevation."
+    },
+    {
+      "id": "ambient",
+      "name": "Ambient",
+      "valueType": "number",
+      "default": 45,
+      "minimum": 0,
+      "maximum": 200,
+      "units": "percent",
+      "description": "Ambient."
+    },
+    {
+      "id": "diffuse",
+      "name": "Diffuse",
+      "valueType": "number",
+      "default": 70,
+      "minimum": 0,
+      "maximum": 200,
+      "units": "percent",
+      "description": "Diffuse."
+    },
+    {
+      "id": "specular",
+      "name": "Specular",
+      "valueType": "number",
+      "default": 25,
+      "minimum": 0,
+      "maximum": 200,
+      "units": "percent",
+      "description": "Specular."
+    },
+    {
+      "id": "shininess",
+      "name": "Shininess",
+      "valueType": "number",
+      "default": 24,
+      "minimum": 1,
+      "maximum": 128,
+      "units": "scalar",
+      "description": "Shininess."
+    },
+    {
+      "id": "light_r",
+      "name": "Light Color Red",
+      "valueType": "number",
+      "default": 1,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "scalar",
+      "description": "Light Color Red."
+    },
+    {
+      "id": "light_g",
+      "name": "Light Color Green",
+      "valueType": "number",
+      "default": 1,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "scalar",
+      "description": "Light Color Green."
+    },
+    {
+      "id": "light_b",
+      "name": "Light Color Blue",
+      "valueType": "number",
+      "default": 1,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "scalar",
+      "description": "Light Color Blue."
+    },
+    {
+      "id": "ambient_color_r",
+      "name": "Ambient Color Red",
+      "valueType": "number",
+      "default": 1,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "scalar",
+      "description": "Ambient Color Red."
+    },
+    {
+      "id": "ambient_color_g",
+      "name": "Ambient Color Green",
+      "valueType": "number",
+      "default": 1,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "scalar",
+      "description": "Ambient Color Green."
+    },
+    {
+      "id": "ambient_color_b",
+      "name": "Ambient Color Blue",
+      "valueType": "number",
+      "default": 1,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "scalar",
+      "description": "Ambient Color Blue."
+    },
+    {
+      "id": "mix",
+      "name": "Mix",
+      "valueType": "number",
+      "default": 100,
+      "minimum": 0,
+      "maximum": 100,
+      "units": "percent",
+      "description": "Mix."
+    }
+  ],
+  "preconditions": [
+    "Input dimensions must be non-zero and image data finite."
+  ],
+  "sideEffects": [],
+  "permissions": [
+    "render.image.read",
+    "render.image.write"
+  ],
+  "undoBehavior": "Parameter edits use one validated document command.",
+  "implementation": {
+    "kind": "gpu.compute.wgsl.v1",
+    "version": 1,
+    "command": "",
+    "args": []
+  },
+  "gpu": {
+    "shaderPath": "glass_relief.wgsl",
+    "entryPoint": "main",
+    "workgroupSize": [
+      8,
+      8,
+      1
+    ],
+    "abi": "rgba32f-effect.v1"
+  }
+}

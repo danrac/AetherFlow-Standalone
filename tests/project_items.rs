@@ -1,3 +1,5 @@
+#[path = "gpu_test_support.rs"]
+mod gpu_test_support;
 use aetherflow_headless::{
     document::{Document, Effect, ProjectItem, Time},
     editor, evaluate, media, render,
@@ -19,6 +21,164 @@ fn scene() -> Document {
 }
 fn feature(d: &mut Document, f: &str) {
     editor::feature(d, f);
+}
+
+fn write_test_png(path: &std::path::Path) {
+    let file = std::fs::File::create(path).unwrap();
+    let mut encoder = png::Encoder::new(file, 2, 1);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut writer = encoder.write_header().unwrap();
+    writer
+        .write_image_data(&[255, 0, 0, 128, 0, 255, 0, 128])
+        .unwrap();
+}
+
+#[test]
+#[ignore = "requires native GPU; run explicitly with isolated WGSL package fixture"]
+fn particle_image_sprite_resolves_typed_asset_and_requires_feature() {
+    let _gpu_registry = gpu_test_support::GpuRegistry::new(&["com.aetherflow.builtin.particles"]);
+    _gpu_registry.enable(&["com.aetherflow.builtin.particles"]);
+    use aetherflow_headless::document::{ParticleSpriteSource, ProjectItem};
+    let root = temp("particle-sprite");
+    let sprite_path = root.join("sprite.png");
+    write_test_png(&sprite_path);
+    let mut d = scene();
+    d.composition_mut().layers[0].effects.clear();
+    d.composition_mut().layers[0].size = [4.0, 3.0];
+    let asset_id = "particle-sprite-image".to_string();
+    d.assets.push(ProjectItem {
+        path_geometry: None,
+        primitive: None,
+        shape: None,
+        path: Some(sprite_path.to_string_lossy().into_owned()),
+        duration: None,
+        id: asset_id.clone(),
+        name: "Asymmetric sprite".into(),
+        kind: "image".into(),
+        size: [2.0, 1.0],
+        color_linear: [1.0; 4],
+    });
+    for required in [
+        "media-sources.v1",
+        "project-items.v1",
+        "image-effects.v1",
+        "color-effects.v1",
+        "particle-sprites.v1",
+    ] {
+        feature(&mut d, required);
+    }
+    let mut effect = aetherflow_headless::effects::default_effect("particles");
+    effect.params.extend(
+        [
+            ("particle_system_version", 1.0),
+            ("emitter_shape", 0.0),
+            ("emission_mode", 1.0),
+            ("burst_count", 1.0),
+            ("burst_time", 0.0),
+            ("lifetime", 2.0),
+            ("velocity_x", 0.0),
+            ("velocity_y", 0.0),
+            ("sprite_size", 1.0),
+        ]
+        .into_iter()
+        .map(|(name, value)| (name.to_owned(), value)),
+    );
+    effect.sprite_source = Some(ParticleSpriteSource::Image {
+        asset_id: asset_id.clone(),
+    });
+    d.composition_mut().layers[0].effects.push(effect);
+    d.validate().unwrap();
+    let rendered = render::at_frame(&d, 0).unwrap();
+    let left = rendered.pixels[4 + 1];
+    let right = rendered.pixels[4 + 2];
+    assert!(left[0] > 0.49 && left[1] < 0.001 && (left[3] - 128.0 / 255.0).abs() < 0.001);
+    assert!(right[1] > 0.49 && right[0] < 0.001 && (right[3] - 128.0 / 255.0).abs() < 0.001);
+
+    let mut missing_feature = d.clone();
+    missing_feature
+        .required_features
+        .retain(|feature| feature != "particle-sprites.v1");
+    assert_eq!(
+        missing_feature.validate().unwrap_err().code,
+        "MISSING_FEATURE"
+    );
+    let mut missing_asset = d;
+    if let Some(ParticleSpriteSource::Image { asset_id }) =
+        &mut missing_asset.composition_mut().layers[0].effects[0].sprite_source
+    {
+        *asset_id = "missing-image".into();
+    }
+    assert_eq!(
+        missing_asset.validate().unwrap_err().code,
+        "INVALID_REFERENCE"
+    );
+    media::purge_caches();
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+#[ignore = "requires native GPU; run explicitly with isolated WGSL package fixture"]
+fn particle_precomp_sprite_fixed_frame_renders_and_cycles_are_rejected() {
+    let _gpu_registry = gpu_test_support::GpuRegistry::new(&["com.aetherflow.builtin.particles"]);
+    _gpu_registry.enable(&["com.aetherflow.builtin.particles"]);
+    use aetherflow_headless::document::{ParticlePrecompFrameMode, ParticleSpriteSource};
+    let mut d = scene();
+    d.composition_mut().duration = Time::new(2, 1).unwrap();
+    d.composition_mut().layers[0].effects.clear();
+    d.composition_mut().layers[0].size = [4.0, 3.0];
+    let mut child = d.composition().clone();
+    child.id = "particle-sprite-precomp".into();
+    child.name = "Particle sprite source".into();
+    child.duration = Time::new(2, 1).unwrap();
+    child.layers[0].id = "particle-sprite-source-layer".into();
+    child.layer_order = vec!["particle-sprite-source-layer".into()];
+    child.layers[0].color_linear = [0.0, 1.0, 0.0, 1.0];
+    child.layers[0].effects.clear();
+    d.compositions.push(child);
+    feature(&mut d, "composition-instances.v1");
+    feature(&mut d, "particle-sprites.v1");
+    feature(&mut d, "color-effects.v1");
+    feature(&mut d, "image-effects.v1");
+    let mut effect = aetherflow_headless::effects::default_effect("particles");
+    effect.params.extend(
+        [
+            ("particle_system_version", 1.0),
+            ("emission_mode", 1.0),
+            ("burst_count", 1.0),
+            ("burst_time", 0.0),
+            ("velocity_y", 0.0),
+            ("sprite_size", 0.5),
+        ]
+        .into_iter()
+        .map(|(key, value)| (key.to_owned(), value)),
+    );
+    effect.sprite_source = Some(ParticleSpriteSource::Precomp {
+        composition_id: "particle-sprite-precomp".into(),
+        frame_mode: ParticlePrecompFrameMode::Fixed { frame: 0 },
+        start_frame: None,
+        end_frame_exclusive: None,
+    });
+    d.composition_mut().layers[0].effects.push(effect.clone());
+    d.validate().unwrap();
+    let rendered = render::at_frame(&d, 0).unwrap();
+    let center = rendered.pixels[rendered.width as usize + 2];
+    assert!(center[1] > 0.99 && center[0] < 0.001 && center[3] > 0.99);
+
+    let root_id = d.compositions[0].id.clone();
+    let child = d
+        .compositions
+        .iter_mut()
+        .find(|composition| composition.id == "particle-sprite-precomp")
+        .unwrap();
+    effect.sprite_source = Some(ParticleSpriteSource::Precomp {
+        composition_id: root_id,
+        frame_mode: ParticlePrecompFrameMode::Fixed { frame: 0 },
+        start_frame: None,
+        end_frame_exclusive: None,
+    });
+    child.layers[0].effects.push(effect);
+    assert_eq!(d.validate().unwrap_err().code, "COMPOSITION_CYCLE");
 }
 fn temp(label: &str) -> std::path::PathBuf {
     let p = std::env::temp_dir().join(format!(
@@ -123,6 +283,8 @@ fn source_edits_affect_instances_and_undo_together() {
     let mut d = scene();
     feature(&mut d, "project-items.v1");
     d.assets.push(ProjectItem {
+        path_geometry: None,
+        primitive: None,
         shape: None,
         id: "source".into(),
         name: "Shared".into(),
@@ -216,10 +378,25 @@ fn switching_compositions_is_not_a_content_edit() {
     assert_eq!(s.snapshot().document.composition().id, "child");
 }
 #[test]
+#[ignore = "requires native GPU; run explicitly with isolated WGSL package fixture"]
 fn effects_have_independent_expected_color_and_order() {
+    let _gpu_registry = gpu_test_support::GpuRegistry::new(&[
+        "studio.aetherflow.grayscale",
+        "studio.aetherflow.invert",
+    ]);
+    _gpu_registry.enable(&["studio.aetherflow.grayscale", "studio.aetherflow.invert"]);
     let mut d = scene();
     feature(&mut d, "color-effects.v1");
     d.composition_mut().layers[0].effects = vec![Effect {
+        id: None,
+        animation: Default::default(),
+        expressions: Default::default(),
+        simulation_bake: None,
+        sprite_source: None,
+        curve_emitter: None,
+        emitter_source: None,
+        particle_appearance: None,
+        particle_over_life: None,
         params: Default::default(),
         kind: "grayscale".into(),
         enabled: true,
@@ -230,6 +407,15 @@ fn effects_have_independent_expected_color_and_order() {
         assert!((*channel - 0.2126).abs() < 0.000001);
     }
     d.composition_mut().layers[0].effects[0] = Effect {
+        id: None,
+        animation: Default::default(),
+        expressions: Default::default(),
+        simulation_bake: None,
+        sprite_source: None,
+        curve_emitter: None,
+        emitter_source: None,
+        particle_appearance: None,
+        particle_over_life: None,
         params: Default::default(),
         kind: "invert".into(),
         enabled: true,
@@ -337,7 +523,7 @@ fn export_snapshots_media_and_refuses_missing_sources() {
     d.assets.push(item);
     d.composition_mut().layers[0].source = Some("asset".into());
     let out = root.join("frames");
-    let report = export::sequence(
+    let report = export::sequence_reference(
         &d,
         0,
         &out,
@@ -349,7 +535,7 @@ fn export_snapshots_media_and_refuses_missing_sources() {
     .unwrap();
     assert_eq!(report.status, "complete");
     std::fs::remove_dir_all(root.join("imports")).unwrap();
-    assert!(export::sequence(
+    assert!(export::sequence_reference(
         &d,
         0,
         &root.join("failed"),
@@ -436,4 +622,24 @@ fn layer_drop_gaps_work_in_both_directions() {
         s.snapshot().document.composition().layer_order,
         vec![a.as_str(), "b", "c"]
     );
+}
+
+#[test]
+fn materializing_inline_sources_preserves_pixels_and_is_idempotent() {
+    let original = aetherflow_headless::editor::demo();
+    let mut upgraded = original.clone();
+    aetherflow_headless::editor::materialize_sources(&mut upgraded).unwrap();
+    for frame in [0, 20, 60, 95] {
+        assert_eq!(
+            aetherflow_headless::render::at_frame(&original, frame)
+                .unwrap()
+                .pixels,
+            aetherflow_headless::render::at_frame(&upgraded, frame)
+                .unwrap()
+                .pixels
+        );
+    }
+    let once = upgraded.clone();
+    aetherflow_headless::editor::materialize_sources(&mut upgraded).unwrap();
+    assert_eq!(once, upgraded);
 }

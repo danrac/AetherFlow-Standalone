@@ -1,0 +1,135 @@
+{
+  "apiVersion": 1,
+  "id": "com.aetherflow.builtin.corner-pin",
+  "version": "1.0.0",
+  "name": "Corner Pin",
+  "category": "Distort",
+  "description": "Remap a layer onto a four-corner perspective quadrilateral.",
+  "inputs": [
+    {
+      "id": "image",
+      "valueType": "image.rgba32f.premultiplied",
+      "description": "Premultiplied linear RGBA image.",
+      "units": "pixels",
+      "coordinateSpace": "top-left pixel-edge origin",
+      "timeDomain": "composition rational seconds"
+    }
+  ],
+  "outputs": [
+    {
+      "id": "image",
+      "valueType": "image.rgba32f.premultiplied",
+      "description": "Premultiplied linear RGBA image.",
+      "units": "pixels",
+      "coordinateSpace": "top-left pixel-edge origin",
+      "timeDomain": "composition rational seconds"
+    }
+  ],
+  "parameters": [
+    {
+      "id": "ul_x",
+      "name": "Upper Left X",
+      "valueType": "number",
+      "default": 0,
+      "minimum": -8,
+      "maximum": 8,
+      "units": "normalized",
+      "description": "Upper Left X."
+    },
+    {
+      "id": "ul_y",
+      "name": "Upper Left Y",
+      "valueType": "number",
+      "default": 0,
+      "minimum": -8,
+      "maximum": 8,
+      "units": "normalized",
+      "description": "Upper Left Y."
+    },
+    {
+      "id": "ur_x",
+      "name": "Upper Right X",
+      "valueType": "number",
+      "default": 1,
+      "minimum": -8,
+      "maximum": 8,
+      "units": "normalized",
+      "description": "Upper Right X."
+    },
+    {
+      "id": "ur_y",
+      "name": "Upper Right Y",
+      "valueType": "number",
+      "default": 0,
+      "minimum": -8,
+      "maximum": 8,
+      "units": "normalized",
+      "description": "Upper Right Y."
+    },
+    {
+      "id": "ll_x",
+      "name": "Lower Left X",
+      "valueType": "number",
+      "default": 0,
+      "minimum": -8,
+      "maximum": 8,
+      "units": "normalized",
+      "description": "Lower Left X."
+    },
+    {
+      "id": "ll_y",
+      "name": "Lower Left Y",
+      "valueType": "number",
+      "default": 1,
+      "minimum": -8,
+      "maximum": 8,
+      "units": "normalized",
+      "description": "Lower Left Y."
+    },
+    {
+      "id": "lr_x",
+      "name": "Lower Right X",
+      "valueType": "number",
+      "default": 1,
+      "minimum": -8,
+      "maximum": 8,
+      "units": "normalized",
+      "description": "Lower Right X."
+    },
+    {
+      "id": "lr_y",
+      "name": "Lower Right Y",
+      "valueType": "number",
+      "default": 1,
+      "minimum": -8,
+      "maximum": 8,
+      "units": "normalized",
+      "description": "Lower Right Y."
+    }
+  ],
+  "preconditions": [
+    "Input dimensions must be non-zero and image data finite."
+  ],
+  "sideEffects": [],
+  "permissions": [
+    "render.image.read",
+    "render.image.write"
+  ],
+  "undoBehavior": "Parameter edits use one validated document command.",
+  "implementation": {
+    "kind": "gpu.compute.wgsl.v1",
+    "version": 1,
+    "command": "",
+    "args": []
+  },
+  "gpu": {
+    "shaderPath": "corner_pin.wgsl",
+    "entryPoint": "main",
+    "workgroupSize": [
+      8,
+      8,
+      1
+    ],
+    "abi": "rgba32f-effect.v1"
+  }
+}

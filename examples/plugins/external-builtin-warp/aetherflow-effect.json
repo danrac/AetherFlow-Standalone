@@ -1,0 +1,105 @@
+{
+  "apiVersion": 1,
+  "id": "com.aetherflow.builtin.warp",
+  "version": "1.0.0",
+  "name": "Warp",
+  "category": "Distort",
+  "description": "Bend the image with fifteen shapes and independent horizontal and vertical distortion.",
+  "inputs": [
+    {
+      "id": "image",
+      "valueType": "image.rgba32f.premultiplied",
+      "description": "Premultiplied linear RGBA image.",
+      "units": "pixels",
+      "coordinateSpace": "top-left pixel-edge origin",
+      "timeDomain": "composition rational seconds"
+    }
+  ],
+  "outputs": [
+    {
+      "id": "image",
+      "valueType": "image.rgba32f.premultiplied",
+      "description": "Premultiplied linear RGBA image.",
+      "units": "pixels",
+      "coordinateSpace": "top-left pixel-edge origin",
+      "timeDomain": "composition rational seconds"
+    }
+  ],
+  "parameters": [
+    {
+      "id": "style",
+      "name": "Warp Style",
+      "valueType": "integer",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 14,
+      "units": "choice",
+      "description": "Warp Style."
+    },
+    {
+      "id": "axis",
+      "name": "Warp Axis",
+      "valueType": "integer",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "choice",
+      "description": "Warp Axis."
+    },
+    {
+      "id": "bend",
+      "name": "Bend",
+      "valueType": "number",
+      "default": 0,
+      "minimum": -100,
+      "maximum": 100,
+      "units": "percent",
+      "description": "Bend."
+    },
+    {
+      "id": "horizontal",
+      "name": "Horizontal Distortion",
+      "valueType": "number",
+      "default": 0,
+      "minimum": -100,
+      "maximum": 100,
+      "units": "percent",
+      "description": "Horizontal Distortion."
+    },
+    {
+      "id": "vertical",
+      "name": "Vertical Distortion",
+      "valueType": "number",
+      "default": 0,
+      "minimum": -100,
+      "maximum": 100,
+      "units": "percent",
+      "description": "Vertical Distortion."
+    }
+  ],
+  "preconditions": [
+    "Input dimensions must be non-zero and image data finite."
+  ],
+  "sideEffects": [],
+  "permissions": [
+    "render.image.read",
+    "render.image.write"
+  ],
+  "undoBehavior": "Parameter edits use one validated document command.",
+  "implementation": {
+    "kind": "gpu.compute.wgsl.v1",
+    "version": 1,
+    "command": "",
+    "args": []
+  },
+  "gpu": {
+    "shaderPath": "warp.wgsl",
+    "entryPoint": "main",
+    "workgroupSize": [
+      8,
+      8,
+      1
+    ],
+    "abi": "rgba32f-effect.v1"
+  }
+}

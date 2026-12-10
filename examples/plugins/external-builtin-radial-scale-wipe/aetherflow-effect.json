@@ -1,0 +1,95 @@
+{
+  "apiVersion": 1,
+  "id": "com.aetherflow.builtin.radial-scale-wipe",
+  "version": "1.0.0",
+  "name": "Radial Scale Wipe",
+  "category": "Transition",
+  "description": "Open or close a circular wipe while rescaling the visible image.",
+  "inputs": [
+    {
+      "id": "image",
+      "valueType": "image.rgba32f.premultiplied",
+      "description": "Premultiplied linear RGBA image.",
+      "units": "pixels",
+      "coordinateSpace": "top-left pixel-edge origin",
+      "timeDomain": "composition rational seconds"
+    }
+  ],
+  "outputs": [
+    {
+      "id": "image",
+      "valueType": "image.rgba32f.premultiplied",
+      "description": "Premultiplied linear RGBA image.",
+      "units": "pixels",
+      "coordinateSpace": "top-left pixel-edge origin",
+      "timeDomain": "composition rational seconds"
+    }
+  ],
+  "parameters": [
+    {
+      "id": "completion",
+      "name": "Transition Completion",
+      "valueType": "number",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 100,
+      "units": "percent",
+      "description": "Transition Completion."
+    },
+    {
+      "id": "center_x",
+      "name": "Center X",
+      "valueType": "number",
+      "default": 0.5,
+      "minimum": -1,
+      "maximum": 2,
+      "units": "normalized",
+      "description": "Center X."
+    },
+    {
+      "id": "center_y",
+      "name": "Center Y",
+      "valueType": "number",
+      "default": 0.5,
+      "minimum": -1,
+      "maximum": 2,
+      "units": "normalized",
+      "description": "Center Y."
+    },
+    {
+      "id": "reverse",
+      "name": "Reverse Transition",
+      "valueType": "integer",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "boolean",
+      "description": "Reverse Transition."
+    }
+  ],
+  "preconditions": [
+    "Input dimensions must be non-zero and image data finite."
+  ],
+  "sideEffects": [],
+  "permissions": [
+    "render.image.read",
+    "render.image.write"
+  ],
+  "undoBehavior": "Parameter edits use one validated document command.",
+  "implementation": {
+    "kind": "gpu.compute.wgsl.v1",
+    "version": 1,
+    "command": "",
+    "args": []
+  },
+  "gpu": {
+    "shaderPath": "radial_scale_wipe.wgsl",
+    "entryPoint": "main",
+    "workgroupSize": [
+      8,
+      8,
+      1
+    ],
+    "abi": "rgba32f-effect.v1"
+  }
+}

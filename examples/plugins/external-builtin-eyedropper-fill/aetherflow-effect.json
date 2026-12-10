@@ -1,0 +1,119 @@
+{
+  "apiVersion": 1,
+  "id": "com.aetherflow.builtin.eyedropper-fill",
+  "version": "1.0.0",
+  "name": "Eyedropper Fill",
+  "category": "Generate",
+  "description": "Fill with the average sampled color using native GPU sampling and alpha controls.",
+  "inputs": [
+    {
+      "id": "image",
+      "valueType": "image.rgba32f.premultiplied",
+      "description": "Premultiplied linear RGBA image.",
+      "units": "pixels",
+      "coordinateSpace": "top-left pixel-edge origin",
+      "timeDomain": "composition rational seconds"
+    }
+  ],
+  "outputs": [
+    {
+      "id": "image",
+      "valueType": "image.rgba32f.premultiplied",
+      "description": "Premultiplied linear RGBA image.",
+      "units": "pixels",
+      "coordinateSpace": "top-left pixel-edge origin",
+      "timeDomain": "composition rational seconds"
+    }
+  ],
+  "parameters": [
+    {
+      "id": "sample_x",
+      "name": "Sample Point X",
+      "valueType": "number",
+      "default": 0.5,
+      "minimum": -8,
+      "maximum": 8,
+      "units": "normalized",
+      "description": "Sample Point X."
+    },
+    {
+      "id": "sample_y",
+      "name": "Sample Point Y",
+      "valueType": "number",
+      "default": 0.5,
+      "minimum": -8,
+      "maximum": 8,
+      "units": "normalized",
+      "description": "Sample Point Y."
+    },
+    {
+      "id": "radius",
+      "name": "Sample Radius",
+      "valueType": "number",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 128,
+      "units": "pixels",
+      "description": "Sample Radius."
+    },
+    {
+      "id": "average",
+      "name": "Average Pixel Colors",
+      "valueType": "integer",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 3,
+      "units": "enum",
+      "description": "Average Pixel Colors."
+    },
+    {
+      "id": "keep_alpha",
+      "name": "Maintain Original Alpha",
+      "valueType": "integer",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "boolean",
+      "description": "Maintain Original Alpha."
+    },
+    {
+      "id": "blend_original",
+      "name": "Blend With Original",
+      "valueType": "number",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 100,
+      "units": "percent",
+      "description": "Blend With Original."
+    }
+  ],
+  "preconditions": [
+    "Input dimensions must be non-zero and image data finite."
+  ],
+  "sideEffects": [],
+  "permissions": [
+    "render.image.read",
+    "render.image.write"
+  ],
+  "undoBehavior": "Parameter edits use one validated document command.",
+  "implementation": {
+    "kind": "gpu.compute.wgsl.v1",
+    "version": 1,
+    "command": "",
+    "args": []
+  },
+  "gpu": {
+    "shaderPath": "eyedropper_fill.wgsl",
+    "entryPoint": "main",
+    "workgroupSize": [
+      8,
+      8,
+      1
+    ],
+    "abi": "rgba32f-effect.v1",
+    "passes": [
+      "main",
+      "main"
+    ]
+  }
+}

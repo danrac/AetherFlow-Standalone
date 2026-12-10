@@ -1,0 +1,165 @@
+{
+  "apiVersion": 1,
+  "id": "com.aetherflow.builtin.transform",
+  "version": "1.0.0",
+  "name": "Transform",
+  "category": "Distort",
+  "description": "Apply anchor, position, scale, rotation, skew and opacity within the effect stack.",
+  "inputs": [
+    {
+      "id": "image",
+      "valueType": "image.rgba32f.premultiplied",
+      "description": "Premultiplied linear RGBA image.",
+      "units": "pixels",
+      "coordinateSpace": "top-left pixel-edge origin",
+      "timeDomain": "composition rational seconds"
+    }
+  ],
+  "outputs": [
+    {
+      "id": "image",
+      "valueType": "image.rgba32f.premultiplied",
+      "description": "Premultiplied linear RGBA image.",
+      "units": "pixels",
+      "coordinateSpace": "top-left pixel-edge origin",
+      "timeDomain": "composition rational seconds"
+    }
+  ],
+  "parameters": [
+    {
+      "id": "anchor_x",
+      "name": "Anchor Point X",
+      "valueType": "number",
+      "default": 0.5,
+      "minimum": -8,
+      "maximum": 8,
+      "units": "normalized",
+      "description": "Anchor Point X."
+    },
+    {
+      "id": "anchor_y",
+      "name": "Anchor Point Y",
+      "valueType": "number",
+      "default": 0.5,
+      "minimum": -8,
+      "maximum": 8,
+      "units": "normalized",
+      "description": "Anchor Point Y."
+    },
+    {
+      "id": "position_x",
+      "name": "Position X",
+      "valueType": "number",
+      "default": 0.5,
+      "minimum": -8,
+      "maximum": 8,
+      "units": "normalized",
+      "description": "Position X."
+    },
+    {
+      "id": "position_y",
+      "name": "Position Y",
+      "valueType": "number",
+      "default": 0.5,
+      "minimum": -8,
+      "maximum": 8,
+      "units": "normalized",
+      "description": "Position Y."
+    },
+    {
+      "id": "uniform",
+      "name": "Uniform Scale",
+      "valueType": "integer",
+      "default": 1,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "boolean",
+      "description": "Uniform Scale."
+    },
+    {
+      "id": "height",
+      "name": "Scale Height",
+      "valueType": "number",
+      "default": 100,
+      "minimum": -30000,
+      "maximum": 30000,
+      "units": "percent",
+      "description": "Scale Height."
+    },
+    {
+      "id": "width",
+      "name": "Scale Width",
+      "valueType": "number",
+      "default": 100,
+      "minimum": -30000,
+      "maximum": 30000,
+      "units": "percent",
+      "description": "Scale Width."
+    },
+    {
+      "id": "skew",
+      "name": "Skew",
+      "valueType": "number",
+      "default": 0,
+      "minimum": -70,
+      "maximum": 70,
+      "units": "degrees",
+      "description": "Skew."
+    },
+    {
+      "id": "skew_axis",
+      "name": "Skew Axis",
+      "valueType": "number",
+      "default": 0,
+      "minimum": -36000,
+      "maximum": 36000,
+      "units": "degrees",
+      "description": "Skew Axis."
+    },
+    {
+      "id": "rotation",
+      "name": "Rotation",
+      "valueType": "number",
+      "default": 0,
+      "minimum": -36000,
+      "maximum": 36000,
+      "units": "degrees",
+      "description": "Rotation."
+    },
+    {
+      "id": "opacity",
+      "name": "Opacity",
+      "valueType": "number",
+      "default": 100,
+      "minimum": 0,
+      "maximum": 100,
+      "units": "percent",
+      "description": "Opacity."
+    }
+  ],
+  "preconditions": [
+    "Input dimensions must be non-zero and image data finite."
+  ],
+  "sideEffects": [],
+  "permissions": [
+    "render.image.read",
+    "render.image.write"
+  ],
+  "undoBehavior": "Parameter edits use one validated document command.",
+  "implementation": {
+    "kind": "gpu.compute.wgsl.v1",
+    "version": 1,
+    "command": "",
+    "args": []
+  },
+  "gpu": {
+    "shaderPath": "transform.wgsl",
+    "entryPoint": "main",
+    "workgroupSize": [
+      8,
+      8,
+      1
+    ],
+    "abi": "rgba32f-effect.v1"
+  }
+}

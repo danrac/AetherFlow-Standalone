@@ -1,0 +1,195 @@
+{
+  "apiVersion": 1,
+  "id": "com.aetherflow.builtin.perspective-pin",
+  "version": "1.0.0",
+  "name": "Perspective Pin",
+  "category": "Distort",
+  "description": "Pin or unwarp a four-point surface, with perspective blend and edge expansion.",
+  "inputs": [
+    {
+      "id": "image",
+      "valueType": "image.rgba32f.premultiplied",
+      "description": "Premultiplied linear RGBA image.",
+      "units": "pixels",
+      "coordinateSpace": "top-left pixel-edge origin",
+      "timeDomain": "composition rational seconds"
+    }
+  ],
+  "outputs": [
+    {
+      "id": "image",
+      "valueType": "image.rgba32f.premultiplied",
+      "description": "Premultiplied linear RGBA image.",
+      "units": "pixels",
+      "coordinateSpace": "top-left pixel-edge origin",
+      "timeDomain": "composition rational seconds"
+    }
+  ],
+  "parameters": [
+    {
+      "id": "ul_x",
+      "name": "Top Left X",
+      "valueType": "number",
+      "default": 0,
+      "minimum": -8,
+      "maximum": 8,
+      "units": "normalized",
+      "description": "Top Left X."
+    },
+    {
+      "id": "ul_y",
+      "name": "Top Left Y",
+      "valueType": "number",
+      "default": 0,
+      "minimum": -8,
+      "maximum": 8,
+      "units": "normalized",
+      "description": "Top Left Y."
+    },
+    {
+      "id": "ur_x",
+      "name": "Top Right X",
+      "valueType": "number",
+      "default": 1,
+      "minimum": -8,
+      "maximum": 8,
+      "units": "normalized",
+      "description": "Top Right X."
+    },
+    {
+      "id": "ur_y",
+      "name": "Top Right Y",
+      "valueType": "number",
+      "default": 0,
+      "minimum": -8,
+      "maximum": 8,
+      "units": "normalized",
+      "description": "Top Right Y."
+    },
+    {
+      "id": "ll_x",
+      "name": "Bottom Left X",
+      "valueType": "number",
+      "default": 0,
+      "minimum": -8,
+      "maximum": 8,
+      "units": "normalized",
+      "description": "Bottom Left X."
+    },
+    {
+      "id": "ll_y",
+      "name": "Bottom Left Y",
+      "valueType": "number",
+      "default": 1,
+      "minimum": -8,
+      "maximum": 8,
+      "units": "normalized",
+      "description": "Bottom Left Y."
+    },
+    {
+      "id": "lr_x",
+      "name": "Bottom Right X",
+      "valueType": "number",
+      "default": 1,
+      "minimum": -8,
+      "maximum": 8,
+      "units": "normalized",
+      "description": "Bottom Right X."
+    },
+    {
+      "id": "lr_y",
+      "name": "Bottom Right Y",
+      "valueType": "number",
+      "default": 1,
+      "minimum": -8,
+      "maximum": 8,
+      "units": "normalized",
+      "description": "Bottom Right Y."
+    },
+    {
+      "id": "perspective",
+      "name": "Perspective",
+      "valueType": "number",
+      "default": 100,
+      "minimum": 0,
+      "maximum": 100,
+      "units": "percent",
+      "description": "Perspective."
+    },
+    {
+      "id": "unstretch",
+      "name": "Unstretch",
+      "valueType": "integer",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "boolean",
+      "description": "Unstretch."
+    },
+    {
+      "id": "expand_top",
+      "name": "Expand Top",
+      "valueType": "number",
+      "default": 0,
+      "minimum": -200,
+      "maximum": 1000,
+      "units": "percent",
+      "description": "Expand Top."
+    },
+    {
+      "id": "expand_left",
+      "name": "Expand Left",
+      "valueType": "number",
+      "default": 0,
+      "minimum": -200,
+      "maximum": 1000,
+      "units": "percent",
+      "description": "Expand Left."
+    },
+    {
+      "id": "expand_right",
+      "name": "Expand Right",
+      "valueType": "number",
+      "default": 0,
+      "minimum": -200,
+      "maximum": 1000,
+      "units": "percent",
+      "description": "Expand Right."
+    },
+    {
+      "id": "expand_bottom",
+      "name": "Expand Bottom",
+      "valueType": "number",
+      "default": 0,
+      "minimum": -200,
+      "maximum": 1000,
+      "units": "percent",
+      "description": "Expand Bottom."
+    }
+  ],
+  "preconditions": [
+    "Input dimensions must be non-zero and image data finite."
+  ],
+  "sideEffects": [],
+  "permissions": [
+    "render.image.read",
+    "render.image.write"
+  ],
+  "undoBehavior": "Parameter edits use one validated document command.",
+  "implementation": {
+    "kind": "gpu.compute.wgsl.v1",
+    "version": 1,
+    "command": "",
+    "args": []
+  },
+  "gpu": {
+    "shaderPath": "perspective_pin.wgsl",
+    "entryPoint": "main",
+    "workgroupSize": [
+      8,
+      8,
+      1
+    ],
+    "abi": "rgba32f-effect.v1"
+  }
+}

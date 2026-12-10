@@ -1,0 +1,215 @@
+{
+  "apiVersion": 1,
+  "id": "com.aetherflow.builtin.grid",
+  "version": "1.0.0",
+  "name": "Grid",
+  "category": "Generate",
+  "description": "Generate grid lines with independent cell sizes, feather, and inversion.",
+  "inputs": [
+    {
+      "id": "image",
+      "valueType": "image.rgba32f.premultiplied",
+      "description": "Premultiplied linear RGBA image.",
+      "units": "pixels",
+      "coordinateSpace": "top-left pixel-edge origin",
+      "timeDomain": "composition rational seconds"
+    }
+  ],
+  "outputs": [
+    {
+      "id": "image",
+      "valueType": "image.rgba32f.premultiplied",
+      "description": "Premultiplied linear RGBA image.",
+      "units": "pixels",
+      "coordinateSpace": "top-left pixel-edge origin",
+      "timeDomain": "composition rational seconds"
+    }
+  ],
+  "parameters": [
+    {
+      "id": "anchor_x",
+      "name": "Anchor X",
+      "valueType": "number",
+      "default": 0,
+      "minimum": -1,
+      "maximum": 2,
+      "units": "normalized",
+      "description": "Anchor X."
+    },
+    {
+      "id": "anchor_y",
+      "name": "Anchor Y",
+      "valueType": "number",
+      "default": 0,
+      "minimum": -1,
+      "maximum": 2,
+      "units": "normalized",
+      "description": "Anchor Y."
+    },
+    {
+      "id": "size_from",
+      "name": "Size From",
+      "valueType": "integer",
+      "default": 1,
+      "minimum": 0,
+      "maximum": 2,
+      "units": "enum",
+      "description": "Size From."
+    },
+    {
+      "id": "corner_x",
+      "name": "Corner X",
+      "valueType": "number",
+      "default": 0.1,
+      "minimum": -1,
+      "maximum": 2,
+      "units": "normalized",
+      "description": "Corner X."
+    },
+    {
+      "id": "corner_y",
+      "name": "Corner Y",
+      "valueType": "number",
+      "default": 0.1,
+      "minimum": -1,
+      "maximum": 2,
+      "units": "normalized",
+      "description": "Corner Y."
+    },
+    {
+      "id": "width",
+      "name": "Width",
+      "valueType": "number",
+      "default": 64,
+      "minimum": 1,
+      "maximum": 4000,
+      "units": "pixels",
+      "description": "Width."
+    },
+    {
+      "id": "height",
+      "name": "Height",
+      "valueType": "number",
+      "default": 64,
+      "minimum": 1,
+      "maximum": 4000,
+      "units": "pixels",
+      "description": "Height."
+    },
+    {
+      "id": "feather_x",
+      "name": "Feather Width",
+      "valueType": "number",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1000,
+      "units": "pixels",
+      "description": "Feather Width."
+    },
+    {
+      "id": "feather_y",
+      "name": "Feather Height",
+      "valueType": "number",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1000,
+      "units": "pixels",
+      "description": "Feather Height."
+    },
+    {
+      "id": "border",
+      "name": "Border",
+      "valueType": "number",
+      "default": 2,
+      "minimum": 0,
+      "maximum": 2000,
+      "units": "pixels",
+      "description": "Border."
+    },
+    {
+      "id": "invert",
+      "name": "Invert Grid",
+      "valueType": "integer",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "boolean",
+      "description": "Invert Grid."
+    },
+    {
+      "id": "colorr",
+      "name": "Color Red",
+      "valueType": "number",
+      "default": 1,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "scalar",
+      "description": "Color Red."
+    },
+    {
+      "id": "colorg",
+      "name": "Color Green",
+      "valueType": "number",
+      "default": 1,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "scalar",
+      "description": "Color Green."
+    },
+    {
+      "id": "colorb",
+      "name": "Color Blue",
+      "valueType": "number",
+      "default": 1,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "scalar",
+      "description": "Color Blue."
+    },
+    {
+      "id": "opacity",
+      "name": "Opacity",
+      "valueType": "number",
+      "default": 100,
+      "minimum": 0,
+      "maximum": 100,
+      "units": "percent",
+      "description": "Opacity."
+    },
+    {
+      "id": "blend_mode",
+      "name": "Blending Mode",
+      "valueType": "integer",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 5,
+      "units": "enum",
+      "description": "Blending Mode."
+    }
+  ],
+  "preconditions": [
+    "Input dimensions must be non-zero and image data finite."
+  ],
+  "sideEffects": [],
+  "permissions": [
+    "render.image.read",
+    "render.image.write"
+  ],
+  "undoBehavior": "Parameter edits use one validated document command.",
+  "implementation": {
+    "kind": "gpu.compute.wgsl.v1",
+    "version": 1,
+    "command": "",
+    "args": []
+  },
+  "gpu": {
+    "shaderPath": "grid.wgsl",
+    "entryPoint": "main",
+    "workgroupSize": [
+      8,
+      8,
+      1
+    ],
+    "abi": "rgba32f-effect.v1"
+  }
+}

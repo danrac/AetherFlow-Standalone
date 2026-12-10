@@ -1,0 +1,118 @@
+{
+  "format": "aetherflow.project",
+  "schemaVersion": 1,
+  "requiredFeatures": [
+    "composition.v1",
+    "solid.v1",
+    "linear-tracks.v1",
+    "normal-over.v1",
+    "image-effects.v1",
+    "color-effects.v1"
+  ],
+  "documentId": "turbulence-noise-transform-review",
+  "assets": [],
+  "compositions": [
+    {
+      "id": "comp-001",
+      "name": "Turbulence Noise Transform Comparison",
+      "width": 640,
+      "height": 320,
+      "fps": {
+        "num": 24,
+        "den": 1
+      },
+      "duration": {
+        "num": 1,
+        "den": 1
+      },
+      "workingSpace": "linear-srgb",
+      "coverage": "pixel-center-point-v1",
+      "layerOrder": [
+        "noise-identity",
+        "noise-transformed"
+      ],
+      "layers": [
+        {
+          "id": "noise-identity",
+          "type": "solid",
+          "name": "Legacy identity \u00b7 centered 4 octave field",
+          "size": [
+            320,
+            320
+          ],
+          "colorLinear": [
+            0.025,
+            0.035,
+            0.08,
+            1
+          ],
+          "position": [
+            0,
+            0
+          ],
+          "opacity": 1,
+          "visible": true,
+          "blend": "normal",
+          "tracks": [],
+          "effects": [
+            {
+              "kind": "turbulence_noise",
+              "enabled": true,
+              "amount": 0.92,
+              "params": {
+                "scale": 36,
+                "speed": 0.15,
+                "seed": 17
+              }
+            }
+          ]
+        },
+        {
+          "id": "noise-transformed",
+          "type": "solid",
+          "name": "Transform \u00b7 offset 42 / -18 \u00b7 rotation 34\u00b0 \u00b7 phase 0.65",
+          "size": [
+            320,
+            320
+          ],
+          "colorLinear": [
+            0.025,
+            0.035,
+            0.08,
+            1
+          ],
+          "position": [
+            320,
+            0
+          ],
+          "opacity": 1,
+          "visible": true,
+          "blend": "normal",
+          "tracks": [],
+          "effects": [
+            {
+              "kind": "turbulence_noise",
+              "enabled": true,
+              "amount": 0.92,
+              "params": {
+                "scale": 36,
+                "speed": 0.15,
+                "seed": 17,
+                "offset_x": 42,
+                "offset_y": -18,
+                "rotation": 34,
+                "phase": 0.65
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "extensions": {
+    "org.aetherflow.foundation": {
+      "status": "Deterministic effect comparison fixture",
+      "packageVersion": "1.2.0"
+    }
+  }
+}

@@ -6,7 +6,63 @@ Open **Window → Captions → Transcription & languages**. Import an audio/vide
 
 Analysis does not replace captions automatically. Save unsaved caption edits before starting an analysis, accepting a proposal, or switching language. Accepting a result and publishing text are separate undoable document transactions. Existing published layer edits remain protected by the explicit replacement choice. Switching a caption language alone does not modify already published layers; publish when ready.
 
-**Window → Runtime Manager** shows a separate language component, local model sizes and paths, and an entry point to Captions. This local build includes an isolated language package in the app Resources; it does not use the CEP installation, Homebrew Python, cloud inference or an account. Models load only for a job and are released afterward. Opening a project or Runtime Manager does not download models or start inference. Adding/replacing arbitrary language model packages through the manager is not implemented; this build contains the two audited model versions below.
+**Window → Runtime Manager** shows readiness separately for Transcribe and Translate and offers an **Install** or **Remove** action for each operation. Components come from the app's verified offline Resources payload and are stored in a private managed support directory. The lifecycle is offline and does not use the CEP installation, Homebrew Python, cloud inference or an account. Models load only for a job and are released afterward. Opening a project or Runtime Manager does not install models or start inference. Arbitrary packages and language-pair replacement are not supported.
+
+Readiness is checked separately for each action, in both the UI and immediately
+before worker launch. Transcribe requires the worker, speech-model components,
+and the `afs-movie` helper on macOS. Translate requires the worker and the
+English-to-Spanish OPUS components. Checks use the same selected package root
+as launch and require readable, nonempty files (plus executable permissions
+for worker/helper binaries). They do not verify hashes, model structure,
+loadability, or inference quality. A ready status means the required files are
+present and usable at the filesystem level; it is not a successful-job claim.
+An installed managed root takes precedence as one complete package; a damaged
+managed root fails closed rather than mixing with fallback files. If it is
+absent, existing bundled/development resolution remains in effect. Readiness
+checks do not install or download models.
+
+The v2 component manifest assigns package files to Transcribe, Translate, or
+shared ownership. Install verifies the complete source and copied inventory,
+file modes, and SHA-256 hashes; it rejects symlinks and unexpected entries and
+uses staged replacement. Remove acts only on verified managed components.
+Jobs prevent replacement/removal while active. A complete v1 package remains
+readable. Migrating a v1 root requires verified canonical ownership for every
+file. Adding a component also requires the retained and shared payload files to
+match the current manifest; unknown ownership or a hash mismatch fails closed
+rather than combining roots. Removing a component uses the existing verified
+managed root and does not require the source payload to remain available.
+Removing the last component records an empty managed receipt so
+bundled/development fallback does not silently restore removed components.
+Removal affects runtime files only; saved caption cues and project data remain
+in the project and the filesystem action is not document-undoable. The manifest bounds the package to 512 entries and
+350 MiB. Hashes establish file integrity against the bundled manifest, not
+model provenance, structure, loadability, or inference quality. Legacy bundled
+or development readiness still uses filesystem checks and is not a managed
+installation claim.
+
+If a managed root is damaged, the Runtime Manager may offer **Repair** only
+when its normalized receipt exactly matches the selected/shared subset of the
+currently verified payload, including component ownership, paths, types, modes,
+sizes, and hashes. The damaged on-disk tree may contain only expected entries
+with their expected file/directory types; expected files may be missing or
+corrupt. Repair rebuilds the full selected/shared subset and promotes it without
+replacing a concurrently created destination. Unknown files, symlinks,
+malformed/untrusted receipts, incompatible ownership or source mismatches are
+refused even when Repair is explicitly requested. Cleanup is descriptor-relative
+and removes only receipt-listed entries. The bounded repair scan allows up to
+512 entries, 64 directory levels and 350 MiB. If safe cleanup of the previous
+copy is interrupted, the repaired root can be active while some previous-copy
+archive files remain; complete rollback or full archive retention is not
+promised. Hashes establish equality to the bundled manifest, not publisher
+authenticity or model quality.
+
+Repair is an explicit asynchronous action, not a readiness side effect. A
+repairable or damaged managed root cannot serve jobs and does not fall back to
+mixing bundled/development files. Synthetic temporary-directory tests cover
+repair and refusal cases; this source batch did not repair a real user Library
+or exercise the native manager interactively. Manifest hashes prove file
+integrity relative to the bundled manifest, not payload provenance or model
+quality. Runtime execution on Windows/Linux was not tested.
 
 ## Deliberate baseline limits
 
@@ -14,9 +70,9 @@ Analysis does not replace captions automatically. Save unsaved caption edits bef
 - Whisper Tiny can identify multiple languages, but this release's real speech fixtures validate English only. Translation is specifically **English → Spanish**; the UI refuses translation from a known non-English version. Imported SRT is treated as user-declared English when that explicitly labeled translation action is chosen.
 - Results require review. Tiny-model word timestamps and recognition are estimates, not forced alignment or a general accuracy guarantee. Word measurements remain provenance, not synchronized editable karaoke timing after text corrections.
 - Styling uses the existing font system. Line breaks are editable SRT text; there is no automatic reading-speed/line-length layout or cross-language resegmentation yet. Long captions may need line breaks or a smaller font. Publication uses normal editable text layers.
-- Caption graph nodes, reusable language workflow packages, broader language-pair installation and speech capability/script API coverage are still open. Do not describe this UI baseline as the completed language-node roadmap.
+- Caption graph nodes, reusable language workflow packages, independent component-version upgrades, broader language-pair installation and speech capability/script API coverage are still open. Do not describe this UI baseline as the completed language-node roadmap.
 - Native macOS decoder is implemented. A 16 kHz mono PCM16 WAV path is retained for other platforms; Windows runtime packaging and execution are **NOT RUN**.
-- Native menu → Runtime Manager → Captions → transcription controls have been exercised successfully in 0.68. Full hands-on inference/publication acceptance remains **NOT RUN**. Synthetic egui input and actual inference/render tests are distinct evidence.
+- Per-operation Install/Remove rows have synthetic egui coverage; package transactions and v1/v2 ownership compatibility have isolated tests. A host temp-root acceptance installed the existing v1 payload, ran the packaged worker for Transcribe and Translate with explicit paths, validated nonempty results, removed one component while the other remained usable, then removed the last component. This did not test production root discovery through `Job::start`, known-phrase accuracy, exact timing, or the native Runtime Manager UI. No model was downloaded and no user Library was modified.
 
 ## Data and execution contracts
 

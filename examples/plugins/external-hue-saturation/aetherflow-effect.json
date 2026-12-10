@@ -1,0 +1,545 @@
+{
+  "apiVersion": 1,
+  "id": "studio.aetherflow.hue-saturation",
+  "version": "1.0.0",
+  "name": "Hue/Saturation",
+  "category": "Color",
+  "description": "Master and six-range hue, saturation, and lightness adjustments in linear RGB working space.",
+  "inputs": [
+    {
+      "id": "image",
+      "valueType": "image.rgba32f.premultiplied",
+      "description": "Premultiplied linear RGBA image.",
+      "units": "pixels",
+      "coordinateSpace": "top-left pixel-edge origin",
+      "timeDomain": "composition rational seconds"
+    }
+  ],
+  "outputs": [
+    {
+      "id": "image",
+      "valueType": "image.rgba32f.premultiplied",
+      "description": "Hue/Saturation output with alpha preserved.",
+      "units": "pixels",
+      "coordinateSpace": "top-left pixel-edge origin",
+      "timeDomain": "composition rational seconds"
+    }
+  ],
+  "parameters": [
+    {
+      "id": "amount",
+      "name": "Master Hue",
+      "valueType": "number",
+      "description": "Master hue shift applied after color-range adjustments.",
+      "units": "degrees",
+      "default": 0.0,
+      "minimum": -180.0,
+      "maximum": 180.0
+    },
+    {
+      "id": "saturation",
+      "name": "Master Saturation",
+      "valueType": "number",
+      "description": "Master saturation adjustment.",
+      "units": "percent",
+      "default": 0.0,
+      "minimum": -100.0,
+      "maximum": 100.0
+    },
+    {
+      "id": "lightness",
+      "name": "Master Lightness",
+      "valueType": "number",
+      "description": "Master lightness adjustment.",
+      "units": "percent",
+      "default": 0.0,
+      "minimum": -100.0,
+      "maximum": 100.0
+    },
+    {
+      "id": "redHue",
+      "name": "Red Hue",
+      "valueType": "number",
+      "description": "Hue and selection range control for red hues.",
+      "units": "degrees",
+      "default": 0.0,
+      "minimum": -180.0,
+      "maximum": 180.0
+    },
+    {
+      "id": "redSaturation",
+      "name": "Red Saturation",
+      "valueType": "number",
+      "description": "Saturation and selection range control for red hues.",
+      "units": "percent",
+      "default": 0.0,
+      "minimum": -100.0,
+      "maximum": 100.0
+    },
+    {
+      "id": "redLightness",
+      "name": "Red Lightness",
+      "valueType": "number",
+      "description": "Lightness and selection range control for red hues.",
+      "units": "percent",
+      "default": 0.0,
+      "minimum": -100.0,
+      "maximum": 100.0
+    },
+    {
+      "id": "redCenter",
+      "name": "Red Center",
+      "valueType": "number",
+      "description": "Center and selection range control for red hues.",
+      "units": "degrees",
+      "default": 0.0,
+      "minimum": 0.0,
+      "maximum": 360.0
+    },
+    {
+      "id": "redWidth",
+      "name": "Red Width",
+      "valueType": "number",
+      "description": "Width and selection range control for red hues.",
+      "units": "degrees",
+      "default": 30.0,
+      "minimum": 0.0,
+      "maximum": 360.0
+    },
+    {
+      "id": "redFeatherLeft",
+      "name": "Red Left Feather",
+      "valueType": "number",
+      "description": "Left Feather and selection range control for red hues.",
+      "units": "degrees",
+      "default": 30.0,
+      "minimum": 0.0,
+      "maximum": 180.0
+    },
+    {
+      "id": "redFeatherRight",
+      "name": "Red Right Feather",
+      "valueType": "number",
+      "description": "Right Feather and selection range control for red hues.",
+      "units": "degrees",
+      "default": 30.0,
+      "minimum": 0.0,
+      "maximum": 180.0
+    },
+    {
+      "id": "yellowHue",
+      "name": "Yellow Hue",
+      "valueType": "number",
+      "description": "Hue and selection range control for yellow hues.",
+      "units": "degrees",
+      "default": 0.0,
+      "minimum": -180.0,
+      "maximum": 180.0
+    },
+    {
+      "id": "yellowSaturation",
+      "name": "Yellow Saturation",
+      "valueType": "number",
+      "description": "Saturation and selection range control for yellow hues.",
+      "units": "percent",
+      "default": 0.0,
+      "minimum": -100.0,
+      "maximum": 100.0
+    },
+    {
+      "id": "yellowLightness",
+      "name": "Yellow Lightness",
+      "valueType": "number",
+      "description": "Lightness and selection range control for yellow hues.",
+      "units": "percent",
+      "default": 0.0,
+      "minimum": -100.0,
+      "maximum": 100.0
+    },
+    {
+      "id": "yellowCenter",
+      "name": "Yellow Center",
+      "valueType": "number",
+      "description": "Center and selection range control for yellow hues.",
+      "units": "degrees",
+      "default": 60.0,
+      "minimum": 0.0,
+      "maximum": 360.0
+    },
+    {
+      "id": "yellowWidth",
+      "name": "Yellow Width",
+      "valueType": "number",
+      "description": "Width and selection range control for yellow hues.",
+      "units": "degrees",
+      "default": 30.0,
+      "minimum": 0.0,
+      "maximum": 360.0
+    },
+    {
+      "id": "yellowFeatherLeft",
+      "name": "Yellow Left Feather",
+      "valueType": "number",
+      "description": "Left Feather and selection range control for yellow hues.",
+      "units": "degrees",
+      "default": 30.0,
+      "minimum": 0.0,
+      "maximum": 180.0
+    },
+    {
+      "id": "yellowFeatherRight",
+      "name": "Yellow Right Feather",
+      "valueType": "number",
+      "description": "Right Feather and selection range control for yellow hues.",
+      "units": "degrees",
+      "default": 30.0,
+      "minimum": 0.0,
+      "maximum": 180.0
+    },
+    {
+      "id": "greenHue",
+      "name": "Green Hue",
+      "valueType": "number",
+      "description": "Hue and selection range control for green hues.",
+      "units": "degrees",
+      "default": 0.0,
+      "minimum": -180.0,
+      "maximum": 180.0
+    },
+    {
+      "id": "greenSaturation",
+      "name": "Green Saturation",
+      "valueType": "number",
+      "description": "Saturation and selection range control for green hues.",
+      "units": "percent",
+      "default": 0.0,
+      "minimum": -100.0,
+      "maximum": 100.0
+    },
+    {
+      "id": "greenLightness",
+      "name": "Green Lightness",
+      "valueType": "number",
+      "description": "Lightness and selection range control for green hues.",
+      "units": "percent",
+      "default": 0.0,
+      "minimum": -100.0,
+      "maximum": 100.0
+    },
+    {
+      "id": "greenCenter",
+      "name": "Green Center",
+      "valueType": "number",
+      "description": "Center and selection range control for green hues.",
+      "units": "degrees",
+      "default": 120.0,
+      "minimum": 0.0,
+      "maximum": 360.0
+    },
+    {
+      "id": "greenWidth",
+      "name": "Green Width",
+      "valueType": "number",
+      "description": "Width and selection range control for green hues.",
+      "units": "degrees",
+      "default": 30.0,
+      "minimum": 0.0,
+      "maximum": 360.0
+    },
+    {
+      "id": "greenFeatherLeft",
+      "name": "Green Left Feather",
+      "valueType": "number",
+      "description": "Left Feather and selection range control for green hues.",
+      "units": "degrees",
+      "default": 30.0,
+      "minimum": 0.0,
+      "maximum": 180.0
+    },
+    {
+      "id": "greenFeatherRight",
+      "name": "Green Right Feather",
+      "valueType": "number",
+      "description": "Right Feather and selection range control for green hues.",
+      "units": "degrees",
+      "default": 30.0,
+      "minimum": 0.0,
+      "maximum": 180.0
+    },
+    {
+      "id": "cyanHue",
+      "name": "Cyan Hue",
+      "valueType": "number",
+      "description": "Hue and selection range control for cyan hues.",
+      "units": "degrees",
+      "default": 0.0,
+      "minimum": -180.0,
+      "maximum": 180.0
+    },
+    {
+      "id": "cyanSaturation",
+      "name": "Cyan Saturation",
+      "valueType": "number",
+      "description": "Saturation and selection range control for cyan hues.",
+      "units": "percent",
+      "default": 0.0,
+      "minimum": -100.0,
+      "maximum": 100.0
+    },
+    {
+      "id": "cyanLightness",
+      "name": "Cyan Lightness",
+      "valueType": "number",
+      "description": "Lightness and selection range control for cyan hues.",
+      "units": "percent",
+      "default": 0.0,
+      "minimum": -100.0,
+      "maximum": 100.0
+    },
+    {
+      "id": "cyanCenter",
+      "name": "Cyan Center",
+      "valueType": "number",
+      "description": "Center and selection range control for cyan hues.",
+      "units": "degrees",
+      "default": 180.0,
+      "minimum": 0.0,
+      "maximum": 360.0
+    },
+    {
+      "id": "cyanWidth",
+      "name": "Cyan Width",
+      "valueType": "number",
+      "description": "Width and selection range control for cyan hues.",
+      "units": "degrees",
+      "default": 30.0,
+      "minimum": 0.0,
+      "maximum": 360.0
+    },
+    {
+      "id": "cyanFeatherLeft",
+      "name": "Cyan Left Feather",
+      "valueType": "number",
+      "description": "Left Feather and selection range control for cyan hues.",
+      "units": "degrees",
+      "default": 30.0,
+      "minimum": 0.0,
+      "maximum": 180.0
+    },
+    {
+      "id": "cyanFeatherRight",
+      "name": "Cyan Right Feather",
+      "valueType": "number",
+      "description": "Right Feather and selection range control for cyan hues.",
+      "units": "degrees",
+      "default": 30.0,
+      "minimum": 0.0,
+      "maximum": 180.0
+    },
+    {
+      "id": "blueHue",
+      "name": "Blue Hue",
+      "valueType": "number",
+      "description": "Hue and selection range control for blue hues.",
+      "units": "degrees",
+      "default": 0.0,
+      "minimum": -180.0,
+      "maximum": 180.0
+    },
+    {
+      "id": "blueSaturation",
+      "name": "Blue Saturation",
+      "valueType": "number",
+      "description": "Saturation and selection range control for blue hues.",
+      "units": "percent",
+      "default": 0.0,
+      "minimum": -100.0,
+      "maximum": 100.0
+    },
+    {
+      "id": "blueLightness",
+      "name": "Blue Lightness",
+      "valueType": "number",
+      "description": "Lightness and selection range control for blue hues.",
+      "units": "percent",
+      "default": 0.0,
+      "minimum": -100.0,
+      "maximum": 100.0
+    },
+    {
+      "id": "blueCenter",
+      "name": "Blue Center",
+      "valueType": "number",
+      "description": "Center and selection range control for blue hues.",
+      "units": "degrees",
+      "default": 240.0,
+      "minimum": 0.0,
+      "maximum": 360.0
+    },
+    {
+      "id": "blueWidth",
+      "name": "Blue Width",
+      "valueType": "number",
+      "description": "Width and selection range control for blue hues.",
+      "units": "degrees",
+      "default": 30.0,
+      "minimum": 0.0,
+      "maximum": 360.0
+    },
+    {
+      "id": "blueFeatherLeft",
+      "name": "Blue Left Feather",
+      "valueType": "number",
+      "description": "Left Feather and selection range control for blue hues.",
+      "units": "degrees",
+      "default": 30.0,
+      "minimum": 0.0,
+      "maximum": 180.0
+    },
+    {
+      "id": "blueFeatherRight",
+      "name": "Blue Right Feather",
+      "valueType": "number",
+      "description": "Right Feather and selection range control for blue hues.",
+      "units": "degrees",
+      "default": 30.0,
+      "minimum": 0.0,
+      "maximum": 180.0
+    },
+    {
+      "id": "magentaHue",
+      "name": "Magenta Hue",
+      "valueType": "number",
+      "description": "Hue and selection range control for magenta hues.",
+      "units": "degrees",
+      "default": 0.0,
+      "minimum": -180.0,
+      "maximum": 180.0
+    },
+    {
+      "id": "magentaSaturation",
+      "name": "Magenta Saturation",
+      "valueType": "number",
+      "description": "Saturation and selection range control for magenta hues.",
+      "units": "percent",
+      "default": 0.0,
+      "minimum": -100.0,
+      "maximum": 100.0
+    },
+    {
+      "id": "magentaLightness",
+      "name": "Magenta Lightness",
+      "valueType": "number",
+      "description": "Lightness and selection range control for magenta hues.",
+      "units": "percent",
+      "default": 0.0,
+      "minimum": -100.0,
+      "maximum": 100.0
+    },
+    {
+      "id": "magentaCenter",
+      "name": "Magenta Center",
+      "valueType": "number",
+      "description": "Center and selection range control for magenta hues.",
+      "units": "degrees",
+      "default": 300.0,
+      "minimum": 0.0,
+      "maximum": 360.0
+    },
+    {
+      "id": "magentaWidth",
+      "name": "Magenta Width",
+      "valueType": "number",
+      "description": "Width and selection range control for magenta hues.",
+      "units": "degrees",
+      "default": 30.0,
+      "minimum": 0.0,
+      "maximum": 360.0
+    },
+    {
+      "id": "magentaFeatherLeft",
+      "name": "Magenta Left Feather",
+      "valueType": "number",
+      "description": "Left Feather and selection range control for magenta hues.",
+      "units": "degrees",
+      "default": 30.0,
+      "minimum": 0.0,
+      "maximum": 180.0
+    },
+    {
+      "id": "magentaFeatherRight",
+      "name": "Magenta Right Feather",
+      "valueType": "number",
+      "description": "Right Feather and selection range control for magenta hues.",
+      "units": "degrees",
+      "default": 30.0,
+      "minimum": 0.0,
+      "maximum": 180.0
+    },
+    {
+      "id": "colorize",
+      "name": "Colorize",
+      "valueType": "integer",
+      "description": "Use the Colorize controls instead of Master and individual ranges.",
+      "units": "boolean",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1
+    },
+    {
+      "id": "colorizeHue",
+      "name": "Colorize Hue",
+      "valueType": "number",
+      "description": "Hue used when Colorize is enabled.",
+      "units": "degrees",
+      "default": 0.0,
+      "minimum": 0.0,
+      "maximum": 360.0
+    },
+    {
+      "id": "colorizeSaturation",
+      "name": "Colorize Saturation",
+      "valueType": "number",
+      "description": "Saturation used when Colorize is enabled.",
+      "units": "percent",
+      "default": 25.0,
+      "minimum": 0.0,
+      "maximum": 100.0
+    },
+    {
+      "id": "colorizeLightness",
+      "name": "Colorize Lightness",
+      "valueType": "number",
+      "description": "Lightness adjustment used when Colorize is enabled.",
+      "units": "percent",
+      "default": 0.0,
+      "minimum": -100.0,
+      "maximum": 100.0
+    }
+  ],
+  "preconditions": [
+    "Input dimensions must be non-zero and image data finite."
+  ],
+  "sideEffects": [],
+  "permissions": [
+    "render.image.read",
+    "render.image.write"
+  ],
+  "undoBehavior": "Parameter edits use a validated document command.",
+  "implementation": {
+    "kind": "gpu.compute.wgsl.v1",
+    "version": 1,
+    "command": "",
+    "args": []
+  },
+  "gpu": {
+    "shaderPath": "hue_saturation.wgsl",
+    "entryPoint": "main",
+    "workgroupSize": [
+      8,
+      8,
+      1
+    ],
+    "abi": "rgba32f-effect.v1"
+  }
+}

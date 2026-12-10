@@ -1,0 +1,105 @@
+{
+  "apiVersion": 1,
+  "id": "com.aetherflow.builtin.vr-rotate-sphere",
+  "version": "1.0.0",
+  "name": "VR Rotate Sphere",
+  "category": "Immersive Video",
+  "description": "Rotate a full equirectangular panorama within each eye.",
+  "inputs": [
+    {
+      "id": "image",
+      "valueType": "image.rgba32f.premultiplied",
+      "description": "Premultiplied linear RGBA image.",
+      "units": "pixels",
+      "coordinateSpace": "top-left pixel-edge origin",
+      "timeDomain": "composition rational seconds"
+    }
+  ],
+  "outputs": [
+    {
+      "id": "image",
+      "valueType": "image.rgba32f.premultiplied",
+      "description": "Premultiplied linear RGBA image.",
+      "units": "pixels",
+      "coordinateSpace": "top-left pixel-edge origin",
+      "timeDomain": "composition rational seconds"
+    }
+  ],
+  "parameters": [
+    {
+      "id": "layout",
+      "name": "Frame Layout",
+      "valueType": "integer",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 2,
+      "units": "choice",
+      "description": "Panoramic packing of one or two eyes."
+    },
+    {
+      "id": "invert",
+      "name": "Invert Rotation",
+      "valueType": "integer",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "toggle",
+      "description": "Invert Rotation."
+    },
+    {
+      "id": "tilt",
+      "name": "Tilt (X Axis)",
+      "valueType": "number",
+      "default": 0,
+      "minimum": -360,
+      "maximum": 360,
+      "units": "degrees",
+      "description": "Tilt (X Axis)."
+    },
+    {
+      "id": "pan",
+      "name": "Pan (Y Axis)",
+      "valueType": "number",
+      "default": 0,
+      "minimum": -360,
+      "maximum": 360,
+      "units": "degrees",
+      "description": "Pan (Y Axis)."
+    },
+    {
+      "id": "roll",
+      "name": "Roll (Z Axis)",
+      "valueType": "number",
+      "default": 0,
+      "minimum": -360,
+      "maximum": 360,
+      "units": "degrees",
+      "description": "Roll (Z Axis)."
+    }
+  ],
+  "preconditions": [
+    "Input dimensions must be non-zero and image data finite."
+  ],
+  "sideEffects": [],
+  "permissions": [
+    "render.image.read",
+    "render.image.write"
+  ],
+  "undoBehavior": "Parameter edits use one validated document command.",
+  "implementation": {
+    "kind": "gpu.compute.wgsl.v1",
+    "version": 1,
+    "command": "",
+    "args": []
+  },
+  "gpu": {
+    "shaderPath": "vr_rotate_sphere.wgsl",
+    "entryPoint": "main",
+    "workgroupSize": [
+      8,
+      8,
+      1
+    ],
+    "abi": "rgba32f-effect.v1"
+  }
+}

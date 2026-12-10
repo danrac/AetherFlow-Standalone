@@ -1,0 +1,335 @@
+{
+  "apiVersion": 1,
+  "id": "com.aetherflow.builtin.fractal-noise",
+  "version": "1.0.0",
+  "name": "Fractal Noise",
+  "category": "Generate",
+  "description": "Deterministic monochrome fractal textures with transform, octave and evolution controls.",
+  "inputs": [
+    {
+      "id": "image",
+      "valueType": "image.rgba32f.premultiplied",
+      "description": "Premultiplied linear RGBA.",
+      "units": "pixels",
+      "coordinateSpace": "top-left pixel-edge origin",
+      "timeDomain": "composition rational seconds"
+    }
+  ],
+  "outputs": [
+    {
+      "id": "image",
+      "valueType": "image.rgba32f.premultiplied",
+      "description": "Premultiplied linear RGBA.",
+      "units": "pixels",
+      "coordinateSpace": "top-left pixel-edge origin",
+      "timeDomain": "composition rational seconds"
+    }
+  ],
+  "parameters": [
+    {
+      "id": "fractal_type",
+      "name": "Fractal Type",
+      "valueType": "integer",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 8,
+      "units": "choice",
+      "description": "Fractal Type."
+    },
+    {
+      "id": "noise_type",
+      "name": "Noise Type",
+      "valueType": "integer",
+      "default": 2,
+      "minimum": 0,
+      "maximum": 3,
+      "units": "choice",
+      "description": "Noise Type."
+    },
+    {
+      "id": "invert",
+      "name": "Invert",
+      "valueType": "integer",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "boolean",
+      "description": "Invert."
+    },
+    {
+      "id": "contrast",
+      "name": "Contrast",
+      "valueType": "number",
+      "default": 100,
+      "minimum": 0,
+      "maximum": 10000,
+      "units": "percent",
+      "description": "Contrast."
+    },
+    {
+      "id": "brightness",
+      "name": "Brightness",
+      "valueType": "number",
+      "default": 0,
+      "minimum": -10000,
+      "maximum": 10000,
+      "units": "percent",
+      "description": "Brightness."
+    },
+    {
+      "id": "overflow",
+      "name": "Overflow",
+      "valueType": "integer",
+      "default": 3,
+      "minimum": 0,
+      "maximum": 3,
+      "units": "choice",
+      "description": "Overflow."
+    },
+    {
+      "id": "rotation",
+      "name": "Rotation",
+      "valueType": "number",
+      "default": 0,
+      "minimum": -36000,
+      "maximum": 36000,
+      "units": "degrees",
+      "description": "Rotation."
+    },
+    {
+      "id": "uniform_scale",
+      "name": "Uniform Scaling",
+      "valueType": "integer",
+      "default": 1,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "boolean",
+      "description": "Uniform Scaling."
+    },
+    {
+      "id": "scale",
+      "name": "Scale",
+      "valueType": "number",
+      "default": 100,
+      "minimum": 1,
+      "maximum": 10000,
+      "units": "percent",
+      "description": "Scale."
+    },
+    {
+      "id": "scale_width",
+      "name": "Scale Width",
+      "valueType": "number",
+      "default": 100,
+      "minimum": 1,
+      "maximum": 10000,
+      "units": "percent",
+      "description": "Scale Width."
+    },
+    {
+      "id": "scale_height",
+      "name": "Scale Height",
+      "valueType": "number",
+      "default": 100,
+      "minimum": 1,
+      "maximum": 10000,
+      "units": "percent",
+      "description": "Scale Height."
+    },
+    {
+      "id": "offset_x",
+      "name": "Offset Turbulence X",
+      "valueType": "number",
+      "default": 0,
+      "minimum": -100000,
+      "maximum": 100000,
+      "units": "pixels",
+      "description": "Offset Turbulence X."
+    },
+    {
+      "id": "offset_y",
+      "name": "Offset Turbulence Y",
+      "valueType": "number",
+      "default": 0,
+      "minimum": -100000,
+      "maximum": 100000,
+      "units": "pixels",
+      "description": "Offset Turbulence Y."
+    },
+    {
+      "id": "perspective",
+      "name": "Perspective Offset",
+      "valueType": "integer",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "boolean",
+      "description": "Perspective Offset."
+    },
+    {
+      "id": "complexity",
+      "name": "Complexity",
+      "valueType": "number",
+      "default": 6,
+      "minimum": 1,
+      "maximum": 20,
+      "units": "octaves",
+      "description": "Complexity."
+    },
+    {
+      "id": "influence",
+      "name": "Sub Influence",
+      "valueType": "number",
+      "default": 70,
+      "minimum": 0,
+      "maximum": 100,
+      "units": "percent",
+      "description": "Sub Influence."
+    },
+    {
+      "id": "sub_scale",
+      "name": "Sub Scaling",
+      "valueType": "number",
+      "default": 56,
+      "minimum": 10,
+      "maximum": 10000,
+      "units": "percent",
+      "description": "Sub Scaling."
+    },
+    {
+      "id": "sub_rotation",
+      "name": "Sub Rotation",
+      "valueType": "number",
+      "default": 0,
+      "minimum": -36000,
+      "maximum": 36000,
+      "units": "degrees",
+      "description": "Sub Rotation."
+    },
+    {
+      "id": "sub_offset_x",
+      "name": "Sub Offset X",
+      "valueType": "number",
+      "default": 0,
+      "minimum": -100000,
+      "maximum": 100000,
+      "units": "pixels",
+      "description": "Sub Offset X."
+    },
+    {
+      "id": "sub_offset_y",
+      "name": "Sub Offset Y",
+      "valueType": "number",
+      "default": 0,
+      "minimum": -100000,
+      "maximum": 100000,
+      "units": "pixels",
+      "description": "Sub Offset Y."
+    },
+    {
+      "id": "center_subscale",
+      "name": "Center Subscale",
+      "valueType": "integer",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "boolean",
+      "description": "Center Subscale."
+    },
+    {
+      "id": "evolution",
+      "name": "Evolution",
+      "valueType": "number",
+      "default": 0,
+      "minimum": -3600000,
+      "maximum": 3600000,
+      "units": "degrees",
+      "description": "Evolution."
+    },
+    {
+      "id": "cycle_enabled",
+      "name": "Cycle Evolution",
+      "valueType": "integer",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "boolean",
+      "description": "Cycle Evolution."
+    },
+    {
+      "id": "cycle",
+      "name": "Cycle",
+      "valueType": "integer",
+      "default": 1,
+      "minimum": 1,
+      "maximum": 1000,
+      "units": "revolutions",
+      "description": "Cycle."
+    },
+    {
+      "id": "seed",
+      "name": "Random Seed",
+      "valueType": "integer",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 100000,
+      "units": "seed",
+      "description": "Random Seed."
+    },
+    {
+      "id": "opacity",
+      "name": "Opacity",
+      "valueType": "number",
+      "default": 100,
+      "minimum": 0,
+      "maximum": 100,
+      "units": "percent",
+      "description": "Opacity."
+    },
+    {
+      "id": "blend_mode",
+      "name": "Blending Mode",
+      "valueType": "integer",
+      "default": 1,
+      "minimum": 0,
+      "maximum": 6,
+      "units": "choice",
+      "description": "Blending Mode."
+    },
+    {
+      "id": "blend_original",
+      "name": "Blend With Original",
+      "valueType": "number",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 100,
+      "units": "percent",
+      "description": "Blend With Original."
+    }
+  ],
+  "preconditions": [
+    "Positive dimensions and finite premultiplied image data."
+  ],
+  "sideEffects": [],
+  "permissions": [
+    "render.image.read",
+    "render.image.write"
+  ],
+  "undoBehavior": "Parameters are edited through validated document commands.",
+  "implementation": {
+    "kind": "gpu.compute.wgsl.v1",
+    "version": 1,
+    "command": "",
+    "args": []
+  },
+  "gpu": {
+    "shaderPath": "fractal_noise.wgsl",
+    "entryPoint": "main",
+    "workgroupSize": [
+      8,
+      8,
+      1
+    ],
+    "abi": "rgba32f-effect.v1"
+  }
+}

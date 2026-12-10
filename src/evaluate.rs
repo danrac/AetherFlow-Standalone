@@ -86,9 +86,67 @@ pub fn sample(track: &Track, t: Time) -> Result<Value> {
                         "UNSUPPORTED_FEATURE",
                         "interpolation",
                         "unknown interpolation",
-                    ))
+                    ));
                 }
             };
+            if crate::mask_animation::address(&track.property)
+                .is_some_and(|(_, leaf)| leaf == "path")
+            {
+                let av = a.value.as_array().ok_or_else(|| {
+                    error("INVALID_VALUE", "mask.path", "expected flattened path")
+                })?;
+                let bv = b.value.as_array().ok_or_else(|| {
+                    error("INVALID_VALUE", "mask.path", "expected flattened path")
+                })?;
+                if av.len() != bv.len()
+                    || av.len() < 12
+                    || av.len() > 1536
+                    || !av.len().is_multiple_of(2)
+                {
+                    return Err(error(
+                        "INVALID_TRACK",
+                        "mask.path",
+                        "path key topology must match",
+                    ));
+                }
+                let values = av
+                    .iter()
+                    .zip(bv)
+                    .map(|(a, b)| {
+                        let a = a.as_f64().ok_or_else(|| {
+                            error(
+                                "INVALID_VALUE",
+                                "mask.path",
+                                "expected numeric path coordinate",
+                            )
+                        })?;
+                        let b = b.as_f64().ok_or_else(|| {
+                            error(
+                                "INVALID_VALUE",
+                                "mask.path",
+                                "expected numeric path coordinate",
+                            )
+                        })?;
+                        if !a.is_finite() || !b.is_finite() || a.abs() > 1e6 || b.abs() > 1e6 {
+                            return Err(error(
+                                "INVALID_VALUE",
+                                "mask.path",
+                                "path coordinate is nonfinite or out of bounds",
+                            ));
+                        }
+                        let value = a + (b - a) * u;
+                        if !value.is_finite() || value.abs() > 1e6 {
+                            return Err(error(
+                                "INVALID_VALUE",
+                                "mask.path",
+                                "interpolated path coordinate is out of bounds",
+                            ));
+                        }
+                        Ok(Value::from(value))
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                return Ok(Value::Array(values));
+            }
             if ["position", "anchor", "scale"].contains(&track.property.as_str()) {
                 let (av, bv) = (position(&a.value)?, position(&b.value)?);
                 return Ok(serde_json::json!([
@@ -104,6 +162,7 @@ pub fn sample(track: &Track, t: Time) -> Result<Value> {
 }
 /// Call with a layer from an already validated document. Time is revalidated.
 pub fn layer_values(layer: &Layer, time: Time) -> Result<([f64; 2], f64)> {
+    let time = layer.render_time.unwrap_or(time);
     let t = time.validated()?;
     let (mut p, mut o) = (layer.position, layer.opacity);
     for track in &layer.tracks {
@@ -114,10 +173,19 @@ pub fn layer_values(layer: &Layer, time: Time) -> Result<([f64; 2], f64)> {
             o = opacity(&value)?;
         }
     }
+    for (axis, name) in ["positionX", "positionY"].iter().enumerate() {
+        if let Some(track) = layer.tracks.iter().find(|t| t.property == *name) {
+            p[axis] = sample(track, t)?.as_f64().unwrap();
+        }
+    }
+    p[0] = crate::expressions::value(layer, "positionX", t, p[0]);
+    p[1] = crate::expressions::value(layer, "positionY", t, p[1]);
+    o = crate::expressions::value(layer, "opacity", t, o);
     Ok((p, o))
 }
 
 pub fn transform(layer: &Layer, time: Time) -> Result<crate::document::Transform> {
+    let time = layer.render_time.unwrap_or(time);
     let mut result = layer.transform.clone();
     for track in &layer.tracks {
         match track.property.as_str() {
@@ -127,9 +195,76 @@ pub fn transform(layer: &Layer, time: Time) -> Result<crate::document::Transform
             _ => (),
         }
     }
+    for (axis, name) in ["scaleX", "scaleY"].iter().enumerate() {
+        if let Some(track) = layer.tracks.iter().find(|t| t.property == *name) {
+            result.scale[axis] = sample(track, time)?.as_f64().unwrap();
+        }
+    }
+    result.rotation = crate::expressions::value(layer, "rotation", time, result.rotation);
+    result.scale[0] = crate::expressions::value(layer, "scaleX", time, result.scale[0]);
+    result.scale[1] = crate::expressions::value(layer, "scaleY", time, result.scale[1]);
     Ok(result)
 }
 pub fn value(layer: &Layer, property: &str, time: Time) -> Result<Value> {
+    let time = layer.render_time.unwrap_or(time);
+    if let Some((id, leaf)) = crate::mask_animation::address(property) {
+        let mask = layer
+            .masks
+            .iter()
+            .find(|mask| mask.id.as_deref() == Some(id))
+            .ok_or_else(|| error("MISSING_OBJECT", id, "Mask missing"))?;
+        if let Some(track) = layer.tracks.iter().find(|track| track.property == property) {
+            return sample(track, time);
+        }
+        return match leaf {
+            "opacity" => Ok(serde_json::json!(mask.opacity)),
+            "feather" => Ok(serde_json::json!(mask.feather)),
+            "expansion" => Ok(serde_json::json!(mask.expansion)),
+            "path" => crate::mask_animation::path_value(&mask.shape),
+            _ => unreachable!("mask address parser only returns supported leaves"),
+        };
+    }
+    if let Some((id, p)) = crate::modifiers::address(property) {
+        if let Some(t) = layer.tracks.iter().find(|t| t.property == property) {
+            return sample(t, time);
+        }
+        let m = layer
+            .modifiers
+            .iter()
+            .find(|m| m.id == id)
+            .ok_or_else(|| crate::error("MISSING_OBJECT", id, "Modifier missing"))?;
+        return Ok(serde_json::json!(m.value(p, time)?));
+    }
+    if property == "opacity" {
+        return Ok(serde_json::json!(layer_values(layer, time)?.1));
+    }
+    if property == "rotation" {
+        return Ok(serde_json::json!(transform(layer, time)?.rotation));
+    }
+    if property == "position" {
+        return Ok(serde_json::json!(layer_values(layer, time)?.0));
+    }
+    if property == "scale" {
+        return Ok(serde_json::json!(transform(layer, time)?.scale));
+    }
+    if let Some(style) = path_style(layer, time)? {
+        let value = match property {
+            "pathTrimStart" => Some(style.trim_start),
+            "pathTrimEnd" => Some(style.trim_end),
+            "pathTrimOffset" => Some(style.trim_offset),
+            "pathTaperStartLength" => Some(style.taper_start_length),
+            "pathTaperEndLength" => Some(style.taper_end_length),
+            "pathStartTipWidth" => Some(style.start_tip_width),
+            "pathEndTipWidth" => Some(style.end_tip_width),
+            _ => None,
+        };
+        if let Some(value) = value {
+            return Ok(serde_json::json!(value));
+        }
+    }
+    if let Some((base, axis)) = crate::channels::axis(property) {
+        return Ok(value(layer, base, time)?[axis].clone());
+    }
     if let Some(track) = layer.tracks.iter().find(|t| t.property == property) {
         return sample(track, time);
     }
@@ -139,6 +274,11 @@ pub fn value(layer: &Layer, property: &str, time: Time) -> Result<Value> {
             [tr.position, tr.rotation, tr.scale][group][axis]
         ));
     }
+    if let Some(i) = crate::scene_lights::property(property) {
+        if let Some(light) = &layer.light {
+            return Ok(serde_json::json!(crate::scene_lights::base(light, i)));
+        }
+    }
     Ok(match property {
         "position" => serde_json::json!(layer.position),
         "opacity" => serde_json::json!(layer.opacity),
@@ -147,6 +287,34 @@ pub fn value(layer: &Layer, property: &str, time: Time) -> Result<Value> {
         "anchor" => serde_json::json!(layer.transform.anchor),
         _ => return Err(error("UNSUPPORTED_PROPERTY", property, "unknown property")),
     })
+}
+
+/// Return per-instance path appearance with animated trim and taper values evaluated.
+pub fn path_style(layer: &Layer, time: Time) -> Result<Option<crate::document::PathStyleV1>> {
+    let Some(mut style) = layer.path_style.clone() else {
+        return Ok(None);
+    };
+    let time = layer.render_time.unwrap_or(time);
+    for (property, value) in [
+        ("pathTrimStart", &mut style.trim_start),
+        ("pathTrimEnd", &mut style.trim_end),
+        ("pathTrimOffset", &mut style.trim_offset),
+        ("pathTaperStartLength", &mut style.taper_start_length),
+        ("pathTaperEndLength", &mut style.taper_end_length),
+        ("pathStartTipWidth", &mut style.start_tip_width),
+        ("pathEndTipWidth", &mut style.end_tip_width),
+    ] {
+        if let Some(track) = layer.tracks.iter().find(|track| track.property == property) {
+            *value = sample(track, time)?.as_f64().ok_or_else(|| {
+                error(
+                    "INVALID_TRACK",
+                    property,
+                    "path appearance key must be numeric",
+                )
+            })?;
+        }
+    }
+    Ok(Some(style))
 }
 /// Anchor maps to position. Positive rotation is clockwise in the downward-Y canvas.
 pub fn local(point: [f64; 2], position: [f64; 2], tr: &crate::document::Transform) -> [f64; 2] {
@@ -171,7 +339,25 @@ pub fn world(point: [f64; 2], position: [f64; 2], tr: &crate::document::Transfor
     ]
 }
 pub fn material(doc: &crate::document::Document, layer: &Layer) -> ([f64; 2], [f64; 4]) {
-    let (size, mut color) = layer
+    let (size, mut color) = source_material(doc, layer);
+    if layer
+        .source
+        .as_ref()
+        .and_then(|id| doc.compositions.iter().find(|c| &c.id == id))
+        .is_some()
+    {
+        return (size, color);
+    }
+    effects(&mut color, &layer.effects);
+    (size, color)
+}
+
+/// Return the source's unprocessed intrinsic size and color. GPU source
+/// preparation uses this before dispatching the authored effect chain; CPU
+/// material evaluation continues through [`material`] and applies its
+/// pixel-level color effects once.
+pub fn source_material(doc: &crate::document::Document, layer: &Layer) -> ([f64; 2], [f64; 4]) {
+    let (size, color) = layer
         .source
         .as_ref()
         .and_then(|id| doc.assets.iter().find(|a| &a.id == id))
@@ -185,13 +371,46 @@ pub fn material(doc: &crate::document::Document, layer: &Layer) -> ([f64; 2], [f
     {
         return ([c.width as f64, c.height as f64], [1.; 4]);
     }
-    effects(&mut color, &layer.effects);
     (size, color)
 }
 pub fn effects(color: &mut [f64; 4], effects: &[crate::document::Effect]) {
+    effects_precision(color, effects, false);
+}
+pub fn effects_precision(color: &mut [f64; 4], effects: &[crate::document::Effect], hdr: bool) {
+    let bound = |v: f64| if hdr { v } else { v.clamp(0., 1.) };
     for effect in effects.iter().filter(|e| e.enabled) {
         let amount = effect.amount;
+        if crate::plugin_api::bundled_manifest(&effect.kind).is_some() {
+            let _ = crate::plugin_api::apply_bundled_pixel_effect_with_params(
+                &effect.kind,
+                color,
+                amount,
+                &effect.params,
+                hdr,
+            );
+            continue;
+        }
         match effect.kind.as_str() {
+            "tint" => {
+                let y = color[0] * 0.2126 + color[1] * 0.7152 + color[2] * 0.0722;
+                for (i, (black, white)) in [
+                    ("blackR", "whiteR"),
+                    ("blackG", "whiteG"),
+                    ("blackB", "whiteB"),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let a = crate::effects::parameter(effect, black);
+                    let b = crate::effects::parameter(effect, white);
+                    color[i] = color[i] * (1. - amount) + (a + (b - a) * y) * amount;
+                }
+            }
+            "curves" => {
+                for v in &mut color[..3] {
+                    *v = *v * (1. - amount) + crate::effects::curve(effect, *v) * amount;
+                }
+            }
             "invert" => {
                 for v in &mut color[..3] {
                     *v = *v * (1. - amount) + (1. - *v) * amount;
@@ -205,13 +424,13 @@ pub fn effects(color: &mut [f64; 4], effects: &[crate::document::Effect]) {
             }
             "contrast" => {
                 for v in &mut color[..3] {
-                    *v = ((*v - 0.5) * amount + 0.5).clamp(0., 1.);
+                    *v = bound((*v - 0.5) * amount + 0.5);
                 }
             }
             "saturation" => {
                 let y = color[0] * 0.2126 + color[1] * 0.7152 + color[2] * 0.0722;
                 for v in &mut color[..3] {
-                    *v = (y + (*v - y) * amount).clamp(0., 1.);
+                    *v = bound(y + (*v - y) * amount);
                 }
             }
             "hue" => {
@@ -221,16 +440,18 @@ pub fn effects(color: &mut [f64; 4], effects: &[crate::document::Effect]) {
                 let old = *color;
                 let dot = (old[0] + old[1] + old[2]) / 3f64.sqrt();
                 for i in 0..3 {
-                    color[i] = (old[i] * c
-                        + (u[(i + 1) % 3] * old[(i + 2) % 3] - u[(i + 2) % 3] * old[(i + 1) % 3])
-                            * s
-                        + u[i] * dot * (1. - c))
-                        .clamp(0., 1.);
+                    color[i] = bound(
+                        old[i] * c
+                            + (u[(i + 1) % 3] * old[(i + 2) % 3]
+                                - u[(i + 2) % 3] * old[(i + 1) % 3])
+                                * s
+                            + u[i] * dot * (1. - c),
+                    );
                 }
             }
             "exposure" => {
                 for v in &mut color[..3] {
-                    *v = (*v * 2f64.powf(amount)).clamp(0., 1.);
+                    *v = bound(*v * 2f64.powf(amount));
                 }
             }
             _ => (),
@@ -280,7 +501,30 @@ pub fn subtract_time(a: Time, b: Time) -> Result<Time> {
         a.den as i128 * b.den as i128,
     )
 }
+/// Resolve solo for the active composition only. Other compositions retain
+/// independent switches until they are entered as a nested render.
+pub(crate) fn solo_render_scope(
+    doc: &crate::document::Document,
+) -> Option<crate::document::Document> {
+    if !doc.composition().layers.iter().any(|layer| layer.solo) {
+        return None;
+    }
+    let mut scoped = doc.clone();
+    for layer in &mut scoped.composition_mut().layers {
+        // Cameras, lights and nulls still provide scene/parenting context.
+        let controller = layer.camera.is_some() || layer.light.is_some() || layer.kind == "null";
+        layer.visible &= layer.solo || controller;
+        layer.solo = false;
+    }
+    Some(scoped)
+}
+
 pub fn layer_active(layer: &Layer, time: Time) -> bool {
+    layer.kind != "null" && layer.kind != "light" && layer_enabled(layer, time)
+}
+/// Visibility and composition range, also usable by non-rendering controllers.
+pub fn layer_enabled(layer: &Layer, time: Time) -> bool {
+    let time = layer.render_time.unwrap_or(time);
     layer.visible
         && layer.timing.as_ref().is_none_or(|t| {
             !time.compare(t.in_point).is_lt()
@@ -289,6 +533,7 @@ pub fn layer_active(layer: &Layer, time: Time) -> bool {
         })
 }
 pub fn source_time(layer: &Layer, time: Time) -> Result<Time> {
+    let time = layer.render_time.unwrap_or(time);
     layer
         .timing
         .as_ref()
@@ -299,6 +544,7 @@ pub fn object_transform(
     layer: &Layer,
     time: Time,
 ) -> Result<Option<crate::document::ObjectTransform>> {
+    let time = layer.render_time.unwrap_or(time);
     let Some(mut tr) = layer.object_transform.clone() else {
         return Ok(None);
     };
@@ -313,4 +559,149 @@ pub fn object_transform(
         }
     }
     Ok(Some(tr))
+}
+
+#[cfg(test)]
+mod mask_path_tests {
+    use super::*;
+    use crate::document::{Key, Track};
+
+    #[test]
+    fn mask_path_sampling_rejects_malformed_numeric_coordinates() {
+        let track = Track {
+            property: crate::mask_animation::property("mask-1", "path"),
+            interpolation: "linear".into(),
+            keys: vec![
+                Key {
+                    time: Time { num: 0, den: 1 },
+                    value: Value::Array((0..12).map(|_| Value::from(0.0)).collect()),
+                    tangents: None,
+                },
+                Key {
+                    time: Time { num: 2, den: 1 },
+                    value: Value::Array(
+                        (0..12)
+                            .map(|i| {
+                                if i == 0 {
+                                    Value::from("bad")
+                                } else {
+                                    Value::from(1.0)
+                                }
+                            })
+                            .collect(),
+                    ),
+                    tangents: None,
+                },
+            ],
+        };
+        assert!(sample(&track, Time { num: 1, den: 1 }).is_err());
+    }
+}
+
+#[cfg(test)]
+mod mask_base_value_tests {
+    use super::*;
+    use crate::document::{Key, Mask, Shape, Track};
+
+    fn layer_with_mask() -> Layer {
+        let mut layer = crate::editor::blank().compositions[0].layers[0].clone();
+        layer.masks.push(Mask {
+            id: Some("mask-test".into()),
+            name: Some("Test mask".into()),
+            shape: Shape {
+                kind: "bezier".into(),
+                points: vec![[0., 0.], [1., 1.], [2., 2.], [3., 3.], [4., 4.], [5., 5.]],
+            },
+            inverted: false,
+            enabled: true,
+            mode: "add".into(),
+            opacity: 0.4,
+            feather: 12.5,
+            expansion: -3.0,
+        });
+        layer
+    }
+
+    #[test]
+    fn mask_addresses_resolve_unkeyed_scalar_and_path_base_values() {
+        let layer = layer_with_mask();
+        for (leaf, expected) in [
+            ("opacity", serde_json::json!(0.4)),
+            ("feather", serde_json::json!(12.5)),
+            ("expansion", serde_json::json!(-3.0)),
+        ] {
+            assert_eq!(
+                value(
+                    &layer,
+                    &crate::mask_animation::property("mask-test", leaf),
+                    Time { num: 0, den: 1 },
+                )
+                .unwrap(),
+                expected,
+                "unkeyed mask {leaf} should resolve to its authored base value"
+            );
+        }
+        assert_eq!(
+            value(
+                &layer,
+                &crate::mask_animation::property("mask-test", "path"),
+                Time { num: 0, den: 1 },
+            )
+            .unwrap(),
+            crate::mask_animation::path_value(&layer.masks[0].shape).unwrap()
+        );
+    }
+
+    #[test]
+    fn first_mask_key_uses_base_value_and_existing_track_obeys_render_time() {
+        let mut layer = layer_with_mask();
+        let property = crate::mask_animation::property("mask-test", "opacity");
+        let commands =
+            crate::editor::toggle_key(&layer, &property, Time { num: 1, den: 1 }).unwrap();
+        let [crate::session::Command::Track { value: track, .. }] = commands.as_slice() else {
+            panic!("first mask key should create one track command");
+        };
+        assert_eq!(track.property, property);
+        assert_eq!(track.keys.len(), 1);
+        assert_eq!(track.keys[0].value, serde_json::json!(0.4));
+        assert_eq!(track.keys[0].time, Time { num: 1, den: 1 });
+
+        layer.tracks.push(Track {
+            property: property.clone(),
+            interpolation: "linear".into(),
+            keys: vec![
+                Key {
+                    time: Time { num: 0, den: 1 },
+                    value: serde_json::json!(0.2),
+                    tangents: None,
+                },
+                Key {
+                    time: Time { num: 2, den: 1 },
+                    value: serde_json::json!(0.8),
+                    tangents: None,
+                },
+            ],
+        });
+        assert_eq!(
+            value(&layer, &property, Time { num: 0, den: 1 }).unwrap(),
+            serde_json::json!(0.2)
+        );
+        layer.render_time = Some(Time { num: 1, den: 1 });
+        assert_eq!(
+            value(&layer, &property, Time { num: 0, den: 1 }).unwrap(),
+            serde_json::json!(0.5)
+        );
+    }
+
+    #[test]
+    fn missing_mask_address_is_not_silently_treated_as_a_base_value() {
+        let layer = layer_with_mask();
+        let error = value(
+            &layer,
+            &crate::mask_animation::property("missing-mask", "opacity"),
+            Time { num: 0, den: 1 },
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "MISSING_OBJECT");
+    }
 }

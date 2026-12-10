@@ -1,4 +1,93 @@
+# Runtime Manager current model library (2026-12-07)
+
+The unpublished local source now has a visible **Library folder** path with Set
+and Browse, grouped component cards, and optional collapsed backup controls.
+It reuses per-component bindings, background verification and explicit Image
+Generator provider choice. Settings read the prior version without rewriting it;
+explicit changes save version 2 with backup and enablement choices.
+
+Choose an existing canonical library directory. New caption installs/repairs,
+Roto imports and Bind/Rebind require an available selected library; disconnected
+storage is not replaced with an internal model directory. Removing owned installed
+data remains a separate supported operation. A path change alone copies nothing.
+Enablement controls admission of new supported FLUX, caption and Roto jobs; it is
+not a RAM Load/Unload operation and does not cancel an already running job.
+
+**Backups** lets the user choose a separate destination and explicitly start or
+cancel a verified staged copy. References outside the library are recorded but
+not copied, and symlink targets are not traversed. No automatic backup runs at
+startup. Full CPU and Metal validation passed; the signed Runtime Library local app is
+staged with an isolated profile. Native interaction remains unverified and the
+storage cutover and verified cleanup are complete. See
+[model-library management](MODEL-LIBRARY-MANAGEMENT.md) for exact scope and limits.
+
+The selected-root catalog examines at most 128 entries across supported models,
+CEP/App Support and imported cache layouts. Detected files are not automatically
+installed or inference-qualified; without a selected root the manager asks for
+a library rather than scanning an internal model store. Paths and detailed diagnostics stay collapsed; model
+presence, verification, qualification and inference are distinct. Caption bindings
+retain separate Transcribe/Translate receipt membership. Required GPU Roto uses
+the model inside its signed helper; a loose SAM path does not replace that model.
+See [Runtime model locations and providers](RUNTIME-MODEL-CATALOG.md) for supported
+components, exact qualification evidence, current test-launcher scope and limits.
+The current Bounds candidate supports 200,000 backup entries with a 128 MiB
+aggregate metadata budget and bounded 64 MiB manifest output. The measured
+129,994-entry library fits; a full-size real backup was not performed. Use the
+current launcher and evidence in [model-library management](MODEL-LIBRARY-MANAGEMENT.md).
+The dated sections below retain their historical scope.
+
 # Runtime Manager layout update
+
+## Per-operation caption components (2026-10-06 source)
+
+Transcribe and Translate have separate Install/Remove actions. A v2 manifest
+assigns files to each component or shared ownership; install and removal verify
+the managed inventory, file modes, and hashes. Existing v1 full-package roots
+remain readable; migration requires verified canonical ownership for every
+file. Adding a component also requires the retained and shared files to match
+the current manifest. Unknown ownership or incompatible hashes fail closed.
+Remove uses the existing verified managed root and does not depend on the
+source payload still being present. Removing the last component leaves an
+empty managed receipt, so bundled/development fallback does not silently
+restore it. Project caption cues are retained; runtime-file removal is not
+undoable through document history. Legacy roots may be reported Ready,
+but only verified managed components are labeled Installed. Runtime readiness
+is a filesystem check, not model-quality validation. The source passed tests
+and temp-root job acceptance; native UI interaction was not tested, and this
+new source snapshot is not in the earlier staged app below.
+
+If an existing managed caption root is damaged but its normalized receipt
+exactly matches the selected/shared subset of the currently verified payload,
+the manager offers an asynchronous **Repair** action instead of Install/Remove.
+Only expected files and directories may remain; missing or corrupt expected
+files can be rebuilt. Unknown entries, links, malformed receipts, or payload
+mismatches are refused even on explicit Repair. See
+[Language workflows](LANGUAGE-WORKFLOWS.md) for bounded cleanup, archive, and
+acceptance limits.
+
+## Grouped caption package lifecycle (historical 1.02.33 local build)
+
+The caption card exposes one **Install** or **Remove** action for the grouped
+offline speech-and-translation package. Install copies the opt-in Resources
+payload to the private managed support directory and validates the complete
+bounded manifest before and after copying. Remove accepts only a verified
+managed package; it refuses foreign, malformed, or damaged content. Active
+caption jobs block either operation. Install/remove validates exact inventory,
+modes, and file hashes against the staged manifest. Readiness remains separate
+for Transcribe and Translate and checks required files/permissions only; it
+does not establish model provenance, semantic validity, loadability, or
+inference quality. The manager does not download models or support independent
+component/version installs.
+
+The grouped action is covered by isolated package transaction tests and
+synthetic egui tests. A host-authorized temporary-root acceptance installed the
+staged package, ran the existing synthetic AIFF transcription and an
+English-to-Spanish translation, checked timing/language, and removed the
+package. The staged app received only a startup check (PID 87532); the manager
+controls were not exercised, so this does not establish native UI acceptance.
+See
+[Language workflows](LANGUAGE-WORKFLOWS.md) for readiness scope and current
+limitations.
 
 ## Component cards and availability (0.71)
 

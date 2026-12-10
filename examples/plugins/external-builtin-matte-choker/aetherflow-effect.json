@@ -1,0 +1,135 @@
+{
+  "apiVersion": 1,
+  "id": "com.aetherflow.builtin.matte-choker",
+  "version": "1.0.0",
+  "name": "Matte Choker",
+  "category": "Keying",
+  "description": "Refine alpha with two geometric-softness and gray-level stages.",
+  "inputs": [
+    {
+      "id": "image",
+      "valueType": "image.rgba32f.premultiplied",
+      "description": "Premultiplied linear RGBA image.",
+      "units": "pixels",
+      "coordinateSpace": "top-left pixel-edge origin",
+      "timeDomain": "composition rational seconds"
+    }
+  ],
+  "outputs": [
+    {
+      "id": "image",
+      "valueType": "image.rgba32f.premultiplied",
+      "description": "Premultiplied linear RGBA image.",
+      "units": "pixels",
+      "coordinateSpace": "top-left pixel-edge origin",
+      "timeDomain": "composition rational seconds"
+    }
+  ],
+  "parameters": [
+    {
+      "id": "geometric_1",
+      "name": "Geometric Softness 1",
+      "valueType": "number",
+      "default": 4,
+      "minimum": 0,
+      "maximum": 16,
+      "units": "pixels",
+      "description": "Geometric Softness 1."
+    },
+    {
+      "id": "choke_1",
+      "name": "Choke 1",
+      "valueType": "number",
+      "default": 75,
+      "minimum": -127,
+      "maximum": 127,
+      "units": "scalar",
+      "description": "Choke 1."
+    },
+    {
+      "id": "gray_1",
+      "name": "Gray Level Softness 1",
+      "valueType": "number",
+      "default": 10,
+      "minimum": 0,
+      "maximum": 100,
+      "units": "percent",
+      "description": "Gray Level Softness 1."
+    },
+    {
+      "id": "geometric_2",
+      "name": "Geometric Softness 2",
+      "valueType": "number",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 16,
+      "units": "pixels",
+      "description": "Geometric Softness 2."
+    },
+    {
+      "id": "choke_2",
+      "name": "Choke 2",
+      "valueType": "number",
+      "default": 0,
+      "minimum": -127,
+      "maximum": 127,
+      "units": "scalar",
+      "description": "Choke 2."
+    },
+    {
+      "id": "gray_2",
+      "name": "Gray Level Softness 2",
+      "valueType": "number",
+      "default": 100,
+      "minimum": 0,
+      "maximum": 100,
+      "units": "percent",
+      "description": "Gray Level Softness 2."
+    },
+    {
+      "id": "iterations",
+      "name": "Iterations",
+      "valueType": "integer",
+      "default": 1,
+      "minimum": 1,
+      "maximum": 2,
+      "units": "scalar",
+      "description": "Iterations."
+    }
+  ],
+  "preconditions": [
+    "Input dimensions must be non-zero and image data finite."
+  ],
+  "sideEffects": [],
+  "permissions": [
+    "render.image.read",
+    "render.image.write"
+  ],
+  "undoBehavior": "Parameter edits use one validated document command.",
+  "implementation": {
+    "kind": "gpu.compute.wgsl.v1",
+    "version": 1,
+    "command": "",
+    "args": []
+  },
+  "gpu": {
+    "shaderPath": "matte_choker.wgsl",
+    "entryPoint": "main",
+    "workgroupSize": [
+      8,
+      8,
+      1
+    ],
+    "abi": "rgba32f-effect.v1",
+    "passes": [
+      "main",
+      "main",
+      "main",
+      "main",
+      "main",
+      "main",
+      "main",
+      "main"
+    ]
+  }
+}

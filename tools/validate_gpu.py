@@ -3,11 +3,38 @@ CPU fast validation is a separate prerequisite: tools/validate.py.
 """
 from pathlib import Path
 import datetime, hashlib, json, math, os, platform, re, subprocess, sys
+from source_inventory import source_paths
 from verify_png import decode, verify
 ROOT=Path(__file__).resolve().parents[1]
+if '--migration' in sys.argv[1:]:
+    migration_args = [arg for arg in sys.argv[1:] if arg != '--migration']
+    raise SystemExit(subprocess.call(
+        [sys.executable, str(ROOT/'tools'/'validate_gpu_migration.py'), *migration_args],
+        cwd=ROOT,
+    ))
 os.chdir(ROOT)
 OUT=ROOT/'out/gpu'; OUT.mkdir(parents=True,exist_ok=True)
 commands=[]
+
+def is_hardware_unavailable(message):
+    """Return true only for an environment with no usable native GPU adapter.
+
+    A missing Metal/DX12 adapter is an honest validation limitation on a
+    headless host.  It must not be reported as a renderer or shader failure;
+    the CPU/reference gates still run independently in tools/validate.py.
+    """
+    text = str(message).lower()
+    markers = (
+        'no macos/metal adapter',
+        'no windows/dx12 adapter',
+        'no metal adapter',
+        'no dx12 adapter',
+        'no native gpu adapter',
+        'real metal/d3d12 gpu required',
+        'no suitable adapter',
+    )
+    return any(marker in text for marker in markers)
+
 def run(args,name):
     started=datetime.datetime.now(datetime.timezone.utc).isoformat()
     p=subprocess.run(args,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
@@ -23,6 +50,16 @@ def sha(p):return hashlib.sha256(p.read_bytes()).hexdigest()
 report=dict(task='AFS-002',status='running',date_utc=datetime.datetime.now(datetime.timezone.utc).isoformat(),commands=commands,hardware=dict(machine=platform.machine(),macos=platform.mac_ver()[0],cpu='Apple M4',physical_memory_bytes=34359738368,source='system_profiler observed; raw unique device identifiers omitted'),gates=dict(windows='not run',FP16='not run; optional',display_artist_acceptance='not run',release='not run'))
 try:
     correctness=run(['/usr/bin/time','-l','target/release/afs-gpu','verify','out/gpu/frames'],'correctness')
+    report['luma_key']=run(['sh','tools/cargo.sh','run','--release','--offline','--locked','--example','verify_luma','--','out/gpu/luma-key'],'luma-key')
+    report['mesh_scene']=run(['sh','tools/cargo.sh','run','--release','--offline','--locked','--example','verify_scene_gpu','--','out/gpu/mesh-scenes'],'mesh-scene')
+    report["mesh_textures"]=run(["sh","tools/cargo.sh","run","--release","--offline","--locked","--example","textured_mesh","--","out/prototype/textured-mesh"],"mesh-textures")
+    report['material_maps']=run(['sh','tools/cargo.sh','run','--release','--offline','--locked','--example','material_maps','--','out/prototype/material-maps'],'material-maps')
+    report['normal_maps']=run(['sh','tools/cargo.sh','run','--release','--offline','--locked','--example','normal_maps','--','out/prototype/normal-maps'],'normal-maps')
+    font=os.environ.get('AFS_TEST_FONT','/System/Library/Fonts/Supplemental/Arial.ttf')
+    report['preview_quality']=run(['sh','tools/cargo.sh','run','--release','--offline','--locked','--example','preview_quality'],'preview-quality')
+    report['modifiers3d']=run(['sh','tools/cargo.sh','run','--release','--offline','--locked','--example','modifiers3d'],'modifiers3d')
+    report['live_text3d']=run(['sh','tools/cargo.sh','run','--release','--offline','--locked','--example','live_text3d','--','out/gpu/live-text3d',font],'live-text3d') if Path(font).is_file() else dict(status='not_run',reason='Set AFS_TEST_FONT to a licensed installed font')
+    report['beveled_text3d']=run(['sh','tools/cargo.sh','run','--release','--offline','--locked','--example','live_text3d','--','out/gpu/beveled-text3d',font,'--bevel'],'beveled-text3d') if Path(font).is_file() else dict(status='not_run',reason='Licensed font unavailable')
     independent=verify(OUT/'frames')
     pngs=[]
     for f in [0,6,12,23]:
@@ -51,13 +88,27 @@ try:
         if match:peaks[p.stem]=int(match[1])
     report.update(status='pass',correctness_cases=len(correctness['cases']),benchmark=bench,process_peak_rss_bytes=peaks,peak_note='macOS time -l process maximum RSS; includes CPU oracle, output encoding, driver and validation overhead; explicit GPU resources are logical bytes, not total driver physical allocation or additive dedicated VRAM on unified memory')
 except Exception as e:
-    report.update(status='fail',error=str(e))
+    message = str(e)
+    if is_hardware_unavailable(message):
+        report.update(
+            status='not_run',
+            reason=message,
+            hardware_gpu='unavailable',
+            fallback='CPU/reference validation remains available; native Metal/DX12 comparison requires an adapter',
+        )
+    else:
+        report.update(status='fail',error=message)
 finally:
-    inventory={str(p.relative_to(ROOT)):sha(p) for p in sorted(ROOT.rglob('*')) if p.is_file() and not any(s in {'.git','.tooling','target','out','__pycache__'} for s in p.relative_to(ROOT).parts)}
+    inventory={p.relative_to(ROOT).as_posix():sha(p) for p in source_paths(ROOT)}
     report['source_sha256']=hashlib.sha256(json.dumps(inventory,sort_keys=True).encode()).hexdigest()
     report['source_files']=inventory
     report['binary_sha256']=sha(ROOT/'target/release/afs-gpu')
     report['evidence_sha256']={str(p.relative_to(OUT)):sha(p) for p in sorted(OUT.rglob('*')) if p.is_file() and p.name not in {'validation-report.json','RESULT.md'}}
     (OUT/'validation-report.json').write_text(json.dumps(report,indent=2)+'\n')
 print(json.dumps({k:report[k] for k in ['task','status']},indent=2))
-if report['status']!='pass': print(report.get('error'));sys.exit(1)
+if report['status']=='fail':
+    print(report.get('error'))
+    sys.exit(1)
+if report['status']=='not_run':
+    print(report.get('reason'))
+    sys.exit(0)

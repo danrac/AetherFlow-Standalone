@@ -1,0 +1,115 @@
+{
+  "apiVersion": 1,
+  "id": "com.aetherflow.builtin.noise-hls-auto",
+  "version": "1.0.0",
+  "name": "Noise HLS Auto",
+  "category": "Generate",
+  "description": "Animate seeded hue, lightness, or saturation noise at a configurable speed.",
+  "inputs": [
+    {
+      "id": "image",
+      "valueType": "image.rgba32f.premultiplied",
+      "description": "Premultiplied linear RGBA image.",
+      "units": "pixels",
+      "coordinateSpace": "top-left pixel-edge origin",
+      "timeDomain": "composition rational seconds"
+    }
+  ],
+  "outputs": [
+    {
+      "id": "image",
+      "valueType": "image.rgba32f.premultiplied",
+      "description": "Premultiplied linear RGBA image.",
+      "units": "pixels",
+      "coordinateSpace": "top-left pixel-edge origin",
+      "timeDomain": "composition rational seconds"
+    }
+  ],
+  "parameters": [
+    {
+      "id": "noise",
+      "name": "Noise",
+      "valueType": "integer",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 2,
+      "units": "enum",
+      "description": "Noise."
+    },
+    {
+      "id": "hue",
+      "name": "Hue",
+      "valueType": "number",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1000,
+      "units": "percent",
+      "description": "Hue."
+    },
+    {
+      "id": "lightness",
+      "name": "Lightness",
+      "valueType": "number",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1000,
+      "units": "percent",
+      "description": "Lightness."
+    },
+    {
+      "id": "saturation",
+      "name": "Saturation",
+      "valueType": "number",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1000,
+      "units": "percent",
+      "description": "Saturation."
+    },
+    {
+      "id": "grain_size",
+      "name": "Grain Size",
+      "valueType": "number",
+      "default": 1,
+      "minimum": 0,
+      "maximum": 100,
+      "units": "pixels",
+      "description": "Grain Size."
+    },
+    {
+      "id": "speed",
+      "name": "Noise Animation Speed",
+      "valueType": "number",
+      "default": 10,
+      "minimum": 0,
+      "maximum": 1000,
+      "units": "scalar",
+      "description": "Noise Animation Speed."
+    }
+  ],
+  "preconditions": [
+    "Input dimensions must be non-zero and image data finite."
+  ],
+  "sideEffects": [],
+  "permissions": [
+    "render.image.read",
+    "render.image.write"
+  ],
+  "undoBehavior": "Parameter edits use one validated document command.",
+  "implementation": {
+    "kind": "gpu.compute.wgsl.v1",
+    "version": 1,
+    "command": "",
+    "args": []
+  },
+  "gpu": {
+    "shaderPath": "noise_hls_auto.wgsl",
+    "entryPoint": "main",
+    "workgroupSize": [
+      8,
+      8,
+      1
+    ],
+    "abi": "rgba32f-effect.v1"
+  }
+}

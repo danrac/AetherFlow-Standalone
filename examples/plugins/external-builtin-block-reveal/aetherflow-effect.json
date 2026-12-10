@@ -1,0 +1,115 @@
+{
+  "apiVersion": 1,
+  "id": "com.aetherflow.builtin.block-reveal",
+  "version": "1.0.0",
+  "name": "Block Reveal",
+  "category": "Stylize",
+  "description": "Progressively load coarse image blocks before resolving to the original frame.",
+  "inputs": [
+    {
+      "id": "image",
+      "valueType": "image.rgba32f.premultiplied",
+      "description": "Premultiplied linear RGBA image.",
+      "units": "pixels",
+      "coordinateSpace": "top-left pixel-edge origin",
+      "timeDomain": "composition rational seconds"
+    }
+  ],
+  "outputs": [
+    {
+      "id": "image",
+      "valueType": "image.rgba32f.premultiplied",
+      "description": "Premultiplied linear RGBA image.",
+      "units": "pixels",
+      "coordinateSpace": "top-left pixel-edge origin",
+      "timeDomain": "composition rational seconds"
+    }
+  ],
+  "parameters": [
+    {
+      "id": "completion",
+      "name": "Completion",
+      "valueType": "number",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 100,
+      "units": "percent",
+      "description": "Completion."
+    },
+    {
+      "id": "scans",
+      "name": "Scans",
+      "valueType": "integer",
+      "default": 32,
+      "minimum": 1,
+      "maximum": 32,
+      "units": "scalar",
+      "description": "Scans."
+    },
+    {
+      "id": "scanlines",
+      "name": "Scanlines",
+      "valueType": "integer",
+      "default": 1,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "toggle",
+      "description": "Scanlines."
+    },
+    {
+      "id": "smooth",
+      "name": "Smoothing",
+      "valueType": "integer",
+      "default": 1,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "toggle",
+      "description": "Smoothing."
+    },
+    {
+      "id": "cleared",
+      "name": "Start Cleared",
+      "valueType": "integer",
+      "default": 1,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "toggle",
+      "description": "Start Cleared."
+    },
+    {
+      "id": "bilinear",
+      "name": "Bilinear",
+      "valueType": "integer",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "toggle",
+      "description": "Bilinear."
+    }
+  ],
+  "preconditions": [
+    "Input dimensions must be non-zero and image data finite."
+  ],
+  "sideEffects": [],
+  "permissions": [
+    "render.image.read",
+    "render.image.write"
+  ],
+  "undoBehavior": "Parameter edits use one validated document command.",
+  "implementation": {
+    "kind": "gpu.compute.wgsl.v1",
+    "version": 1,
+    "command": "",
+    "args": []
+  },
+  "gpu": {
+    "shaderPath": "block_reveal.wgsl",
+    "entryPoint": "main",
+    "workgroupSize": [
+      8,
+      8,
+      1
+    ],
+    "abi": "rgba32f-effect.v1"
+  }
+}

@@ -1,0 +1,30 @@
+{
+  "apiVersion": 1,
+  "id": "studio.example.analysis-job",
+  "version": "0.1.0",
+  "name": "Analysis Job Example",
+  "category": "Analysis",
+  "description": "Reference package for cancellable long-running analysis jobs.",
+  "inputs": [],
+  "outputs": [],
+  "parameters": [
+    {
+      "id": "waitForCancel",
+      "name": "Wait for cancellation",
+      "valueType": "boolean",
+      "description": "Test cooperative cancellation instead of returning immediately.",
+      "units": "boolean",
+      "default": false
+    }
+  ],
+  "preconditions": ["The selected source remains available during analysis."],
+  "sideEffects": [],
+  "permissions": ["media.read"],
+  "undoBehavior": "Analysis is read-only until a validated result is explicitly applied.",
+  "implementation": {
+    "kind": "worker.job.stdio.v1",
+    "version": 1,
+    "command": "python3",
+    "args": ["analysis_worker.py"]
+  }
+}

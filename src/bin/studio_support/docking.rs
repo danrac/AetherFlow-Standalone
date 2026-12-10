@@ -20,14 +20,20 @@ impl Default for Node {
                 a: Box::new(Self::Stack(vec!["Project".into()])),
                 b: Box::new(Self::Split {
                     vertical: false,
-                    ratio: 0.73,
+                    ratio: 0.56,
                     a: Box::new(Self::Stack(vec!["Composition".into()])),
-                    b: Box::new(Self::Stack(vec![
-                        "Properties".into(),
-                        "Font".into(),
-                        "Effects".into(),
-                        "Item viewer".into(),
-                    ])),
+                    b: Box::new(Self::Split {
+                        vertical: false,
+                        ratio: 0.62,
+                        a: Box::new(Self::Stack(vec!["Node Editor".into()])),
+                        b: Box::new(Self::Stack(vec![
+                            "Preview".into(),
+                            "Properties".into(),
+                            "Font".into(),
+                            "Effects".into(),
+                            "Item viewer".into(),
+                        ])),
+                    }),
                 }),
             }),
             b: Box::new(Self::Stack(vec!["Timeline".into(), "Render Queue".into()])),
@@ -126,10 +132,54 @@ impl Studio {
         frames: i64,
     ) {
         self.ux.panel_regions.clear();
+        #[cfg(test)]
+        self.ux.dock_tab_regions.clear();
+        if let Some(name) = self.ux.maximized_panel.clone() {
+            if self
+                .panel_visibility()
+                .iter()
+                .any(|(_, n, v)| n == &name && *v)
+            {
+                let collapsed = self.ux.prefs.collapsed_panels.remove(&name);
+                let rect = ui.available_rect_before_wrap();
+                self.dock_stack(
+                    ui,
+                    ctx,
+                    std::slice::from_ref(&name),
+                    rect,
+                    doc,
+                    frames,
+                    std::slice::from_ref(&name),
+                    &mut Vec::new(),
+                );
+                if collapsed {
+                    self.ux.prefs.collapsed_panels.insert(name);
+                }
+                return;
+            }
+            self.ux.maximized_panel = None;
+        }
         let mut tree = self.ux.prefs.dock_tree.take().unwrap_or_default();
         if !tree.contains("Render Queue") && !self.ux.prefs.docks.contains_key("Render Queue") {
             tree.insert("Timeline", "Render Queue".into(), 4);
         }
+        if !tree.contains("Preview") && !self.ux.prefs.docks.contains_key("Preview") {
+            tree.insert("Properties", "Preview".into(), 4);
+        }
+        if !tree.contains("History") && !self.ux.prefs.docks.contains_key("History") {
+            tree.insert("Properties", "History".into(), 4);
+        }
+        // Migrate layouts saved by versions that had a second, space-consuming
+        // Node Canvas Viewer. Its preview now lives in the Composition panel.
+        if tree.contains("Node Canvas Viewer") {
+            tree = tree
+                .remove("Node Canvas Viewer")
+                .unwrap_or_else(|| Node::Stack(vec!["Composition".into()]));
+        }
+        self.ux.prefs.docks.remove("Node Canvas Viewer");
+        self.ux.prefs.floating.remove("Node Canvas Viewer");
+        self.ux.prefs.hidden_panels.remove("Node Canvas Viewer");
+        self.ux.prefs.collapsed_panels.remove("Node Canvas Viewer");
         let visible: Vec<_> = self
             .panel_visibility()
             .into_iter()
@@ -152,30 +202,50 @@ impl Studio {
             if tree.contains(name) {
                 continue;
             }
-            let bounds = self
-                .ux
-                .prefs
-                .floating
-                .get(name)
-                .copied()
-                .unwrap_or([100., 100., 400., 450.]);
-            egui::Window::new(format!("{name} · Floating"))
-                .id(egui::Id::new(("detached", name)))
-                .default_pos([bounds[0], bounds[1]])
-                .default_size([bounds[2], bounds[3]])
-                .show(ctx, |ui| {
-                    let r = ui.max_rect();
-                    self.dock_stack(
-                        ui,
-                        ctx,
-                        std::slice::from_ref(name),
-                        r,
-                        doc,
-                        frames,
-                        &visible,
-                        &mut targets,
-                    );
-                });
+            let bounds = self.ux.prefs.floating.get(name).copied().unwrap_or(
+                if name == "Node Editor" || name == "Tracking" || name == "Chroma Key" {
+                    [100., 100., 950., 640.]
+                } else {
+                    [100., 100., 400., 450.]
+                },
+            );
+            let response = egui::Window::new(format!(
+                "{} · Floating",
+                if name == "Chroma Key" {
+                    "Key Matte"
+                } else {
+                    name
+                }
+            ))
+            .id(egui::Id::new(("detached", self.workspace_generation, name)))
+            .default_pos([bounds[0], bounds[1]])
+            .default_size([bounds[2], bounds[3]])
+            .show(ctx, |ui| {
+                let (r, _) = ui.allocate_exact_size(
+                    ui.available_size().max(egui::vec2(240., 180.)),
+                    egui::Sense::hover(),
+                );
+                self.dock_stack(
+                    ui,
+                    ctx,
+                    std::slice::from_ref(name),
+                    r,
+                    doc,
+                    frames,
+                    &visible,
+                    &mut targets,
+                );
+                ui.min_rect().size()
+            });
+            if let Some(response) = response {
+                if let Some(size) = response.inner {
+                    let pos = response.response.rect.min;
+                    self.ux
+                        .prefs
+                        .floating
+                        .insert(name.clone(), [pos.x, pos.y, size.x, size.y]);
+                }
+            }
         }
         if ctx.input(|i| i.key_pressed(egui::Key::Escape) || !i.focused) {
             self.ux.dock_drag = None;
@@ -332,7 +402,7 @@ impl Studio {
         names: &[String],
         rect: Rect,
         doc: &Document,
-        frames: i64,
+        _frames: i64,
         visible: &[String],
         targets: &mut Vec<(Vec<String>, Rect)>,
     ) {
@@ -344,13 +414,122 @@ impl Studio {
         if names.is_empty() {
             return;
         }
+        if names.len() == 2
+            && names.iter().any(|name| name == "Timeline")
+            && names.iter().any(|name| name == "Render Queue")
+        {
+            targets.push((names.clone(), rect));
+            let tab_key = "timeline-render-queue";
+            let active = self
+                .ux
+                .dock_active_tabs
+                .entry(tab_key.into())
+                .or_insert_with(|| "Timeline".into());
+            if !names.contains(active) {
+                *active = if names.iter().any(|name| name == "Timeline") {
+                    "Timeline".into()
+                } else {
+                    names[0].clone()
+                };
+            }
+            let active = active.clone();
+            let collapsed = self.ux.prefs.collapsed_panels.contains(&active);
+            let header_rect = Rect::from_min_max(
+                rect.min,
+                egui::pos2(rect.right(), (rect.top() + 30.).min(rect.bottom())),
+            );
+            ui.painter()
+                .rect_filled(header_rect, 2., Color32::from_rgb(25, 28, 35));
+            let mut header = ui.new_child(
+                egui::UiBuilder::new()
+                    .id_salt(("docked-tabs", tab_key))
+                    .max_rect(header_rect.shrink(3.))
+                    .layout(egui::Layout::left_to_right(egui::Align::Center)),
+            );
+            header.set_clip_rect(header_rect.intersect(ui.clip_rect()));
+            let mut close_active = false;
+            header.horizontal(|ui| {
+                if ui.small_button(if collapsed { "▸" } else { "▾" }).clicked() {
+                    if collapsed {
+                        self.ux.prefs.collapsed_panels.remove(&active);
+                    } else {
+                        self.ux.prefs.collapsed_panels.insert(active.clone());
+                    }
+                }
+                close_active = ui.small_button("×").clicked();
+                for name in ["Timeline", "Render Queue"] {
+                    if names.iter().any(|visible| visible == name) {
+                        let response = ui.add(
+                            egui::Button::selectable(active == name, name)
+                                .sense(egui::Sense::click_and_drag()),
+                        );
+                        #[cfg(test)]
+                        self.ux.dock_tab_regions.insert(name.into(), response.rect);
+                        if response.clicked() {
+                            self.ux.dock_active_tabs.insert(tab_key.into(), name.into());
+                            self.ux.selected_panel = name.into();
+                        }
+                        if response.drag_started() {
+                            if let Some(pos) = response.interact_pointer_pos() {
+                                self.ux.dock_drag =
+                                    Some((name.into(), pos - response.drag_delta()));
+                            }
+                        }
+                    }
+                }
+            });
+            if close_active {
+                self.ux.prefs.hidden_panels.insert(active.clone());
+                if active == "Render Queue" {
+                    self.alpha.queue_open = false;
+                }
+            }
+            self.ux
+                .panel_regions
+                .insert(active.clone(), (rect, header.layer_id()));
+            let body = Rect::from_min_max(egui::pos2(rect.left(), header_rect.bottom()), rect.max);
+            if !collapsed && body.height() > 1. {
+                ui.painter()
+                    .rect_filled(body, 2., Color32::from_rgb(25, 28, 35));
+                let mut content = ui.new_child(
+                    egui::UiBuilder::new()
+                        .id_salt(("docked-tab-body", &active))
+                        .max_rect(body.shrink(3.))
+                        .layout(egui::Layout::top_down(egui::Align::Min)),
+                );
+                content.set_clip_rect(body.intersect(ui.clip_rect()));
+                match active.as_str() {
+                    "Timeline" => self.timeline_panel(&mut content, ctx, doc),
+                    "Render Queue" => {
+                        egui::ScrollArea::vertical()
+                            .id_salt(("dock_scroll", "Render Queue"))
+                            .show(&mut content, |ui| self.queue_contents(ui, ctx));
+                    }
+                    _ => (),
+                }
+            }
+            if self.ux.selected_panel == active {
+                header.painter().rect_stroke(
+                    rect.shrink(1.),
+                    2.,
+                    egui::Stroke::new(1., Color32::WHITE),
+                    egui::StrokeKind::Inside,
+                );
+            }
+            return;
+        }
         targets.push((names.clone(), rect));
         let count = names
             .iter()
             .filter(|n| !self.ux.prefs.collapsed_panels.contains(*n))
             .count()
             .max(1);
-        let height = ((rect.height() - names.len() as f32 * 30.) / count as f32).max(1.);
+        let gap = 2.;
+        let height = ((rect.height()
+            - names.len() as f32 * 30.
+            - names.len().saturating_sub(1) as f32 * gap)
+            / count as f32)
+            .max(1.);
         let mut top = rect.top();
         for name in names {
             let collapsed = self.ux.prefs.collapsed_panels.contains(&name);
@@ -359,6 +538,8 @@ impl Studio {
                 egui::pos2(rect.left(), top),
                 egui::pos2(rect.right(), bottom),
             );
+            ui.painter()
+                .rect_filled(panel, 2., Color32::from_rgb(25, 28, 35));
             let mut child = ui.new_child(
                 egui::UiBuilder::new()
                     .id_salt(("docked", &name))
@@ -375,12 +556,30 @@ impl Studio {
                         self.ux.prefs.collapsed_panels.remove(&name);
                     } else {
                         self.ux.prefs.collapsed_panels.insert(name.clone());
+                        if name == "Chroma Key" {
+                            self.chroma.clear_gpu_preview();
+                            self.clear_chroma_preview_gpu();
+                        }
+                    }
+                }
+                if ui.small_button("×").clicked() {
+                    self.ux.prefs.hidden_panels.insert(name.clone());
+                    if name == "Render Queue" {
+                        self.alpha.queue_open = false;
+                    }
+                    if name == "Chroma Key" {
+                        self.chroma.clear_gpu_preview();
+                        self.clear_chroma_preview_gpu();
                     }
                 }
                 let header = ui.add_sized(
-                    [(ui.available_width() - 25.).max(20.), 22.],
+                    [ui.available_width().max(20.), 22.],
                     egui::Button::new("")
-                        .left_text(&name)
+                        .left_text(if name == "Chroma Key" {
+                            "Key Matte"
+                        } else {
+                            &name
+                        })
                         .frame(false)
                         .sense(egui::Sense::click_and_drag()),
                 );
@@ -401,9 +600,6 @@ impl Studio {
                     .on_hover_text(
                     "Drag onto a panel edge to split; its center to stack; outside panels to float",
                 );
-                if ui.small_button("×").clicked() {
-                    self.ux.prefs.hidden_panels.insert(name.clone());
-                }
             });
             if !collapsed {
                 match name.as_str() {
@@ -412,12 +608,16 @@ impl Studio {
                     "Composition" => self.composition_contents(&mut child, ctx, doc),
                     "Item viewer" => self.item_viewer(&mut child, ctx),
                     "Node Editor" => self.node_editor(&mut child),
+                    "Tracking" => self.tracking_panel(&mut child, ctx),
+                    "Chroma Key" => self.chroma_panel(&mut child, ctx),
+                    "Preview" => self.preview_transport(&mut child),
                     _ => {
                         egui::ScrollArea::vertical()
                             .id_salt(("dock_scroll", &name))
                             .show(&mut child, |ui| match name.as_str() {
-                                "Properties" => self.inspector_ui(ui, doc.composition(), frames),
+                                "Properties" => self.inspector_ui(ui),
                                 "Font" => self.font_panel(ui),
+                                "History" => self.history_panel(ui),
                                 "Render Queue" => self.queue_contents(ui, ctx),
                                 "Effects" => self.effects_controls(ui),
                                 _ => (),
@@ -425,22 +625,28 @@ impl Studio {
                     }
                 }
             }
-            if ctx
-                .pointer_hover_pos()
-                .is_some_and(|p| panel.contains(p) && ctx.layer_id_at(p) == Some(child.layer_id()))
-            {
+            if self.ux.selected_panel == name {
                 child.painter().rect_stroke(
                     panel.shrink(1.),
                     2.,
-                    egui::Stroke::new(1., Color32::from_rgb(126, 108, 180)),
+                    egui::Stroke::new(1., Color32::WHITE),
                     egui::StrokeKind::Inside,
                 );
             }
-            top = bottom;
+            top = bottom + gap;
         }
     }
 }
 impl Studio {
+    pub(super) fn show_render_queue(&mut self) {
+        self.alpha.queue_open = true;
+        self.ux.prefs.hidden_panels.remove("Render Queue");
+        self.ux
+            .dock_active_tabs
+            .insert("timeline-render-queue".into(), "Render Queue".into());
+        self.ux.prefs.collapsed_panels.remove("Render Queue");
+    }
+
     pub(super) fn dock_panel_edge(&mut self, name: &str, edge: &str) {
         let tree = self.ux.prefs.dock_tree.take().unwrap_or_default();
         let remaining = tree.remove(name).unwrap_or_else(|| Node::Stack(vec![]));
@@ -466,6 +672,56 @@ impl Studio {
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn tilde_maximize_restores_without_rewriting_workspace() {
+        use super::*;
+        let (tx, _) = mpsc::sync_channel(1);
+        let (_, rx) = mpsc::sync_channel(1);
+        let mut s = Studio::from_parts(tx, rx, std::env::temp_dir());
+        s.ux.prefs = Default::default();
+        s.ux.hover_panel = "Timeline".into();
+        s.ux.panel_regions.insert(
+            "Timeline".into(),
+            (Rect::EVERYTHING, egui::LayerId::background()),
+        );
+        let prefs = serde_json::to_value(&s.ux.prefs).unwrap();
+        let before = s.session.snapshot();
+        let ctx = egui::Context::default();
+        for expected in [Some("Timeline"), None] {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    events: vec![egui::Event::Key {
+                        key: egui::Key::Backtick,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers: Default::default(),
+                    }],
+                    ..Default::default()
+                },
+                |_| s.app_shortcuts(&ctx),
+            );
+            output.textures_delta.clear();
+            assert_eq!(s.ux.maximized_panel.as_deref(), expected);
+            assert_eq!(serde_json::to_value(&s.ux.prefs).unwrap(), prefs);
+            assert_eq!(s.session.snapshot().document, before.document);
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    events: vec![egui::Event::Key {
+                        key: egui::Key::Backtick,
+                        physical_key: None,
+                        pressed: false,
+                        repeat: false,
+                        modifiers: Default::default(),
+                    }],
+                    ..Default::default()
+                },
+                |_| {},
+            );
+            output.textures_delta.clear();
+        }
+    }
+
     use super::*;
     #[test]
     fn render_queue_participates_in_docking_and_survives_float_round_trip() {
@@ -475,13 +731,14 @@ mod tests {
         s.ux.prefs = Default::default();
         s.alpha.queue_open = true;
         let ctx = egui::Context::default();
-        let run = |s: &mut Studio| {
+        let run = |s: &mut Studio, events| {
             let mut out = ctx.run_ui(
                 egui::RawInput {
                     screen_rect: Some(Rect::from_min_size(
                         egui::Pos2::ZERO,
                         egui::vec2(1500., 1000.),
                     )),
+                    events,
                     ..Default::default()
                 },
                 |ui| {
@@ -491,9 +748,52 @@ mod tests {
             );
             out.textures_delta.clear();
         };
-        run(&mut s);
-        run(&mut s);
-        assert!(s.ux.panel_regions.contains_key("Render Queue"));
+        run(&mut s, vec![]);
+        run(&mut s, vec![]);
+        assert_eq!(
+            s.ux.dock_active_tabs
+                .get("timeline-render-queue")
+                .map(String::as_str),
+            Some("Timeline")
+        );
+        let timeline_rect = s.ux.panel_regions["Timeline"].0;
+        assert!(!s.ux.panel_regions.contains_key("Render Queue"));
+        let queue_tab = s.ux.dock_tab_regions["Render Queue"];
+        let tab_click = |pos: egui::Pos2, pressed| egui::Event::PointerButton {
+            pos,
+            pressed,
+            button: egui::PointerButton::Primary,
+            modifiers: Default::default(),
+        };
+        run(
+            &mut s,
+            vec![
+                egui::Event::PointerMoved(queue_tab.center()),
+                tab_click(queue_tab.center(), true),
+            ],
+        );
+        run(&mut s, vec![tab_click(queue_tab.center(), false)]);
+        run(&mut s, vec![]);
+        assert_eq!(
+            s.ux.dock_active_tabs
+                .get("timeline-render-queue")
+                .map(String::as_str),
+            Some("Render Queue")
+        );
+        assert!(!s.ux.panel_regions.contains_key("Timeline"));
+        assert_eq!(s.ux.panel_regions["Render Queue"].0, timeline_rect);
+        let timeline_tab = s.ux.dock_tab_regions["Timeline"];
+        run(
+            &mut s,
+            vec![
+                egui::Event::PointerMoved(timeline_tab.center()),
+                tab_click(timeline_tab.center(), true),
+            ],
+        );
+        run(&mut s, vec![tab_click(timeline_tab.center(), false)]);
+        run(&mut s, vec![]);
+        assert!(s.ux.panel_regions.contains_key("Timeline"));
+        assert!(!s.ux.panel_regions.contains_key("Render Queue"));
         assert!(s
             .ux
             .prefs
@@ -502,7 +802,7 @@ mod tests {
             .unwrap()
             .contains("Render Queue"));
         s.dock_panel_edge("Render Queue", "floating");
-        run(&mut s);
+        run(&mut s, vec![]);
         assert!(!s
             .ux
             .prefs
@@ -512,7 +812,7 @@ mod tests {
             .contains("Render Queue"));
         assert!(s.ux.panel_regions.contains_key("Render Queue"));
         s.dock_panel_edge("Render Queue", "right");
-        run(&mut s);
+        run(&mut s, vec![]);
         assert!(s
             .ux
             .prefs
@@ -550,7 +850,7 @@ mod tests {
         run(&mut s, vec![]);
         run(&mut s, vec![]);
         let r = s.ux.panel_regions["Properties"].0;
-        let p = egui::pos2(r.left() + 100., r.top() + 15.);
+        let p = egui::pos2(r.left() + 12., r.top() + 15.);
         let button = |pressed| egui::Event::PointerButton {
             pos: p,
             pressed,
@@ -568,6 +868,16 @@ mod tests {
     }
     #[test]
     fn move_split_stack_float_and_restore_preserves_unique_panels() {
+        let tree = Node::Stack(vec![
+            "Composition".into(),
+            "Node Canvas Viewer".into(),
+            "Timeline".into(),
+        ])
+        .remove("Node Canvas Viewer")
+        .unwrap();
+        assert!(tree.contains("Composition"));
+        assert!(tree.contains("Timeline"));
+        assert!(!tree.contains("Node Canvas Viewer"));
         let mut tree = Node::default().remove("Font").unwrap();
         assert!(tree.insert("Project", "Font".into(), 3));
         let mut tree = tree.remove("Effects").unwrap();
@@ -611,6 +921,7 @@ mod tests {
                 s.docked_workspace(ui, &ctx, &d, frames);
             },
         );
+        out.textures_delta.clear();
         let panels = &s.ux.panel_regions;
         for (a, (ra, _)) in panels {
             for (b, (rb, _)) in panels {
@@ -621,6 +932,7 @@ mod tests {
         }
         assert!(panels.contains_key("Project"));
         assert!(panels.contains_key("Composition"));
+        assert!(!panels.contains_key("Node Canvas Viewer"));
         assert!(s.ux.timeline_ruler.unwrap().left() >= panels["Timeline"].0.left() + 340.);
         assert_eq!(
             drop_edge(panels["Project"].0, panels["Project"].0.center()),

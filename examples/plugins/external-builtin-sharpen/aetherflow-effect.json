@@ -1,0 +1,69 @@
+{
+  "apiVersion": 1,
+  "id": "com.aetherflow.builtin.sharpen",
+  "version": "1.0.0",
+  "name": "Sharpen",
+  "category": "Blur & Sharpen",
+  "description": "GPU replacement for the built-in Sharpen effect, using a Gaussian unsharp mask.",
+  "inputs": [
+    {
+      "id": "image",
+      "valueType": "image.rgba32f.premultiplied",
+      "description": "Premultiplied linear RGBA image.",
+      "units": "pixels",
+      "coordinateSpace": "top-left pixel-edge origin",
+      "timeDomain": "composition rational seconds"
+    }
+  ],
+  "outputs": [
+    {
+      "id": "image",
+      "valueType": "image.rgba32f.premultiplied",
+      "description": "Sharpened premultiplied linear RGBA image.",
+      "units": "pixels",
+      "coordinateSpace": "top-left pixel-edge origin",
+      "timeDomain": "composition rational seconds"
+    }
+  ],
+  "parameters": [
+    {
+      "id": "amount",
+      "name": "Sharpen Amount",
+      "valueType": "number",
+      "description": "Unsharp-mask strength; Amount / 50 scales the difference from a sigma-1 Gaussian blur.",
+      "units": "percent",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 4000
+    }
+  ],
+  "preconditions": [
+    "Input dimensions must be non-zero and image data finite."
+  ],
+  "sideEffects": [],
+  "permissions": [
+    "render.image.read",
+    "render.image.write"
+  ],
+  "undoBehavior": "Parameter edits use one validated document command.",
+  "implementation": {
+    "kind": "gpu.compute.wgsl.v1",
+    "version": 1,
+    "command": "",
+    "args": []
+  },
+  "gpu": {
+    "shaderPath": "sharpen.wgsl",
+    "entryPoint": "main",
+    "workgroupSize": [
+      8,
+      8,
+      1
+    ],
+    "abi": "rgba32f-effect.v1",
+    "passes": [
+      "main",
+      "main"
+    ]
+  }
+}

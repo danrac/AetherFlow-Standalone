@@ -1,0 +1,155 @@
+{
+  "apiVersion": 1,
+  "id": "com.aetherflow.builtin.advanced-spill-suppressor",
+  "version": "1.0.0",
+  "name": "Advanced Spill Suppressor",
+  "category": "Keying",
+  "description": "Suppress a keyed hue with spill range, desaturation and brightness controls.",
+  "inputs": [
+    {
+      "id": "image",
+      "valueType": "image.rgba32f.premultiplied",
+      "description": "Premultiplied linear RGBA image.",
+      "units": "pixels",
+      "coordinateSpace": "top-left pixel-edge origin",
+      "timeDomain": "composition rational seconds"
+    }
+  ],
+  "outputs": [
+    {
+      "id": "image",
+      "valueType": "image.rgba32f.premultiplied",
+      "description": "Premultiplied linear RGBA image.",
+      "units": "pixels",
+      "coordinateSpace": "top-left pixel-edge origin",
+      "timeDomain": "composition rational seconds"
+    }
+  ],
+  "parameters": [
+    {
+      "id": "method",
+      "name": "Method",
+      "valueType": "integer",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "enum",
+      "description": "Method."
+    },
+    {
+      "id": "suppression",
+      "name": "Suppression",
+      "valueType": "number",
+      "default": 100,
+      "minimum": 0,
+      "maximum": 200,
+      "units": "percent",
+      "description": "Suppression."
+    },
+    {
+      "id": "keyr",
+      "name": "Key Color Red",
+      "valueType": "number",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "scalar",
+      "description": "Key Color Red."
+    },
+    {
+      "id": "keyg",
+      "name": "Key Color Green",
+      "valueType": "number",
+      "default": 1,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "scalar",
+      "description": "Key Color Green."
+    },
+    {
+      "id": "keyb",
+      "name": "Key Color Blue",
+      "valueType": "number",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "scalar",
+      "description": "Key Color Blue."
+    },
+    {
+      "id": "tolerance",
+      "name": "Hue Tolerance",
+      "valueType": "number",
+      "default": 50,
+      "minimum": 0,
+      "maximum": 100,
+      "units": "percent",
+      "description": "Hue Tolerance."
+    },
+    {
+      "id": "desaturate",
+      "name": "Desaturate",
+      "valueType": "number",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 100,
+      "units": "percent",
+      "description": "Desaturate."
+    },
+    {
+      "id": "spill_range",
+      "name": "Spill Range",
+      "valueType": "number",
+      "default": 50,
+      "minimum": 0,
+      "maximum": 100,
+      "units": "percent",
+      "description": "Spill Range."
+    },
+    {
+      "id": "correction",
+      "name": "Spill Color Correction",
+      "valueType": "number",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 100,
+      "units": "percent",
+      "description": "Spill Color Correction."
+    },
+    {
+      "id": "luma",
+      "name": "Luma Correction",
+      "valueType": "number",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 100,
+      "units": "percent",
+      "description": "Luma Correction."
+    }
+  ],
+  "preconditions": [
+    "Input dimensions must be non-zero and image data finite."
+  ],
+  "sideEffects": [],
+  "permissions": [
+    "render.image.read",
+    "render.image.write"
+  ],
+  "undoBehavior": "Parameter edits use one validated document command.",
+  "implementation": {
+    "kind": "gpu.compute.wgsl.v1",
+    "version": 1,
+    "command": "",
+    "args": []
+  },
+  "gpu": {
+    "shaderPath": "advanced_spill_suppressor.wgsl",
+    "entryPoint": "main",
+    "workgroupSize": [
+      8,
+      8,
+      1
+    ],
+    "abi": "rgba32f-effect.v1"
+  }
+}

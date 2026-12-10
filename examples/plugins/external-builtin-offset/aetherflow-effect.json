@@ -1,0 +1,85 @@
+{
+  "apiVersion": 1,
+  "id": "com.aetherflow.builtin.offset",
+  "version": "1.0.0",
+  "name": "Offset",
+  "category": "Distort",
+  "description": "Shift and wrap the image around the layer, with a blend back to the original.",
+  "inputs": [
+    {
+      "id": "image",
+      "valueType": "image.rgba32f.premultiplied",
+      "description": "Premultiplied linear RGBA image.",
+      "units": "pixels",
+      "coordinateSpace": "top-left pixel-edge origin",
+      "timeDomain": "composition rational seconds"
+    }
+  ],
+  "outputs": [
+    {
+      "id": "image",
+      "valueType": "image.rgba32f.premultiplied",
+      "description": "Premultiplied linear RGBA image.",
+      "units": "pixels",
+      "coordinateSpace": "top-left pixel-edge origin",
+      "timeDomain": "composition rational seconds"
+    }
+  ],
+  "parameters": [
+    {
+      "id": "shift_x",
+      "name": "Shift Center X",
+      "valueType": "number",
+      "default": 0.5,
+      "minimum": -4,
+      "maximum": 5,
+      "units": "normalized",
+      "description": "Shift Center X."
+    },
+    {
+      "id": "shift_y",
+      "name": "Shift Center Y",
+      "valueType": "number",
+      "default": 0.5,
+      "minimum": -4,
+      "maximum": 5,
+      "units": "normalized",
+      "description": "Shift Center Y."
+    },
+    {
+      "id": "blend_original",
+      "name": "Blend With Original",
+      "valueType": "number",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 100,
+      "units": "percent",
+      "description": "Blend With Original."
+    }
+  ],
+  "preconditions": [
+    "Input dimensions must be non-zero and image data finite."
+  ],
+  "sideEffects": [],
+  "permissions": [
+    "render.image.read",
+    "render.image.write"
+  ],
+  "undoBehavior": "Parameter edits use one validated document command.",
+  "implementation": {
+    "kind": "gpu.compute.wgsl.v1",
+    "version": 1,
+    "command": "",
+    "args": []
+  },
+  "gpu": {
+    "shaderPath": "offset.wgsl",
+    "entryPoint": "main",
+    "workgroupSize": [
+      8,
+      8,
+      1
+    ],
+    "abi": "rgba32f-effect.v1"
+  }
+}

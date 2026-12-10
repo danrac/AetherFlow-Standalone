@@ -1,0 +1,63 @@
+{
+  "apiVersion": 1,
+  "id": "com.aetherflow.builtin.camera-tracker",
+  "version": "1.0.0",
+  "name": "3D Camera Tracker",
+  "category": "Analysis",
+  "description": "Runs OpenMVG sequential SfM as a cancellable external analysis job; the host validates quality before camera creation.",
+  "inputs": [
+    {
+      "id": "footage",
+      "valueType": "media.video-or-image",
+      "description": "Selected footage layer source.",
+      "units": "source frames",
+      "coordinateSpace": "source pixel coordinates",
+      "timeDomain": "composition rational seconds"
+    }
+  ],
+  "outputs": [
+    {
+      "id": "solve",
+      "valueType": "camera.openmvg.scene-json",
+      "description": "Raw OpenMVG scene, subject to host quality and source checks.",
+      "units": "camera poses and landmarks",
+      "coordinateSpace": "OpenMVG world coordinates",
+      "timeDomain": "composition frames"
+    }
+  ],
+  "parameters": [
+    {
+      "id": "focalPixels",
+      "name": "Initial focal length",
+      "valueType": "number",
+      "description": "Initial pinhole focal length in analysis pixels.",
+      "units": "pixels",
+      "default": 1000.0,
+      "minimum": 1.0,
+      "maximum": 100000.0
+    },
+    {
+      "id": "minimumPointsPerFrame",
+      "name": "Minimum points per frame",
+      "valueType": "integer",
+      "description": "Minimum host quality threshold for retaining the returned solve.",
+      "units": "points",
+      "default": 8,
+      "minimum": 8,
+      "maximum": 50000
+    }
+  ],
+  "preconditions": [
+    "An OpenMVG runtime is installed and selected in Preferences.",
+    "At least two distinct sampled frames decode from the selected source."
+  ],
+  "sideEffects": ["writes temporary solver intermediates under the supplied scratch directory"],
+  "permissions": ["media.read", "files.scratch.read", "files.scratch.write"],
+  "undoBehavior": "Analysis is read-only; the host applies a reviewed camera as one undoable command.",
+  "implementation": {
+    "kind": "worker.job.stdio.v1",
+    "version": 1,
+    "command": "python3",
+    "args": ["camera_solver_worker.py"]
+  }
+}

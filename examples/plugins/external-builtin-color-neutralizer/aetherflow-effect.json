@@ -1,0 +1,295 @@
+{
+  "apiVersion": 1,
+  "id": "com.aetherflow.builtin.color-neutralizer",
+  "version": "1.0.0",
+  "name": "Color Neutralizer",
+  "category": "Color",
+  "description": "Correct a color cast independently in shadows, midtones, and highlights.",
+  "inputs": [
+    {
+      "id": "image",
+      "valueType": "image.rgba32f.premultiplied",
+      "description": "Premultiplied linear RGBA image.",
+      "units": "pixels",
+      "coordinateSpace": "top-left pixel-edge origin",
+      "timeDomain": "composition rational seconds"
+    }
+  ],
+  "outputs": [
+    {
+      "id": "image",
+      "valueType": "image.rgba32f.premultiplied",
+      "description": "Premultiplied linear RGBA image.",
+      "units": "pixels",
+      "coordinateSpace": "top-left pixel-edge origin",
+      "timeDomain": "composition rational seconds"
+    }
+  ],
+  "parameters": [
+    {
+      "id": "shadow_unbalancer",
+      "name": "Shadow Unbalance Red",
+      "valueType": "number",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "scalar",
+      "description": "Shadow Unbalance Red."
+    },
+    {
+      "id": "shadow_unbalanceg",
+      "name": "Shadow Unbalance Green",
+      "valueType": "number",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "scalar",
+      "description": "Shadow Unbalance Green."
+    },
+    {
+      "id": "shadow_unbalanceb",
+      "name": "Shadow Unbalance Blue",
+      "valueType": "number",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "scalar",
+      "description": "Shadow Unbalance Blue."
+    },
+    {
+      "id": "shadow_balancer",
+      "name": "Shadow Balance Red",
+      "valueType": "number",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "scalar",
+      "description": "Shadow Balance Red."
+    },
+    {
+      "id": "shadow_balanceg",
+      "name": "Shadow Balance Green",
+      "valueType": "number",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "scalar",
+      "description": "Shadow Balance Green."
+    },
+    {
+      "id": "shadow_balanceb",
+      "name": "Shadow Balance Blue",
+      "valueType": "number",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "scalar",
+      "description": "Shadow Balance Blue."
+    },
+    {
+      "id": "midtone_unbalancer",
+      "name": "Midtone Unbalance Red",
+      "valueType": "number",
+      "default": 0.5,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "scalar",
+      "description": "Midtone Unbalance Red."
+    },
+    {
+      "id": "midtone_unbalanceg",
+      "name": "Midtone Unbalance Green",
+      "valueType": "number",
+      "default": 0.5,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "scalar",
+      "description": "Midtone Unbalance Green."
+    },
+    {
+      "id": "midtone_unbalanceb",
+      "name": "Midtone Unbalance Blue",
+      "valueType": "number",
+      "default": 0.5,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "scalar",
+      "description": "Midtone Unbalance Blue."
+    },
+    {
+      "id": "midtone_balancer",
+      "name": "Midtone Balance Red",
+      "valueType": "number",
+      "default": 0.5,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "scalar",
+      "description": "Midtone Balance Red."
+    },
+    {
+      "id": "midtone_balanceg",
+      "name": "Midtone Balance Green",
+      "valueType": "number",
+      "default": 0.5,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "scalar",
+      "description": "Midtone Balance Green."
+    },
+    {
+      "id": "midtone_balanceb",
+      "name": "Midtone Balance Blue",
+      "valueType": "number",
+      "default": 0.5,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "scalar",
+      "description": "Midtone Balance Blue."
+    },
+    {
+      "id": "highlight_unbalancer",
+      "name": "Highlight Unbalance Red",
+      "valueType": "number",
+      "default": 1,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "scalar",
+      "description": "Highlight Unbalance Red."
+    },
+    {
+      "id": "highlight_unbalanceg",
+      "name": "Highlight Unbalance Green",
+      "valueType": "number",
+      "default": 1,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "scalar",
+      "description": "Highlight Unbalance Green."
+    },
+    {
+      "id": "highlight_unbalanceb",
+      "name": "Highlight Unbalance Blue",
+      "valueType": "number",
+      "default": 1,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "scalar",
+      "description": "Highlight Unbalance Blue."
+    },
+    {
+      "id": "highlight_balancer",
+      "name": "Highlight Balance Red",
+      "valueType": "number",
+      "default": 1,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "scalar",
+      "description": "Highlight Balance Red."
+    },
+    {
+      "id": "highlight_balanceg",
+      "name": "Highlight Balance Green",
+      "valueType": "number",
+      "default": 1,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "scalar",
+      "description": "Highlight Balance Green."
+    },
+    {
+      "id": "highlight_balanceb",
+      "name": "Highlight Balance Blue",
+      "valueType": "number",
+      "default": 1,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "scalar",
+      "description": "Highlight Balance Blue."
+    },
+    {
+      "id": "pinning",
+      "name": "Pinning",
+      "valueType": "number",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 100,
+      "units": "percent",
+      "description": "Pinning."
+    },
+    {
+      "id": "blend_original",
+      "name": "Blend With Original",
+      "valueType": "number",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 100,
+      "units": "percent",
+      "description": "Blend With Original."
+    },
+    {
+      "id": "darks",
+      "name": "Darks",
+      "valueType": "number",
+      "default": 0,
+      "minimum": -100,
+      "maximum": 100,
+      "units": "percent",
+      "description": "Darks."
+    },
+    {
+      "id": "brights",
+      "name": "Brights",
+      "valueType": "number",
+      "default": 0,
+      "minimum": -100,
+      "maximum": 100,
+      "units": "percent",
+      "description": "Brights."
+    },
+    {
+      "id": "contrast",
+      "name": "Contrast",
+      "valueType": "number",
+      "default": 0,
+      "minimum": -100,
+      "maximum": 100,
+      "units": "percent",
+      "description": "Contrast."
+    },
+    {
+      "id": "view",
+      "name": "View",
+      "valueType": "integer",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "enum",
+      "description": "View."
+    }
+  ],
+  "preconditions": [
+    "Input dimensions must be non-zero and image data finite."
+  ],
+  "sideEffects": [],
+  "permissions": [
+    "render.image.read",
+    "render.image.write"
+  ],
+  "undoBehavior": "Parameter edits use one validated document command.",
+  "implementation": {
+    "kind": "gpu.compute.wgsl.v1",
+    "version": 1,
+    "command": "",
+    "args": []
+  },
+  "gpu": {
+    "shaderPath": "color_neutralizer.wgsl",
+    "entryPoint": "main",
+    "workgroupSize": [
+      8,
+      8,
+      1
+    ],
+    "abi": "rgba32f-effect.v1"
+  }
+}

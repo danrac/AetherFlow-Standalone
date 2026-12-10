@@ -1,0 +1,99 @@
+{
+  "apiVersion": 1,
+  "id": "com.aetherflow.builtin.auto-color",
+  "version": "1.0.0",
+  "name": "Auto Color",
+  "category": "Color",
+  "description": "Correct levels from the current frame\u2019s resident GPU histogram.",
+  "inputs": [
+    {
+      "id": "image",
+      "valueType": "image.rgba32f.premultiplied",
+      "description": "Premultiplied linear RGBA image.",
+      "units": "pixels",
+      "coordinateSpace": "top-left pixel-edge origin",
+      "timeDomain": "composition rational seconds"
+    }
+  ],
+  "outputs": [
+    {
+      "id": "image",
+      "valueType": "image.rgba32f.premultiplied",
+      "description": "Premultiplied linear RGBA image.",
+      "units": "pixels",
+      "coordinateSpace": "top-left pixel-edge origin",
+      "timeDomain": "composition rational seconds"
+    }
+  ],
+  "parameters": [
+    {
+      "id": "black_clip",
+      "name": "Black Clip",
+      "valueType": "number",
+      "default": 0.1,
+      "minimum": 0,
+      "maximum": 49,
+      "units": "percent",
+      "description": "Black Clip."
+    },
+    {
+      "id": "white_clip",
+      "name": "White Clip",
+      "valueType": "number",
+      "default": 0.1,
+      "minimum": 0,
+      "maximum": 49,
+      "units": "percent",
+      "description": "White Clip."
+    },
+    {
+      "id": "blend_original",
+      "name": "Blend With Original",
+      "valueType": "number",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 100,
+      "units": "percent",
+      "description": "Blend With Original."
+    },
+    {
+      "id": "neutral",
+      "name": "Snap Neutral Midtones",
+      "valueType": "integer",
+      "default": 1,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "toggle",
+      "description": "Snap Neutral Midtones."
+    }
+  ],
+  "preconditions": [
+    "Input dimensions must be non-zero and image data finite."
+  ],
+  "sideEffects": [],
+  "permissions": [
+    "render.image.read",
+    "render.image.write"
+  ],
+  "undoBehavior": "Parameter edits use one validated document command.",
+  "implementation": {
+    "kind": "gpu.compute.wgsl.v1",
+    "version": 1,
+    "command": "",
+    "args": []
+  },
+  "gpu": {
+    "shaderPath": "auto_color.wgsl",
+    "entryPoint": "main",
+    "workgroupSize": [
+      8,
+      8,
+      1
+    ],
+    "abi": "rgba32f-effect.v1",
+    "passes": [
+      "prepare",
+      "main"
+    ]
+  }
+}

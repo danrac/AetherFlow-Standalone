@@ -1,10 +1,50 @@
 //! Shared authoring helpers used by the desktop and script protocol.
 use crate::{
-    document::{Document, Key, Layer, Time, Track},
+    document::{Document, Effect, Key, Layer, Time, Track},
     session::Command,
 };
 pub fn demo() -> Document {
     Document::parse(include_bytes!("../examples/editor-demo.json")).unwrap()
+}
+/// Upgrade legacy inline solids to reusable project sources without changing instances.
+pub fn materialize_sources(doc: &mut Document) -> crate::Result<()> {
+    let mut next = doc.clone();
+    for ci in 0..next.compositions.len() {
+        for li in 0..next.compositions[ci].layers.len() {
+            let l = next.compositions[ci].layers[li].clone();
+            if l.source.is_some()
+                || l.camera.is_some()
+                || l.light.is_some()
+                || l.kind == "adjustment"
+            {
+                continue;
+            }
+            if crate::workflows::is_generated_pattern_carrier(&next, &l.id) {
+                continue;
+            }
+            let id = unique_layer_id(&next);
+            next.assets.push(crate::document::ProjectItem {
+                primitive: None,
+                path_geometry: None,
+                id: id.clone(),
+                name: l.name,
+                kind: if l.kind == "null" { "null" } else { "solid" }.into(),
+                size: l.size,
+                color_linear: l.color_linear,
+                shape: l.shape.clone(),
+                path: None,
+                duration: None,
+            });
+            next.compositions[ci].layers[li].source = Some(id);
+            feature(&mut next, "project-items.v1");
+            if l.shape.is_some() {
+                feature(&mut next, "project-shapes.v1");
+            }
+        }
+    }
+    next.validate()?;
+    *doc = next;
+    Ok(())
 }
 pub fn property(
     layer: &Layer,
@@ -13,6 +53,24 @@ pub fn property(
     time: Time,
     force_key: bool,
 ) -> Command {
+    let view = crate::modifiers::edit_layer(layer);
+    let layer = &view;
+    if crate::channels::axis(property).is_some()
+        || crate::channels::names(property).is_some_and(|names| {
+            layer
+                .tracks
+                .iter()
+                .any(|t| names.contains(&t.property.as_str()))
+        })
+    {
+        return Command::Channels {
+            layer: layer.id.clone(),
+            property: property.into(),
+            value,
+            time,
+            force_key,
+        };
+    }
     if force_key || layer.tracks.iter().any(|t| t.property == property) {
         let mut track = layer
             .tracks
@@ -85,6 +143,7 @@ pub fn unique_layer_id(doc: &Document) -> String {
     for n in 1_u64.. {
         let id = format!("solid-{n}");
         if doc.assets.iter().all(|a| a.id != id)
+            && crate::roto::read(doc).iter().all(|o| o.layer != id)
             && id != doc.document_id
             && doc
                 .compositions
@@ -110,12 +169,16 @@ pub fn duplicate(doc: &Document, layer: &str) -> crate::Result<(String, Vec<Comm
     let mut order = c.layer_order.clone();
     let index = order.iter().position(|s| s == layer).unwrap();
     order.insert(index + 1, id.clone());
-    if let Some(link) = crate::parenting::link(doc, layer) {
+    let parent = crate::parenting::link(doc, layer);
+    if parent.is_some() || crate::lighting::surface(doc, layer).is_some() {
         let mut document = doc.clone();
         document.composition_mut().layers.push(l);
         document.composition_mut().layer_order = order;
-        document.extensions.get_mut(crate::parenting::EXT).unwrap()[&id] =
-            serde_json::to_value(link).unwrap();
+        if let Some(link) = parent {
+            document.extensions.get_mut(crate::parenting::EXT).unwrap()[&id] =
+                serde_json::to_value(link).unwrap();
+        }
+        crate::lighting::copy_surface(&mut document, layer, &id)?;
         document.validate()?;
         return Ok((id, vec![Command::ReplaceDocument { document }]));
     }
@@ -147,7 +210,7 @@ pub fn interpolation(
     property: &str,
     mode: &str,
 ) -> crate::Result<Command> {
-    let mut next = doc.clone();
+    let mut next = crate::modifiers::edit_document(doc);
     let l = next
         .composition_mut()
         .layers
@@ -171,6 +234,7 @@ pub fn interpolation(
     {
         next.required_features.push("eased-tracks.v1".into());
     }
+    crate::modifiers::finish_edit(&mut next)?;
     next.validate()?;
     Ok(Command::ReplaceDocument { document: next })
 }
@@ -184,6 +248,45 @@ pub fn feature(doc: &mut Document, feature: &str) {
         doc.required_features.push(feature.into());
     }
 }
+
+/// Add the format markers required by typed particle appearance authored by
+/// the current UI edit. Parsing and validation remain strict for imported data.
+pub fn admit_particle_appearance_features(doc: &mut Document, effect: &Effect) {
+    if effect.particle_appearance.is_some() {
+        feature(doc, "particle-appearance.v1");
+    }
+    if effect.particle_over_life.is_some() {
+        feature(doc, "particle-over-life.v1");
+    }
+}
+
+/// Assign stable, layer-scoped IDs to effects that do not have one yet.
+/// Existing IDs are preserved; copied effects should clear their IDs before
+/// being appended to an existing layer.
+pub fn ensure_effect_ids(layer: &mut Layer) -> bool {
+    let mut used: std::collections::BTreeSet<String> = layer
+        .effects
+        .iter()
+        .filter_map(|effect| effect.id.clone())
+        .collect();
+    let mut changed = false;
+    for effect in &mut layer.effects {
+        if effect.id.is_some() {
+            continue;
+        }
+        let id = loop {
+            let candidate = format!("effect-{}", uuid::Uuid::new_v4().simple());
+            if !used.contains(&candidate) {
+                break candidate;
+            }
+        };
+        used.insert(id.clone());
+        effect.id = Some(id);
+        changed = true;
+    }
+    changed
+}
+
 pub fn move_to_index(doc: &Document, id: &str, index: usize) -> crate::Result<Command> {
     let mut order = doc.composition().layer_order.clone();
     let old = order
@@ -207,6 +310,16 @@ pub fn instance(doc: &Document, source: &str) -> crate::Result<(String, Command)
     let id = unique_layer_id(&next);
     let c = next.composition_mut();
     c.layers.push(Layer {
+        solo: false,
+        scale_unlinked: false,
+        modifiers: vec![],
+        light: None,
+        extrusion: None,
+        expressions: Default::default(),
+        render_time: None,
+        spatial_coordinates: false,
+        spatial_anchor: [0.; 2],
+        motion_blur: false,
         camera: None,
         matte: None,
         timing: None,
@@ -216,10 +329,25 @@ pub fn instance(doc: &Document, source: &str) -> crate::Result<(String, Command)
             .iter()
             .find(|a| a.id == source)
             .and_then(|a| a.shape.clone()),
+        path_style: doc
+            .assets
+            .iter()
+            .find(|a| a.id == source)
+            .and_then(|a| a.path_geometry.as_ref())
+            .map(|path| crate::document::PathStyleV1::new_path_default(path.closed)),
         masks: vec![],
         scene_3d: false,
         id: id.clone(),
-        kind: "solid".into(),
+        kind: if doc
+            .assets
+            .iter()
+            .any(|a| a.id == source && a.kind == "null")
+        {
+            "null"
+        } else {
+            "solid"
+        }
+        .into(),
         name,
         size,
         color_linear: color,
@@ -240,6 +368,13 @@ pub fn instance(doc: &Document, source: &str) -> crate::Result<(String, Command)
     if doc
         .assets
         .iter()
+        .any(|a| a.id == source && a.path_geometry.is_some())
+    {
+        feature(&mut next, "path-strokes.v1");
+    }
+    if doc
+        .assets
+        .iter()
         .any(|a| a.id == source && a.shape.is_some())
     {
         feature(&mut next, "shape-masks.v1");
@@ -254,6 +389,8 @@ pub fn instance(doc: &Document, source: &str) -> crate::Result<(String, Command)
 /// Add/remove a property's key at exactly this time. Removing its last key retains
 /// the sampled value as the base, so the layer does not jump to an old default.
 pub fn toggle_key(layer: &Layer, property_name: &str, time: Time) -> crate::Result<Vec<Command>> {
+    let view = crate::modifiers::edit_layer(layer);
+    let layer = &view;
     let value = crate::evaluate::value(layer, property_name, time)?;
     if let Some(track) = layer.tracks.iter().find(|t| t.property == property_name) {
         if track.keys.iter().any(|k| k.time.compare(time).is_eq()) {
@@ -394,6 +531,15 @@ pub fn set_clip(
     Ok(Command::ReplaceDocument { document: next })
 }
 pub fn instance_at(doc: &Document, source: &str, frame: i64) -> crate::Result<(String, Command)> {
+    instance_at_source_range(doc, source, frame, None)
+}
+
+pub fn instance_at_source_range(
+    doc: &Document,
+    source: &str,
+    frame: i64,
+    source_range: Option<(Time, Time)>,
+) -> crate::Result<(String, Command)> {
     let (id, Command::ReplaceDocument { mut document }) = instance(doc, source)? else {
         unreachable!()
     };
@@ -411,6 +557,33 @@ pub fn instance_at(doc: &Document, source: &str, frame: i64) -> crate::Result<(S
                 .and_then(|a| a.duration)
                 .and_then(|d| Time::new((d * 1_000_000.).round() as i64, 1_000_000).ok())
         });
+    let (source_in, length) = if let Some((source_in, source_out)) = source_range {
+        let source_in = source_in.validated()?;
+        let source_out = source_out.validated()?;
+        if source_in.num < 0
+            || !source_in.compare(source_out).is_lt()
+            || length.is_none_or(|duration| source_in.compare(duration).is_ge())
+        {
+            return Err(crate::error(
+                "INVALID_TIME",
+                source,
+                "invalid source trim range",
+            ));
+        }
+        let duration = length.unwrap();
+        let source_out = if source_out.compare(duration).is_gt() {
+            duration
+        } else {
+            source_out
+        };
+        (
+            source_in,
+            Some(crate::evaluate::subtract_time(source_out, source_in)?),
+        )
+    } else {
+        (Time::new(0, 1)?, length)
+    };
+    let start = crate::evaluate::subtract_time(begin, source_in)?;
     let end = length
         .map(|d| crate::evaluate::add_time(begin, d))
         .transpose()?
@@ -423,7 +596,7 @@ pub fn instance_at(doc: &Document, source: &str, frame: i64) -> crate::Result<(S
         .find(|l| l.id == id)
         .unwrap()
         .timing = Some(crate::document::LayerTiming {
-        start: begin,
+        start,
         in_point: begin,
         out_point: end,
     });
@@ -455,4 +628,109 @@ pub fn instance_at(doc: &Document, source: &str, frame: i64) -> crate::Result<(S
     feature(&mut document, "layer-timing.v1");
     document.validate()?;
     Ok((id, Command::ReplaceDocument { document }))
+}
+
+/// A first-class non-rendering item, instanced through the standard project pipeline.
+pub fn new_null(doc: &Document) -> crate::Result<(String, Command)> {
+    let mut next = doc.clone();
+    feature(&mut next, "null-items.v1");
+    feature(&mut next, "project-items.v1");
+    let source = unique_layer_id(&next);
+    next.assets.push(crate::document::ProjectItem {
+        primitive: None,
+        path_geometry: None,
+        id: source.clone(),
+        name: "Null".into(),
+        kind: "null".into(),
+        size: [100., 100.],
+        color_linear: [1.; 4],
+        shape: None,
+        path: None,
+        duration: None,
+    });
+    instance(&next, &source)
+}
+
+/// Make a composition from one live source reference, preserving source duration.
+/// Untimed items inherit the active composition duration and frame rate.
+pub fn composition_from_item(doc: &Document, source: &str) -> crate::Result<(Document, String)> {
+    let mut c = doc.composition().clone();
+    if let Some(original) = doc.compositions.iter().find(|c| c.id == source) {
+        c = original.clone();
+    } else if let Some(item) = doc.assets.iter().find(|a| a.id == source) {
+        c.name = item.name.clone();
+        if item.kind != "audio" {
+            c.width = item.size[0].round().max(1.) as u32;
+            c.height = item.size[1].round().max(1.) as u32;
+        }
+        if let Some(duration) = item.duration {
+            c.duration = Time::new((duration * 1_000_000.).round() as i64, 1_000_000)?;
+        }
+    } else {
+        return Err(crate::error("MISSING_OBJECT", source, "source not found"));
+    }
+    c.id = unique_layer_id(doc);
+    c.name = format!("{} Comp", c.name);
+    c.layers.clear();
+    c.layer_order.clear();
+    let id = c.id.clone();
+    let mut next = doc.clone();
+    next.compositions.push(c);
+    next.active_composition = Some(id.clone());
+    feature(&mut next, "composition-instances.v1");
+    let (_, Command::ReplaceDocument { document }) = instance_at(&next, source, 0)? else {
+        unreachable!()
+    };
+    document.validate()?;
+    Ok((document, id))
+}
+
+/// Edit a shared solid/shape source, preserving explicitly customized instance paths.
+pub fn visual_item(
+    doc: &Document,
+    id: &str,
+    size: [f64; 2],
+    color: [f64; 4],
+) -> crate::Result<Document> {
+    let mut next = doc.clone();
+    let old = doc
+        .assets
+        .iter()
+        .find(|a| a.id == id && a.kind == "solid")
+        .ok_or_else(|| crate::error("INVALID_REFERENCE", id, "Choose a solid or shape item"))?;
+    if size
+        .iter()
+        .any(|v| !v.is_finite() || !(1.0..=8192.).contains(v))
+        || color.iter().any(|v| !v.is_finite())
+    {
+        return Err(crate::error(
+            "INVALID_VALUE",
+            id,
+            "Invalid source dimensions or color",
+        ));
+    }
+    let item = next.assets.iter_mut().find(|a| a.id == id).unwrap();
+    item.size = size;
+    item.color_linear = color;
+    if let Some(shape) = &mut item.shape {
+        for p in &mut shape.points {
+            for axis in 0..2 {
+                p[axis] *= size[axis] / old.size[axis];
+            }
+        }
+    }
+    let shape = item.shape.clone();
+    for layer in next
+        .compositions
+        .iter_mut()
+        .flat_map(|c| &mut c.layers)
+        .filter(|l| l.source.as_deref() == Some(id))
+    {
+        layer.size = size;
+        if layer.shape == old.shape {
+            layer.shape = shape.clone();
+        }
+    }
+    next.validate()?;
+    Ok(next)
 }

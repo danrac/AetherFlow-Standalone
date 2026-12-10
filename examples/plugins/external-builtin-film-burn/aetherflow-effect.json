@@ -1,0 +1,95 @@
+{
+  "apiVersion": 1,
+  "id": "com.aetherflow.builtin.film-burn",
+  "version": "1.0.0",
+  "name": "Film Burn",
+  "category": "Stylize",
+  "description": "Animate a seeded burn that chars and removes areas around a movable center.",
+  "inputs": [
+    {
+      "id": "image",
+      "valueType": "image.rgba32f.premultiplied",
+      "description": "Premultiplied linear RGBA image.",
+      "units": "pixels",
+      "coordinateSpace": "top-left pixel-edge origin",
+      "timeDomain": "composition rational seconds"
+    }
+  ],
+  "outputs": [
+    {
+      "id": "image",
+      "valueType": "image.rgba32f.premultiplied",
+      "description": "Premultiplied linear RGBA image.",
+      "units": "pixels",
+      "coordinateSpace": "top-left pixel-edge origin",
+      "timeDomain": "composition rational seconds"
+    }
+  ],
+  "parameters": [
+    {
+      "id": "burn",
+      "name": "Burn",
+      "valueType": "number",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 100,
+      "units": "percent",
+      "description": "Burn."
+    },
+    {
+      "id": "center_x",
+      "name": "Center X",
+      "valueType": "number",
+      "default": 0.5,
+      "minimum": -4,
+      "maximum": 5,
+      "units": "scalar",
+      "description": "Center X."
+    },
+    {
+      "id": "center_y",
+      "name": "Center Y",
+      "valueType": "number",
+      "default": 0.5,
+      "minimum": -4,
+      "maximum": 5,
+      "units": "scalar",
+      "description": "Center Y."
+    },
+    {
+      "id": "seed",
+      "name": "Random Seed",
+      "valueType": "integer",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 10000,
+      "units": "scalar",
+      "description": "Random Seed."
+    }
+  ],
+  "preconditions": [
+    "Input dimensions must be non-zero and image data finite."
+  ],
+  "sideEffects": [],
+  "permissions": [
+    "render.image.read",
+    "render.image.write"
+  ],
+  "undoBehavior": "Parameter edits use one validated document command.",
+  "implementation": {
+    "kind": "gpu.compute.wgsl.v1",
+    "version": 1,
+    "command": "",
+    "args": []
+  },
+  "gpu": {
+    "shaderPath": "film_burn.wgsl",
+    "entryPoint": "main",
+    "workgroupSize": [
+      8,
+      8,
+      1
+    ],
+    "abi": "rgba32f-effect.v1"
+  }
+}

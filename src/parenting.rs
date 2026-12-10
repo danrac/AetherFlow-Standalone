@@ -80,7 +80,11 @@ fn correction_inner(doc: &Document, l: &Layer, t: Time, depth: usize) -> Result<
                 .find(|l| l.id == parent)
                 .ok_or_else(|| error("INVALID_REFERENCE", EXT, "Parent missing"))?;
             return Ok(multiply(
-                multiply(correction_inner(doc, p, t, depth + 1)?, local(p, t)?),
+                multiply(correction_inner(doc, p, t, depth + 1)?, {
+                    let mut p = p.clone();
+                    p.render_time = None;
+                    local(&p, t)?
+                }),
                 link.offset,
             ));
         }
@@ -104,6 +108,7 @@ fn local(l: &Layer, t: Time) -> Result<Matrix> {
     Ok([m[0], m[1], m[2], m[3], p[0] - a[0], p[1] - a[1]])
 }
 pub fn world(doc: &Document, l: &Layer, t: Time) -> Result<Matrix> {
+    let t = l.render_time.unwrap_or(t);
     Ok(multiply(correction(doc, l, t)?, local(l, t)?))
 }
 pub fn assign(doc: &Document, child: &str, parent: Option<&str>, t: Time) -> Result<Document> {
@@ -148,7 +153,11 @@ pub fn validate(doc: &Document) -> Result<()> {
         return Ok(());
     };
     let fail = || {
-        error("INVALID_REFERENCE",EXT,"Parenting requires valid same-composition 2D layers, finite offsets, and no cycles (maximum 32 layers)")
+        error(
+            "INVALID_REFERENCE",
+            EXT,
+            "Parenting requires valid same-composition 2D layers, finite offsets, and no cycles (maximum 32 layers)",
+        )
     };
     let links = value.as_object().ok_or_else(fail)?;
     if !links.is_empty()

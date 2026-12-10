@@ -21,6 +21,11 @@ indexes feature contracts, workflows, test evidence, and historical design notes
 
 ## Timeline, viewers, and node workflows
 
+- [EffectCraft workflow follow-up](EFFECTCRAFT-WORKFLOW-PLAN.md) — local workflow improvements and snapshot-specific acceptance.
+- [Persistent masks and animation](MASK-ANIMATION.md) — saved names/IDs, inline 2D mask keyframes, cubic path editing, and validation boundaries.
+- [HD mask rendering](MASK-HD-PERFORMANCE.md) — native GPU optimization measurements, pixel-parity checks, and current local-build acceptance.
+- [Mask reuse and viewer performance](MASK-REUSE-AND-VIEWER-PERFORMANCE.md) — filtered GPU coverage reuse, HD/4K dual-view validation, and bounded memory accounting.
+- [Uncached mask performance](MASK-UNCACHED-PERFORMANCE.md) — direct packed coverage, bounded filter dispatch, fresh-frame benchmarks and live playback acceptance.
 - [Node editor overhaul](NODE-EDITOR-OVERHAUL.md) — shared composition layers,
   graph inputs, timeline bridges, and supported socket semantics.
 - [Native projects and workflows](NATIVE-PROJECTS-WORKFLOWS.md) — project
@@ -38,13 +43,18 @@ indexes feature contracts, workflows, test evidence, and historical design notes
 
 ## Effects, plugins, and runtime components
 
+- [Model-library management](MODEL-LIBRARY-MANAGEMENT.md) — configurable Standalone library, component admission, optional verified backup and acceptance limits.
+- [Storage locations](STORAGE-LOCATIONS.md) — external project/model stores, compatibility paths, verified cleanup and retained internal data.
+
 - [Effect plugin API](EFFECT-PLUGIN-API-1.md) — manifests, parameter schemas,
   frame workers, and compatibility behavior.
 - [Plugin sandbox plan](PLUGIN-SANDBOX-PLAN.md) and
   [macOS sandbox enforcement](PLUGIN-SANDBOX-ENFORCEMENT.md) — trust model,
   helper enrollment, evidence, and remaining platform limits.
-- [Runtime Manager](RUNTIME-MANAGER.md) — supported local model/runtime status
-  and actions.
+- [Runtime Manager](RUNTIME-MANAGER.md) — supported local model/runtime status and actions.
+- [Runtime model locations and image providers](RUNTIME-MODEL-CATALOG.md) — shared-root discovery, explicit bindings, FLUX routing, measured inference and remaining acceptance.
+- [Local generative AI initiative](GENERATION-INITIATIVE.md) — existing model
+  inventory, hardware evidence, roadmap, and Sugi & Nawa validation.
 - [Effects in Properties](EFFECTS-PROPERTIES-10214.md),
   [effect controls](EFFECT-CONTROLS.md), and
   [render quality](RENDER-QUALITY.md).

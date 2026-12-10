@@ -1,0 +1,585 @@
+{
+  "apiVersion": 1,
+  "id": "com.aetherflow.builtin.vr-color-gradients",
+  "version": "1.0.0",
+  "name": "VR Color Gradients",
+  "category": "Immersive Video",
+  "description": "Blend up to eight colored points across a spherical panorama.",
+  "inputs": [
+    {
+      "id": "image",
+      "valueType": "image.rgba32f.premultiplied",
+      "description": "Premultiplied linear RGBA image.",
+      "units": "pixels",
+      "coordinateSpace": "top-left pixel-edge origin",
+      "timeDomain": "composition rational seconds"
+    }
+  ],
+  "outputs": [
+    {
+      "id": "image",
+      "valueType": "image.rgba32f.premultiplied",
+      "description": "Premultiplied linear RGBA image.",
+      "units": "pixels",
+      "coordinateSpace": "top-left pixel-edge origin",
+      "timeDomain": "composition rational seconds"
+    }
+  ],
+  "parameters": [
+    {
+      "id": "layout",
+      "name": "Frame Layout",
+      "valueType": "integer",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 2,
+      "units": "choice",
+      "description": "Panoramic packing of one or two eyes."
+    },
+    {
+      "id": "power",
+      "name": "Gradient Power",
+      "valueType": "number",
+      "default": 2,
+      "minimum": 0.1,
+      "maximum": 10,
+      "units": "scalar",
+      "description": "Gradient Power."
+    },
+    {
+      "id": "gradient_blend",
+      "name": "Gradient Blend",
+      "valueType": "number",
+      "default": 100,
+      "minimum": 0,
+      "maximum": 100,
+      "units": "percent",
+      "description": "Gradient Blend."
+    },
+    {
+      "id": "opacity",
+      "name": "Opacity",
+      "valueType": "number",
+      "default": 100,
+      "minimum": 0,
+      "maximum": 100,
+      "units": "percent",
+      "description": "Opacity."
+    },
+    {
+      "id": "blend_mode",
+      "name": "Blending Mode",
+      "valueType": "integer",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 2,
+      "units": "choice",
+      "description": "Blending Mode."
+    },
+    {
+      "id": "point1_on",
+      "name": "Enable Point 1",
+      "valueType": "integer",
+      "default": 1,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "toggle",
+      "description": "Enable Point 1."
+    },
+    {
+      "id": "point1_x",
+      "name": "Point 1 X",
+      "valueType": "number",
+      "default": 0.25,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "normalized",
+      "description": "Point 1 X."
+    },
+    {
+      "id": "point1_y",
+      "name": "Point 1 Y",
+      "valueType": "number",
+      "default": 0.5,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "normalized",
+      "description": "Point 1 Y."
+    },
+    {
+      "id": "point1_r",
+      "name": "Point 1 Red",
+      "valueType": "number",
+      "default": 1,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "scalar",
+      "description": "Point 1 Red."
+    },
+    {
+      "id": "point1_g",
+      "name": "Point 1 Green",
+      "valueType": "number",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "scalar",
+      "description": "Point 1 Green."
+    },
+    {
+      "id": "point1_b",
+      "name": "Point 1 Blue",
+      "valueType": "number",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "scalar",
+      "description": "Point 1 Blue."
+    },
+    {
+      "id": "point2_on",
+      "name": "Enable Point 2",
+      "valueType": "integer",
+      "default": 1,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "toggle",
+      "description": "Enable Point 2."
+    },
+    {
+      "id": "point2_x",
+      "name": "Point 2 X",
+      "valueType": "number",
+      "default": 0.5,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "normalized",
+      "description": "Point 2 X."
+    },
+    {
+      "id": "point2_y",
+      "name": "Point 2 Y",
+      "valueType": "number",
+      "default": 0.25,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "normalized",
+      "description": "Point 2 Y."
+    },
+    {
+      "id": "point2_r",
+      "name": "Point 2 Red",
+      "valueType": "number",
+      "default": 1,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "scalar",
+      "description": "Point 2 Red."
+    },
+    {
+      "id": "point2_g",
+      "name": "Point 2 Green",
+      "valueType": "number",
+      "default": 1,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "scalar",
+      "description": "Point 2 Green."
+    },
+    {
+      "id": "point2_b",
+      "name": "Point 2 Blue",
+      "valueType": "number",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "scalar",
+      "description": "Point 2 Blue."
+    },
+    {
+      "id": "point3_on",
+      "name": "Enable Point 3",
+      "valueType": "integer",
+      "default": 1,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "toggle",
+      "description": "Enable Point 3."
+    },
+    {
+      "id": "point3_x",
+      "name": "Point 3 X",
+      "valueType": "number",
+      "default": 0.75,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "normalized",
+      "description": "Point 3 X."
+    },
+    {
+      "id": "point3_y",
+      "name": "Point 3 Y",
+      "valueType": "number",
+      "default": 0.5,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "normalized",
+      "description": "Point 3 Y."
+    },
+    {
+      "id": "point3_r",
+      "name": "Point 3 Red",
+      "valueType": "number",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "scalar",
+      "description": "Point 3 Red."
+    },
+    {
+      "id": "point3_g",
+      "name": "Point 3 Green",
+      "valueType": "number",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "scalar",
+      "description": "Point 3 Green."
+    },
+    {
+      "id": "point3_b",
+      "name": "Point 3 Blue",
+      "valueType": "number",
+      "default": 1,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "scalar",
+      "description": "Point 3 Blue."
+    },
+    {
+      "id": "point4_on",
+      "name": "Enable Point 4",
+      "valueType": "integer",
+      "default": 1,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "toggle",
+      "description": "Enable Point 4."
+    },
+    {
+      "id": "point4_x",
+      "name": "Point 4 X",
+      "valueType": "number",
+      "default": 0.5,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "normalized",
+      "description": "Point 4 X."
+    },
+    {
+      "id": "point4_y",
+      "name": "Point 4 Y",
+      "valueType": "number",
+      "default": 0.75,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "normalized",
+      "description": "Point 4 Y."
+    },
+    {
+      "id": "point4_r",
+      "name": "Point 4 Red",
+      "valueType": "number",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "scalar",
+      "description": "Point 4 Red."
+    },
+    {
+      "id": "point4_g",
+      "name": "Point 4 Green",
+      "valueType": "number",
+      "default": 1,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "scalar",
+      "description": "Point 4 Green."
+    },
+    {
+      "id": "point4_b",
+      "name": "Point 4 Blue",
+      "valueType": "number",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "scalar",
+      "description": "Point 4 Blue."
+    },
+    {
+      "id": "point5_on",
+      "name": "Enable Point 5",
+      "valueType": "integer",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "toggle",
+      "description": "Enable Point 5."
+    },
+    {
+      "id": "point5_x",
+      "name": "Point 5 X",
+      "valueType": "number",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "normalized",
+      "description": "Point 5 X."
+    },
+    {
+      "id": "point5_y",
+      "name": "Point 5 Y",
+      "valueType": "number",
+      "default": 0.5,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "normalized",
+      "description": "Point 5 Y."
+    },
+    {
+      "id": "point5_r",
+      "name": "Point 5 Red",
+      "valueType": "number",
+      "default": 1,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "scalar",
+      "description": "Point 5 Red."
+    },
+    {
+      "id": "point5_g",
+      "name": "Point 5 Green",
+      "valueType": "number",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "scalar",
+      "description": "Point 5 Green."
+    },
+    {
+      "id": "point5_b",
+      "name": "Point 5 Blue",
+      "valueType": "number",
+      "default": 1,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "scalar",
+      "description": "Point 5 Blue."
+    },
+    {
+      "id": "point6_on",
+      "name": "Enable Point 6",
+      "valueType": "integer",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "toggle",
+      "description": "Enable Point 6."
+    },
+    {
+      "id": "point6_x",
+      "name": "Point 6 X",
+      "valueType": "number",
+      "default": 0.5,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "normalized",
+      "description": "Point 6 X."
+    },
+    {
+      "id": "point6_y",
+      "name": "Point 6 Y",
+      "valueType": "number",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "normalized",
+      "description": "Point 6 Y."
+    },
+    {
+      "id": "point6_r",
+      "name": "Point 6 Red",
+      "valueType": "number",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "scalar",
+      "description": "Point 6 Red."
+    },
+    {
+      "id": "point6_g",
+      "name": "Point 6 Green",
+      "valueType": "number",
+      "default": 1,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "scalar",
+      "description": "Point 6 Green."
+    },
+    {
+      "id": "point6_b",
+      "name": "Point 6 Blue",
+      "valueType": "number",
+      "default": 1,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "scalar",
+      "description": "Point 6 Blue."
+    },
+    {
+      "id": "point7_on",
+      "name": "Enable Point 7",
+      "valueType": "integer",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "toggle",
+      "description": "Enable Point 7."
+    },
+    {
+      "id": "point7_x",
+      "name": "Point 7 X",
+      "valueType": "number",
+      "default": 1,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "normalized",
+      "description": "Point 7 X."
+    },
+    {
+      "id": "point7_y",
+      "name": "Point 7 Y",
+      "valueType": "number",
+      "default": 0.5,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "normalized",
+      "description": "Point 7 Y."
+    },
+    {
+      "id": "point7_r",
+      "name": "Point 7 Red",
+      "valueType": "number",
+      "default": 1,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "scalar",
+      "description": "Point 7 Red."
+    },
+    {
+      "id": "point7_g",
+      "name": "Point 7 Green",
+      "valueType": "number",
+      "default": 0.5,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "scalar",
+      "description": "Point 7 Green."
+    },
+    {
+      "id": "point7_b",
+      "name": "Point 7 Blue",
+      "valueType": "number",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "scalar",
+      "description": "Point 7 Blue."
+    },
+    {
+      "id": "point8_on",
+      "name": "Enable Point 8",
+      "valueType": "integer",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "toggle",
+      "description": "Enable Point 8."
+    },
+    {
+      "id": "point8_x",
+      "name": "Point 8 X",
+      "valueType": "number",
+      "default": 0.5,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "normalized",
+      "description": "Point 8 X."
+    },
+    {
+      "id": "point8_y",
+      "name": "Point 8 Y",
+      "valueType": "number",
+      "default": 1,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "normalized",
+      "description": "Point 8 Y."
+    },
+    {
+      "id": "point8_r",
+      "name": "Point 8 Red",
+      "valueType": "number",
+      "default": 0.5,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "scalar",
+      "description": "Point 8 Red."
+    },
+    {
+      "id": "point8_g",
+      "name": "Point 8 Green",
+      "valueType": "number",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "scalar",
+      "description": "Point 8 Green."
+    },
+    {
+      "id": "point8_b",
+      "name": "Point 8 Blue",
+      "valueType": "number",
+      "default": 1,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "scalar",
+      "description": "Point 8 Blue."
+    }
+  ],
+  "preconditions": [
+    "Input dimensions must be non-zero and image data finite."
+  ],
+  "sideEffects": [],
+  "permissions": [
+    "render.image.read",
+    "render.image.write"
+  ],
+  "undoBehavior": "Parameter edits use one validated document command.",
+  "implementation": {
+    "kind": "gpu.compute.wgsl.v1",
+    "version": 1,
+    "command": "",
+    "args": []
+  },
+  "gpu": {
+    "shaderPath": "vr_color_gradients.wgsl",
+    "entryPoint": "main",
+    "workgroupSize": [
+      8,
+      8,
+      1
+    ],
+    "abi": "rgba32f-effect.v1"
+  }
+}

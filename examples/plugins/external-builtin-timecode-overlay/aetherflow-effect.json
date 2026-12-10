@@ -1,0 +1,215 @@
+{
+  "apiVersion": 1,
+  "id": "com.aetherflow.builtin.timecode-overlay",
+  "version": "1.0.0",
+  "name": "Timecode",
+  "category": "Text",
+  "description": "Burn in non-drop timecode or absolute frame numbers with a customizable backdrop.",
+  "inputs": [
+    {
+      "id": "image",
+      "valueType": "image.rgba32f.premultiplied",
+      "description": "Premultiplied linear RGBA image.",
+      "units": "pixels",
+      "coordinateSpace": "top-left pixel-edge origin",
+      "timeDomain": "composition rational seconds"
+    }
+  ],
+  "outputs": [
+    {
+      "id": "image",
+      "valueType": "image.rgba32f.premultiplied",
+      "description": "Premultiplied linear RGBA image.",
+      "units": "pixels",
+      "coordinateSpace": "top-left pixel-edge origin",
+      "timeDomain": "composition rational seconds"
+    }
+  ],
+  "parameters": [
+    {
+      "id": "format",
+      "name": "Display Format",
+      "valueType": "integer",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "enum",
+      "description": "Display Format."
+    },
+    {
+      "id": "fps",
+      "name": "Frame Rate",
+      "valueType": "integer",
+      "default": 24,
+      "minimum": 1,
+      "maximum": 60,
+      "units": "integer",
+      "description": "Frame Rate."
+    },
+    {
+      "id": "offset",
+      "name": "Starting Frame",
+      "valueType": "integer",
+      "default": 0,
+      "minimum": -1000000,
+      "maximum": 1000000,
+      "units": "integer",
+      "description": "Starting Frame."
+    },
+    {
+      "id": "center_x",
+      "name": "Position X",
+      "valueType": "number",
+      "default": 0.5,
+      "minimum": -2,
+      "maximum": 3,
+      "units": "normalized",
+      "description": "Position X."
+    },
+    {
+      "id": "center_y",
+      "name": "Position Y",
+      "valueType": "number",
+      "default": 0.9,
+      "minimum": -2,
+      "maximum": 3,
+      "units": "normalized",
+      "description": "Position Y."
+    },
+    {
+      "id": "size",
+      "name": "Text Size",
+      "valueType": "number",
+      "default": 36,
+      "minimum": 1,
+      "maximum": 2000,
+      "units": "pixels",
+      "description": "Text Size."
+    },
+    {
+      "id": "text_r",
+      "name": "Text Red",
+      "valueType": "number",
+      "default": 1,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "scalar",
+      "description": "Text Red."
+    },
+    {
+      "id": "text_g",
+      "name": "Text Green",
+      "valueType": "number",
+      "default": 1,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "scalar",
+      "description": "Text Green."
+    },
+    {
+      "id": "text_b",
+      "name": "Text Blue",
+      "valueType": "number",
+      "default": 1,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "scalar",
+      "description": "Text Blue."
+    },
+    {
+      "id": "opacity",
+      "name": "Opacity",
+      "valueType": "number",
+      "default": 100,
+      "minimum": 0,
+      "maximum": 100,
+      "units": "percent",
+      "description": "Opacity."
+    },
+    {
+      "id": "box",
+      "name": "Show Box",
+      "valueType": "integer",
+      "default": 1,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "boolean",
+      "description": "Show Box."
+    },
+    {
+      "id": "box_r",
+      "name": "Box Red",
+      "valueType": "number",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "scalar",
+      "description": "Box Red."
+    },
+    {
+      "id": "box_g",
+      "name": "Box Green",
+      "valueType": "number",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "scalar",
+      "description": "Box Green."
+    },
+    {
+      "id": "box_b",
+      "name": "Box Blue",
+      "valueType": "number",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "scalar",
+      "description": "Box Blue."
+    },
+    {
+      "id": "box_opacity",
+      "name": "Box Opacity",
+      "valueType": "number",
+      "default": 80,
+      "minimum": 0,
+      "maximum": 100,
+      "units": "percent",
+      "description": "Box Opacity."
+    },
+    {
+      "id": "composite",
+      "name": "Composite on Original",
+      "valueType": "integer",
+      "default": 1,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "boolean",
+      "description": "Composite on Original."
+    }
+  ],
+  "preconditions": [
+    "Input dimensions must be non-zero and image data finite."
+  ],
+  "sideEffects": [],
+  "permissions": [
+    "render.image.read",
+    "render.image.write"
+  ],
+  "undoBehavior": "Parameter edits use one validated document command.",
+  "implementation": {
+    "kind": "gpu.compute.wgsl.v1",
+    "version": 1,
+    "command": "",
+    "args": []
+  },
+  "gpu": {
+    "shaderPath": "timecode_overlay.wgsl",
+    "entryPoint": "main",
+    "workgroupSize": [
+      8,
+      8,
+      1
+    ],
+    "abi": "rgba32f-effect.v1"
+  }
+}

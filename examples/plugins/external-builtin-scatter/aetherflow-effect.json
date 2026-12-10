@@ -1,0 +1,95 @@
+{
+  "apiVersion": 1,
+  "id": "com.aetherflow.builtin.scatter",
+  "version": "1.0.0",
+  "name": "Scatter",
+  "category": "Stylize",
+  "description": "Displace samples with a seeded, per-pixel scatter pattern.",
+  "inputs": [
+    {
+      "id": "image",
+      "valueType": "image.rgba32f.premultiplied",
+      "description": "Premultiplied linear RGBA image.",
+      "units": "pixels",
+      "coordinateSpace": "top-left pixel-edge origin",
+      "timeDomain": "composition rational seconds"
+    }
+  ],
+  "outputs": [
+    {
+      "id": "image",
+      "valueType": "image.rgba32f.premultiplied",
+      "description": "Premultiplied linear RGBA image.",
+      "units": "pixels",
+      "coordinateSpace": "top-left pixel-edge origin",
+      "timeDomain": "composition rational seconds"
+    }
+  ],
+  "parameters": [
+    {
+      "id": "spread",
+      "name": "Scatter Amount",
+      "valueType": "number",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1000,
+      "units": "pixels",
+      "description": "Scatter Amount."
+    },
+    {
+      "id": "grain",
+      "name": "Grain",
+      "valueType": "integer",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 2,
+      "units": "enum",
+      "description": "Grain."
+    },
+    {
+      "id": "animate",
+      "name": "Randomize Every Frame",
+      "valueType": "integer",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "boolean",
+      "description": "Randomize Every Frame."
+    },
+    {
+      "id": "seed",
+      "name": "Random Seed",
+      "valueType": "integer",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 65535,
+      "units": "scalar",
+      "description": "Random Seed."
+    }
+  ],
+  "preconditions": [
+    "Input dimensions must be non-zero and image data finite."
+  ],
+  "sideEffects": [],
+  "permissions": [
+    "render.image.read",
+    "render.image.write"
+  ],
+  "undoBehavior": "Parameter edits use one validated document command.",
+  "implementation": {
+    "kind": "gpu.compute.wgsl.v1",
+    "version": 1,
+    "command": "",
+    "args": []
+  },
+  "gpu": {
+    "shaderPath": "scatter.wgsl",
+    "entryPoint": "main",
+    "workgroupSize": [
+      8,
+      8,
+      1
+    ],
+    "abi": "rgba32f-effect.v1"
+  }
+}

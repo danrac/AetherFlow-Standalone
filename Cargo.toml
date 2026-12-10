@@ -3,17 +3,24 @@ name = "aetherflow-headless"
 version = "0.1.0"
 edition = "2021"
 rust-version = "1.95"
+build = "build.rs"
 
 [dependencies]
-image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp", "tiff", "bmp"] }
+exr = { version = "=1.74.2", default-features = false }
+psd = "=0.3.5"
+image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp", "tiff", "bmp", "exr"] }
 resvg = { version = "=0.48.1", default-features = false, features = ["text", "raster-images"] }
 serde = { version = "=1.0.228", features = ["derive"] }
-serde_json = "=1.0.145"
+serde_json = { version = "=1.0.145", features = ["float_roundtrip"] }
 png = "=0.17.16"
 wgpu = { version = "=30.0.1", default-features = false, features = ["std", "parking_lot", "metal", "dx12", "wgsl"] }
 pollster = "=0.4.0"
 rfd = { version = "=0.17.2", default-features = false }
 eframe = { version = "=0.36.2", default-features = false, features = ["default_fonts", "wgpu", "accesskit"] }
+uuid = { version = "=1.26.0", features = ["v4"] }
+
+[build-dependencies]
+serde_json = "=1.0.145"
 
 [[bin]]
 name = "afs"
@@ -32,5 +39,13 @@ name = "afs-bridge"
 path = "src/bin/bridge.rs"
 
 [target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "=0.6.4"
+objc2-foundation = { version = "=0.3.2", default-features = false, features = ["std", "NSObject", "NSArray", "NSNotification", "NSURL", "NSString"] }
 arboard = { version = "=3.6.1", default-features = false }
 muda = { version = "=0.19.3", default-features = false }
+
+[target.'cfg(unix)'.dependencies]
+libc = "=0.2.189"
+
+[patch.crates-io]
+egui-wgpu = { path = "vendor/egui-wgpu" }

@@ -1,0 +1,200 @@
+{
+  "apiVersion": 1,
+  "id": "com.aetherflow.builtin.organic-displacement",
+  "version": "1.0.0",
+  "name": "Organic Displacement",
+  "category": "Distort",
+  "description": "Shape and refract the image using a shaded height field from one of its channels.",
+  "inputs": [
+    {
+      "id": "image",
+      "valueType": "image.rgba32f.premultiplied",
+      "description": "Premultiplied linear RGBA image.",
+      "units": "pixels",
+      "coordinateSpace": "top-left pixel-edge origin",
+      "timeDomain": "composition rational seconds"
+    }
+  ],
+  "outputs": [
+    {
+      "id": "image",
+      "valueType": "image.rgba32f.premultiplied",
+      "description": "Premultiplied linear RGBA image.",
+      "units": "pixels",
+      "coordinateSpace": "top-left pixel-edge origin",
+      "timeDomain": "composition rational seconds"
+    }
+  ],
+  "parameters": [
+    {
+      "id": "channel",
+      "name": "Property",
+      "valueType": "integer",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 4,
+      "units": "enum",
+      "description": "Property."
+    },
+    {
+      "id": "softness",
+      "name": "Softness",
+      "valueType": "number",
+      "default": 12,
+      "minimum": 0,
+      "maximum": 100,
+      "units": "pixels",
+      "description": "Softness."
+    },
+    {
+      "id": "cut",
+      "name": "Cut Away",
+      "valueType": "number",
+      "default": 25,
+      "minimum": 0,
+      "maximum": 100,
+      "units": "percent",
+      "description": "Cut Away."
+    },
+    {
+      "id": "refraction",
+      "name": "Refraction",
+      "valueType": "number",
+      "default": 20,
+      "minimum": 0,
+      "maximum": 200,
+      "units": "pixels",
+      "description": "Refraction."
+    },
+    {
+      "id": "direction",
+      "name": "Light Direction",
+      "valueType": "number",
+      "default": -45,
+      "minimum": -360,
+      "maximum": 360,
+      "units": "degrees",
+      "description": "Light Direction."
+    },
+    {
+      "id": "elevation",
+      "name": "Light Elevation",
+      "valueType": "number",
+      "default": 55,
+      "minimum": 0,
+      "maximum": 90,
+      "units": "degrees",
+      "description": "Light Elevation."
+    },
+    {
+      "id": "slope",
+      "name": "Surface Relief",
+      "valueType": "number",
+      "default": 6,
+      "minimum": 0,
+      "maximum": 50,
+      "units": "scalar",
+      "description": "Surface Relief."
+    },
+    {
+      "id": "ambient",
+      "name": "Ambient",
+      "valueType": "number",
+      "default": 0.75,
+      "minimum": 0,
+      "maximum": 2,
+      "units": "scalar",
+      "description": "Ambient."
+    },
+    {
+      "id": "diffuse",
+      "name": "Diffuse",
+      "valueType": "number",
+      "default": 0.25,
+      "minimum": 0,
+      "maximum": 2,
+      "units": "scalar",
+      "description": "Diffuse."
+    },
+    {
+      "id": "specular",
+      "name": "Specular",
+      "valueType": "number",
+      "default": 0.2,
+      "minimum": 0,
+      "maximum": 2,
+      "units": "scalar",
+      "description": "Specular."
+    },
+    {
+      "id": "roughness",
+      "name": "Roughness",
+      "valueType": "number",
+      "default": 0.06,
+      "minimum": 0.01,
+      "maximum": 1,
+      "units": "scalar",
+      "description": "Roughness."
+    },
+    {
+      "id": "light_r",
+      "name": "Light Red",
+      "valueType": "number",
+      "default": 1,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "scalar",
+      "description": "Light Red."
+    },
+    {
+      "id": "light_g",
+      "name": "Light Green",
+      "valueType": "number",
+      "default": 1,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "scalar",
+      "description": "Light Green."
+    },
+    {
+      "id": "light_b",
+      "name": "Light Blue",
+      "valueType": "number",
+      "default": 1,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "scalar",
+      "description": "Light Blue."
+    }
+  ],
+  "preconditions": [
+    "Input dimensions must be non-zero and image data finite."
+  ],
+  "sideEffects": [],
+  "permissions": [
+    "render.image.read",
+    "render.image.write"
+  ],
+  "undoBehavior": "Parameter edits use one validated document command.",
+  "implementation": {
+    "kind": "gpu.compute.wgsl.v1",
+    "version": 1,
+    "command": "",
+    "args": []
+  },
+  "gpu": {
+    "shaderPath": "organic_displacement.wgsl",
+    "entryPoint": "main",
+    "workgroupSize": [
+      8,
+      8,
+      1
+    ],
+    "abi": "rgba32f-effect.v1",
+    "passes": [
+      "main",
+      "main",
+      "main"
+    ]
+  }
+}

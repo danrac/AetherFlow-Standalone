@@ -1,4 +1,135 @@
 use super::*;
+const MAX_PATH_ANCHORS: usize = 256;
+const SEGMENT_HIT_RADIUS: f32 = 9.0;
+
+fn lerp(a: [f64; 2], b: [f64; 2], t: f64) -> [f64; 2] {
+    [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]
+}
+
+fn cubic_point(points: &[[f64; 2]], segment: usize, next: usize, t: f64) -> [f64; 2] {
+    let p0 = points[segment * 3];
+    let p1 = points[segment * 3 + 2];
+    let p2 = points[next * 3 + 1];
+    let p3 = points[next * 3];
+    let a = lerp(p0, p1, t);
+    let b = lerp(p1, p2, t);
+    let c = lerp(p2, p3, t);
+    let d = lerp(a, b, t);
+    let e = lerp(b, c, t);
+    lerp(d, e, t)
+}
+
+fn split_cubic(points: &mut Vec<[f64; 2]>, segment: usize, next: usize, t: f64) -> usize {
+    let p0 = points[segment * 3];
+    let p1 = points[segment * 3 + 2];
+    let p2 = points[next * 3 + 1];
+    let p3 = points[next * 3];
+    let q0 = lerp(p0, p1, t);
+    let q1 = lerp(p1, p2, t);
+    let q2 = lerp(p2, p3, t);
+    let r0 = lerp(q0, q1, t);
+    let r1 = lerp(q1, q2, t);
+    let s = lerp(r0, r1, t);
+    points[segment * 3 + 2] = q0;
+    points[next * 3 + 1] = q2;
+    let index = if next == 0 {
+        points.extend([s, r0, r1]);
+        points.len() / 3 - 1
+    } else {
+        points.splice(next * 3..next * 3, [s, r0, r1]);
+        next
+    };
+    index
+}
+
+fn closest_t_on_cubic(
+    points: &[[f64; 2]],
+    segment: usize,
+    next: usize,
+    cursor: egui::Pos2,
+    screen: &impl Fn([f64; 2]) -> egui::Pos2,
+) -> (f32, f64) {
+    const SAMPLES: usize = 64;
+    let distance_sq = |t: f64| screen(cubic_point(points, segment, next, t)).distance_sq(cursor);
+    let mut best_t = 0.0;
+    let mut best_distance = f32::INFINITY;
+    for index in 0..=SAMPLES {
+        let t = index as f64 / SAMPLES as f64;
+        let distance = distance_sq(t);
+        if distance < best_distance {
+            best_distance = distance;
+            best_t = t;
+        }
+    }
+    let best_index = (best_t * SAMPLES as f64).round() as usize;
+    let mut low = best_index.saturating_sub(1) as f64 / SAMPLES as f64;
+    let mut high = (best_index + 1).min(SAMPLES) as f64 / SAMPLES as f64;
+    // Refine only the hit-test parameter. The inserted vertex itself is created
+    // from the original controls with de Casteljau, so the curve is not sampled
+    // or approximated when the document geometry changes.
+    const PHI: f64 = 0.618_033_988_749_894_8;
+    let mut left = high - (high - low) * PHI;
+    let mut right = low + (high - low) * PHI;
+    let mut left_distance = distance_sq(left);
+    let mut right_distance = distance_sq(right);
+    for _ in 0..20 {
+        if left_distance <= right_distance {
+            high = right;
+            right = left;
+            right_distance = left_distance;
+            left = high - (high - low) * PHI;
+            left_distance = distance_sq(left);
+        } else {
+            low = left;
+            left = right;
+            left_distance = right_distance;
+            right = low + (high - low) * PHI;
+            right_distance = distance_sq(right);
+        }
+    }
+    for t in [low, high, left, right, best_index as f64 / SAMPLES as f64] {
+        let distance = distance_sq(t);
+        if distance < best_distance {
+            best_distance = distance;
+            best_t = t;
+        }
+    }
+    let refined_t = (low + high) * 0.5;
+    if distance_sq(refined_t) < best_distance {
+        (distance_sq(refined_t), refined_t)
+    } else {
+        (best_distance, best_t)
+    }
+}
+
+fn closest_path_segment(
+    points: &[[f64; 2]],
+    closed: bool,
+    cursor: egui::Pos2,
+    screen: &impl Fn([f64; 2]) -> egui::Pos2,
+) -> Option<(usize, f64)> {
+    let anchors = points.len() / 3;
+    if anchors < 2 {
+        return None;
+    }
+    let segments = if closed {
+        anchors
+    } else {
+        anchors.saturating_sub(1)
+    };
+    (0..segments)
+        .map(|segment| {
+            let next = (segment + 1) % anchors;
+            let (distance, t) = closest_t_on_cubic(points, segment, next, cursor, screen);
+            (distance, segment, t)
+        })
+        .filter(|(distance, _, t)| {
+            *distance <= SEGMENT_HIT_RADIUS * SEGMENT_HIT_RADIUS && *t > 1e-4 && *t < 1. - 1e-4
+        })
+        .min_by(|left, right| left.0.total_cmp(&right.0))
+        .map(|(_, segment, t)| (segment, t))
+}
+
 #[derive(Clone)]
 pub struct Drag {
     index: usize,
@@ -8,6 +139,137 @@ pub struct Drag {
     moved: bool,
 }
 impl Studio {
+    pub(super) fn point_editor_has_composition_target(&self) -> bool {
+        if !self.pen.target.as_ref().is_some_and(|(target, _)| {
+            self.ux.hover_panel == "Composition"
+                && !self.ux.project_focus
+                && matches!(self.alpha.tool, alpha::Tool::Points | alpha::Tool::Tangent)
+                && self.layer().is_some_and(|layer| layer.id == *target)
+        }) {
+            return false;
+        }
+        true
+    }
+
+    pub(super) fn point_editor_has_canvas_focus(&self, ctx: &egui::Context) -> bool {
+        if !self.point_editor_has_composition_target() {
+            return false;
+        }
+        ctx.input(|input| input.pointer.hover_pos())
+            .is_some_and(|pos| {
+                self.ux.viewer_rect.is_some_and(|rect| rect.contains(pos))
+                    && ctx.layer_id_at(pos) == self.ux.viewer_layer
+            })
+    }
+
+    fn point_path_is_current(&self) -> bool {
+        self.pen.target.is_some()
+            && self.pen.session == self.session.snapshot().session_id
+            && self.pen.revision == self.session.revision()
+    }
+
+    fn point_path_closed(&self) -> bool {
+        let Some((layer_id, mask)) = &self.pen.target else {
+            return true;
+        };
+        if mask.is_some() {
+            return true;
+        }
+        let snapshot = self.session.snapshot();
+        snapshot
+            .document
+            .composition()
+            .layers
+            .iter()
+            .find(|layer| &layer.id == layer_id)
+            .filter(|layer| layer.path_style.is_some())
+            .and_then(|layer| layer.source.as_ref())
+            .and_then(|source| {
+                snapshot
+                    .document
+                    .assets
+                    .iter()
+                    .find(|asset| &asset.id == source)
+            })
+            .and_then(|asset| asset.path_geometry.as_ref())
+            .is_none_or(|path| path.closed)
+    }
+
+    pub(super) fn insert_point_on_segment(&mut self, segment: usize, t: f64) {
+        if self.mask_path_animation_active() {
+            self.status = "Remove path animation before changing its point count".into();
+            return;
+        }
+        if !self.point_path_is_current() {
+            self.status = "Path edit cancelled because the document changed".into();
+            return;
+        }
+        let anchors = self.pen.points.len() / 3;
+        if anchors >= MAX_PATH_ANCHORS {
+            self.status = format!("Path limit: {MAX_PATH_ANCHORS} points");
+            return;
+        }
+        let original_points = self.pen.points.clone();
+        let original_vertices = self.pen.vertices.clone();
+        let original_selected = self.pen.selected;
+        let next = (segment + 1) % anchors;
+        let index = split_cubic(&mut self.pen.points, segment, next, t);
+        self.pen.selected = Some(index);
+        self.pen.vertices.clear();
+        self.pen.vertices.insert(index);
+        if !self.commit_pen() {
+            self.pen.points = original_points;
+            self.pen.vertices = original_vertices;
+            self.pen.selected = original_selected;
+        }
+    }
+
+    pub(super) fn delete_selected_path_points(&mut self) {
+        if self.mask_path_animation_active() {
+            self.status = "Remove path animation before changing its point count".into();
+            return;
+        }
+        if !self.point_path_is_current() {
+            self.status = "Path edit cancelled because the document changed".into();
+            return;
+        }
+        let anchors = self.pen.points.len() / 3;
+        let selected: Vec<_> = if self.pen.vertices.is_empty() {
+            self.pen.selected.into_iter().collect()
+        } else {
+            self.pen.vertices.iter().copied().collect()
+        };
+        let selected: Vec<_> = selected
+            .into_iter()
+            .filter(|index| *index < anchors)
+            .collect();
+        if selected.is_empty() {
+            self.status = "Select one or more path anchors to delete".into();
+            return;
+        }
+        if anchors.saturating_sub(selected.len()) < 2 {
+            self.status = "A path needs at least two points".into();
+            return;
+        }
+        let original_points = self.pen.points.clone();
+        let original_vertices = self.pen.vertices.clone();
+        let original_selected = self.pen.selected;
+        let mut points = original_points.clone();
+        for index in selected.iter().rev() {
+            points.drain(index * 3..index * 3 + 3);
+        }
+        self.pen.points = points;
+        let active = selected[0].min(self.pen.points.len() / 3 - 1);
+        self.pen.selected = Some(active);
+        self.pen.vertices.clear();
+        self.pen.vertices.insert(active);
+        if !self.commit_pen() {
+            self.pen.points = original_points;
+            self.pen.vertices = original_vertices;
+            self.pen.selected = original_selected;
+        }
+    }
+
     pub(super) fn point_tool_events(
         &mut self,
         ui: &mut egui::Ui,
@@ -31,6 +293,7 @@ impl Studio {
                 ],
             )
         };
+        let closed = self.point_path_closed();
         for event in events {
             match event {
                 egui::Event::PointerButton {
@@ -74,6 +337,15 @@ impl Studio {
                             convert: self.alpha.tool == alpha::Tool::Tangent || modifiers.alt,
                             moved: false,
                         });
+                    } else if !self.pen.drawing
+                        && self.alpha.tool == alpha::Tool::Points
+                        && modifiers.alt
+                    {
+                        if let Some((segment, t)) =
+                            closest_path_segment(&self.pen.points, closed, *pos, &screen)
+                        {
+                            self.insert_point_on_segment(segment, t);
+                        }
                     } else if self.alpha.tool == alpha::Tool::Points {
                         if !modifiers.shift {
                             self.pen.vertices.clear();

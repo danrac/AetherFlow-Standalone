@@ -1,0 +1,17 @@
+{
+  "format": "aetherflow.roto-model",
+  "version": 1,
+  "model": "sam2.1_hiera_small",
+  "config": "configs/sam2.1/sam2.1_hiera_s.yaml",
+  "source_commit": "2b90b9f5ceec907a1c18123530e92e794ad901a4",
+  "checkpoint_url": "https://dl.fbaipublicfiles.com/segment_anything_2/092824/sam2.1_hiera_small.pt",
+  "sha256": "6d1aa6f30de5c92224f8172114de081d104bbd23dd9dc5c58996f0cad5dc4d38",
+  "license": "Apache-2.0 (code and checkpoint; explicit upstream README License section)",
+  "torch": "2.5.1",
+  "torchvision": "0.20.1",
+  "python": "3.12",
+  "maximum_span_frames": 48,
+  "model_resolution": 1024,
+  "maximum_refinement_dimension": 512,
+  "selection_evidence": "Tiny loses decoded textured subject; small retains propagated selection but initial-frame IoU below .85 without correction. See out/roto-smoke-small/report.json."
+}

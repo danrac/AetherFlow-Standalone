@@ -1,0 +1,118 @@
+{
+  "apiVersion": 1,
+  "id": "com.aetherflow.builtin.unmult",
+  "version": "1.0.0",
+  "name": "Unmult",
+  "category": "Keying",
+  "description": "Recover transparency and remove black or white matting from a flattened image.",
+  "inputs": [
+    {
+      "id": "image",
+      "valueType": "image.rgba32f.premultiplied",
+      "description": "Premultiplied linear RGBA image.",
+      "units": "pixels",
+      "coordinateSpace": "top-left pixel-edge origin",
+      "timeDomain": "composition rational seconds"
+    }
+  ],
+  "outputs": [
+    {
+      "id": "image",
+      "valueType": "image.rgba32f.premultiplied",
+      "description": "Processed premultiplied linear RGBA image.",
+      "units": "pixels",
+      "coordinateSpace": "top-left pixel-edge origin",
+      "timeDomain": "composition rational seconds"
+    }
+  ],
+  "parameters": [
+    {
+      "id": "white",
+      "name": "White background",
+      "valueType": "integer",
+      "description": "White background.",
+      "units": "integer",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1
+    },
+    {
+      "id": "black_level",
+      "name": "Black Level",
+      "valueType": "number",
+      "description": "Black Level.",
+      "units": "normalized",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1
+    },
+    {
+      "id": "white_level",
+      "name": "White Level",
+      "valueType": "number",
+      "description": "White Level.",
+      "units": "normalized",
+      "default": 1,
+      "minimum": 0,
+      "maximum": 1
+    },
+    {
+      "id": "softness",
+      "name": "Softness",
+      "valueType": "number",
+      "description": "Softness.",
+      "units": "normalized",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1
+    },
+    {
+      "id": "remove_matting",
+      "name": "Remove Color Matting",
+      "valueType": "integer",
+      "description": "Remove Color Matting.",
+      "units": "integer",
+      "default": 1,
+      "minimum": 0,
+      "maximum": 1
+    },
+    {
+      "id": "clip_hdr",
+      "name": "Clip HDR Results",
+      "valueType": "integer",
+      "description": "Clip HDR Results.",
+      "units": "integer",
+      "default": 1,
+      "minimum": 0,
+      "maximum": 1
+    }
+  ],
+  "preconditions": [
+    "Input dimensions must be non-zero and image data finite."
+  ],
+  "sideEffects": [],
+  "permissions": [
+    "render.image.read",
+    "render.image.write"
+  ],
+  "undoBehavior": "Parameter edits use one validated document command.",
+  "implementation": {
+    "kind": "gpu.compute.wgsl.v1",
+    "version": 1,
+    "command": "",
+    "args": []
+  },
+  "gpu": {
+    "shaderPath": "unmult.wgsl",
+    "entryPoint": "main",
+    "workgroupSize": [
+      8,
+      8,
+      1
+    ],
+    "abi": "rgba32f-effect.v1",
+    "passes": [
+      "main"
+    ]
+  }
+}
