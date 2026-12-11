@@ -2,7 +2,7 @@
 
 ## Current release procedure
 
-The repository currently has a published historical `v0.21.0` prerelease with an application ZIP and evidence attachments. The repository is private, so access is required to download it. Earlier audit statements below about no release object describe historical observations and are superseded by this verified current state. Current development source is not that old release. See [Releasing](RELEASING.md) for the new model-free candidate packager and draft-prerelease process; no new binary is published merely by updating these documents. Production signing/notarization and fresh-user acceptance remain separate gates.
+The repository currently has a published historical `v0.21.0` prerelease with an application ZIP and evidence attachments. The repository became public on 2026-12-11, so its published release assets no longer require repository access. Draft previews remain maintainer-only until published. Earlier audit statements below about no release object describe historical observations and are superseded by this verified current state. Current development source is not that old release. See [Releasing](RELEASING.md) for the new model-free candidate packager and draft-prerelease process; no new binary is published merely by updating these documents. Production signing/notarization and fresh-user acceptance remain separate gates.
 
 ## Historical alpha and beta distribution plan
 

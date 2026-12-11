@@ -1,6 +1,6 @@
 # Building and posting a release
 
-AetherFlow's download home is [GitHub Releases](https://github.com/danrac/AetherFlow-Standalone/releases). The repository is currently private: downloads require repository access. The existing `v0.21.0` prerelease is a historical alpha; use its attached app ZIP rather than GitHub's automatically generated source archives if installing that build. Its feature and validation evidence does not apply to later source.
+AetherFlow's download home is [GitHub Releases](https://github.com/danrac/AetherFlow-Standalone/releases). The repository is public. Published release assets are available without repository access; draft releases remain visible only to maintainers. The existing `v0.21.0` prerelease is a historical alpha; use its attached app ZIP rather than GitHub's automatically generated source archives if installing that build. Its feature and validation evidence does not apply to later source.
 
 Application releases contain the app, helper runtimes, bundled effects, and third-party notices. Model checkpoints are separate downloads selected in Runtime Manager. Keep user data and models outside the application bundle so replacing an app preserves them. Models are never attached to an app release or committed to Git. The 1.02.34 preview requires Apple Silicon macOS 26.0+ and was validated on Apple M4 / macOS 26.5.2. Staging inspects all Mach-O deployment targets and raises the app minimum to the highest native dependency requirement; it does not reuse a historical template minimum. Windows packaging is not validated.
 

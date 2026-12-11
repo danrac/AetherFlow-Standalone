@@ -32,7 +32,7 @@ See the [current implementation status](docs/LOCAL-IMPLEMENTATION-STATUS-1.02.33
 
 ## Download AetherFlow
 
-Use [GitHub Releases](https://github.com/danrac/AetherFlow-Standalone/releases) and download the attached app archive. GitHub's **Source code** ZIP/TAR files require a developer build. The repository is currently private, so downloads require repository access. The existing `v0.21.0` prerelease is a historical alpha; current development source is newer and must not be confused with that binary.
+Use [GitHub Releases](https://github.com/danrac/AetherFlow-Standalone/releases) and download the attached app archive. GitHub's **Source code** ZIP/TAR files require a developer build. The repository is public; source and published release assets can be downloaded without repository access. Draft releases remain visible only to maintainers. The existing `v0.21.0` prerelease is a historical alpha; current development source is newer and must not be confused with that binary.
 
 Models are separate from application downloads. Runtime Manager manages model locations and supported install/binding actions; see the [Runtime Manager guide](docs/RUNTIME-MANAGER.md). App replacement preserves models stored in the user's support folder. See [releasing](docs/RELEASING.md) for candidate packaging, checksums, draft prereleases, and remaining signing/acceptance requirements, or [build from source](docs/BUILDING.md) for development.
 
