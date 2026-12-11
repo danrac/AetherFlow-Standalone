@@ -110,11 +110,11 @@ The walker also contains ignored local inventory material; it is not the Git
 candidate file count.
 
 The final model-free app is staged locally at
-`out/release-preview-1.02.34/release-preview-10234-final/AetherFlow.app`.
+`out/release-preview-1.02.34/release-preview-10234-isolated/AetherFlow.app`.
 Studio executable SHA-256:
-`6e18045019a121b44f3ec419f235b24f6ab5238a525e282b088902122c5ab08d`.
+`2d57e00e3750ce00dffb4ec1a4578d37cc46b194570e70a8aeb774f6e559a894`.
 Application inventory SHA-256:
-`bbdcccb15bdb456eaec025b20e4e704b2853abcc3dda409e90e1bced6f15bcc7`.
+`0feb8ee357e80f5609792a0f78de49298465f0e20432f82ad98bfa4832d296e7`.
 The app is approximately 683 MiB uncompressed and contains no checkpoint.
 The 349 Mach-O leaves require **Apple Silicon macOS 26.0 or later**; testing
 used Apple M4 / macOS 26.5.2. This floor comes from the current helper/runtime
@@ -146,7 +146,21 @@ New generator-controls edits appeared in the shared checkout after validation
 and during Git staging. Release preparation moved to an isolated worktree on
 `agent/releases/1.02.34-preview`. The Studio and workspace files were recovered
 from the other task's original preimage and independently matched against the
-GPU report's SHA-256 values before inclusion. Every tracked source file in the
-release snapshot matches that validated GPU inventory, except this audit's final
-evidence wording. Newer generator-controls work remains in the original working
+GPU report's SHA-256 values before inclusion. At isolation, every tracked source file in the
+release snapshot matched that validated GPU inventory, except this audit's final
+evidence wording. The fresh worktree exposed a staging precondition: the receipt
+parent must exist before its containment check. The preview stager now creates
+that output directory after payload preflight; packaging/staging checks were
+rerun, and release-tooling CI now includes staging and distribution metadata
+checks. These follow-ups change packaging/CI only. Newer generator-controls work remains in the original working
 checkout and is outside this release's acceptance; it was not overwritten.
+
+The distributable was rebuilt and staged in the isolated worktree. Its staging
+source digest, measured before and after staging, is
+`0ff6677f3f9b10fb771e8f711667bf865aab79189ea5e23d20ef0e9305c51060`.
+The earlier app staged from the shared checkout is not the release asset.
+
+Preview receipts also refresh executable digests after the final outer signature,
+so recorded hashes describe signed distributable bytes rather than the earlier
+local-stage signature. The release manifest independently inventories every final
+file; the app inventory is unchanged by this receipt-only correction.

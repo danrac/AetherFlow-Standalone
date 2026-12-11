@@ -1,9 +1,9 @@
 name: Release tooling checks
 on:
   push:
-    paths: ['tools/package_release.py', 'tools/test_package_release.py', '.github/workflows/release-tooling.yml']
+    paths: ['tools/package_release.py', 'tools/test_package_release.py', 'tools/stage_release_preview.py', 'tools/build_local_test.py', 'tools/test_build_local_test.py', 'tools/test_distribution_metadata.py', 'tools/roto/package_sandbox_helper.py', 'tools/package_installer_pipeline_test.py', '.github/workflows/release-tooling.yml']
   pull_request:
-    paths: ['tools/package_release.py', 'tools/test_package_release.py', '.github/workflows/release-tooling.yml']
+    paths: ['tools/package_release.py', 'tools/test_package_release.py', 'tools/stage_release_preview.py', 'tools/build_local_test.py', 'tools/test_build_local_test.py', 'tools/test_distribution_metadata.py', 'tools/roto/package_sandbox_helper.py', 'tools/package_installer_pipeline_test.py', '.github/workflows/release-tooling.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -14,5 +14,9 @@ jobs:
       - uses: actions/checkout@v4
       - name: Test model exclusion, bundle containment, and provenance
         run: python3 tools/test_package_release.py
+      - name: Test staging and distribution metadata
+        run: |
+          python3 tools/test_build_local_test.py
+          python3 tools/test_distribution_metadata.py
       - name: Check release CLI
         run: python3 tools/package_release.py --help

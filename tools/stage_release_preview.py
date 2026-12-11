@@ -33,6 +33,7 @@ def main():
     app_inventory(args.template_app)
     app_inventory(args.roto_helper_app)
     app.parent.mkdir(parents=True, exist_ok=True)
+    staging.OUT.mkdir(parents=True, exist_ok=True)
     result = staging.stage_app(
         roto_helper_app=args.roto_helper_app,
         camera_helper_app=args.camera_helper_app,
@@ -74,6 +75,11 @@ def main():
     subprocess.run(['/usr/bin/codesign', '--verify', '--deep', '--strict', str(app)], check=True)
     validate_info(app, staging.VERSION)
     inventory = app_inventory(app)
+    result['executables_sha256'] = {
+        name: staging.sha256(app / 'Contents/MacOS' / name)
+        for name in ('aetherflow-studio', 'afs-bridge', 'afs-movie')
+    }
+    result['main_executable_sha256'] = result['executables_sha256']['aetherflow-studio']
     result.update(scope='model-free ad-hoc preview; acceptance pending',
                   app_inventory_sha256=inventory_digest(inventory),
                   models_included=False, minimum_macos=native_minimum, native_minimums=native_minimums, template_app=str(args.template_app.resolve()))
