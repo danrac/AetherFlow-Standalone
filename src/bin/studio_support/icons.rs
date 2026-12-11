@@ -25,6 +25,7 @@ pub enum Icon {
     Points,
     Tangent,
     Safe,
+    LayerBounds,
     Thirds,
     Text,
     Select,
@@ -44,6 +45,7 @@ pub enum Icon {
     Audio,
     Image,
     Video,
+    Camera,
     Vector,
     Composition,
     Solid,
@@ -66,6 +68,7 @@ pub(super) fn project_item_color(icon: Icon) -> Color32 {
         Icon::Composition => (185, 161, 240),
         Icon::Image => (146, 206, 157),
         Icon::Video => (137, 195, 237),
+        Icon::Camera => (242, 203, 139),
         Icon::Audio => (111, 211, 202),
         Icon::Text => (229, 174, 208),
         Icon::Vector | Icon::Ellipse => (236, 173, 135),
@@ -310,6 +313,14 @@ pub fn paint(ui: &egui::Ui, rect: Rect, icon: Icon, color: Color32) {
             line((0., -7.), (0., 3.));
             p.circle_stroke(point(0., 3.), 2., s);
         }
+        Icon::LayerBounds => {
+            let corners = [(-8., -6.), (8., -6.), (8., 6.), (-8., 6.)];
+            p.add(egui::Shape::closed_line(
+                corners.map(|(x, y)| point(x, y)).to_vec(),
+                s,
+            ));
+            p.circle_filled(center, 1.3, color);
+        }
         Icon::Safe => {
             for size in [16., 10.] {
                 p.rect_stroke(
@@ -368,6 +379,18 @@ pub fn paint(ui: &egui::Ui, rect: Rect, icon: Icon, color: Color32) {
             line((-1., -1.), (2., 2.));
             line((2., 2.), (5., -1.));
             p.circle_filled(point(-3., -3.), 1.3, color);
+        }
+        Icon::Camera => {
+            p.rect_stroke(
+                Rect::from_min_max(point(-8., -5.), point(3., 5.)),
+                1.5,
+                s,
+                egui::StrokeKind::Inside,
+            );
+            p.add(egui::Shape::closed_line(
+                vec![point(3., -2.), point(8., -5.), point(8., 5.), point(3., 2.)],
+                s,
+            ));
         }
         Icon::Video => {
             p.rect_stroke(

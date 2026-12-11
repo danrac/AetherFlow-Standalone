@@ -30,8 +30,9 @@ int main(int argc, char **argv) {
     fputs("ROTO_SANDBOX_STAGE=entry\n", stderr);
     fflush(stderr);
     int mps_probe = argc == 2 && strcmp(argv[1], "--mps-probe") == 0;
-    if (argc > 2 || (argc == 2 && !mps_probe)) {
-        fputs("Roto sandbox helper accepts only its fixed GPU probe mode\n", stderr);
+    int external_model = argc == 2 && strcmp(argv[1], "--external-model") == 0;
+    if (argc > 2 || (argc == 2 && !mps_probe && !external_model)) {
+        fputs("Roto sandbox helper accepts only its fixed GPU probe or checkpoint transport mode\n", stderr);
         return 64;
     }
     char contents[PATH_MAX];
@@ -51,7 +52,7 @@ int main(int argc, char **argv) {
         return 66;
     }
     fputs("ROTO_SANDBOX_STAGE=tempdir\n", stderr);
-    if (access(worker, X_OK) != 0 || access(model, R_OK) != 0) {
+    if (access(worker, X_OK) != 0 || (!mps_probe && !external_model && access(model, R_OK) != 0)) {
         fputs("Roto sandbox runtime resources are unavailable\n", stderr);
         return 67;
     }
@@ -65,7 +66,7 @@ int main(int argc, char **argv) {
     fputs("ROTO_SANDBOX_STAGE=exec\n", stderr);
     fflush(stderr);
     char *const arguments[] = {
-        worker, mps_probe ? "--mps-probe" : "--stdio-broker-v3", NULL
+        worker, mps_probe ? "--mps-probe" : (external_model ? "--stdio-broker-v3-external" : "--stdio-broker-v3"), NULL
     };
     char model_env[PATH_MAX + 32];
     char temp_env[PATH_MAX + 16];

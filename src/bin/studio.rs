@@ -94,6 +94,8 @@ mod shots;
 mod storyboard_ui;
 #[path = "studio_support/text_geometry_ui.rs"]
 mod text_geometry_ui;
+#[path = "studio_support/theme.rs"]
+mod theme;
 #[path = "studio_support/timeline_columns.rs"]
 mod timeline_columns;
 #[path = "studio_support/timeline_commands.rs"]
@@ -400,6 +402,8 @@ struct KeyDrag {
 }
 struct CompositionDraft {
     creating: bool,
+    advanced: bool,
+    lock_aspect: bool,
     scene_samples: u32,
     motion_blur: aetherflow_headless::document::MotionBlur,
     name: String,
@@ -413,11 +417,109 @@ struct SolidDraft {
     session: u64,
     composition: String,
     name: String,
-    width: u32,
-    height: u32,
-    color: [f32; 3],
+    size: [f64; 2],
+    lock_aspect: bool,
+    color: [f32; 4],
     error: String,
 }
+fn edit_dialog_dimensions(ui: &mut egui::Ui, size: &mut [f64; 2], lock: &mut bool, max: f64) {
+    let [width, height] = *size;
+    let edited_width = icons::property_row(ui, "Width", |ui| {
+        let changed = ui
+            .add(
+                icons::Number::new(&mut size[0])
+                    .range(1.0..=max)
+                    .suffix(" px"),
+            )
+            .changed();
+        ui.checkbox(lock, "Lock Aspect Ratio");
+        changed
+    });
+    let edited_height = icons::property_row(ui, "Height", |ui| {
+        ui.add(
+            icons::Number::new(&mut size[1])
+                .range(1.0..=max)
+                .suffix(" px"),
+        )
+        .changed()
+    });
+    if *lock && width > 0. && height > 0. {
+        if edited_width {
+            size[1] = (size[0] * height / width).round().clamp(1., max);
+        } else if edited_height {
+            size[0] = (size[1] * width / height).round().clamp(1., max);
+        }
+    }
+}
+
+fn solid_settings_fields(
+    ui: &mut egui::Ui,
+    name: &mut String,
+    size: &mut [f64; 2],
+    color: &mut [f32; 4],
+    lock_aspect: &mut bool,
+    comp_size: [f64; 2],
+) {
+    ui.set_width(460.);
+    ui.heading("Solid Settings");
+    icons::property_row(ui, "Name", |ui| {
+        ui.add_sized(
+            [ui.available_width(), 22.],
+            egui::TextEdit::singleline(name),
+        );
+    });
+    ui.separator();
+    ui.strong("Size");
+    edit_dialog_dimensions(ui, size, lock_aspect, 8192.);
+    icons::property_row(ui, "", |ui| {
+        if ui.button("Make Comp Size").clicked() {
+            *size = comp_size;
+        }
+    });
+    ui.separator();
+    icons::property_row(ui, "Color", |ui| {
+        ui.color_edit_button_rgba_unmultiplied(color);
+    });
+}
+
+fn solid_color_to_linear([r, g, b, a]: [f32; 4]) -> [f64; 4] {
+    let [r, g, b] = [r, g, b].map(|channel| {
+        let v = f64::from(channel);
+        if v <= 0.04045 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    });
+    [r, g, b, f64::from(a)]
+}
+
+fn solid_color_to_srgb([r, g, b, a]: [f64; 4]) -> [f32; 4] {
+    let [r, g, b] = [r, g, b].map(|v| {
+        if v <= 0.0031308 {
+            (12.92 * v) as f32
+        } else {
+            (1.055 * v.powf(1. / 2.4) - 0.055) as f32
+        }
+    });
+    [r, g, b, a as f32]
+}
+
+fn settings_dialog_actions(ui: &mut egui::Ui) -> (bool, bool) {
+    ui.separator();
+    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        let ok = ui
+            .add(
+                egui::Button::new("OK")
+                    .min_size(egui::vec2(66., 22.))
+                    .fill(ui.visuals().selection.bg_fill),
+            )
+            .clicked();
+        (ok, ui.button("Cancel").clicked())
+    })
+    .inner
+}
+
 struct KeyDraft {
     layer: String,
     target: key_selection::TrackTarget,
@@ -604,6 +706,7 @@ struct Studio {
     ramp_pick_viewer: Option<bool>,
     ramp_preview: workspace::RampPreview,
     preview_cache: preview::Cache,
+    preview_cache_document: Option<Arc<Document>>,
     resident_preview_frame: Option<ResidentPreviewFrame>,
     backend: String,
     name: String,
@@ -1400,29 +1503,7 @@ impl Studio {
                     })
                     .unwrap_or_else(|| std::env::current_dir().unwrap())
             });
-        cc.egui_ctx.style_mut_of(egui::Theme::Dark, |style| {
-            style.spacing.item_spacing = egui::vec2(5., 3.);
-            style.spacing.interact_size = egui::vec2(30., 20.);
-            style
-                .text_styles
-                .insert(egui::TextStyle::Body, egui::FontId::proportional(12.));
-            style
-                .text_styles
-                .insert(egui::TextStyle::Button, egui::FontId::proportional(12.));
-            style.spacing.button_padding = egui::vec2(5., 2.);
-            style.visuals.panel_fill = Color32::from_rgb(27, 29, 35);
-            style.visuals.window_fill = Color32::from_rgb(32, 34, 41);
-            // Use a quiet slate selection so purple remains reserved for the
-            // few semantic active-state accents that need it.
-            style.visuals.selection.bg_fill = Color32::from_rgb(58, 70, 82);
-            icons::apply_text_edit_focus_visual(style);
-            style.visuals.widgets.active.bg_fill = Color32::from_rgb(58, 70, 82);
-            style.visuals.widgets.active.weak_bg_fill = Color32::from_rgb(49, 59, 69);
-            style.visuals.widgets.hovered.bg_fill = Color32::from_rgb(45, 53, 62);
-            style.visuals.widgets.hovered.weak_bg_fill = Color32::from_rgb(40, 47, 55);
-            style.visuals.widgets.open.bg_fill = Color32::from_rgb(52, 62, 72);
-            style.visuals.widgets.open.weak_bg_fill = Color32::from_rgb(45, 53, 62);
-        });
+        cc.egui_ctx.style_mut_of(egui::Theme::Dark, theme::apply);
         let startup = base.is_file().then(|| base.clone());
         let directory = if startup.is_some() {
             base.parent()
@@ -1583,6 +1664,7 @@ impl Studio {
             ramp_pick_viewer: None,
             ramp_preview: Default::default(),
             preview_cache: Default::default(),
+            preview_cache_document: None,
             resident_preview_frame: None,
             backend: "Starting renderer…".into(),
             name: String::new(),
@@ -2118,6 +2200,18 @@ impl Studio {
                         }
                     });
 
+                    if graph_view.is_none()
+                        && icons::button(
+                            ui,
+                            icons::Icon::LayerBounds,
+                            self.ux.prefs.show_layer_bounds,
+                            "Show layer bounds",
+                        )
+                        .clicked()
+                    {
+                        self.ux.prefs.show_layer_bounds = !self.ux.prefs.show_layer_bounds;
+                        self.save_preferences();
+                    }
                     if icons::button(
                         ui,
                         icons::Icon::Safe,
@@ -2169,6 +2263,9 @@ impl Studio {
                 });
             if *mode != old_mode {
                 studio.save_preferences();
+            }
+            if tracking_ui::has_saved_camera_solve(d) && ui.button("Camera Tracker").clicked() {
+                studio.open_saved_camera_tracker(d, ctx);
             }
         });
         studio.cancel_stale_ramp_pick(ctx, &c.id);
@@ -2225,21 +2322,6 @@ impl Studio {
         let size = Vec2::new(c.width as f32 * scale, c.height as f32 * scale);
         let origin = ui.available_rect_before_wrap().center() - size * 0.5 + studio.alpha.pan;
         let canvas = Rect::from_min_size(origin, size).intersect(ui.clip_rect());
-        if !guide_busy
-            && !ramp_on_timeline
-            && studio.alpha.tool == alpha::Tool::Select
-            && !studio.dialog_open()
-            && ctx.input(|i| i.pointer.primary_pressed())
-        {
-            if let Some(p) = ctx.pointer_hover_pos() {
-                if ui.available_rect_before_wrap().contains(p)
-                    && !canvas.contains(p)
-                    && ctx.layer_id_at(p) == Some(ui.layer_id())
-                {
-                    studio.deselect_layers();
-                }
-            }
-        }
         studio.ux.viewer_rect = Some(ui.available_rect_before_wrap());
         studio.ux.viewer_layer = Some(ui.layer_id());
         if let Some((source, point)) = project_drop {
@@ -2297,6 +2379,7 @@ impl Studio {
             let rect = response.rect;
             studio.detail_preview(ui, d, origin, scale, canvas);
             ramp_canvas = Some(rect);
+            studio.paint_layer_bounds(ui.painter(), d, rect.min, scale);
             let guide_busy = guide_busy
                 || ramp_on_timeline
                 || studio.composition_gizmo(ui, ctx, d, origin, scale, canvas);
@@ -2385,10 +2468,21 @@ impl Studio {
                             button: egui::PointerButton::Primary,
                             pressed: true,
                             ..
-                        } if rect.contains(pos)
+                        } if viewport.contains(pos)
                             && ui.clip_rect().contains(pos)
                             && ctx.layer_id_at(pos) == Some(ui.layer_id()) =>
                         {
+                            if rect.contains(pos)
+                                && studio.pick_camera_feature(
+                                    d,
+                                    rect,
+                                    scale,
+                                    pos,
+                                    ctx.input(|i| i.modifiers.shift),
+                                )
+                            {
+                                continue;
+                            }
                             studio.playing = false;
                             let picked_anchor = c
                                 .layers
@@ -2760,7 +2854,7 @@ impl Studio {
                     );
                 ui.painter()
                     .circle_stroke(anchor, 5., egui::Stroke::new(1., Color32::WHITE));
-                for delta in [egui::vec2(8., 0.), egui::vec2(0., 8.)] {
+                for delta in [egui::vec2(9., 0.), egui::vec2(0., 9.)] {
                     ui.painter().line_segment(
                         [anchor - delta, anchor + delta],
                         egui::Stroke::new(1., Color32::WHITE),
@@ -2780,6 +2874,7 @@ impl Studio {
             } else {
                 ui.label("Preparing preview…");
             }
+            studio.paint_layer_bounds(ui.painter(), d, origin, scale);
         }
         studio.comp_guides(ui, Rect::from_min_size(origin, size));
         if !guide_busy && !ramp_on_timeline {
@@ -2804,6 +2899,55 @@ impl Studio {
         }
         studio.project_drag_feedback(ui, d, canvas, scale);
     }
+    fn paint_layer_bounds(
+        &self,
+        painter: &egui::Painter,
+        doc: &Document,
+        origin: egui::Pos2,
+        scale: f32,
+    ) {
+        if !self.ux.prefs.show_layer_bounds {
+            return;
+        }
+        let time = self.time();
+        let stroke = egui::Stroke::new(1., Color32::from_white_alpha(100));
+        let to_screen = |p: [f64; 2]| origin + egui::vec2(p[0] as f32, p[1] as f32) * scale;
+        for layer in &doc.composition().layers {
+            if workspace::is_audio(doc, layer) || layer.camera.is_some() || layer.light.is_some() {
+                continue;
+            }
+            if layer.scene_3d {
+                if let Ok((vertices, edges, _)) =
+                    aetherflow_headless::scene3d::selection_geometry(doc, layer, time)
+                {
+                    let points: Vec<_> = vertices
+                        .iter()
+                        .map(|p| {
+                            aetherflow_headless::scene3d::project_point(doc, *p, time)
+                                .ok()
+                                .flatten()
+                                .map(to_screen)
+                        })
+                        .collect();
+                    for [a, b] in edges {
+                        if let (Some(a), Some(b)) = (points[a], points[b]) {
+                            painter.line_segment([a, b], stroke);
+                        }
+                    }
+                }
+            } else if let Ok(transform) = parenting::world(doc, layer, time) {
+                let ([width, height], _) = evaluate::source_material(doc, layer);
+                let points = [[0., 0.], [width, 0.], [width, height], [0., height]];
+                painter.add(egui::Shape::closed_line(
+                    points
+                        .map(|p| to_screen(parenting::point(transform, p)))
+                        .to_vec(),
+                    stroke,
+                ));
+            }
+        }
+    }
+
     fn present_gpu_preview(
         &mut self,
         output: Arc<aetherflow_headless::gpu_display::GpuDisplayTexture>,
@@ -3062,7 +3206,7 @@ impl Studio {
     }
     fn can_show_preview(&self, doc: &Document) -> bool {
         self.shown.is_some_and(|(sid, _, _)| {
-            sid == self.session.snapshot().session_id
+            sid == self.session.session_id()
                 && self.preview_composition.as_ref() == Some(&doc.composition().id)
                 && (self.authoring.views.enabled || self.shown_editor.is_none())
         })
@@ -3305,8 +3449,7 @@ impl Studio {
         }
         if self.layer().and_then(|l| l.source).is_some_and(|id| {
             self.session
-                .snapshot()
-                .document
+                .document()
                 .extensions
                 .get("org.aetherflow.text")
                 .and_then(|v| v.get(&id))
@@ -3318,9 +3461,7 @@ impl Studio {
         if self
             .layer()
             .and_then(|l| l.source)
-            .and_then(|id| {
-                aetherflow_headless::text::source(&self.session.snapshot().document, &id)
-            })
+            .and_then(|id| aetherflow_headless::text::source(self.session.document(), &id))
             .is_some()
         {
             egui::CollapsingHeader::new("Font")
@@ -3738,6 +3879,8 @@ impl Studio {
         };
         self.settings = Some(CompositionDraft {
             creating,
+            advanced: false,
+            lock_aspect: false,
             scene_samples: c.scene_samples,
             motion_blur: c.motion_blur.clone(),
             name,
@@ -3754,104 +3897,96 @@ impl Studio {
         };
         let mut keep = true;
         let modal = egui::Modal::new(egui::Id::new("composition_settings")).show(ctx, |ui| {
-            ui.set_min_width(330.);
-            ui.heading(if settings.creating {
-                "New Composition"
-            } else {
-                "Composition Settings"
-            });
-            icons::property_row(ui, "Name", |ui| {
-                ui.text_edit_singleline(&mut settings.name);
-            });
-            icons::property_row(ui, "Preset", |ui| {
-                let presets = [
-                    ("HD 720 · 24 fps", 1280, 720, 24),
-                    ("HD 1080 · 24 fps", 1920, 1080, 24),
-                    ("UHD 4K · 25 fps", 3840, 2160, 25),
-                    ("Square · 30 fps", 1080, 1080, 30),
-                    ("Portrait · 30 fps", 1080, 1920, 30),
-                ];
-                let current = presets
-                    .iter()
-                    .find(|(_, w, h, f)| {
-                        *w == settings.width
-                            && *h == settings.height
-                            && settings.fps == Time::new(*f, 1).unwrap()
-                    })
-                    .map_or("Custom", |p| p.0);
-                egui::ComboBox::from_id_salt("new-comp-preset")
-                    .selected_text(current)
-                    .show_ui(ui, |ui| {
-                        for (label, w, h, f) in presets {
-                            if ui.selectable_label(label == current, label).clicked() {
-                                settings.width = w;
-                                settings.height = h;
-                                settings.fps = Time::new(f, 1).unwrap();
-                            }
-                        }
-                    });
-            });
-            icons::property_row(ui, "Width × Height", |ui| {
-                ui.add(icons::Number::new(&mut settings.width).range(1..=4096));
-                ui.add(icons::Number::new(&mut settings.height).range(1..=4096));
-            });
-            icons::property_row(ui, "Frame Rate", |ui| {
-                egui::ComboBox::from_id_salt("composition-fps")
-                    .selected_text(format!("{:.3} fps", settings.fps.seconds()))
-                    .show_ui(ui, |ui| {
-                        for (num, den, label) in [
-                            (24, 1, "24"),
-                            (25, 1, "25"),
-                            (30, 1, "30"),
-                            (50, 1, "50"),
-                            (60, 1, "60"),
-                            (24000, 1001, "23.976"),
-                            (30000, 1001, "29.97"),
-                            (60000, 1001, "59.94"),
-                        ] {
-                            ui.selectable_value(
-                                &mut settings.fps,
-                                Time::new(num, den).unwrap(),
-                                label,
-                            );
-                        }
-                    });
-            });
-            icons::property_row(ui, "Duration", |ui| {
-                ui.add(
-                    icons::Number::new(&mut settings.seconds)
-                        .suffix(" s")
-                        .range(0.001..=3600.)
-                        .speed(0.1),
+            ui.set_width(460.);
+            ui.heading("Composition Settings");
+            icons::property_row(ui, "Composition Name", |ui| {
+                ui.add_sized(
+                    [ui.available_width(), 22.],
+                    egui::TextEdit::singleline(&mut settings.name),
                 );
             });
-            if !settings.creating {
-                egui::CollapsingHeader::new("Advanced").show(ui, |ui| {
-                    alpha::scene_quality(ui, &mut settings.scene_samples);
-                    alpha::motion_settings(ui, &mut settings.motion_blur);
+            ui.horizontal(|ui| {
+                ui.selectable_value(&mut settings.advanced, false, "Basic");
+                ui.selectable_value(&mut settings.advanced, true, "Advanced");
+            });
+            ui.separator();
+            if settings.advanced {
+                alpha::scene_quality(ui, &mut settings.scene_samples);
+                alpha::motion_settings(ui, &mut settings.motion_blur);
+            } else {
+                icons::property_row(ui, "Preset", |ui| {
+                    let presets = [
+                        ("HD 720 · 24 fps", 1280, 720, 24),
+                        ("HD 1080 · 24 fps", 1920, 1080, 24),
+                        ("UHD 4K · 25 fps", 3840, 2160, 25),
+                        ("Square · 30 fps", 1080, 1080, 30),
+                        ("Portrait · 30 fps", 1080, 1920, 30),
+                    ];
+                    let current = presets
+                        .iter()
+                        .find(|(_, w, h, f)| {
+                            *w == settings.width
+                                && *h == settings.height
+                                && settings.fps == Time::new(*f, 1).unwrap()
+                        })
+                        .map_or("Custom", |p| p.0);
+                    egui::ComboBox::from_id_salt("new-comp-preset")
+                        .selected_text(current)
+                        .show_ui(ui, |ui| {
+                            for (label, w, h, f) in presets {
+                                if ui.selectable_label(label == current, label).clicked() {
+                                    settings.width = w;
+                                    settings.height = h;
+                                    settings.fps = Time::new(f, 1).unwrap();
+                                }
+                            }
+                        });
+                });
+                let mut size = [f64::from(settings.width), f64::from(settings.height)];
+                edit_dialog_dimensions(ui, &mut size, &mut settings.lock_aspect, 4096.);
+                [settings.width, settings.height] = size.map(|dimension| dimension as u32);
+                icons::property_row(ui, "Frame Rate", |ui| {
+                    egui::ComboBox::from_id_salt("composition-fps")
+                        .selected_text(format!("{:.3} fps", settings.fps.seconds()))
+                        .show_ui(ui, |ui| {
+                            for (num, den, label) in [
+                                (24, 1, "24"),
+                                (25, 1, "25"),
+                                (30, 1, "30"),
+                                (50, 1, "50"),
+                                (60, 1, "60"),
+                                (24000, 1001, "23.976"),
+                                (30000, 1001, "29.97"),
+                                (60000, 1001, "59.94"),
+                            ] {
+                                ui.selectable_value(
+                                    &mut settings.fps,
+                                    Time::new(num, den).unwrap(),
+                                    label,
+                                );
+                            }
+                        });
+                });
+                icons::property_row(ui, "Duration", |ui| {
+                    ui.add(
+                        icons::Number::new(&mut settings.seconds)
+                            .suffix(" s")
+                            .range(0.001..=3600.)
+                            .speed(0.1),
+                    );
                 });
             }
             if !settings.error.is_empty() {
                 ui.colored_label(Color32::LIGHT_RED, &settings.error);
             }
-            ui.horizontal(|ui| {
-                if ui
-                    .button(if settings.creating {
-                        "Create Composition"
-                    } else {
-                        "Apply"
-                    })
-                    .clicked()
-                {
-                    match self.commit_composition_dialog(&settings) {
-                        Ok(()) => keep = false,
-                        Err(error) => settings.error = error.to_string(),
-                    }
+            let (confirm, cancel) = settings_dialog_actions(ui);
+            if confirm {
+                match self.commit_composition_dialog(&settings) {
+                    Ok(()) => keep = false,
+                    Err(error) => settings.error = error.to_string(),
                 }
-                if ui.button("Cancel").clicked() {
-                    keep = false;
-                }
-            });
+            }
+            keep &= !cancel;
         });
         keep &= !modal.should_close();
         if keep {
@@ -3954,9 +4089,9 @@ impl Studio {
             session: snap.session_id,
             composition: comp.id.clone(),
             name,
-            width: comp.width,
-            height: comp.height,
-            color: [0.22, 0.36, 0.57],
+            size: [f64::from(comp.width), f64::from(comp.height)],
+            lock_aspect: true,
+            color: [0.22, 0.36, 0.57, 1.],
             error: String::new(),
         });
     }
@@ -3972,51 +4107,30 @@ impl Studio {
         }
         let mut keep = true;
         let modal = egui::Modal::new(egui::Id::new("new-solid")).show(ctx, |ui| {
-            ui.set_min_width(300.);
-            ui.heading("New Solid");
-            icons::property_row(ui, "Name", |ui| {
-                ui.text_edit_singleline(&mut draft.name);
-            });
-            icons::property_row(ui, "Width × Height", |ui| {
-                ui.add(icons::Number::new(&mut draft.width).range(1..=8192));
-                ui.add(icons::Number::new(&mut draft.height).range(1..=8192));
-            });
-            icons::property_row(ui, "Color", |ui| {
-                ui.color_edit_button_rgb(&mut draft.color);
-            });
-            icons::property_row(ui, "", |ui| {
-                if ui.button("Match Comp Size").clicked() {
-                    draft.width = comp.width;
-                    draft.height = comp.height;
-                }
-            });
+            solid_settings_fields(
+                ui,
+                &mut draft.name,
+                &mut draft.size,
+                &mut draft.color,
+                &mut draft.lock_aspect,
+                [f64::from(comp.width), f64::from(comp.height)],
+            );
             if !draft.error.is_empty() {
                 ui.colored_label(Color32::LIGHT_RED, &draft.error);
             }
-            ui.horizontal(|ui| {
-                if ui.button("Create Solid").clicked() {
-                    let rgb = draft.color.map(|channel| {
-                        let v = f64::from(channel);
-                        if v <= 0.04045 {
-                            v / 12.92
-                        } else {
-                            ((v + 0.055) / 1.055).powf(2.4)
-                        }
-                    });
-                    match self.insert_plane_layer(
-                        "solid",
-                        draft.name.trim(),
-                        [draft.width as f64, draft.height as f64],
-                        [rgb[0], rgb[1], rgb[2], 1.],
-                    ) {
-                        Ok(()) => keep = false,
-                        Err(error) => draft.error = error.to_string(),
-                    }
+            let (confirm, cancel) = settings_dialog_actions(ui);
+            if confirm {
+                match self.insert_plane_layer(
+                    "solid",
+                    draft.name.trim(),
+                    draft.size,
+                    solid_color_to_linear(draft.color),
+                ) {
+                    Ok(()) => keep = false,
+                    Err(error) => draft.error = error.to_string(),
                 }
-                if ui.button("Cancel").clicked() {
-                    keep = false;
-                }
-            });
+            }
+            keep &= !cancel;
         });
         if keep && !modal.should_close() {
             self.solid_draft = Some(draft);
@@ -4073,7 +4187,7 @@ impl Studio {
         }
     }
     fn time(&self) -> Time {
-        evaluate::frame_time(self.session.snapshot().document.composition(), self.frame).unwrap()
+        evaluate::frame_time(self.session.document().composition(), self.frame).unwrap()
     }
     fn apply(&mut self, commands: Vec<Command>) {
         if !self.flush_fields() {
@@ -4474,8 +4588,7 @@ impl Studio {
     }
     fn layer(&self) -> Option<Layer> {
         self.session
-            .snapshot()
-            .document
+            .document()
             .composition()
             .layers
             .iter()
@@ -4529,9 +4642,8 @@ impl Studio {
         // Commit drafts in their original layer/time context before navigation.
         // Invalid drafts keep that context visible so the user can correct them.
         if let Some((sid, rev, old_frame, old_layer)) = self.fields_for.clone() {
-            let snap = self.session.snapshot();
-            if sid == snap.session_id
-                && rev == snap.revision
+            if sid == self.session.session_id()
+                && rev == self.session.revision()
                 && (old_frame != self.frame || old_layer != self.selected)
             {
                 let next_frame = self.frame;
@@ -4546,10 +4658,9 @@ impl Studio {
                 self.selected = next_layer;
             }
         }
-        let snap = self.session.snapshot();
         let key = (
-            snap.session_id,
-            snap.revision,
+            self.session.session_id(),
+            self.session.revision(),
             self.frame,
             self.selected.clone(),
         );
@@ -4574,16 +4685,19 @@ impl Studio {
         if let Some(l) = self.layer() {
             let t = self.time();
             let (position, opacity) = evaluate::layer_values(&l, t).unwrap();
-            let mut commands = vec![
-                Command::Name {
+            let mut commands = Vec::new();
+            if l.name != self.name {
+                commands.push(Command::Name {
                     layer: l.id.clone(),
                     value: self.name.clone(),
-                },
-                Command::Size {
+                });
+            }
+            if l.size != self.size {
+                commands.push(Command::Size {
                     layer: l.id.clone(),
                     value: self.size,
-                },
-            ];
+                });
+            }
             let original = inspector_color_rgba8(l.color_linear);
             if original != self.color {
                 commands.push(Command::Color {
@@ -4636,6 +4750,13 @@ impl Studio {
                     commands.push(editor::property(&l, property, value, t, false));
                 }
             }
+            if commands.is_empty()
+                && !self.inspector_field_dirty
+                && !self.device_loss_staged_uncommitted
+            {
+                self.fields_for = None;
+                return true;
+            }
             let before = self.session.revision();
             let result = if let Some(group) = self.history_gesture {
                 self.session.apply_grouped(before, &commands, Some(group))
@@ -4686,7 +4807,7 @@ impl Studio {
         let snap = self.session.snapshot();
         let id = editor::unique_layer_id(&snap.document);
         let c = snap.document.composition();
-        let l = Layer {
+        let mut l = Layer {
             solo: false,
             scale_unlinked: false,
             modifiers: vec![],
@@ -4724,6 +4845,8 @@ impl Studio {
         };
         let before = self.session.revision();
         let mut doc = snap.document;
+        editor::center_new_layer_anchor(&mut l);
+        editor::feature(&mut doc, "transform-2d.v1");
         doc.composition_mut().layer_order.push(id.clone());
         doc.composition_mut().layers.push(l);
         if kind == "adjustment" {
@@ -4907,17 +5030,31 @@ impl Studio {
         let key = (session_id, revision, self.frame);
         self.preview_cache
             .set_budget(self.ux.prefs.preview_cache_mib);
-        if self
-            .preview_cache
-            .scope
-            .is_some_and(|scope| scope != (key.0, key.1))
+        let previous_scope = self.preview_cache.scope;
+        if previous_scope.is_some_and(|scope| scope != (key.0, key.1))
             && !matches!(self.cache_intent, preview::CacheIntent::Idle)
         {
             self.cache_intent = preview::CacheIntent::Idle;
             self.playing = false;
             self.status = "Preview stopped because the project changed".into();
         }
-        self.preview_cache.reset_scope((session_id, revision));
+        if previous_scope != Some((session_id, revision)) {
+            let current = self.session.shared_document();
+            if previous_scope.is_some_and(|(session, _)| session == session_id)
+                && self
+                    .preview_cache_document
+                    .as_ref()
+                    .is_some_and(|before| timeline_layout::same_preview_content(before, &current))
+            {
+                // In-flight requests still use revision/epoch checks. Completed frames
+                // retain their original display size and quality.
+                self.preview_cache.scope = Some((session_id, revision));
+                self.preview_cache.warming = true;
+            } else {
+                self.preview_cache.reset_scope((session_id, revision));
+            }
+            self.preview_cache_document = Some(current);
+        }
         while let Ok(r) = self.rx.try_recv() {
             // Cache completed renders from the current project. Never display a
             // cache-warming frame over the playhead's valid frame; doing so makes
@@ -5096,13 +5233,7 @@ impl Studio {
                 }
             }
         }
-        if let preview::CacheIntent::SpaceFillAndPlay { first, last } = self.cache_intent {
-            if self.preview_cache.contains_range(first, last) {
-                self.cache_intent = preview::CacheIntent::Idle;
-                self.preview_cache.warming = false;
-                self.status = "Work area cache complete; playback continues".into();
-            }
-        }
+        self.finish_preview_cache_fill(Instant::now());
         if !timeline_render_suppressed {
             if let Some(texture) = self.preview_cache.get(self.frame) {
                 self.texture = Some(texture);
@@ -5153,7 +5284,6 @@ impl Studio {
             self.background_requested = None;
             self.requested = None;
         }
-        let frames = editor::timeline_frames(doc).unwrap_or(1);
         let mut target = if !timeline_render_suppressed && !self.preview_cache.contains(self.frame)
         {
             Some(self.frame)
@@ -5195,18 +5325,13 @@ impl Studio {
             && may_warm
             && (self.preview_cache.warming || self.playing)
         {
-            let bytes = self.preview_cache.frames.front().map_or(0, |entry| entry.2);
-            let room = self.preview_cache.bytes + bytes <= self.preview_cache.budget
+            let bytes =
+                preview::frame_bytes(display_extent[0], display_extent[1], 1).unwrap_or(usize::MAX);
+            let room = self.preview_cache.bytes.saturating_add(bytes) <= self.preview_cache.budget
                 && self.preview_cache.frame_count() < preview::MAX_FRAMES;
             if room {
-                target = (1..frames)
-                    .map(|i| (self.frame + i) % frames)
-                    .take(if self.preview_cache.warming {
-                        preview::MAX_FRAMES
-                    } else {
-                        12
-                    })
-                    .find(|frame| !self.preview_cache.contains(*frame));
+                let (first, last) = timeline_layout::work_area(doc);
+                target = self.preview_cache.first_missing(first, last, self.frame);
             }
             if target.is_none() {
                 self.preview_cache.warming = false;
@@ -5214,8 +5339,7 @@ impl Studio {
         }
         if explicit_fill && target.is_some() {
             let bytes =
-                preview::frame_bytes(doc.composition().width, doc.composition().height, divisor)
-                    .unwrap_or(usize::MAX);
+                preview::frame_bytes(display_extent[0], display_extent[1], 1).unwrap_or(usize::MAX);
             let has_room = self.preview_cache.bytes.saturating_add(bytes)
                 <= self.preview_cache.budget
                 && self.preview_cache.frame_count() < preview::MAX_FRAMES;
@@ -5507,9 +5631,8 @@ impl eframe::App for Studio {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.pending = Some(Action::Close);
         }
-        let ui_snapshot = self.session.snapshot();
-        let ui_identity = (ui_snapshot.session_id, ui_snapshot.revision);
-        let d = ui_snapshot.document;
+        let ui_identity = (self.session.session_id(), self.session.revision());
+        let d = self.session.shared_document();
         let c = d.composition();
         ctx.send_viewport_cmd(egui::ViewportCommand::Title(format!(
             "{}{} — AetherFlow Studio",
@@ -8614,6 +8737,41 @@ mod tests {
     }
 
     #[test]
+    fn work_area_extension_reuses_frames_and_requests_only_missing_ones() {
+        let (tx, requests) = mpsc::sync_channel(1);
+        let (_, rx) = mpsc::sync_channel(1);
+        let ctx = egui::Context::default();
+        let mut studio = Studio::from_parts(tx, rx, std::env::temp_dir());
+        let doc = studio.session.shared_document();
+        studio.set_work_area(&doc, 0, 1);
+        studio.request_render(&ctx);
+        let old = requests.try_recv().unwrap();
+        for frame in 0..=1 {
+            studio.preview_cache.insert(
+                frame,
+                ctx.load_texture(
+                    "cached work area",
+                    egui::ColorImage::filled([1, 1], Color32::WHITE),
+                    Default::default(),
+                ),
+            );
+        }
+        let doc = studio.session.shared_document();
+        studio.set_work_area(&doc, 0, 4);
+        studio.request_render(&ctx);
+        assert_eq!(studio.preview_cache.cached_frames(), vec![0, 1]);
+        assert!(!studio.render_epochs.is_work_current(old.ticket));
+        assert_eq!(requests.try_recv().unwrap().frame, 2);
+
+        let mut edited = studio.session.document().clone();
+        edited.composition_mut().layers[0].visible = false;
+        studio.apply(vec![Command::ReplaceDocument { document: edited }]);
+        studio.request_render(&ctx);
+        assert!(studio.preview_cache.cached_frames().is_empty());
+        assert_eq!(requests.try_recv().unwrap().frame, 0);
+    }
+
+    #[test]
     fn cached_preview_hit_does_not_queue_a_duplicate_render() {
         let (tx, requests) = mpsc::sync_channel(1);
         let (_, rx) = mpsc::sync_channel(1);
@@ -8959,6 +9117,139 @@ mod tests {
         assert_eq!(replacement_request.doc.composition().name, replacement_name);
     }
     #[test]
+    fn composition_selects_and_drags_an_off_frame_layer() {
+        let mut s = studio();
+        let mut doc = s.session.document().clone();
+        let comp = doc.composition_mut();
+        let width = f64::from(comp.width);
+        let layer = comp.layers.last_mut().unwrap();
+        layer.position = [width + 20., 60.];
+        layer.size = [50., 50.];
+        layer.tracks.clear();
+        let id = layer.id.clone();
+        s.session = Session::new(doc.clone()).unwrap();
+        s.deselect_layers();
+        s.zoom = 0.5;
+        let ctx = egui::Context::default();
+        s.texture = Some(ctx.load_texture(
+            "off-frame selection",
+            egui::ColorImage::filled([4, 4], Color32::WHITE),
+            Default::default(),
+        ));
+        s.shown = Some((s.session.session_id(), s.session.revision(), 0));
+        s.preview_composition = Some(doc.composition().id.clone());
+        let draw = |s: &mut Studio, events| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(650., 450.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| s.composition_contents(ui, &ctx, &doc),
+            );
+            output.textures_delta.clear();
+        };
+        draw(&mut s, vec![]);
+        let view = s.ux.viewer_rect.unwrap();
+        let comp = doc.composition();
+        let scale = (view.width() / comp.width as f32)
+            .min(view.height() / comp.height as f32)
+            .min(1.5)
+            * s.zoom;
+        let origin =
+            view.center() - egui::vec2(comp.width as f32, comp.height as f32) * scale * 0.5;
+        let pressed = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            pressed,
+            button: egui::PointerButton::Primary,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let hit = origin + egui::vec2(comp.width as f32 + 45., 85.) * scale;
+        assert!(view.contains(hit));
+        draw(
+            &mut s,
+            vec![egui::Event::PointerMoved(hit), pressed(hit, true)],
+        );
+        draw(&mut s, vec![pressed(hit, false)]);
+        assert_eq!(s.selected, id);
+
+        let destination = hit + egui::vec2(24., -16.) * scale;
+        assert!(view.contains(destination));
+        draw(&mut s, vec![pressed(hit, true)]);
+        draw(&mut s, vec![egui::Event::PointerMoved(destination)]);
+        draw(&mut s, vec![pressed(destination, false)]);
+        let position = s.layer().unwrap().position;
+        assert!((position[0] - (width + 44.)).abs() < 0.001);
+        assert!((position[1] - 44.).abs() < 0.001);
+
+        let empty = origin + egui::vec2(-40., 85.) * scale;
+        draw(
+            &mut s,
+            vec![egui::Event::PointerMoved(empty), pressed(empty, true)],
+        );
+        draw(&mut s, vec![pressed(empty, false)]);
+        assert!(s.selected.is_empty());
+    }
+
+    #[test]
+    fn composition_layer_bounds_toggle_draws_deselected_off_frame_outline() {
+        let mut studio = studio();
+        let mut doc = studio.session.document().clone();
+        let comp = doc.composition_mut();
+        let off_frame = comp.width as f64 + 16.;
+        let layer = comp.layers.last_mut().unwrap();
+        layer.position = [off_frame, 12.];
+        layer.size = [24., 24.];
+        layer.transform = Default::default();
+        layer.tracks.clear();
+        studio.deselect_layers();
+
+        let ctx = egui::Context::default();
+        let origin = egui::pos2(10., 25.);
+        let draw = |studio: &Studio| {
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                studio.paint_layer_bounds(ui.painter(), &doc, origin, 1.);
+            });
+            output.textures_delta.clear();
+            output
+        };
+        let has_off_frame_outline = |output: egui::FullOutput| {
+            output.shapes.iter().any(|shape| {
+                matches!(&shape.shape, egui::Shape::Path(path)
+                    if path.closed
+                        && path.points.len() == 4
+                        && path.points.contains(&(origin + egui::vec2(off_frame as f32, 12.))))
+            })
+        };
+        assert!(!has_off_frame_outline(draw(&studio)));
+        studio.ux.prefs.show_layer_bounds = true;
+        assert!(has_off_frame_outline(draw(&studio)));
+    }
+
+    #[test]
+    fn composition_new_solid_anchor_is_centered_without_shifting_the_layer() {
+        let mut studio = studio();
+        let size = [100., 60.];
+        studio
+            .insert_plane_layer("solid", "Centered", size, [1.; 4])
+            .unwrap();
+        let doc = studio.session.document();
+        let comp = doc.composition();
+        let layer = comp.layers.last().unwrap();
+        assert_eq!(layer.transform.anchor, [50., 30.]);
+        assert_eq!(
+            evaluate::world([0.; 2], layer.position, &layer.transform),
+            [
+                (comp.width as f64 - size[0]) / 2.,
+                (comp.height as f64 - size[1]) / 2.
+            ]
+        );
+    }
+
+    #[test]
     fn composition_image_is_clipped_below_tabs_and_above_bottom_toolbar() {
         let mut s = studio();
         let ctx = egui::Context::default();
@@ -9042,6 +9333,21 @@ mod tests {
         assert!(s.flush_fields());
         assert_eq!(s.layer().unwrap().name, "Pending name");
     }
+    #[test]
+    fn unchanged_inspector_follows_playback_without_editing_document() {
+        let mut studio = studio();
+        let before = studio.session.snapshot();
+        studio.playing = true;
+        for frame in 1..=10 {
+            studio.frame = frame;
+            studio.sync_fields();
+            assert_eq!(studio.fields_for.as_ref().unwrap().2, frame);
+        }
+        assert!(studio.playing);
+        assert!(studio.session.current(&before));
+        assert!(!studio.session.can_undo());
+    }
+
     #[test]
     fn draft_navigation_keys_original_frame_and_undo_is_one_edit() {
         let mut s = studio();

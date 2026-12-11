@@ -105,6 +105,23 @@ fn bundled_openmvg_runtime() -> Option<std::path::PathBuf> {
         .map(|_| root)
 }
 
+pub(super) fn has_saved_camera_solve(doc: &Document) -> bool {
+    doc.extensions
+        .get(camera_solve::EXT)
+        .and_then(|value| value.as_array())
+        .is_some_and(|solves| {
+            solves.iter().any(|solve| {
+                solve["composition"].as_str() == Some(doc.composition().id.as_str())
+                    && solve["layer"].as_str().is_some_and(|layer| {
+                        doc.composition()
+                            .layers
+                            .iter()
+                            .any(|candidate| candidate.id == layer)
+                    })
+            })
+        })
+}
+
 fn retained_camera_solve(doc: &Document, layer: &str) -> Option<camera_solve::Solve> {
     camera_solve::read(doc)
         .into_iter()
@@ -445,7 +462,10 @@ pub struct State {
     camera_scale_distance: f64,
     camera_origin_reference: bool,
     camera_origin_frame: i64,
+    reveal_camera_solver: bool,
     camera_feature: Option<u64>,
+    camera_additional_features: Vec<u64>,
+    camera_feature_solve: Option<String>,
     camera_result: Option<(u64, camera_solve::Solve)>,
     camera_restore_attempt: Option<CameraRestoreKey>,
     camera_capability: Option<Result<camera_broker::HelperCapability, String>>,
@@ -504,19 +524,21 @@ impl Studio {
         self.clear_tracking_preview_gpu();
     }
 
-    pub(super) fn paint_camera_feature_overlay(
+    fn camera_feature_markers(
         &self,
-        ui: &egui::Ui,
         doc: &Document,
         canvas_origin: egui::Pos2,
         preview_scale: f32,
         image_rect: egui::Rect,
-    ) {
+    ) -> Vec<(u64, egui::Pos2)> {
         let Some((revision, solve)) = self.tracking.camera_result.as_ref() else {
-            return;
+            return Vec::new();
         };
-        if *revision != self.session.revision() || solve.composition != doc.composition().id {
-            return;
+        if *revision != self.session.revision()
+            || solve.composition != doc.composition().id
+            || self.selected != solve.layer
+        {
+            return Vec::new();
         }
         let features: Vec<_> = solve
             .features
@@ -534,7 +556,7 @@ impl Studio {
             })
             .collect();
         if features.is_empty() {
-            return;
+            return Vec::new();
         }
         let Some(layer) = doc
             .composition()
@@ -542,23 +564,21 @@ impl Studio {
             .iter()
             .find(|layer| layer.id == solve.layer)
         else {
-            return;
+            return Vec::new();
         };
         let Ok(time) = evaluate::frame_time(doc.composition(), self.frame) else {
-            return;
+            return Vec::new();
         };
         let Ok((position, _)) = evaluate::layer_values(layer, time) else {
-            return;
+            return Vec::new();
         };
         let Ok(transform) = evaluate::transform(layer, time) else {
-            return;
+            return Vec::new();
         };
         let Ok(parent_correction) = parenting::correction(doc, layer, time) else {
-            return;
+            return Vec::new();
         };
-        let painter = ui
-            .painter()
-            .with_clip_rect(image_rect.intersect(ui.clip_rect()));
+        let mut markers = Vec::new();
         for (feature, pixel) in features {
             let Some(point) = feature_overlay_canvas_pos(
                 pixel,
@@ -581,7 +601,40 @@ impl Studio {
             if !image_rect.contains(marker) {
                 continue;
             }
-            let selected = self.tracking.camera_feature == Some(feature.id);
+            markers.push((feature.id, marker));
+        }
+        markers
+    }
+
+    pub(super) fn paint_camera_feature_overlay(
+        &self,
+        ui: &egui::Ui,
+        doc: &Document,
+        canvas_origin: egui::Pos2,
+        preview_scale: f32,
+        image_rect: egui::Rect,
+    ) {
+        let painter = ui
+            .painter()
+            .with_clip_rect(image_rect.intersect(ui.clip_rect()));
+        let markers = self.camera_feature_markers(doc, canvas_origin, preview_scale, image_rect);
+        let selected_positions: Vec<_> = markers
+            .iter()
+            .filter_map(|(id, point)| {
+                (self.tracking.camera_feature == Some(*id)
+                    || self.tracking.camera_additional_features.contains(id))
+                .then_some(*point)
+            })
+            .collect();
+        if selected_positions.len() == 3 {
+            painter.add(egui::Shape::closed_line(
+                selected_positions,
+                egui::Stroke::new(1., egui::Color32::YELLOW),
+            ));
+        }
+        for (id, marker) in markers {
+            let selected = self.tracking.camera_feature == Some(id)
+                || self.tracking.camera_additional_features.contains(&id);
             let color = if selected {
                 egui::Color32::YELLOW
             } else {
@@ -597,11 +650,217 @@ impl Studio {
                 painter.text(
                     marker + egui::vec2(11., -10.),
                     egui::Align2::LEFT_BOTTOM,
-                    format!("#{}", feature.id),
+                    format!("#{}", id),
                     egui::FontId::proportional(11.),
                     egui::Color32::WHITE,
                 );
             }
+        }
+    }
+
+    pub(super) fn pick_camera_feature(
+        &mut self,
+        doc: &Document,
+        rect: egui::Rect,
+        scale: f32,
+        position: egui::Pos2,
+        extend: bool,
+    ) -> bool {
+        let Some((id, _)) = self
+            .camera_feature_markers(doc, rect.min, scale, rect)
+            .into_iter()
+            .filter(|(_, point)| point.distance(position) <= 9.)
+            .min_by(|(_, a), (_, b)| a.distance_sq(position).total_cmp(&b.distance_sq(position)))
+        else {
+            return false;
+        };
+        if !extend {
+            self.tracking.camera_feature = Some(id);
+            self.tracking.camera_additional_features.clear();
+        } else if self.tracking.camera_feature == Some(id) {
+            self.tracking.camera_feature = self.tracking.camera_additional_features.pop();
+        } else if let Some(index) = self
+            .tracking
+            .camera_additional_features
+            .iter()
+            .position(|item| *item == id)
+        {
+            self.tracking.camera_additional_features.remove(index);
+        } else if self.tracking.camera_feature.is_none() {
+            self.tracking.camera_feature = Some(id);
+        } else if self.tracking.camera_additional_features.len() < 2 {
+            self.tracking.camera_additional_features.push(id);
+        }
+        self.playing = false;
+        true
+    }
+
+    fn camera_attachment_buttons(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let Some((revision, solve)) = self.tracking.camera_result.clone() else {
+            return;
+        };
+        let ids: Vec<_> = self
+            .tracking
+            .camera_feature
+            .into_iter()
+            .chain(self.tracking.camera_additional_features.iter().copied())
+            .collect();
+        let all_visible = !ids.is_empty()
+            && ids.iter().all(|id| {
+                solve.features.iter().any(|point| {
+                    point.id == *id
+                        && (point.reference_frame == self.frame
+                            || point
+                                .observations
+                                .iter()
+                                .any(|sample| sample.frame == self.frame))
+                })
+            });
+        ui.small("Click a track point in the viewer. Shift-click to select up to three points on the same surface.");
+        let camera_created = solve.camera_layer.as_ref().is_some_and(|id| {
+            self.session
+                .snapshot()
+                .document
+                .composition()
+                .layers
+                .iter()
+                .any(|layer| &layer.id == id && layer.camera.is_some())
+        });
+        let three_visible = all_visible && ids.len() == 3;
+        if ui
+            .add_enabled(
+                three_visible && !camera_created,
+                egui::Button::new("Set Ground Plane and Origin"),
+            )
+            .clicked()
+        {
+            let snapshot = self.session.snapshot();
+            let result = self
+                .calibrated_camera_solve(&solve)
+                .and_then(|mut solve| {
+                    solve.camera_layer = None;
+                    camera_solve::with_ground_plane(&solve, self.frame, &ids)
+                })
+                .and_then(|solve| camera_solve::retain(&snapshot.document, &solve))
+                .and_then(|document| {
+                    self.session.apply_named(
+                        revision,
+                        &[aetherflow_headless::session::Command::ReplaceDocument { document }],
+                        "Set Ground Plane and Origin",
+                    )
+                });
+            match result {
+                Ok(_) => {
+                    self.tracking.camera_origin_reference = false;
+                    self.restore_camera_result_if_needed(&self.session.snapshot(), &solve.layer);
+                    self.status = "Ground plane set for this solve".into();
+                }
+                Err(error) => self.status = error.to_string(),
+            }
+        }
+        if solve.ground.is_some() {
+            ui.weak("Ground plane aligned");
+        }
+        ui.horizontal_wrapped(|ui| {
+            for (label, kind, enabled) in [
+                (
+                    "Create Tracked Null",
+                    camera_solve::AttachmentKind::Null,
+                    all_visible,
+                ),
+                (
+                    "Create Tracked Solid",
+                    camera_solve::AttachmentKind::Solid,
+                    three_visible,
+                ),
+                (
+                    "Create Tracked Text",
+                    camera_solve::AttachmentKind::Text,
+                    three_visible,
+                ),
+                (
+                    "Create Shadow Catcher and Light",
+                    camera_solve::AttachmentKind::ShadowCatcher,
+                    three_visible,
+                ),
+            ] {
+                if ui.add_enabled(enabled, egui::Button::new(label)).clicked() {
+                    let calibrated = self.calibrated_camera_solve(&solve);
+                    let mut document = self.session.snapshot().document;
+                    let result = calibrated
+                        .and_then(|solve| {
+                            if kind == camera_solve::AttachmentKind::Text {
+                                let source = super::authoring::build_text_asset(
+                                    &mut document,
+                                    &aetherflow_headless::text::TextSource {
+                                        content: "Tracked Text".into(),
+                                        ..Default::default()
+                                    },
+                                    &media::media_directory(&self.path),
+                                )
+                                .map_err(|error| {
+                                    aetherflow_headless::error("CAMERA_SOLVE_ERROR", "text", &error)
+                                })?;
+                                camera_solve::create_attachment_with_text(
+                                    &document,
+                                    &solve,
+                                    self.frame,
+                                    &ids,
+                                    kind,
+                                    Some(&source),
+                                )
+                            } else {
+                                camera_solve::create_attachment(
+                                    &document, &solve, self.frame, &ids, kind,
+                                )
+                            }
+                        })
+                        .and_then(|(document, _)| {
+                            self.session.apply_named(
+                                revision,
+                                &[aetherflow_headless::session::Command::ReplaceDocument {
+                                    document,
+                                }],
+                                label,
+                            )
+                        });
+                    match result {
+                        Ok(_) => {
+                            self.restore_camera_result_if_needed(
+                                &self.session.snapshot(),
+                                &solve.layer,
+                            );
+                            self.status = format!("{label} completed");
+                            self.request_render(ctx);
+                        }
+                        Err(error) => self.status = error.to_string(),
+                    }
+                }
+            }
+        });
+    }
+
+    fn calibrated_camera_solve(
+        &self,
+        solve: &camera_solve::Solve,
+    ) -> aetherflow_headless::Result<camera_solve::Solve> {
+        if solve.camera_layer.is_some() {
+            return Ok(solve.clone());
+        }
+        let scaled = if self.tracking.camera_scale_reference {
+            camera_solve::with_camera_travel_reference(
+                solve,
+                self.tracking.camera_scale_frame_a,
+                self.tracking.camera_scale_frame_b,
+                self.tracking.camera_scale_distance,
+            )?
+        } else {
+            solve.clone()
+        };
+        if self.tracking.camera_origin_reference {
+            camera_solve::with_origin_frame(&scaled, self.tracking.camera_origin_frame)
+        } else {
+            Ok(scaled)
         }
     }
 
@@ -792,6 +1051,10 @@ impl Studio {
                     // retained revision; any later edit still invalidates it.
                     result.source_revision = retained.revision;
                     let layer = result.layer.clone();
+                    self.tracking.camera_feature =
+                        result.features.first().map(|feature| feature.id);
+                    self.tracking.camera_additional_features.clear();
+                    self.tracking.camera_feature_solve = Some(result.id.clone());
                     self.tracking.camera_result = Some((retained.revision, result));
                     self.tracking.camera_restore_attempt =
                         Some(camera_restore_key(&retained, &layer));
@@ -1367,6 +1630,42 @@ impl Studio {
         }
     }
 
+    pub(super) fn open_saved_camera_tracker(&mut self, doc: &Document, ctx: &egui::Context) {
+        let Some(entries) = doc
+            .extensions
+            .get(camera_solve::EXT)
+            .and_then(|value| value.as_array())
+        else {
+            return;
+        };
+        let entry = entries
+            .iter()
+            .filter(|entry| {
+                entry["composition"].as_str() == Some(doc.composition().id.as_str())
+                    && entry["layer"].as_str().is_some_and(|id| {
+                        doc.composition().layers.iter().any(|layer| layer.id == id)
+                    })
+            })
+            .max_by_key(|entry| entry["layer"].as_str() == Some(self.selected.as_str()));
+        let Some(entry) = entry else {
+            return;
+        };
+        let layer = entry["layer"].as_str().unwrap();
+        self.select_layer(layer);
+        if self.selected == layer {
+            self.playing = false;
+            self.cache_intent = preview::CacheIntent::Idle;
+            self.alpha.item_view = false;
+            self.ux.prefs.smart_viewer_mode = ux::SmartViewerMode::Timeline;
+            self.frame = entry["reference_frame"].as_i64().unwrap_or(0);
+            self.tracking.open = true;
+            self.tracking.reveal_camera_solver = true;
+            self.ux.prefs.hidden_panels.remove("Tracking");
+            self.ux.prefs.collapsed_panels.remove("Tracking");
+            ctx.request_repaint();
+        }
+    }
+
     fn camera_solve_panel(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, busy: bool) {
         let snapshot = self.session.snapshot();
         let doc = &snapshot.document;
@@ -1374,12 +1673,15 @@ impl Studio {
         let current_revision = snapshot.revision;
         if self.restore_camera_result_if_needed(&snapshot, &selected) {
             if let Some((_, solve)) = &self.tracking.camera_result {
-                if !solve
-                    .features
-                    .iter()
-                    .any(|feature| Some(feature.id) == self.tracking.camera_feature)
+                if self.tracking.camera_feature_solve.as_deref() != Some(&solve.id)
+                    || !solve
+                        .features
+                        .iter()
+                        .any(|feature| Some(feature.id) == self.tracking.camera_feature)
                 {
                     self.tracking.camera_feature = solve.features.first().map(|f| f.id);
+                    self.tracking.camera_additional_features.clear();
+                    self.tracking.camera_feature_solve = Some(solve.id.clone());
                 }
             }
         }
@@ -1467,6 +1769,7 @@ impl Studio {
             + 1) as usize;
         egui::CollapsingHeader::new("3D Camera Solver")
             .id_salt("openmvg-camera-solve")
+            .open(std::mem::take(&mut self.tracking.reveal_camera_solver).then_some(true))
             .show(ui, |ui| {
                 ui.small("3D Camera Tracker · analyze the selected footage layer, review quality, then create a camera. Offline OpenMVG sequential SfM; scene scale is arbitrary until calibrated.");
                 if sandbox_required {
@@ -1571,6 +1874,7 @@ impl Studio {
                                                     format!("#{} · frame {}", feature.id, feature.reference_frame),
                                                 ).clicked() {
                                                     self.tracking.camera_feature = Some(feature.id);
+                                                    self.tracking.camera_additional_features.clear();
                                                     self.frame = feature.reference_frame;
                                                     self.playing = false;
                                                     self.request_render(ctx);
@@ -1628,98 +1932,80 @@ impl Studio {
                             ui.weak("The marker is a static reconstructed scene point, useful for judging camera lock. Point exclusion, correction, and re-solving are still unsupported.");
                         }
                     });
-                    ui.checkbox(&mut self.tracking.camera_scale_reference, "Set scale from known camera travel");
-                    if self.tracking.camera_scale_reference {
-                        ui.small("The distance starts at the solver baseline; replace it with measured camera travel. This sets scale, not ground-plane orientation.");
-                        let frames: Vec<_> = solve.poses.iter().map(|pose| pose.frame).collect();
-                        if !frames.contains(&self.tracking.camera_scale_frame_a) {
-                            self.tracking.camera_scale_frame_a = frames[0];
-                        }
-                        if !frames.contains(&self.tracking.camera_scale_frame_b) {
-                            self.tracking.camera_scale_frame_b = *frames.last().unwrap();
-                        }
-                        ui.horizontal(|ui| {
-                            ui.label("Solved frames");
-                            egui::ComboBox::from_id_salt("camera-scale-frame-a")
-                                .selected_text(format!("{}", self.tracking.camera_scale_frame_a))
-                                .show_ui(ui, |ui| for frame in &frames {
-                                    ui.selectable_value(&mut self.tracking.camera_scale_frame_a, *frame, format!("{frame}"));
-                                });
-                            ui.label("to");
-                            egui::ComboBox::from_id_salt("camera-scale-frame-b")
-                                .selected_text(format!("{}", self.tracking.camera_scale_frame_b))
-                                .show_ui(ui, |ui| for frame in &frames {
-                                    ui.selectable_value(&mut self.tracking.camera_scale_frame_b, *frame, format!("{frame}"));
-                                });
-                            ui.add(icons::Number::new(&mut self.tracking.camera_scale_distance).range(1e-6..=1e6));
-                            ui.label("scene units");
-                        });
-                        match camera_solve::with_camera_travel_reference(
-                            &solve,
-                            self.tracking.camera_scale_frame_a,
-                            self.tracking.camera_scale_frame_b,
-                            self.tracking.camera_scale_distance,
-                        ) {
-                            Ok(calibrated) => ui.small(format!(
-                                "Camera travel maps to {:.4} scene units per solver unit",
-                                calibrated.scene_scale
-                            )),
-                            Err(error) => ui.colored_label(
-                                egui::Color32::LIGHT_RED,
-                                error.to_string(),
-                            ),
-                        };
-                    }
-                    ui.checkbox(
-                        &mut self.tracking.camera_origin_reference,
-                        "Set world origin to a solved camera frame",
-                    );
-                    if self.tracking.camera_origin_reference {
-                        ui.small("This shifts the camera path origin; it does not level or rotate the ground plane.");
-                        egui::ComboBox::from_id_salt("camera-world-origin-frame")
-                            .selected_text(format!("Frame {}", self.tracking.camera_origin_frame))
-                            .show_ui(ui, |ui| {
-                                for pose in &solve.poses {
-                                    ui.selectable_value(
-                                        &mut self.tracking.camera_origin_frame,
-                                        pose.frame,
-                                        format!("Frame {}", pose.frame),
-                                    );
-                                }
+                    let camera_exists = solve.camera_layer.as_ref().is_some_and(|id| doc.composition().layers.iter().any(|layer| &layer.id == id && layer.camera.is_some()));
+                    ui.add_enabled_ui(!camera_exists, |ui| {
+                        ui.checkbox(&mut self.tracking.camera_scale_reference, "Set scale from known camera travel");
+                        if self.tracking.camera_scale_reference {
+                            ui.small("The distance starts at the solver baseline; replace it with measured camera travel. This sets scale, not ground-plane orientation.");
+                            let frames: Vec<_> = solve.poses.iter().map(|pose| pose.frame).collect();
+                            if !frames.contains(&self.tracking.camera_scale_frame_a) {
+                                self.tracking.camera_scale_frame_a = frames[0];
+                            }
+                            if !frames.contains(&self.tracking.camera_scale_frame_b) {
+                                self.tracking.camera_scale_frame_b = *frames.last().unwrap();
+                            }
+                            ui.horizontal(|ui| {
+                                ui.label("Solved frames");
+                                egui::ComboBox::from_id_salt("camera-scale-frame-a")
+                                    .selected_text(format!("{}", self.tracking.camera_scale_frame_a))
+                                    .show_ui(ui, |ui| for frame in &frames {
+                                        ui.selectable_value(&mut self.tracking.camera_scale_frame_a, *frame, format!("{frame}"));
+                                    });
+                                ui.label("to");
+                                egui::ComboBox::from_id_salt("camera-scale-frame-b")
+                                    .selected_text(format!("{}", self.tracking.camera_scale_frame_b))
+                                    .show_ui(ui, |ui| for frame in &frames {
+                                        ui.selectable_value(&mut self.tracking.camera_scale_frame_b, *frame, format!("{frame}"));
+                                    });
+                                ui.add(icons::Number::new(&mut self.tracking.camera_scale_distance).range(1e-6..=1e6));
+                                ui.label("scene units");
                             });
-                    }
-                    ui.horizontal(|ui| {
-                        if ui.button("Create Camera").clicked() {
-                            let scaled = if self.tracking.camera_scale_reference {
-                                camera_solve::with_camera_travel_reference(
-                                    &solve,
-                                    self.tracking.camera_scale_frame_a,
-                                    self.tracking.camera_scale_frame_b,
-                                    self.tracking.camera_scale_distance,
-                                )
-                            } else {
-                                Ok(solve.clone())
+                            match camera_solve::with_camera_travel_reference(
+                                &solve,
+                                self.tracking.camera_scale_frame_a,
+                                self.tracking.camera_scale_frame_b,
+                                self.tracking.camera_scale_distance,
+                            ) {
+                                Ok(calibrated) => ui.small(format!(
+                                    "Camera travel maps to {:.4} scene units per solver unit",
+                                    calibrated.scene_scale
+                                )),
+                                Err(error) => ui.colored_label(
+                                    egui::Color32::LIGHT_RED,
+                                    error.to_string(),
+                                ),
                             };
-                            let result = scaled.and_then(|result| {
-                                if self.tracking.camera_origin_reference {
-                                    camera_solve::with_origin_frame(
-                                        &result,
-                                        self.tracking.camera_origin_frame,
-                                    )
-                                } else {
-                                    Ok(result)
-                                }
-                            });
+                        }
+                        ui.checkbox(
+                            &mut self.tracking.camera_origin_reference,
+                            "Set world origin to a solved camera frame",
+                        );
+                        if self.tracking.camera_origin_reference {
+                            ui.small("This shifts the camera path origin; it does not level or rotate the ground plane.");
+                            egui::ComboBox::from_id_salt("camera-world-origin-frame")
+                                .selected_text(format!("Frame {}", self.tracking.camera_origin_frame))
+                                .show_ui(ui, |ui| {
+                                    for pose in &solve.poses {
+                                        ui.selectable_value(
+                                            &mut self.tracking.camera_origin_frame,
+                                            pose.frame,
+                                            format!("Frame {}", pose.frame),
+                                        );
+                                    }
+                                });
+                        }
+                    });
+                    self.camera_attachment_buttons(ui, ctx);
+                    ui.horizontal(|ui| {
+                        if ui.add_enabled(!camera_exists, egui::Button::new("Create Camera")).clicked() {
+                            let result = self.calibrated_camera_solve(&solve);
                             let apply_result = result.and_then(|result| {
                                 let command = aetherflow_headless::session::Command::CameraSolveApply { result };
                                 self.session.apply(revision, &[command]).map(|_| ())
                             });
                             match apply_result {
                                 Ok(_) => {
-                                    self.tracking.camera_result = None;
-                                    let current = self.session.snapshot();
-                                    self.tracking.camera_restore_attempt =
-                                        Some(camera_restore_key(&current, &selected));
+                                    self.restore_camera_result_if_needed(&self.session.snapshot(), &selected);
                                     self.playing = false;
                                     self.ensure_selection();
                                     self.status = "Camera solve applied as one undoable edit".into();
@@ -2104,6 +2390,7 @@ mod tests {
             poses,
             features: vec![],
             origin_frame: None,
+            ground: None,
             camera_layer: None,
         };
         // Serialized times can be valid noncanonical rationals. Retain and
@@ -2531,6 +2818,32 @@ mod tests {
     }
 
     #[test]
+    fn saved_camera_shortcut_selects_source_and_reveals_solver_without_editing() {
+        let (tx, _) = mpsc::sync_channel(1);
+        let (_, rx) = mpsc::sync_channel(1);
+        let mut studio = Studio::from_parts(tx, rx, std::env::temp_dir());
+        let mut doc = studio.session.shared_document().as_ref().clone();
+        let layer = doc.composition().layers[0].id.clone();
+        doc.extensions.insert(
+            camera_solve::EXT.into(),
+            serde_json::json!([
+                {"composition":doc.composition().id,"layer":layer,"reference_frame":4}
+            ]),
+        );
+        studio.ux.prefs.hidden_panels.insert("Tracking".into());
+        studio.ux.prefs.collapsed_panels.insert("Tracking".into());
+        let before = studio.session.revision();
+        assert!(has_saved_camera_solve(&doc));
+        studio.open_saved_camera_tracker(&doc, &egui::Context::default());
+        assert!(studio.tracking.open && studio.tracking.reveal_camera_solver);
+        assert!(!studio.ux.prefs.hidden_panels.contains("Tracking"));
+        assert!(!studio.ux.prefs.collapsed_panels.contains("Tracking"));
+        assert_eq!(studio.selected, layer);
+        assert_eq!(studio.frame, 4);
+        assert_eq!(studio.session.revision(), before);
+    }
+
+    #[test]
     fn selected_solve_draws_only_sampled_observations_across_frames() {
         let (tx, _) = mpsc::sync_channel(1);
         let (_, rx) = mpsc::sync_channel(1);
@@ -2591,6 +2904,7 @@ mod tests {
                 ],
             }],
             origin_frame: None,
+            ground: None,
             camera_layer: None,
         };
         let mut retained_doc = doc.clone();
@@ -2603,6 +2917,7 @@ mod tests {
             Some(solve.clone())
         );
         assert!(retained_camera_solve(&retained_doc, "another-layer").is_none());
+        studio.selected = layer.id.clone();
         studio.tracking.camera_feature = Some(7);
         studio.tracking.camera_result = Some((snapshot.revision, solve));
         let ctx = egui::Context::default();
@@ -2630,6 +2945,14 @@ mod tests {
         };
         studio.frame = 0;
         let reference_shapes = render_overlay(&studio);
+        let canvas = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200., 900.));
+        let markers = studio.camera_feature_markers(&doc, canvas.min, 1., canvas);
+        let point = markers.iter().find(|(id, _)| *id == 7).unwrap().1;
+        assert!(!studio.pick_camera_feature(&doc, canvas, 1., point + egui::vec2(20., 0.), false));
+        assert!(studio.pick_camera_feature(&doc, canvas, 1., point, true));
+        assert_eq!(studio.tracking.camera_feature, None);
+        assert!(studio.pick_camera_feature(&doc, canvas, 1., point, false));
+        assert_eq!(studio.tracking.camera_feature, Some(7));
         studio.frame = 1;
         let next_observed_frame_shapes = render_overlay(&studio);
         assert_eq!(reference_shapes, next_observed_frame_shapes);

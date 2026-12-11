@@ -131,9 +131,19 @@ pub struct Solve {
     /// origin on apply. This does not level a ground plane.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin_frame: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ground: Option<GroundPlane>,
     /// The camera created by the user's Apply action, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub camera_layer: Option<String>,
+}
+
+/// Origin in OpenMVG coordinates and an orthonormal basis in renderer coordinates.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GroundPlane {
+    origin: [f64; 3],
+    basis: [[f64; 3]; 3],
 }
 
 fn fail(message: impl std::fmt::Display) -> crate::Error {
@@ -222,6 +232,7 @@ pub fn with_origin_frame(solve: &Solve, frame: i64) -> Result<Solve> {
     }
     let mut aligned = solve.clone();
     aligned.origin_frame = Some(frame);
+    aligned.ground = None;
     Ok(aligned)
 }
 
@@ -335,6 +346,20 @@ pub fn validate(doc: &Document) -> Result<()> {
                         .windows(2)
                         .any(|pair| pair[0].frame >= pair[1].frame)
             })
+            || solve.ground.as_ref().is_some_and(|ground| {
+                solve.origin_frame.is_some()
+                    || ground
+                        .origin
+                        .iter()
+                        .any(|v| !v.is_finite() || v.abs() >= 1e9)
+                    || ground.basis.iter().flatten().any(|v| !v.is_finite())
+                    || (0..3).any(|i| {
+                        (0..3).any(|j| {
+                            (dot(ground.basis[i], ground.basis[j]) - f64::from(i == j)).abs() > 1e-7
+                        })
+                    })
+                    || dot(cross(ground.basis[0], ground.basis[1]), ground.basis[2]) < 0.9999999
+            })
             || solve
                 .origin_frame
                 .is_some_and(|frame| !solve.poses.iter().any(|pose| pose.frame == frame))
@@ -389,11 +414,7 @@ pub fn apply(doc: &Document, solve: &Solve) -> Result<(Document, String)> {
     }
 
     let (mut next, id) = crate::scene3d::create_camera(doc)?;
-    let rotations = unwrap_rotations(&solve.poses)?;
-    let origin = solve
-        .origin_frame
-        .and_then(|frame| solve.poses.iter().find(|pose| pose.frame == frame))
-        .map_or([0.; 3], |pose| pose.center);
+    let rotations = unwrap_rotations(solve)?;
     let c = next.composition_mut();
     let composition_size = [c.width as f64, c.height as f64];
     let projection_offset = [
@@ -412,7 +433,7 @@ pub fn apply(doc: &Document, solve: &Solve) -> Result<(Document, String)> {
     let first = &solve.poses[0];
     camera.name = format!("{} Camera Solve", solve.name);
     camera.object_transform = Some(ObjectTransform {
-        position: renderer_center(subtract_center(first.center, origin), solve.scene_scale),
+        position: world_point(solve, first.center),
         rotation: rotations[0],
         scale: [1.; 3],
         ..Default::default()
@@ -438,8 +459,7 @@ pub fn apply(doc: &Document, solve: &Solve) -> Result<(Document, String)> {
             .map(|(sample_index, pose)| {
                 let time = Time::wide(pose.frame as i128 * fps.den as i128, fps.num as i128)?;
                 let value = if component < 3 {
-                    renderer_center(subtract_center(pose.center, origin), solve.scene_scale)
-                        [component]
+                    world_point(solve, pose.center)[component]
                 } else {
                     rotations[sample_index][component - 3]
                 };
@@ -502,11 +522,7 @@ pub fn create_feature_marker(
         .iter()
         .find(|feature| feature.id == feature_id)
         .ok_or_else(|| fail("Select a retained reconstructed feature"))?;
-    let origin = solve
-        .origin_frame
-        .and_then(|frame| solve.poses.iter().find(|pose| pose.frame == frame))
-        .map_or([0.; 3], |pose| pose.center);
-    let position = renderer_center(subtract_center(feature.position, origin), solve.scene_scale);
+    let position = world_point(solve, feature.position);
 
     let (mut next, layer_id) = crate::primitives::add(doc, "sphere")?;
     let layer = next
@@ -534,6 +550,314 @@ pub fn create_feature_marker(
     Ok((next, layer_id))
 }
 
+/// Attachment layers created from reconstructed footage points.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AttachmentKind {
+    Null,
+    Solid,
+    Text,
+    ShadowCatcher,
+}
+
+/// Create a static 3D attachment and, on the first placement, its animated
+/// camera. The caller can commit both with a single undoable document edit.
+pub fn create_attachment(
+    doc: &Document,
+    solve: &Solve,
+    frame: i64,
+    ids: &[u64],
+    kind: AttachmentKind,
+) -> Result<(Document, String)> {
+    create_attachment_with_text(doc, solve, frame, ids, kind, None)
+}
+
+pub fn create_attachment_with_text(
+    doc: &Document,
+    solve: &Solve,
+    frame: i64,
+    ids: &[u64],
+    kind: AttachmentKind,
+    text_source: Option<&str>,
+) -> Result<(Document, String)> {
+    validate_solve_for_document(doc, solve)?;
+    let plane = kind != AttachmentKind::Null;
+    if ids.is_empty() || ids.len() > 3 || (plane && ids.len() != 3) {
+        return Err(fail(
+            "Select one to three points for a null, or three points for a surface",
+        ));
+    }
+    let (pose, points) = selected_points(solve, frame, ids)?;
+    let points: Vec<_> = points
+        .into_iter()
+        .map(|point| world_point(solve, point))
+        .collect();
+    let center = centroid(&points);
+    let (rotation, size) = if plane {
+        tracked_plane(&points, center, world_point(solve, pose.center))?
+    } else {
+        ([0.; 3], [100.; 2])
+    };
+    let next = if solve.camera_layer.as_deref().is_some_and(|id| {
+        doc.composition()
+            .layers
+            .iter()
+            .any(|layer| layer.id == id && layer.camera.is_some())
+    }) {
+        doc.clone()
+    } else {
+        apply(doc, solve)?.0
+    };
+    let name = match kind {
+        AttachmentKind::Null => "Tracked Null",
+        AttachmentKind::Solid => "Tracked Solid",
+        AttachmentKind::Text => "Tracked Text",
+        AttachmentKind::ShadowCatcher => "Tracked Shadow Catcher",
+    };
+    let (id, crate::session::Command::ReplaceDocument { document: mut next }) = (match kind {
+        AttachmentKind::Null => crate::editor::new_null(&next)?,
+        AttachmentKind::Text => {
+            let source = text_source
+                .filter(|id| crate::text::source(&next, id).is_some())
+                .ok_or_else(|| fail("Supply an editable project text source"))?;
+            crate::editor::instance(&next, source)?
+        }
+        AttachmentKind::Solid | AttachmentKind::ShadowCatcher => {
+            let mut next = next;
+            let source = crate::editor::unique_layer_id(&next);
+            next.assets.push(crate::document::ProjectItem {
+                id: source.clone(),
+                name: name.into(),
+                kind: "solid".into(),
+                size,
+                color_linear: [0.13, 0.64, 0.72, 1.],
+                primitive: None,
+                path_geometry: None,
+                shape: None,
+                path: None,
+                duration: None,
+            });
+            crate::editor::instance(&next, &source)?
+        }
+    }) else {
+        unreachable!("The editor instancing commands replace the document")
+    };
+    let layer = next
+        .composition_mut()
+        .layers
+        .iter_mut()
+        .find(|layer| layer.id == id)
+        .ok_or_else(|| fail("Created attachment disappeared"))?;
+    layer.name = name.into();
+    layer.scene_3d = true;
+    layer.spatial_coordinates = true;
+    layer.spatial_anchor = layer.size.map(|axis| axis * 0.5);
+    let fit = size[0] / layer.size[0].max(layer.size[1]).max(1.);
+    layer.object_transform = Some(ObjectTransform {
+        position: center,
+        rotation,
+        scale: [fit; 3],
+        ..Default::default()
+    });
+    for feature in [
+        "spatial-coordinates.v1",
+        "scene-3d.v1",
+        "object-transform-3d.v1",
+    ] {
+        crate::editor::feature(&mut next, feature);
+    }
+    if kind == AttachmentKind::ShadowCatcher {
+        next.extensions
+            .entry(SHADOW_CATCHERS.into())
+            .or_insert_with(|| serde_json::json!({}))
+            .as_object_mut()
+            .ok_or_else(|| fail("Invalid shadow catcher settings"))?
+            .insert(id.clone(), true.into());
+        crate::editor::feature(&mut next, "shadow-catchers.v1");
+        let (mut document, light_id) =
+            crate::scene_lights::create(&next, crate::scene_lights::Kind::Directional)?;
+        let light = document
+            .composition_mut()
+            .layers
+            .iter_mut()
+            .find(|layer| layer.id == light_id)
+            .unwrap();
+        light.light.as_mut().unwrap().shadows = true;
+        light.object_transform.as_mut().unwrap().rotation = rotation;
+        next = document;
+    }
+    next.validate()?;
+    Ok((next, id))
+}
+
+/// Align a solve before camera creation. Existing 3D scene layers retain their world coordinates.
+pub fn with_ground_plane(solve: &Solve, frame: i64, ids: &[u64]) -> Result<Solve> {
+    if ids.len() != 3 || solve.camera_layer.is_some() {
+        return Err(fail(
+            "Select three points and set the ground before creating the camera",
+        ));
+    }
+    let (pose, points) = selected_points(solve, frame, ids)?;
+    let world: Vec<_> = points
+        .iter()
+        .map(|&point| renderer_center(point, 1.))
+        .collect();
+    let (right, normal) = plane_axes(&world, centroid(&world), renderer_center(pose.center, 1.))?;
+    let down = normal.map(|v| -v);
+    let mut next = solve.clone();
+    next.origin_frame = None;
+    next.ground = Some(GroundPlane {
+        origin: centroid(&points),
+        basis: [right, down, cross(right, down)],
+    });
+    Ok(next)
+}
+
+pub(crate) const SHADOW_CATCHERS: &str = "org.aetherflow.shadow-catchers";
+
+pub(crate) fn is_shadow_catcher(doc: &Document, layer: &str) -> bool {
+    doc.extensions
+        .get(SHADOW_CATCHERS)
+        .and_then(|v| v.get(layer))
+        .and_then(|v| v.as_bool())
+        == Some(true)
+}
+
+pub(crate) fn validate_shadow_catchers(doc: &Document) -> Result<()> {
+    let Some(catchers) = doc.extensions.get(SHADOW_CATCHERS) else {
+        return Ok(());
+    };
+    let catchers = catchers
+        .as_object()
+        .ok_or_else(|| fail("Invalid shadow catcher settings"))?;
+    if !doc
+        .required_features
+        .iter()
+        .any(|feature| feature == "shadow-catchers.v1")
+    {
+        return Err(fail("Shadow catcher settings require shadow-catchers.v1"));
+    }
+    for layer in doc
+        .compositions
+        .iter()
+        .flat_map(|comp| &comp.layers)
+        .filter(|layer| catchers.contains_key(&layer.id))
+    {
+        if catchers[&layer.id].as_bool() != Some(true) {
+            return Err(fail("Invalid shadow catcher flag"));
+        }
+        if layer.scene_3d
+            && (layer.kind != "solid"
+                || layer.shape.is_some()
+                || layer.camera.is_some()
+                || layer.light.is_some()
+                || layer.extrusion.is_some()
+                || !layer.masks.is_empty()
+                || layer.matte.is_some()
+                || layer.effects.iter().any(|effect| effect.enabled)
+                || layer.source.as_ref().is_some_and(|source| {
+                    !doc.assets.iter().any(|item| {
+                        &item.id == source
+                            && item.kind == "solid"
+                            && item.shape.is_none()
+                            && item.path_geometry.is_none()
+                    })
+                }))
+        {
+            return Err(fail("A shadow catcher must be a plain 3D solid"));
+        }
+    }
+    Ok(())
+}
+
+fn centroid(points: &[[f64; 3]]) -> [f64; 3] {
+    std::array::from_fn(|i| points.iter().map(|point| point[i]).sum::<f64>() / points.len() as f64)
+}
+
+fn selected_points<'a>(
+    solve: &'a Solve,
+    frame: i64,
+    ids: &[u64],
+) -> Result<(&'a Pose, Vec<[f64; 3]>)> {
+    if ids.is_empty() || ids.len() > 3 {
+        return Err(fail(
+            "Select one to three points for a null, or three points for a solid",
+        ));
+    }
+    let pose = solve
+        .poses
+        .iter()
+        .find(|pose| pose.frame == frame)
+        .ok_or_else(|| fail("Move to a solved frame"))?;
+    let mut points = Vec::with_capacity(ids.len());
+    for (index, id) in ids.iter().enumerate() {
+        let point = solve
+            .features
+            .iter()
+            .find(|feature| {
+                feature.id == *id
+                    && !ids[..index].contains(id)
+                    && (feature.reference_frame == frame
+                        || feature
+                            .observations
+                            .iter()
+                            .any(|sample| sample.frame == frame))
+            })
+            .ok_or_else(|| fail("Choose distinct track points visible on the same solved frame"))?;
+        points.push(point.position);
+    }
+    Ok((pose, points))
+}
+
+fn tracked_plane(
+    points: &[[f64; 3]],
+    center: [f64; 3],
+    camera: [f64; 3],
+) -> Result<([f64; 3], [f64; 2])> {
+    let (right, normal) = plane_axes(points, center, camera)?;
+    let rotation = openmvg_rotation_to_euler([right, cross(normal, right), normal])?;
+    let size = (pose_distance(points[1], points[0]).max(pose_distance(points[2], points[0])) * 0.6)
+        .clamp(1., 8192.);
+    Ok((rotation, [size; 2]))
+}
+
+fn plane_axes(
+    points: &[[f64; 3]],
+    center: [f64; 3],
+    camera: [f64; 3],
+) -> Result<([f64; 3], [f64; 3])> {
+    let edge = subtract_center(points[1], points[0]);
+    let second = subtract_center(points[2], points[0]);
+    let edge_length = pose_distance(points[1], points[0]);
+    let second_length = pose_distance(points[2], points[0]);
+    let normal = cross(edge, second);
+    let normal_length = pose_distance(normal, [0.; 3]);
+    if edge_length <= 1e-8
+        || second_length <= 1e-8
+        || normal_length <= edge_length * second_length * 1e-4
+    {
+        return Err(fail("Choose three points that form a triangle"));
+    }
+    let right = edge.map(|component| component / edge_length);
+    let from_camera = subtract_center(center, camera);
+    let sign = if normal
+        .into_iter()
+        .zip(from_camera)
+        .map(|(a, b)| a * b)
+        .sum::<f64>()
+        > 0.
+    {
+        -1.
+    } else {
+        1.
+    };
+    let normal = normal.map(|component| component * sign / normal_length);
+    Ok((right, normal))
+}
+
+fn cross([ax, ay, az]: [f64; 3], [bx, by, bz]: [f64; 3]) -> [f64; 3] {
+    [ay * bz - az * by, az * bx - ax * bz, ax * by - ay * bx]
+}
+
 fn renderer_center(center: [f64; 3], scale: f64) -> [f64; 3] {
     [center[0] * scale, center[1] * scale, -center[2] * scale]
 }
@@ -546,10 +870,46 @@ fn subtract_center(center: [f64; 3], origin: [f64; 3]) -> [f64; 3] {
     ]
 }
 
-fn unwrap_rotations(poses: &[Pose]) -> Result<Vec<[f64; 3]>> {
-    let mut values: Vec<[f64; 3]> = Vec::with_capacity(poses.len());
-    for pose in poses {
+fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a.into_iter().zip(b).map(|(a, b)| a * b).sum()
+}
+
+fn world_point(solve: &Solve, point: [f64; 3]) -> [f64; 3] {
+    let origin = solve
+        .ground
+        .as_ref()
+        .map(|ground| ground.origin)
+        .or_else(|| {
+            solve
+                .origin_frame
+                .and_then(|frame| solve.poses.iter().find(|pose| pose.frame == frame))
+                .map(|pose| pose.center)
+        })
+        .unwrap_or([0.; 3]);
+    let point = renderer_center(subtract_center(point, origin), solve.scene_scale);
+    solve
+        .ground
+        .as_ref()
+        .map_or(point, |ground| ground.basis.map(|axis| dot(axis, point)))
+}
+
+fn unwrap_rotations(solve: &Solve) -> Result<Vec<[f64; 3]>> {
+    let mut values: Vec<[f64; 3]> = Vec::with_capacity(solve.poses.len());
+    for pose in &solve.poses {
         let mut rotation = pose.rotation;
+        if let Some(ground) = &solve.ground {
+            let world_to_camera = |mut axis: [f64; 3]| {
+                for (i, (a, b)) in [(1, 2), (2, 0), (0, 1)].into_iter().enumerate().rev() {
+                    let (sin, cos) = (-pose.rotation[i]).to_radians().sin_cos();
+                    (axis[a], axis[b]) =
+                        (axis[a] * cos - axis[b] * sin, axis[a] * sin + axis[b] * cos);
+                }
+                axis
+            };
+            let columns = ground.basis.map(world_to_camera);
+            rotation =
+                openmvg_rotation_to_euler(std::array::from_fn(|i| columns.map(|axis| axis[i])))?;
+        }
         if let Some(previous) = values.last() {
             for axis in 0..3 {
                 let delta = (rotation[axis] - previous[axis] + 180.).rem_euclid(360.) - 180.;

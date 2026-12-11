@@ -18,3 +18,21 @@ __pycache__/
 /:memory:.ses
 /afs-001-headless/
 /examples/media/media
+
+# Model weights and local caches are fetched by Runtime Manager, never distributed in Git.
+*.safetensors
+*.gguf
+*.ggml
+*.pt
+*.pth
+*.ckpt
+*.onnx
+*.tflite
+*.mlmodel
+*.mlpackage/
+*.mlmodelc/
+/huggingface/
+/.cache/
+/models/
+/Models/
+# Worker source ZIPs in tools/generation are intentional reproducible build inputs.

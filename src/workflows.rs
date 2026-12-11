@@ -178,7 +178,36 @@ pub fn new_workflow(id: &str, name: &str) -> Workflow {
 }
 pub fn read(doc: &Document) -> WResult<Book> {
     match doc.extensions.get(EXT) {
-        Some(v) => serde_json::from_value(v.clone()).map_err(|e| e.to_string()),
+        Some(v) => {
+            let mut book: Book = serde_json::from_value(v.clone()).map_err(|e| e.to_string())?;
+            // Legacy WAN nodes had no input sockets. New sockets are optional.
+            for workflow in &mut book.workflows {
+                for node in &mut workflow.nodes {
+                    if matches!(
+                        node.kind.as_str(),
+                        "wan_video_generate" | "wan_fast_video_generate"
+                    ) {
+                        if let Some(settings) = &mut node.generation {
+                            settings.video_workflow = Some(if node.kind == "wan_video_generate" {
+                                crate::generation::VideoWorkflow::WanLegacy
+                            } else {
+                                crate::generation::VideoWorkflow::WanFast
+                            });
+                        }
+                        node.kind = "video_generate".into();
+                    }
+                    if crate::generation::is_video_kind(&node.kind) && node.inputs.is_empty() {
+                        let count = node
+                            .generation
+                            .as_ref()
+                            .and_then(|s| crate::generation::video_provider(&node.kind, s))
+                            .map_or(2, |p| p.inputs.len());
+                        node.inputs.resize(count, None);
+                    }
+                }
+            }
+            Ok(book)
+        }
         None => Ok(Book::default()),
     }
 }
@@ -1047,6 +1076,14 @@ pub fn inputs(node: &Node) -> Vec<&'static str> {
         "object" | "text_input" | "material" | "captions" | "image_generate" | "hdri_generate" => {
             vec![]
         }
+        "video_generate" | "wan_video_generate" | "wan_fast_video_generate" => node
+            .generation
+            .as_ref()
+            .and_then(|s| crate::generation::video_provider(&node.kind, s))
+            .map_or_else(
+                || vec!["Image", "Text"],
+                |p| p.inputs.iter().map(|i| i.port_type).collect(),
+            ),
         "caption_style" | "caption_publish" => vec!["Captions"],
         "layer_transform" => vec!["Layer"],
         // Composition's generic inputs are read-only legacy overlays.
@@ -1075,15 +1112,19 @@ pub fn outputs(node: &Node) -> Vec<&'static str> {
         "material" => vec!["Material"],
         "scene" => vec!["Image"],
         "image_generate" | "hdri_generate" => vec!["Image"],
+        "video_generate" | "wan_video_generate" | "wan_fast_video_generate" => {
+            vec!["Layer", "Video"]
+        }
         "texture_maps" => crate::texture_maps::PORTS.to_vec(),
         "captions" | "caption_style" => vec!["Captions"],
         // Project objects become layer instances at the node-graph boundary.
         // Their underlying pixels remain usable by image-processing nodes via
         // the Layer-to-Image compatibility rule below.
-        "text_input" => vec!["Layer"],
+        "text_input" => vec!["Layer", "Text"],
         "object" => match node.item_kind.as_str() {
+            "text" => vec!["Layer", "Text"],
             "audio" => vec!["Audio"],
-            "video" => vec!["Layer", "Audio"],
+            "video" => vec!["Layer", "Audio", "Video"],
             "mesh" => vec!["Layer", "Geometry"],
             _ => vec!["Layer"],
         },
@@ -1108,6 +1149,37 @@ pub fn source_has_port(node: &Node, port: &str) -> bool {
         || (port == "Image" && outputs(node).contains(&"Layer"))
 }
 
+/// Change workflow atomically; occupied incompatible slots are never discarded.
+pub fn select_video_workflow(
+    node: &mut Node,
+    workflow: crate::generation::VideoWorkflow,
+) -> WResult<()> {
+    if !crate::generation::is_video_kind(&node.kind) {
+        return Err("Select a Video Generation node".into());
+    }
+    let provider = crate::generation::VIDEO_PROVIDERS
+        .iter()
+        .find(|p| p.id == workflow)
+        .unwrap();
+    for (index, link) in node.inputs.iter().enumerate() {
+        if link.is_some()
+            && provider
+                .inputs
+                .get(index)
+                .is_none_or(|input| !input.supported)
+        {
+            return Err("Disconnect incompatible inputs before changing video workflow".into());
+        }
+    }
+    let settings = node.generation.as_mut().ok_or("Video settings missing")?;
+    settings.video_workflow = Some(workflow);
+    node.kind = "video_generate".into();
+    node.inputs.resize(provider.inputs.len(), None);
+    // Keep authored controls and versions. Unsupported recipes remain editable and
+    // generation readiness reports their incompatibility without losing values.
+    Ok(())
+}
+
 pub fn new_node(w: &Workflow, kind: &str) -> Node {
     let mut i = 1;
     while w.nodes.iter().any(|n| n.id == format!("node-{i}")) {
@@ -1115,6 +1187,16 @@ pub fn new_node(w: &Workflow, kind: &str) -> Node {
     }
     let effect = kind.strip_prefix("effect:").map(crate::effects::new_effect);
     let kind = if effect.is_some() { "effect" } else { kind };
+    let legacy_workflow = match kind {
+        "wan_video_generate" => Some(crate::generation::VideoWorkflow::WanLegacy),
+        "wan_fast_video_generate" => Some(crate::generation::VideoWorkflow::WanFast),
+        _ => None,
+    };
+    let kind = if legacy_workflow.is_some() {
+        "video_generate"
+    } else {
+        kind
+    };
     let name = effect
         .as_ref()
         .map_or_else(
@@ -1122,6 +1204,9 @@ pub fn new_node(w: &Workflow, kind: &str) -> Node {
                 std::borrow::Cow::Borrowed(match kind {
                     "image_generate" => "Image Generator",
                     "hdri_generate" => "HDRI Generator",
+                    "video_generate" | "wan_video_generate" | "wan_fast_video_generate" => {
+                        "Video Generation"
+                    }
                     "texture_maps" => "Generate Texture Maps",
                     "mesh_material" => "Mesh Material",
                     "material" => "Material",
@@ -1159,9 +1244,29 @@ pub fn new_node(w: &Workflow, kind: &str) -> Node {
                 smooth: true,
                 ..Default::default()
             }),
-        generation: ["image_generate", "hdri_generate"]
-            .contains(&kind)
-            .then(Default::default),
+        generation: [
+            "image_generate",
+            "hdri_generate",
+            "video_generate",
+            "wan_video_generate",
+            "wan_fast_video_generate",
+        ]
+        .contains(&kind)
+        .then(|| {
+            if crate::generation::is_video_kind(kind) {
+                crate::generation::Settings {
+                    width: 832,
+                    height: 480,
+                    video: Some(Default::default()),
+                    video_workflow: Some(
+                        legacy_workflow.unwrap_or(crate::generation::VideoWorkflow::WanFast),
+                    ),
+                    ..Default::default()
+                }
+            } else {
+                Default::default()
+            }
+        }),
         maps: (kind == "texture_maps").then(Default::default),
         id: format!("node-{i}"),
         name,
@@ -1181,7 +1286,7 @@ pub fn new_node(w: &Workflow, kind: &str) -> Node {
             || kind == "precomp"
         {
             vec![None; 3]
-        } else if kind == "scene" {
+        } else if kind == "scene" || crate::generation::is_video_kind(kind) {
             vec![None; 2]
         } else {
             vec![]
@@ -1378,7 +1483,14 @@ fn apply_layer_transform(layer: &mut crate::document::Layer, instance: &Instance
 fn direct_visual_source(node: &Node) -> bool {
     matches!(
         node.kind.as_str(),
-        "object" | "text_input" | "composition" | "image_generate" | "hdri_generate"
+        "object"
+            | "text_input"
+            | "composition"
+            | "image_generate"
+            | "hdri_generate"
+            | "video_generate"
+            | "wan_video_generate"
+            | "wan_fast_video_generate"
     )
 }
 
@@ -1546,7 +1658,11 @@ fn validate_timeline_source(
                 // valid so users can disconnect or reorder layers without
                 // invalidating the whole graph.
             }
-            "image_generate" | "hdri_generate" => {
+            "image_generate"
+            | "hdri_generate"
+            | "video_generate"
+            | "wan_video_generate"
+            | "wan_fast_video_generate" => {
                 let selected = node
                     .item
                     .as_deref()
@@ -1565,7 +1681,13 @@ fn validate_timeline_source(
                     .iter()
                     .find(|asset| asset.id == selected)
                     .ok_or("Selected generated version is missing")?;
-                if asset.kind != "image" {
+                if asset.kind
+                    != if crate::generation::is_video_kind(&node.kind) {
+                        "video"
+                    } else {
+                        "image"
+                    }
+                {
                     return Err("Selected generated version is not a visual image asset".into());
                 }
             }
@@ -2172,7 +2294,7 @@ pub fn connect_timeline_input(
         let active = next.active_composition.clone();
         next.active_composition = Some(target_composition.clone());
         let (layer_id, Command::ReplaceDocument { document }) =
-            editor::instance(&next, &generated_id).map_err(|error| error.to_string())?
+            editor::centered_instance(&next, &generated_id).map_err(|error| error.to_string())?
         else {
             return Err("Could not create timeline instance".into());
         };
@@ -2907,6 +3029,7 @@ fn visit(
             None if complete
                 && n.kind != "composition"
                 && n.kind != "precomp"
+                && !crate::generation::is_video_kind(&n.kind)
                 && !standalone_pattern(n)
                 && !(n.kind == "mesh_material" && index > 0) =>
             {
@@ -2982,6 +3105,9 @@ fn check_with_canvas_feature(book: &Book, gpu_large_canvas: bool) -> WResult<()>
                     "scene",
                     "image_generate",
                     "hdri_generate",
+                    "video_generate",
+                    "wan_video_generate",
+                    "wan_fast_video_generate",
                     "object",
                     "text_input",
                     "layer_transform",
@@ -3152,9 +3278,18 @@ fn check_with_canvas_feature(book: &Book, gpu_large_canvas: bool) -> WResult<()>
             {
                 return Err("Segment settings belong to Sequence nodes".into());
             }
-            if ["image_generate", "hdri_generate"].contains(&n.kind.as_str())
+            if [
+                "image_generate",
+                "hdri_generate",
+                "video_generate",
+                "wan_video_generate",
+                "wan_fast_video_generate",
+            ]
+            .contains(&n.kind.as_str())
                 != n.generation.is_some()
-                || n.generation.as_ref().is_some_and(|s| !s.valid())
+                || n.generation.as_ref().is_some_and(|s| {
+                    !s.valid() || (crate::generation::is_video_kind(&n.kind)) != s.video.is_some()
+                })
             {
                 return Err("Invalid generator settings".into());
             }
@@ -3259,6 +3394,20 @@ fn connect_with_canvas_feature(
         .iter_mut()
         .find(|n| n.id == to)
         .ok_or("Node missing")?;
+    if link.is_some() && crate::generation::is_video_kind(&n.kind) {
+        let provider = n
+            .generation
+            .as_ref()
+            .and_then(|s| crate::generation::video_provider(&n.kind, s))
+            .ok_or("Video workflow missing")?;
+        if provider
+            .inputs
+            .get(input)
+            .is_some_and(|slot| !slot.supported)
+        {
+            return Err("The selected video workflow does not support this input".into());
+        }
+    }
     let slot = n.inputs.get_mut(input).ok_or("Input missing")?;
     *slot = link;
     check_with_canvas_feature(
@@ -3322,6 +3471,9 @@ pub fn import(bytes: &[u8], doc: &Document) -> WResult<Workflow> {
             "composition",
             "image_generate",
             "hdri_generate",
+            "video_generate",
+            "wan_video_generate",
+            "wan_fast_video_generate",
         ]
         .contains(&n.kind.as_str())
         {
@@ -3539,10 +3691,19 @@ pub fn build(doc: &Document, w: &Workflow, output: &str) -> WResult<(Document, S
         let mut gn = graph::new_node(
             &g,
             match n.kind.as_str() {
-                "object" | "text_input" | "composition" | "sequence" | "sequencer" | "precomp"
-                | "layer_transform" | "image_generate" | "hdri_generate" | "mesh_material" => {
-                    "source"
-                }
+                "object"
+                | "text_input"
+                | "composition"
+                | "sequence"
+                | "sequencer"
+                | "precomp"
+                | "layer_transform"
+                | "image_generate"
+                | "hdri_generate"
+                | "video_generate"
+                | "wan_video_generate"
+                | "wan_fast_video_generate"
+                | "mesh_material" => "source",
                 "image_output" | "render_output" => "output",
                 "canvas" | "material" => "passthrough",
                 "scene" => "source",
@@ -3993,6 +4154,9 @@ pub fn build(doc: &Document, w: &Workflow, output: &str) -> WResult<(Document, S
             "composition",
             "image_generate",
             "hdri_generate",
+            "video_generate",
+            "wan_video_generate",
+            "wan_fast_video_generate",
             "mesh_material",
         ]
         .contains(&n.kind.as_str())

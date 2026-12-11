@@ -44,10 +44,14 @@ report = {'task': 'AFS-001', 'status': 'running', 'commands': commands,
           'gates': {'gpu': 'not run; out of scope', 'windows': 'not run', 'artist_acceptance': 'not run', 'release': 'not run'}}
 try:
     run([sys.executable, 'tools/test_source_inventory.py'], 'inventory-tests')
+    run([sys.executable, 'tools/test_package_release.py'], 'release-packaging-tests')
+    run([sys.executable, 'tools/test_distribution_metadata.py'], 'distribution-metadata-tests')
+    run([sys.executable, 'tools/test_build_local_test.py'], 'local-app-staging-tests')
     run([sys.executable, 'tools/test_payload_upgrade_rehearsal.py'], 'payload-upgrade-rehearsal')
     run([sys.executable, 'tools/test_fd_closefrom_macos.py'], 'native-fd-close-canary')
     run([sys.executable, 'examples/plugins/camera-solver-job/test_worker.py'], 'camera-job-tests')
     run([sys.executable, 'examples/plugins/roto-brush/test_worker.py'], 'roto-job-tests')
+    run([sys.executable, 'tools/roto/test_checkpoint_transport.py'], 'roto-checkpoint-transport-tests')
     roto_python = ROOT / '.tooling/roto/venv/bin/python'
     if roto_python.is_file():
         run([str(roto_python), 'tools/roto/test_broker_stdio.py'], 'roto-broker-stdio-lifecycle-tests')
@@ -56,6 +60,10 @@ try:
                          'reason': 'pinned Roto development environment is not provisioned'})
         print('[validate] SKIP roto-broker-stdio-lifecycle-tests: pinned Roto development environment is not provisioned', flush=True)
     run([sys.executable, 'tests/test_particle_worker_appearance.py'], 'particle-worker-appearance-tests')
+    run([sys.executable, 'tools/generation/test_wan_node_worker.py'], 'wan-worker-contract-tests')
+    run([sys.executable, 'tools/generation/test_wan_fastmetal.py'], 'wan-fastmetal-contract-tests')
+    run([sys.executable, 'tools/generation/test_one_to_all_worker.py'], 'one-to-all-worker-contract-tests')
+    run([sys.executable, 'tools/generation/test_one_to_all_geometry.py'], 'one-to-all-geometry-contract-tests')
     run(['sh', 'tools/cargo.sh', 'fmt', '--check'], 'format')
     run(['sh', 'tools/cargo.sh', 'clippy', '--offline', '--locked', '--all-targets', '--', '-D', 'warnings'], 'lint')
     test_args = ['sh', 'tools/cargo.sh', 'test', '--offline', '--locked']
@@ -65,11 +73,14 @@ try:
         # making that discovery enumerate every file in Cargo's deps folder.
         with tempfile.TemporaryDirectory(prefix='macos-test-runner-', dir=OUT) as directory:
             runner = shlex.join([sys.executable, str(ROOT / 'tools/macos_test_runner.py'), directory])
-            test_log = run(
-                test_args + ['--config', f'target.aarch64-apple-darwin.runner={json.dumps(runner)}',
-                             '--config', f'target.x86_64-apple-darwin.runner={json.dumps(runner)}'],
-                'tests',
-            )
+            runner_args = ['--config', f'target.aarch64-apple-darwin.runner={json.dumps(runner)}',
+                           '--config', f'target.x86_64-apple-darwin.runner={json.dumps(runner)}']
+            # Stateful subprocess/pipe-owner fixtures need a fresh test process.
+            # Run all of them unchanged, then every remaining test; none are omitted.
+            transport_group = 'media::frame_server_cancelable_transport_tests'
+            transport_log = run(test_args + runner_args + ['--lib', transport_group],
+                                'native-frame-server-isolated-tests')
+            test_log = run(test_args + runner_args + ['--', '--skip', transport_group], 'tests') + '\n' + transport_log
     else:
         test_log = run(test_args, 'tests')
     run(['sh', 'tools/cargo.sh', 'build', '--offline', '--locked', '--release'], 'build')

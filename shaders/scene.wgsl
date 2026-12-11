@@ -236,6 +236,8 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     if data[4] == 64u { offset=vec2<f32>(0.0625+0.125*f32(sample%8u),0.0625+0.125*f32(sample/8u)); }
     let p = vec2<f32>(id.xy) + offset;
     var depth = -1.0;
+    var receiver_depth = -1.0;
+    var shadow_alpha = 0.0;
     var result = vec4<f32>(0.0);
     for (var index = first; index < last; index++) {
         let base = data[3] + data[index]*288u;
@@ -255,7 +257,22 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         var z=legacy_z;
         if vector(base,71u).x>0.5 {z=scene_plane_value(base,0u,p);}
         var rgba = vector(base,12u);
-        if legacy_z <= depth || rgba.a <= 0.0 { continue; }
+        if rgba.a <= 0.0 { continue; }
+        if vector(base,70u).y > 0.5 {
+            if legacy_z <= receiver_depth { continue; }
+            let point = (a*s0.z*w0+b*s1.z*w1+c*s2.z*w2)/z;
+            var obscured = 0.0;
+            for(var light_index=0u;light_index<u32(vector(base,23u).x);light_index+=1u) {
+                let slot=24u+light_index*3u;
+                if vector(base,slot+1u).w<=0.0 { continue; }
+                let visibility=shadow_transport(point,vector(base,slot),vector(base,slot+2u));
+                obscured=max(obscured,1.0-max(visibility.r,max(visibility.g,visibility.b)));
+            }
+            receiver_depth=legacy_z;
+            shadow_alpha=rgba.a*obscured;
+            continue;
+        }
+        if legacy_z <= depth { continue; }
         var params = vector(base,9u);
         if params.w > 0.0 {
             let point = (a*s0.z*w0+b*s1.z*w1+c*s2.z*w2)/z;
@@ -395,6 +412,9 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         if rgba.a<=0.0 {continue;}
         depth = legacy_z;
         result = rgba;
+    }
+    if receiver_depth > depth && shadow_alpha > 0.0 {
+        result = result*(1.0-shadow_alpha)+vec4<f32>(0.0,0.0,0.0,shadow_alpha);
     }
     accumulated += result / f32(data[4]);
     }

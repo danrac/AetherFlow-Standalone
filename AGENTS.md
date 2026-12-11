@@ -1,12 +1,27 @@
-# AFS-001 isolated experiment
+# AetherFlow Standalone
 
-Scope: this checkout only. Read README.md and CONTRACT.md before changes.
-One document owner; validated atomic batches; immutable revision-tagged snapshots.
-User authorized AFS-002 GPU equivalence/performance after CPU review. GPU code, dependencies, tests and evidence are now in scope. User now authorizes AFS-003 and a working bounded desktop/Python prototype. UI, protocol, packaging and verification are in scope. Do not expand into AI/Blender or touch CEP, other user homes, services or
-release infrastructure. Keep independent expected-value tests independent.
-Run `python3 tools/validate.py` for fast checks and `python3 tools/validate_gpu.py` for real-GPU evidence; report pass/fail/not-run and source inventory.
-Use the existing scoped branch. No remotes, commits, publication or shared-state
-changes unless separately requested. Unresolved design conflicts must be reported.
+Scope: this checkout. Read README.md and CONTRACT.md before changes. The project
+now includes the native desktop editor, GPU rendering, Python/native helpers,
+model/runtime management, packaging and release tooling. The older AFS-001
+headless experiment is the historical foundation, not the current product scope.
+
+One document owner; validated atomic batches; immutable revision-tagged
+snapshots. Preserve existing local work. Use the existing scoped branch unless
+the user requests another workflow. CEP may be inspected read-only as a UI
+reference; do not modify its checkout as part of Standalone work.
+
+Keep model weights, local runtimes, credentials, build products and diagnostic
+profiles outside Git. Release app archives must exclude model weights; install
+models through verified, pinned Runtime Manager actions and keep user storage
+outside the signed app bundle. A file-presence or digest check does not establish
+inference readiness. Keep independent expected-value tests independent.
+
+Run `python3 tools/validate.py` for source checks and
+`python3 tools/validate_gpu.py` for real-GPU evidence; report pass/fail/not-run and
+source inventory. Bind release claims to the exact source and app inventory.
+Use `docs/RELEASING.md` for preview staging, checksums and draft prereleases.
+No remote, commit, publication or shared-state changes unless requested by the
+user. Report unresolved design conflicts and unverified acceptance explicitly.
 
 ## GPU-first implementation and acceptance
 

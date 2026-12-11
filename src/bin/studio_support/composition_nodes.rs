@@ -1149,7 +1149,7 @@ impl Studio {
         ui.ctx().data_mut(|data| data.insert_temp(query_id, query));
         if let Some(source) = add_item {
             match graph::preflight_composition_input(&doc, &source)
-                .and_then(|()| editor::instance(&doc, &source))
+                .and_then(|()| editor::centered_instance(&doc, &source))
             {
                 Ok((id, Command::ReplaceDocument { document })) => {
                     doc = document;
@@ -1803,7 +1803,7 @@ impl Studio {
         }
         if let Some((node, source)) = replace_input {
             match graph::preflight_composition_input(&doc, &source)
-                .and_then(|()| editor::instance(&doc, &source))
+                .and_then(|()| editor::centered_instance(&doc, &source))
             {
                 Ok((id, Command::ReplaceDocument { document })) => {
                     doc = document;

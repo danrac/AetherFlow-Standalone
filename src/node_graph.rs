@@ -983,7 +983,7 @@ pub fn add_layer_input_to_composition(
     let active_composition = doc.active_composition.clone();
     let mut scoped = doc.clone();
     scoped.active_composition = Some(target_composition.to_owned());
-    let (layer_id, command) = crate::editor::instance(&scoped, source)?;
+    let (layer_id, command) = crate::editor::centered_instance(&scoped, source)?;
     let crate::session::Command::ReplaceDocument { mut document } = command else {
         return Err(error(
             "INVALID_GRAPH",

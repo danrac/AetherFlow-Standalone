@@ -24,6 +24,8 @@ Also available: [2D tracked attachment](TRACKED-ATTACHMENT-WORKFLOW.md) and [Run
 |---|---|
 | Track a footage feature | Window → Tracking; [tracking guide](TRACKING-KEYER.md), [Item Viewer controls](TRACKING-ITEM-VIEWER.md) |
 | Solve a 3D camera from footage | Select a 2D video layer, then Effects System → Tracking & Stabilization → 3D Camera Tracker; review and analyze in Window → Tracking → 3D Camera Solver |
+| Place a 3D attachment from a solve | Keep the footage layer selected, click a track point in the comp viewer, and choose **Create Tracked Null** in Tracking. For a **Tracked Solid**, Shift-click until three points on the same surface are selected. The first placement creates the solved camera if needed. |
+| Align the ground or attach text and shadows | Shift-click three points on the same surface. Choose **Set Ground Plane and Origin** before creating the camera, **Create Tracked Text** for editable text, or **Create Shadow Catcher and Light** for a transparent receiver and a directional light. Keep the 3D caster and catcher together in the layer stack. |
 | Key a screen or brightness range | Effects → Keying; [Chroma Key](TRACKING-KEYER.md), [Luma Key](LUMA-KEY.md) |
 | Paint a foreground selection | Roto Brush toolbar tool; [painting and propagation](WORKFLOW-UPDATE-0321.md) |
 | Make an editable 3D title | Properties → Text Geometry → Extrude text; [text guide](LIVE-TEXT3D.md) |
@@ -267,6 +269,50 @@ layer ownership and compiled source identity still match. Separate bridge
 branches keep separate stacks; uncertain ownership rejects the refresh. This
 retains bridge-owned layer effects and does not make ordinary `Layer.effects`
 write through to the Workflow Book.
+
+## Video Generation workflows
+
+In **Node Library → Generation**, add **Video Generation** and choose
+**Workflow / Model** in its inspector. This one node offers WAN 2.1 VACE 1.3B,
+experimental FastMetal WAN 2.2 5B, and the experimental One-to-All Animation
+1.3B v1 body-motion pilot in the isolated candidate. The selection governs input ports, required
+connections, resolution, video length, frame rate, and Generate readiness.
+FastMetal accepts optional Image and Text inputs; legacy WAN is text-only.
+Connected Text overrides the prompt box.
+
+One-to-All requires **Character Image** and **Motion Video**, with optional
+**Text**, and a verified native GPU worker and model package. The character image
+supplies identity and style; there is no separate style-reference port. Full node
+execution and visual review remain pending; the pilot does not promise usable
+character motion or tool contact.
+
+One-to-All preparation uses a bounded 384×512, 25-frame, 24-fps output preset.
+Choose an inclusive **Source frames** range (numbering starts at 1) and a
+normalized **Motion crop** containing the full subject. **Reference crop** uses
+the original image coordinates. Direct original image/video Object connections
+are required; transformed branches are refused. Crop and alignment preserve
+aspect and source timing.
+
+**Reference pose** defaults to **Automatic**, using genuinely predicted neck and
+limb joints while omitting facial motion. Unreliable body predictions require
+review; they do not trigger a hidden manual fallback. **Import reference pose…** provides
+an explicit alternative for reviewed BODY18 controls tied to the original image
+SHA-256. Missing joints stay absent. Choosing Automatic retains imported points
+without using them; **Clear imported pose** removes them. Importing controls does
+not establish visual acceptance or label manual points as automatic detection.
+
+Old WAN projects appear as the unified node while keeping their model selection,
+settings, connected inputs, retained versions, and selected saved output. Changing
+models preserves compatible connections and authored values. An occupied input
+that the new model cannot accept refuses the whole switch; disconnect that input
+explicitly before retrying. Unsupported saved dimensions or lengths remain visible
+and must be corrected before Generate is enabled.
+
+Connect the node's **Layer** output to **Composition Input → Timeline Layers** to
+place the selected saved clip in the composition. Its **Video** output, or an
+Object bound to video, can feed **Motion Video** conditioning. Generation runs only
+when explicitly requested; composition preview and rendering consume the saved
+media. See [Video Generation details](GENERATION-NODES.md).
 
 ## Preview panel and timeline toolbar
 

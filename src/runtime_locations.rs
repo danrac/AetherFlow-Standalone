@@ -1,8 +1,8 @@
 //! Explicit, profile-scoped bindings for installed model components.
 //!
-//! Choosing a root only defines where Runtime Manager searches. Binding a
-//! component is a separate user action; neither operation copies, moves, or
-//! removes model bytes. Presence and qualification are deliberately distinct.
+//! The default model library lives in per-user application data. Explicit model
+//! installation downloads, verifies and binds supported models. Choosing a root
+//! or binding existing files never moves bytes. Model and runtime readiness differ.
 
 use serde::{Deserialize, Serialize};
 use std::{
@@ -385,7 +385,9 @@ fn clear_receipt(config: &mut Config, id: ComponentId) {
 
 pub fn snapshot() -> Result<Snapshot, String> {
     let config = load_at(&config_path()?)?;
-    snapshot_for(&config)
+    let mut view = snapshot_for(&config)?;
+    view.models_root = Some(effective_models_root(&config)?);
+    Ok(view)
 }
 
 /// Return the application-level provider choice without scanning or hashing
@@ -1027,6 +1029,208 @@ fn caption_component_status(
     }
 }
 
+/// Download one enrolled model after an explicit Runtime Manager action. This
+/// installs model bytes only; the matching signed GPU helper must ship with the
+/// app separately. Run on a background thread, never during project loading.
+pub fn install_model(id: ComponentId) -> Result<Snapshot, String> {
+    static INSTALL: Mutex<()> = Mutex::new(());
+    let _guard = INSTALL
+        .try_lock()
+        .map_err(|_| "A model installation is already running")?;
+    if id != ComponentId::RotoSamSmall {
+        return Err("One-click installation is not enrolled for this component; use its supported import or binding workflow".into());
+    }
+    let manifest: serde_json::Value =
+        serde_json::from_str(include_str!("../native/roto/model-manifest.json"))
+            .map_err(|e| e.to_string())?;
+    let url = manifest["checkpoint_url"]
+        .as_str()
+        .ok_or("Model download URL is missing")?;
+    let digest = manifest["sha256"]
+        .as_str()
+        .ok_or("Model checksum is missing")?;
+    let root = ensure_models_root()?;
+    let directory = root.join("roto-model");
+    fs::create_dir_all(&directory).map_err(|e| e.to_string())?;
+    if canonical_existing(&directory, true)? != directory {
+        return Err("Model installation folder must not contain symlinks".into());
+    }
+    let destination = directory.join("sam2.1_hiera_small.pt");
+    install_download_at(&destination, 184_416_285, digest, |stage| {
+        download_model(url, stage, 184_416_285)
+    })?;
+    // Reload after the network operation to preserve settings changed meanwhile.
+    let settings = config_path()?;
+    let mut config = load_at(&settings)?;
+    require_configured_library_available(&config)?;
+    if config.models_root.as_ref() != Some(&root) {
+        return Err("Model library changed during installation; installed files were preserved, select them from the current library".into());
+    }
+    config.bindings.insert(id, destination.clone());
+    config.disabled_components.remove(&id);
+    config.verification_receipts.insert(
+        id,
+        VerificationReceipt {
+            path: destination.clone(),
+            component_digest: digest.to_owned(),
+            file_stamps: vec![stamp_for(&destination, ".")?],
+            caption_components: Vec::new(),
+        },
+    );
+    save_at(&settings, &config)?;
+    snapshot_for(&config)
+}
+
+fn verify_download(path: &Path, bytes: u64, digest: &str) -> Result<(), String> {
+    let before = stamp_for(path, ".")?;
+    if before.kind != "file" || before.bytes != bytes {
+        return Err("Downloaded model size differs from the enrolled manifest".into());
+    }
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
+    }
+    let mut file = options.open(path).map_err(|e| e.to_string())?;
+    let metadata = file.metadata().map_err(|e| e.to_string())?;
+    if !metadata.is_file()
+        || metadata_identity(&metadata) != (before.device, before.inode, before.changed_nanos)
+    {
+        return Err("Downloaded model changed during verification".into());
+    }
+    let mut content = Vec::new();
+    Read::by_ref(&mut file)
+        .take(bytes + 1)
+        .read_to_end(&mut content)
+        .map_err(|e| e.to_string())?;
+    if content.len() as u64 != bytes
+        || crate::particle_bake::hex(&crate::particle_bake::sha256(&content)) != digest
+        || stamp_for(path, ".")? != before
+    {
+        return Err("Downloaded model checksum differs from the enrolled manifest".into());
+    }
+    Ok(())
+}
+
+/// Open only the enrolled model after verification; callers transmit the open
+/// descriptor bytes so path replacement cannot redirect the sandbox worker.
+pub(crate) fn verified_roto_model_file(path: &Path) -> Result<fs::File, String> {
+    let before = stamp_for(path, ".")?;
+    verify_download(
+        path,
+        184_416_285,
+        "6d1aa6f30de5c92224f8172114de081d104bbd23dd9dc5c58996f0cad5dc4d38",
+    )?;
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
+    }
+    let file = options.open(path).map_err(|e| e.to_string())?;
+    let metadata = file.metadata().map_err(|e| e.to_string())?;
+    if !metadata.is_file()
+        || metadata.len() != 184_416_285
+        || metadata_identity(&metadata) != (before.device, before.inode, before.changed_nanos)
+        || stamp_for(path, ".")? != before
+    {
+        return Err("Roto checkpoint changed during launch".into());
+    }
+    Ok(file)
+}
+
+fn install_download_at(
+    destination: &Path,
+    bytes: u64,
+    digest: &str,
+    download: impl FnOnce(&Path) -> Result<(), String>,
+) -> Result<(), String> {
+    match fs::symlink_metadata(destination) {
+        Ok(_) => return verify_download(destination, bytes, digest),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e.to_string()),
+    }
+    let parent = destination
+        .parent()
+        .ok_or("Model destination has no parent")?;
+    let stage = parent.join(format!(".download-{}", uuid::Uuid::new_v4()));
+    fs::create_dir(&stage).map_err(|e| e.to_string())?;
+    struct Stage(PathBuf);
+    impl Drop for Stage {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    let _stage = Stage(stage.clone());
+    let temporary = stage.join("checkpoint.part");
+    download(&temporary)?;
+    verify_download(&temporary, bytes, digest)?;
+    // A hard link publishes the complete verified file atomically and refuses
+    // to replace an existing file, including one created during the download.
+    fs::hard_link(&temporary, destination)
+        .map_err(|e| format!("Could not publish model without replacing existing data: {e}"))?;
+    Ok(())
+}
+
+fn download_model(url: &str, destination: &Path, maximum_bytes: u64) -> Result<(), String> {
+    if !url.starts_with("https://") {
+        return Err("Model downloads require HTTPS".into());
+    }
+    let curl = if cfg!(target_os = "macos") {
+        "/usr/bin/curl"
+    } else {
+        "curl"
+    };
+    let mut child = Command::new(curl)
+        .args([
+            "--fail",
+            "--location",
+            "--silent",
+            "--show-error",
+            "--proto",
+            "=https",
+            "--proto-redir",
+            "=https",
+            "--connect-timeout",
+            "30",
+            "--max-time",
+            "1800",
+            "--retry",
+            "2",
+            "--max-filesize",
+        ])
+        .arg(maximum_bytes.to_string())
+        .arg("--output")
+        .arg(destination)
+        .arg(url)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("Could not start model download: {e}"))?;
+    let start = std::time::Instant::now();
+    loop {
+        if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
+            return if status.success() {
+                Ok(())
+            } else {
+                Err("Model download failed. Check your network connection and available disk space, then try Install model again".into())
+            };
+        }
+        if fs::metadata(destination).is_ok_and(|m| m.len() > maximum_bytes)
+            || start.elapsed() > std::time::Duration::from_secs(31 * 60)
+        {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("Model download exceeded its size or time limit".into());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+}
+
 pub fn choose_models_root(path: &Path) -> Result<Snapshot, String> {
     let root = canonical_existing(path, true)?;
     let path = config_path()?;
@@ -1063,6 +1267,56 @@ pub fn choose_backup_root(path: &Path) -> Result<Snapshot, String> {
 
 pub fn backup_root() -> Result<Option<PathBuf>, String> {
     Ok(cached_config()?.backup_root.clone())
+}
+
+/// Suggested storage is outside the application bundle, survives app updates,
+/// and needs no administrator access. Resolving this path creates no files.
+pub fn default_models_root() -> Result<PathBuf, String> {
+    let settings = config_path()?;
+    let root = settings
+        .parent()
+        .ok_or("Application data directory unavailable")?
+        .join("Models");
+    if !root.is_absolute()
+        || root
+            .components()
+            .any(|p| p == std::path::Component::ParentDir)
+    {
+        return Err("Application data directory must be absolute and normalized".into());
+    }
+    Ok(root)
+}
+
+fn effective_models_root(config: &Config) -> Result<PathBuf, String> {
+    config
+        .models_root
+        .clone()
+        .map(Ok)
+        .unwrap_or_else(default_models_root)
+}
+
+/// Create and select the default only during an explicit install/import action.
+/// A disconnected custom library is never replaced with an internal fallback.
+pub fn ensure_models_root() -> Result<PathBuf, String> {
+    let path = config_path()?;
+    let mut config = load_at(&path)?;
+    require_configured_library_available(&config)?;
+    if let Some(root) = config.models_root {
+        return Ok(root);
+    }
+    let root = default_models_root()?;
+    fs::create_dir_all(&root).map_err(|e| format!("Could not create the model library: {e}"))?;
+    let root = canonical_existing(&root, true)?;
+    if config
+        .backup_root
+        .as_ref()
+        .is_some_and(|backup| root.starts_with(backup) || backup.starts_with(&root))
+    {
+        return Err("Model library and backup folder must be disjoint".into());
+    }
+    config.models_root = Some(root.clone());
+    save_at(&path, &config)?;
+    Ok(root)
 }
 
 pub fn library_root() -> Result<Option<PathBuf>, String> {
@@ -1197,11 +1451,9 @@ fn ensure_component_enabled_in(config: &Config, id: ComponentId) -> Result<(), S
 pub fn bind_component(id: ComponentId, path: &Path) -> Result<Snapshot, String> {
     let directory = id != ComponentId::RotoSamSmall;
     let canonical = canonical_existing(path, directory)?;
+    ensure_models_root()?;
     let config_path = config_path()?;
     let mut config = load_at(&config_path)?;
-    if config.models_root.is_none() {
-        return Err("Choose the common models root before binding a component".into());
-    }
     config.bindings.insert(id, canonical);
     clear_receipt(&mut config, id);
     save_at(&config_path, &config)?;
@@ -1382,6 +1634,145 @@ mod tests {
         ));
         fs::create_dir_all(&path).unwrap();
         path.canonicalize().unwrap()
+    }
+
+    #[test]
+    fn download_publication_checks_bytes_hash_and_preserves_existing_files() {
+        let dir = root("model-download");
+        let destination = dir.join("checkpoint.pt");
+        let contents = b"verified checkpoint fixture";
+        let digest = crate::particle_bake::hex(&crate::particle_bake::sha256(contents));
+        install_download_at(&destination, contents.len() as u64, &digest, |path| {
+            fs::write(path, contents).map_err(|e| e.to_string())
+        })
+        .unwrap();
+        assert_eq!(fs::read(&destination).unwrap(), contents);
+        install_download_at(&destination, contents.len() as u64, &digest, |_| {
+            panic!("a verified existing file must not download again")
+        })
+        .unwrap();
+        fs::write(&destination, b"personal data").unwrap();
+        assert!(
+            install_download_at(&destination, contents.len() as u64, &digest, |_| {
+                panic!("an existing damaged file must never be overwritten")
+            })
+            .is_err()
+        );
+        assert_eq!(fs::read(&destination).unwrap(), b"personal data");
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn failed_or_corrupt_download_never_publishes_or_leaves_partial_files() {
+        let dir = root("bad-model-download");
+        let destination = dir.join("checkpoint.pt");
+        let digest = crate::particle_bake::hex(&crate::particle_bake::sha256(b"good"));
+        for (bytes, expected) in [
+            (b"bad!".as_slice(), "checksum"),
+            (b"truncated".as_slice(), "size"),
+        ] {
+            assert!(install_download_at(&destination, 4, &digest, |path| {
+                fs::write(path, bytes).map_err(|e| e.to_string())
+            })
+            .unwrap_err()
+            .contains(expected));
+            assert!(!destination.exists());
+            assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
+        }
+        assert!(install_download_at(&destination, 4, &digest, |path| {
+            fs::write(path, b"pa").unwrap();
+            Err("connection lost".into())
+        })
+        .unwrap_err()
+        .contains("connection lost"));
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn download_publish_refuses_a_destination_created_during_transfer() {
+        let dir = root("model-download-collision");
+        let destination = dir.join("checkpoint.pt");
+        let digest = crate::particle_bake::hex(&crate::particle_bake::sha256(b"good"));
+        assert!(install_download_at(&destination, 4, &digest, |path| {
+            fs::write(path, b"good").unwrap();
+            fs::write(&destination, b"another installation").unwrap();
+            Ok(())
+        })
+        .is_err());
+        assert_eq!(fs::read(&destination).unwrap(), b"another installation");
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn default_library_is_profile_scoped_and_created_only_on_explicit_action() {
+        let _env_guard = PROCESS_ENV_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let profile = root("default-model-library");
+        fs::write(
+            profile.join(".aetherflow-local-test-profile"),
+            b"AetherFlow local test profile v1\n",
+        )
+        .unwrap();
+        let previous = std::env::var_os("AETHERFLOW_LOCAL_TEST_PROFILE");
+        std::env::set_var("AETHERFLOW_LOCAL_TEST_PROFILE", &profile);
+        let default = profile.join("AetherFlow/Models");
+        assert_eq!(default_models_root().unwrap(), default);
+        assert_eq!(snapshot().unwrap().models_root, Some(default.clone()));
+        assert!(!default.exists());
+        assert_eq!(ensure_models_root().unwrap(), default);
+        assert!(default.is_dir());
+        assert_eq!(library_root().unwrap(), Some(default));
+        let custom = profile.join("external");
+        fs::create_dir(&custom).unwrap();
+        choose_models_root(&custom).unwrap();
+        fs::remove_dir(&custom).unwrap();
+        assert!(ensure_models_root().unwrap_err().contains("reconnect"));
+        match previous {
+            Some(value) => std::env::set_var("AETHERFLOW_LOCAL_TEST_PROFILE", value),
+            None => std::env::remove_var("AETHERFLOW_LOCAL_TEST_PROFILE"),
+        }
+        fs::remove_dir_all(profile).unwrap();
+    }
+
+    #[test]
+    #[ignore = "downloads the official 184 MB checkpoint into an explicitly supplied marked local-test profile"]
+    fn official_sam_download_installs_verifies_and_binds() {
+        let _env_guard = PROCESS_ENV_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        assert!(
+            std::env::var_os("AETHERFLOW_LOCAL_TEST_PROFILE").is_some(),
+            "Supply an isolated, marked local-test profile"
+        );
+        let snapshot = install_model(ComponentId::RotoSamSmall)
+            .expect("official HTTPS download, hash verification and auto-binding");
+        let component = snapshot
+            .components
+            .iter()
+            .find(|row| row.id == ComponentId::RotoSamSmall)
+            .unwrap();
+        assert_eq!(component.status, ComponentStatus::Verified);
+        let expected = snapshot
+            .models_root
+            .unwrap()
+            .join("roto-model/sam2.1_hiera_small.pt");
+        assert_eq!(component.path, Some(expected.clone()));
+        assert_eq!(
+            component_binding(ComponentId::RotoSamSmall).unwrap(),
+            Some(expected.clone())
+        );
+        assert_eq!(
+            verified_roto_model_file(&expected)
+                .unwrap()
+                .metadata()
+                .unwrap()
+                .len(),
+            184_416_285
+        );
     }
 
     #[test]
@@ -1828,11 +2219,19 @@ mod tests {
         let (model_root, runtime_root) = ensure_flux_binding_for_selection(&initial).unwrap();
 
         let mut settings = crate::generation::Settings {
+            conditioning_png: None,
+            original_inputs: None,
+            video_workflow: None,
+            motion: None,
+            reference_subject_bbox: None,
+            reference_pose_mode: crate::generation::ReferencePoseMode::Automatic,
+            reference_pose: None,
             prompt: "A quiet geometric landscape study in muted natural colors".into(),
             seed: 1707,
             width: 128,
             height: 128,
             versions: Vec::new(),
+            video: None,
         };
         let run_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!(
             "out/local-test/runtime-connect-review-20261207/selected-provider-run-{}-{}",

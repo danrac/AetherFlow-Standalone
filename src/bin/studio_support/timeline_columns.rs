@@ -105,7 +105,10 @@ fn header_icon(ui: &mut egui::Ui, icon: icons::Icon, tip: &str) {
 
 pub(super) fn source_icon(doc: &Document, layer: &Layer) -> icons::Icon {
     use icons::Icon;
-    if layer.camera.is_some() || layer.light.is_some() {
+    if layer.camera.is_some() {
+        return Icon::Camera;
+    }
+    if layer.light.is_some() {
         return Icon::Cube;
     }
     let source = layer.source.as_deref();
@@ -231,7 +234,7 @@ impl Studio {
     pub(super) fn timeline_3d_switch(&mut self, ui: &mut egui::Ui, layer: &Layer) {
         let allowed = layer.kind != "adjustment"
             && layer.camera.is_none()
-            && !workspace::is_audio(&self.session.snapshot().document, layer);
+            && !workspace::is_audio(self.session.document(), layer);
         if ui
             .add_enabled_ui(allowed, |ui| {
                 switch(
@@ -391,5 +394,22 @@ fn columns_keep_room_for_layer_names_and_fit_the_timeline_divider() {
                 width
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod camera_icon_tests {
+    use super::*;
+
+    #[test]
+    fn timeline_camera_has_its_own_source_icon() {
+        let (doc, id) = aetherflow_headless::scene3d::create_camera(&editor::demo()).unwrap();
+        let camera = doc
+            .composition()
+            .layers
+            .iter()
+            .find(|layer| layer.id == id)
+            .unwrap();
+        assert!(matches!(source_icon(&doc, camera), icons::Icon::Camera));
     }
 }

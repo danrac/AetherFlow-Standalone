@@ -505,7 +505,10 @@ fn sandbox_bundle_paths_from_executable(
     })
 }
 
-const SANDBOX_CODESIGN_TIMEOUT: Duration = Duration::from_secs(5);
+// A fresh frozen GPU helper contains thousands of sealed runtime files; cold
+// disk verification can exceed five seconds. Keep a finite launch bound while
+// allowing the first verification after installation to finish.
+const SANDBOX_CODESIGN_TIMEOUT: Duration = Duration::from_secs(30);
 const SANDBOX_CODESIGN_OUTPUT_LIMIT: usize = 1024 * 1024;
 
 pub(crate) fn run_bounded_output(

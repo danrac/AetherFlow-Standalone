@@ -2,7 +2,10 @@ use crate::{
     document::{Document, Time, Track},
     error, Result,
 };
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{
+    atomic::{AtomicU64, Ordering},
+    Arc,
+};
 static SESSION_ID: AtomicU64 = AtomicU64::new(1);
 #[derive(Clone, Debug)]
 pub struct Snapshot {
@@ -145,7 +148,7 @@ pub struct History {
 pub struct Session {
     id: u64,
     revision: u64,
-    document: Document,
+    document: Arc<Document>,
     undo: Vec<Change>,
     redo: Vec<Change>,
     saved: Option<Document>,
@@ -156,7 +159,7 @@ impl Session {
         Ok(Self {
             id: SESSION_ID.fetch_add(1, Ordering::Relaxed),
             revision: 0,
-            document,
+            document: Arc::new(document),
             undo: vec![],
             redo: vec![],
             saved: None,
@@ -167,7 +170,7 @@ impl Session {
             return Err(error("MISSING_OBJECT", id, "composition not found"));
         }
         if self.document.composition().id != id {
-            self.document.active_composition = Some(id.into());
+            Arc::make_mut(&mut self.document).active_composition = Some(id.into());
             self.revision = self.next_revision()?;
         }
         Ok(())
@@ -176,9 +179,19 @@ impl Session {
         Snapshot {
             session_id: self.id,
             revision: self.revision,
-            document: self.document.clone(),
+            document: self.document.as_ref().clone(),
         }
     }
+    /// Read the current document on the session owner thread without cloning it.
+    pub fn document(&self) -> &Document {
+        &self.document
+    }
+
+    /// Share the immutable current revision with UI work that can change the session.
+    pub fn shared_document(&self) -> Arc<Document> {
+        Arc::clone(&self.document)
+    }
+
     /// Return the stable identity for this editing session without cloning its document.
     pub fn session_id(&self) -> u64 {
         self.id
@@ -216,16 +229,16 @@ impl Session {
         let active = self.document.composition().id.clone();
         while self.undo.len() > index {
             let c = self.undo.pop().unwrap();
-            self.document = c.before.clone();
+            self.document = Arc::new(c.before.clone());
             self.redo.push(c);
         }
         while self.undo.len() < index {
             let c = self.redo.pop().unwrap();
-            self.document = c.after.clone();
+            self.document = Arc::new(c.after.clone());
             self.undo.push(c);
         }
         if self.document.compositions.iter().any(|c| c.id == active) {
-            self.document.active_composition = Some(active);
+            Arc::make_mut(&mut self.document).active_composition = Some(active);
         }
         for c in self.undo.iter_mut().chain(self.redo.iter_mut()) {
             c.group = None;
@@ -257,9 +270,13 @@ impl Session {
     }
     pub fn dirty(&self) -> bool {
         self.saved.as_ref().is_none_or(|saved| {
+            let current = self.document();
+            if saved.active_composition == current.active_composition {
+                return saved != current;
+            }
             let mut saved = saved.clone();
-            saved.active_composition = self.document.active_composition.clone();
-            saved != self.document
+            saved.active_composition = current.active_composition.clone();
+            &saved != current
         })
     }
     pub fn current(&self, s: &Snapshot) -> bool {
@@ -287,7 +304,7 @@ impl Session {
             return false;
         }
 
-        let mut rebased = self.document.clone();
+        let mut rebased = self.document.as_ref().clone();
         let current_changed = relocate_particle_bakes(&mut rebased, relocations);
         let next_revision = if current_changed {
             match self.next_revision() {
@@ -299,7 +316,7 @@ impl Session {
         };
 
         if let Some(revision) = next_revision {
-            self.document = rebased;
+            self.document = Arc::new(rebased);
             self.revision = revision;
             for change in self.undo.iter_mut().chain(self.redo.iter_mut()) {
                 change.group = None;
@@ -313,7 +330,7 @@ impl Session {
             relocate_particle_bakes(&mut change.before, relocations);
             relocate_particle_bakes(&mut change.after, relocations);
         }
-        self.saved = Some(self.document.clone());
+        self.saved = Some(self.document.as_ref().clone());
         true
     }
     fn expect(&self, revision: u64) -> Result<()> {
@@ -353,7 +370,7 @@ impl Session {
                 "batch exceeds 4096 commands",
             ));
         }
-        let mut next = self.document.clone();
+        let mut next = self.document.as_ref().clone();
         for command in commands {
             let property = match command {
                 Command::Property { property, .. } => Some(property.as_str()),
@@ -718,15 +735,26 @@ impl Session {
             }
         }
         crate::lighting::prune(&mut next);
+        if let Some(catchers) = next
+            .extensions
+            .get_mut(crate::camera_solve::SHADOW_CATCHERS)
+            .and_then(|value| value.as_object_mut())
+        {
+            catchers.retain(|id, _| {
+                next.compositions
+                    .iter()
+                    .any(|comp| comp.layers.iter().any(|layer| &layer.id == id))
+            });
+        }
         next.validate()?;
-        if next == self.document {
+        if next == *self.document {
             return Ok(self.revision);
         }
         let revision = self.next_revision()?;
         let change = Change {
             group,
             label: action_label(&self.document, &next, commands),
-            before: self.document.clone(),
+            before: self.document.as_ref().clone(),
             after: next.clone(),
         };
         if group.is_some()
@@ -741,7 +769,7 @@ impl Session {
             self.undo.remove(0);
         }
         self.redo.clear();
-        self.document = next;
+        self.document = Arc::new(next);
         self.revision = revision;
         Ok(self.revision)
     }
@@ -757,11 +785,11 @@ impl Session {
         for c in &mut self.undo {
             c.group = None;
         }
-        self.document = change.before.clone();
+        self.document = Arc::new(change.before.clone());
         if self.document.composition().id != active
             && self.document.compositions.iter().any(|c| c.id == active)
         {
-            self.document.active_composition = Some(active);
+            Arc::make_mut(&mut self.document).active_composition = Some(active);
         }
         self.redo.push(change);
         self.revision = revision;
@@ -776,11 +804,11 @@ impl Session {
         let mut change = self.redo.pop().unwrap();
         change.group = None;
         let active = self.document.composition().id.clone();
-        self.document = change.after.clone();
+        self.document = Arc::new(change.after.clone());
         if self.document.composition().id != active
             && self.document.compositions.iter().any(|c| c.id == active)
         {
-            self.document.active_composition = Some(active);
+            Arc::make_mut(&mut self.document).active_composition = Some(active);
         }
         self.undo.push(change);
         self.revision = revision;

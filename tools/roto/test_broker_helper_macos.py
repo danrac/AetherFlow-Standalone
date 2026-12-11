@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -82,6 +83,7 @@ def inherited_high_fd():
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--helper-app", required=True, type=Path)
+    parser.add_argument("--checkpoint", type=Path, help="verified separately installed SAM checkpoint; use model-free helper transport")
     args = parser.parse_args()
     helper = args.helper_app.resolve() / "Contents/MacOS/afs-roto-sandbox"
     if not helper.is_file():
@@ -90,7 +92,7 @@ def main() -> int:
     request = make_request(token)
     with inherited_high_fd() as high_fd:
         process = subprocess.Popen(
-            [str(helper)],
+            [str(helper)] + (["--external-model"] if args.checkpoint else []),
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -105,6 +107,17 @@ def main() -> int:
                 result.extend(chunk)
             return bytes(result)
         try:
+            if args.checkpoint:
+                manifest = json.loads((Path(__file__).resolve().parents[2] / "native/roto/model-manifest.json").read_text())
+                if args.checkpoint.stat().st_size != 184_416_285:
+                    raise RuntimeError("External checkpoint size differs from enrollment")
+                with args.checkpoint.open("rb") as checkpoint:
+                    if hashlib.file_digest(checkpoint, "sha256").hexdigest() != manifest["sha256"]:
+                        raise RuntimeError("External checkpoint checksum differs from enrollment")
+                    checkpoint.seek(0)
+                    process.stdin.write(struct.pack(">Q", 184_416_285))
+                    while chunk := checkpoint.read(1024 * 1024):
+                        process.stdin.write(chunk)
             process.stdin.write(request);process.stdin.flush()
             previews=0
             while True:

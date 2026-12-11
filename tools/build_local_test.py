@@ -46,6 +46,18 @@ MARKER = "LOCAL-TEST-BUILD.json"
 CAPTION_PAYLOAD_LIMIT = 350 * 1024 * 1024
 CAPTION_ENTRY_LIMIT = 512
 FLUX_NODE_WORKER_FILES = (
+    "one_to_all_worker.py",
+    "one_to_all_media.py",
+    "one_to_all_stage.py",
+    "one_to_all_core.zip",
+    "wan_fastmetal_encode.py",
+    "wan_fastmetal_worker.py",
+    "wan_fastmetal_sample.py",
+    "wan_fastmetal_decode.py",
+    "wan_fastmetal_core.zip",
+
+    "wan_node_worker.py",
+    "wan_quality_worker.py",
     "flux_node_worker.py",
     "storyboard_flux.py",
     "lineart_pilot.py",
@@ -76,9 +88,19 @@ def tree_sha256(root: Path, *, exclude: frozenset[str] = frozenset()) -> str:
 def source_sha256() -> str:
     digest = hashlib.sha256()
     for relative in (
+        "tools/generation/one_to_all_worker.py",
+        "tools/generation/one_to_all_media.py",
+        "tools/generation/one_to_all_stage.py",
+        "tools/generation/one_to_all_core.zip",
+        "tools/generation/wan_fastmetal_encode.py",
+        "tools/generation/wan_fastmetal_worker.py",
+        "tools/generation/wan_fastmetal_sample.py",
+        "tools/generation/wan_fastmetal_decode.py",
+        "tools/generation/wan_fastmetal_core.zip",
+        "tools/generation/wan_fastmetal_core",
         "APP_VERSION", "Cargo.toml", "Cargo.lock", "build.rs",
         "src", "shaders", "native", "examples/plugins", "vendor/egui-wgpu", "tools/build_local_test.py",
-        "tools/generation/flux_node_worker.py", "tools/generation/storyboard_flux.py",
+        "tools/generation/wan_quality_worker.py", "tools/generation/wan_node_worker.py", "tools/generation/flux_node_worker.py", "tools/generation/storyboard_flux.py",
         "tools/generation/lineart_pilot.py", "tools/generation/flux_image_output.py",
     ):
         path = ROOT / relative
@@ -584,6 +606,7 @@ def stage_app(
     validation_report_path: Path | None = None,
     manifest_output: Path | None = None,
     movie_helper_app: Path | None = None,
+    template_app: Path | None = None,
 ) -> dict:
     if sys.platform != "darwin":
         raise SystemExit("The local macOS test app can only be staged on macOS")
@@ -592,7 +615,7 @@ def stage_app(
     verify_requested_helper(roto_helper_app, "roto", "afs-roto-sandbox")
     verify_requested_helper(camera_helper_app, "camera", "afs-camera-sandbox")
     profile = prepare_local_test_profile(profile_root)
-    base = OUT.parent / "prototype" / f"AetherFlow External Effects {VERSION} Sandboxed Test.app"
+    base = template_app or OUT.parent / "prototype" / f"AetherFlow External Effects {VERSION} Sandboxed Test.app"
     if not base.is_dir():
         raise SystemExit(f"Missing packaged resource template: {base}")
     validate_source_packages()
@@ -773,6 +796,7 @@ def build_pkg() -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--template-app", type=Path, help="explicit previous model-free resource template when updating app versions")
     parser.add_argument("--skip-build", action="store_true", help="stage the existing target/release binaries")
     parser.add_argument(
         "--movie-helper",
@@ -855,6 +879,7 @@ def main() -> None:
         args.validation_report,
         manifest_path if fresh_manifest else None,
         movie_helper_app=movie_helper,
+        template_app=args.template_app,
     )
     if args.pkg:
         build_pkg()

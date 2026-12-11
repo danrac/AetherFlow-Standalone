@@ -281,6 +281,12 @@ impl Studio {
                         Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1., 1.)),
                         Color32::WHITE,
                     );
+                    self.paint_layer_bounds(
+                        &painter.with_clip_rect(content),
+                        &view_doc,
+                        r.min,
+                        scale,
+                    );
                     for l in c
                         .layers
                         .iter()

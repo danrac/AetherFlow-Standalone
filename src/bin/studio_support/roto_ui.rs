@@ -107,13 +107,25 @@ impl RuntimeAvailability {
 
     fn color(self) -> Color32 {
         match self {
-            Self::Ready => Color32::from_rgb(119, 205, 157),
+            Self::Ready => Color32::from_rgb(105, 199, 182),
             Self::Partial => Color32::from_rgb(242, 190, 105),
-            Self::Missing => Color32::from_rgb(239, 126, 126),
+            Self::Missing => Color32::from_rgb(240, 178, 93),
             Self::Disabled => Color32::from_rgb(160, 168, 180),
             Self::Checking => Color32::from_rgb(185, 190, 199),
         }
     }
+}
+
+fn runtime_install_button(ui: &mut egui::Ui, label: &str, enabled: bool) -> egui::Response {
+    ui.horizontal(|ui| {
+        ui.add_enabled(
+            enabled,
+            egui::Button::new(egui::RichText::new(label).color(Color32::from_rgb(16, 18, 21)))
+                .fill(Color32::from_rgb(105, 199, 182))
+                .min_size(egui::vec2(0., 24.)),
+        )
+    })
+    .inner
 }
 
 fn runtime_card(
@@ -122,24 +134,38 @@ fn runtime_card(
     status: RuntimeAvailability,
     body: impl FnOnce(&mut egui::Ui),
 ) -> egui::Response {
+    runtime_labeled_card(ui, title, status, status.label(), body)
+}
+
+fn runtime_labeled_card(
+    ui: &mut egui::Ui,
+    title: &str,
+    status: RuntimeAvailability,
+    label: &str,
+    body: impl FnOnce(&mut egui::Ui),
+) -> egui::Response {
     egui::Frame::new()
-        .fill(Color32::from_rgb(29, 32, 38))
-        .stroke(egui::Stroke::new(1., Color32::from_rgb(58, 64, 73)))
-        .corner_radius(8.)
-        .inner_margin(egui::Margin::same(10))
+        .fill(Color32::from_rgb(43, 47, 53))
+        .stroke(egui::Stroke::new(
+            1.,
+            if matches!(
+                status,
+                RuntimeAvailability::Missing
+                    | RuntimeAvailability::Checking
+                    | RuntimeAvailability::Disabled
+            ) {
+                Color32::from_rgb(58, 64, 72)
+            } else {
+                status.color().gamma_multiply(0.65)
+            },
+        ))
+        .corner_radius(6.)
+        .inner_margin(egui::Margin::same(8))
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            ui.horizontal_wrapped(|ui| {
-                ui.strong(title);
-                ui.add_space(4.);
-                egui::Frame::new()
-                    .fill(status.color().gamma_multiply(0.14))
-                    .corner_radius(4.)
-                    .inner_margin(egui::Margin::symmetric(6, 2))
-                    .show(ui, |ui| ui.colored_label(status.color(), status.label()));
-            });
+            ui.small(egui::RichText::new(label).color(Color32::from_rgb(174, 182, 194)));
+            ui.strong(title);
             ui.add_space(4.);
-            ui.separator();
             body(ui);
         })
         .response
@@ -434,9 +460,9 @@ fn roto_runtime_availability(
 ) -> RuntimeAvailability {
     use aetherflow_headless::plugin_api::PluginExecutionPolicy;
     if policy == PluginExecutionPolicy::MacOsSandboxRequired {
-        // The signed helper reports its bundled worker and checkpoint as one
-        // capability. Loose model bindings do not select that checkpoint.
-        if helper_ready {
+        // The helper probe proves its runtime, independently of the separately
+        // installed and verified checkpoint.
+        if helper_ready && valid_legacy_model {
             RuntimeAvailability::Ready
         } else {
             RuntimeAvailability::Partial
@@ -524,6 +550,7 @@ pub struct State {
         Option<mpsc::Receiver<Result<aetherflow_headless::runtime_locations::Snapshot, String>>>,
     runtime_locations_busy: Option<String>,
     runtime_locations_force_check: bool,
+    runtime_search: String,
 }
 // Propagate from an actual painted foreground anchor, never invent a prompt on a new frame.
 fn propagation_range(o: &roto::Object, frame: i64) -> Option<(i64, i64, i64, bool)> {
@@ -1396,13 +1423,24 @@ impl Studio {
         egui::Window::new("Runtime Manager")
             .vscroll(true)
             .open(&mut open)
-            .default_width(680.)
+            .default_width(1000.)
+            .default_height(740.)
             .show(ctx, |ui| {
                 self.runtime_manager(ui, ctx);
             });
         self.roto.manager_open = open;
     }
     pub(super) fn runtime_manager(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let previous_style = ui.style().clone();
+        ui.style_mut()
+            .text_styles
+            .insert(egui::TextStyle::Body, egui::FontId::proportional(13.));
+        ui.style_mut()
+            .text_styles
+            .insert(egui::TextStyle::Button, egui::FontId::proportional(13.));
+        ui.style_mut()
+            .text_styles
+            .insert(egui::TextStyle::Small, egui::FontId::proportional(11.));
         self.ensure_roto_capability_check(ctx);
         self.poll_caption_package(ctx);
         let project_root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
@@ -1519,7 +1557,19 @@ impl Studio {
                 aetherflow_headless::plugin_api::plugin_execution_policy(),
                 helper_ready,
                 location.is_ok(),
-                valid_legacy_model,
+                if aetherflow_headless::plugin_api::plugin_execution_policy()
+                    == aetherflow_headless::plugin_api::PluginExecutionPolicy::MacOsSandboxRequired
+                {
+                    matches!(
+                        component_status(
+                            aetherflow_headless::runtime_locations::ComponentId::RotoSamSmall
+                        ),
+                        aetherflow_headless::runtime_locations::ComponentStatus::Verified
+                            | aetherflow_headless::runtime_locations::ComponentStatus::Qualified
+                    )
+                } else {
+                    valid_legacy_model
+                },
             ),
             roto_enabled,
         );
@@ -1553,19 +1603,6 @@ impl Studio {
             .iter()
             .filter(|status| **status == RuntimeAvailability::Ready)
             .count();
-        ui.horizontal(|ui| {
-            if ui.button("Refresh model list").clicked() {
-                runtime_catalog::refresh(
-                    ctx,
-                    project_root.clone(),
-                    pilot_root.clone(),
-                    local_store_root.clone(),
-                );
-            }
-            if runtime_catalog::loading() {
-                ui.weak("Checking known local paths…");
-            }
-        });
         let storage = bytes
             .as_ref()
             .map(|n| format!("{:.1} MiB", (*n + language_bytes) as f64 / 1048576.))
@@ -1578,21 +1615,32 @@ impl Studio {
         } else {
             RuntimeAvailability::Missing
         };
-        let tile_width = (ui.available_width() - 16.).max(0.) / 3.;
-        ui.columns(3, |columns| {
-            for (column, (title, value, status)) in columns.iter_mut().zip([
-                ("MANAGED STORAGE", storage.as_str(), None),
+        let tile_columns = if ui.available_width() >= 600. { 4 } else { 2 };
+        let tile_width =
+            (ui.available_width() - (tile_columns - 1) as f32 * 8.).max(0.) / tile_columns as f32;
+        ui.columns(tile_columns, |columns| {
+            for (index, (title, value, status)) in [
+                (
+                    "AETHERFLOW",
+                    include_str!("../../../APP_VERSION").trim(),
+                    None,
+                ),
+                ("SAM & CAPTION FILES", storage.as_str(), None),
                 ("MANAGED GROUPS", ready.as_str(), Some(ready_status)),
                 ("PROCESSING", "Offline · on demand", None),
-            ]) {
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let column = &mut columns[index % tile_columns];
                 egui::Frame::new()
-                    .fill(Color32::from_rgb(29, 32, 38))
+                    .fill(Color32::from_rgb(43, 47, 53))
                     .stroke(egui::Stroke::new(1., Color32::from_rgb(58, 64, 73)))
                     .corner_radius(7.)
                     .inner_margin(egui::Margin::symmetric(7, 8))
                     .show(column, |ui| {
                         ui.set_min_width((tile_width - 14.).max(0.));
-                        ui.vertical_centered(|ui| {
+                        ui.vertical(|ui| {
                             ui.small(egui::RichText::new(title).weak());
                             if let Some(status) = status {
                                 ui.colored_label(
@@ -1607,9 +1655,14 @@ impl Studio {
             }
         });
         ui.add_space(8.);
-        self.model_library_controls(ui, ctx);
-        ui.add_space(8.);
-        self.runtime_locations_controls(ui, ctx);
+        self.runtime_install_cards(ui, ctx);
+        ui.add_space(12.);
+        egui::CollapsingHeader::new("Library folder & backups")
+            .default_open(false)
+            .show(ui, |ui| self.model_library_controls(ui, ctx));
+        egui::CollapsingHeader::new("Advanced · providers, bindings & verification")
+            .default_open(false)
+            .show(ui, |ui| self.runtime_locations_controls(ui, ctx));
         ui.add_space(8.);
         egui::CollapsingHeader::new("Image & HDRI")
             .default_open(false)
@@ -1752,7 +1805,7 @@ impl Studio {
                     );
                     runtime_component_enabled_row(
                         ui,
-                        "Translation · OPUS English → Spanish",
+                        "Translation · OPUS English to Spanish",
                         translation_model_available,
                         captions_enabled,
                     );
@@ -1780,9 +1833,9 @@ impl Studio {
                         }
                         if sandbox_required {
                             let helper_label = match self.roto.capability.as_ref() {
-                                Some(Ok(_)) if helper_ready => "Signed helper + bundled model: Ready",
-                                Some(_) => "Signed helper + bundled model: Unavailable",
-                                None => "Signed helper + bundled model: Checking",
+                                Some(Ok(_)) if helper_ready => "Signed helper runtime: Ready",
+                                Some(_) => "Signed helper runtime: Unavailable",
+                                None => "Signed helper runtime: Checking",
                             };
                             ui.label(helper_label);
                         } else {
@@ -1798,7 +1851,7 @@ impl Studio {
                         ));
                     });
                     if sandbox_required {
-                        ui.small("The signed helper uses its bundled model; external SAM bindings do not change it.");
+                        ui.small("The signed helper uses the verified SAM checkpoint connected above. Install model downloads and connects it automatically.");
                     }
                     if let Some(Err(error)) = &self.roto.capability {
                         ui.weak(format!("Helper check: {error}"));
@@ -1853,7 +1906,7 @@ impl Studio {
                         library_available,
                         self.roto.job.is_some(),
                     )
-                        .on_hover_text("The signed macOS helper continues to use its bundled model.")
+                        .on_hover_text("For current signed builds, use Install model in the model cards above.")
                         .clicked()
                     {
                         if let Some(path) = rfd::FileDialog::new()
@@ -1877,7 +1930,215 @@ impl Studio {
                     ui.small("Frozen mattes remain available without the model.");
                 });
             });
-        ui.label(&self.status);
+        ui.set_style(previous_style);
+    }
+
+    fn runtime_install_cards(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        use aetherflow_headless::runtime_locations::{self, ComponentId, ComponentStatus};
+        let locations = self.roto.runtime_locations.clone();
+        let busy = self.roto.runtime_locations_busy.is_some()
+            || self.roto.library_busy.is_some()
+            || self.roto.library_check.is_some()
+            || self.roto.backup_job.is_some();
+        ui.horizontal_wrapped(|ui| {
+            ui.add(
+                egui::TextEdit::singleline(&mut self.roto.runtime_search)
+                    .hint_text("Search components")
+                    .desired_width(230.),
+            );
+            if ui
+                .add_enabled(!busy, egui::Button::new("Refresh status"))
+                .clicked()
+            {
+                self.roto.runtime_locations = None;
+                self.roto.runtime_locations_force_check = true;
+                self.roto.library_snapshot = None;
+                self.roto.library_force_check = true;
+                let root = locations
+                    .as_ref()
+                    .and_then(|snapshot| snapshot.models_root.clone());
+                runtime_catalog::refresh(
+                    ctx,
+                    PathBuf::from(env!("CARGO_MANIFEST_DIR")),
+                    runtime_catalog::pilot_root(root.clone()),
+                    root.unwrap_or_default(),
+                );
+            }
+        });
+        if let Some(root) = locations
+            .as_ref()
+            .and_then(|snapshot| snapshot.models_root.as_ref())
+        {
+            ui.horizontal_wrapped(|ui| {
+                ui.small("MODEL FOLDER");
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(root.display().to_string())
+                            .small()
+                            .weak(),
+                    )
+                    .wrap(),
+                );
+                if ui.small_button("Copy path").clicked() {
+                    ctx.copy_text(root.display().to_string());
+                }
+                if ui
+                    .add_enabled(!busy, egui::Button::new("Change…").small())
+                    .clicked()
+                {
+                    if let Some(path) = rfd::FileDialog::new()
+                        .set_title("Choose AetherFlow Model Library")
+                        .set_directory(root)
+                        .pick_folder()
+                    {
+                        self.start_model_library_operation(
+                            ctx,
+                            "Saving library folder…",
+                            move || aetherflow_headless::model_library::choose_root(&path),
+                        );
+                    }
+                }
+            });
+        }
+        ui.small(
+            "Choose a model below. Downloads stay in your AetherFlow library between app updates.",
+        );
+        ui.add_space(10.);
+        ui.colored_label(
+            Color32::from_rgb(174, 182, 194),
+            egui::RichText::new("−   AI MODELS & RUNTIMES")
+                .small()
+                .strong(),
+        );
+        ui.add_space(6.);
+        let query = self.roto.runtime_search.trim().to_lowercase();
+        let cards = [
+            (
+                ComponentId::RotoSamSmall,
+                "SAM 2.1 Small",
+                "Roto Brush · segmentation · 176 MiB download · Apache 2.0",
+            ),
+            (
+                ComponentId::Flux2KleinModel,
+                "FLUX.2 Klein 4B",
+                "Image generation · requires a compatible MFLUX runtime",
+            ),
+            (
+                ComponentId::CaptionPackage,
+                "Speech & translation",
+                "Whisper Tiny · OPUS English to Spanish",
+            ),
+            (
+                ComponentId::MfluxRuntime,
+                "MFLUX runtime",
+                "Python environment for FLUX image generation",
+            ),
+        ];
+        let visible = cards
+            .into_iter()
+            .filter(|(_, name, detail)| {
+                query.is_empty() || format!("{name} {detail}").to_lowercase().contains(&query)
+            })
+            .collect::<Vec<_>>();
+        if visible.is_empty() {
+            ui.weak("No matching components.");
+        }
+        let column_count = if ui.available_width() >= 620. { 2 } else { 1 };
+        for row in visible.chunks(column_count) {
+            ui.columns(column_count, |columns| {
+                for (column, (id, title, detail)) in columns.iter_mut().zip(row.iter().copied()) {
+                    let component = locations.as_ref().and_then(|snapshot| {
+                        snapshot
+                            .components
+                            .iter()
+                            .find(|component| component.id == id)
+                    });
+                    let availability = match component.map(|component| component.status) {
+                        Some(ComponentStatus::Verified | ComponentStatus::Qualified) => {
+                            RuntimeAvailability::Ready
+                        }
+                        Some(ComponentStatus::Detected) => RuntimeAvailability::Partial,
+                        Some(_) => RuntimeAvailability::Missing,
+                        None => RuntimeAvailability::Checking,
+                    };
+                    let label = match component.map(|component| component.status) {
+                        Some(ComponentStatus::Verified) => "VERIFIED FILES",
+                        Some(ComponentStatus::Qualified) => "QUALIFIED",
+                        Some(ComponentStatus::Detected) => "DETECTED",
+                        Some(ComponentStatus::RuntimeMissing) => "RUNTIME REQUIRED",
+                        Some(ComponentStatus::Missing) => "NOT INSTALLED",
+                        None => "CHECKING",
+                    };
+                    runtime_labeled_card(column, title, availability, label, |ui| {
+                        ui.set_min_height(72.);
+                        ui.label(egui::RichText::new(detail).small().weak());
+                        if let Some(component) = component
+                            .filter(|component| component.status != ComponentStatus::Missing)
+                        {
+                            ui.small(runtime_location_status_label(component.status));
+                        }
+                        ui.add_space(4.);
+                        if id == ComponentId::RotoSamSmall {
+                            if runtime_install_button(ui, "Install model", !busy).clicked() {
+                                self.start_runtime_locations_operation(
+                                    ctx,
+                                    "Downloading & verifying SAM 2.1 Small…",
+                                    || runtime_locations::install_model(ComponentId::RotoSamSmall),
+                                );
+                            }
+                            ui.small("Downloads, verifies and connects the model automatically.");
+                            ui.small("Roto processing also requires the signed Roto helper.");
+                        } else if id == ComponentId::CaptionPackage {
+                            self.caption_runtime_controls(
+                                ui,
+                                ctx,
+                                aetherflow_headless::language::runtime_status(),
+                            );
+                            if self
+                                .roto
+                                .caption_package
+                                .as_ref()
+                                .is_some_and(|package| !package.payload_available)
+                            {
+                                ui.small("Install source unavailable in this app build.");
+                            }
+                        } else {
+                            if runtime_install_button(ui, "Connect existing folder…", !busy)
+                                .clicked()
+                            {
+                                if let Some(path) = rfd::FileDialog::new()
+                                    .set_title(format!("Connect {title}"))
+                                    .pick_folder()
+                                {
+                                    self.start_runtime_locations_operation(
+                                        ctx,
+                                        format!("Connecting {title}…"),
+                                        move || {
+                                            runtime_locations::ensure_models_root()?;
+                                            runtime_locations::bind_component(id, &path)
+                                        },
+                                    );
+                                }
+                            }
+                            ui.small("Automatic download is not yet available for this component.");
+                        }
+                    });
+                }
+            });
+            ui.add_space(8.);
+        }
+        if runtime_catalog::loading() {
+            ui.small("Checking local model catalog…");
+        }
+        if let Some(label) = &self.roto.runtime_locations_busy {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(label);
+            });
+        }
+        if let Some(error) = &self.roto.runtime_locations_error {
+            ui.colored_label(Color32::from_rgb(240, 178, 93), error);
+        }
     }
 
     fn caption_runtime_controls(
@@ -1913,7 +2174,7 @@ impl Studio {
             ),
             (
                 aetherflow_headless::caption_runtime::CaptionComponent::Translate,
-                "Translate · OPUS English → Spanish",
+                "Translate · OPUS English to Spanish",
                 aetherflow_headless::language::Operation::Translate,
                 runtime.translation_bytes,
             ),
@@ -1940,7 +2201,7 @@ impl Studio {
                 }
                 _ => "Not included".to_string(),
             };
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.label(label);
                 ui.small(status_text);
                 if installed && !damaged && !repairable {
@@ -1957,7 +2218,7 @@ impl Studio {
             });
         }
         if repairable {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 if model_write_button(ui, "Repair", library_available, busy).clicked() {
                     self.start_caption_repair(ctx);
                 }
@@ -3343,9 +3604,18 @@ mod tests {
                 PluginExecutionPolicy::MacOsSandboxRequired,
                 true,
                 false,
-                false
+                true
             ),
             RuntimeAvailability::Ready
+        );
+        assert_eq!(
+            roto_runtime_availability(
+                PluginExecutionPolicy::MacOsSandboxRequired,
+                true,
+                false,
+                false
+            ),
+            RuntimeAvailability::Partial
         );
         assert_eq!(
             roto_runtime_availability(
@@ -3441,14 +3711,125 @@ mod tests {
                     _ => None,
                 })
                 .collect::<Vec<_>>();
-            assert!(labels.iter().any(|label| label == "Captions"));
-            assert!(labels.iter().any(|label| label == "Roto Brush"));
+            output.textures_delta.clear();
+            assert!(labels.iter().any(|label| label == "SAM 2.1 Small"));
+            assert!(labels.iter().any(|label| label == "Install model"));
             assert!(!labels
                 .iter()
                 .any(|label| label.contains("Package locations")));
             output.textures_delta.clear();
         }
         assert!(studio.roto.job.is_none());
+    }
+
+    #[test]
+    #[ignore = "explicit native-Metal offscreen Runtime Manager screenshot"]
+    fn capture_runtime_manager_cep_layout() {
+        use aetherflow_headless::runtime_locations::{
+            ComponentId, ComponentResolution, ComponentStatus, ImageProvider, Snapshot,
+        };
+        let out = std::env::var_os("AFS_PROPERTY_CAPTURE_DIR")
+            .map(PathBuf::from)
+            .expect("absolute capture directory");
+        assert!(out.is_absolute());
+        std::fs::create_dir_all(&out).unwrap();
+        for width in [1000u32, 360u32] {
+            let (tx, _) = mpsc::sync_channel(1);
+            let (_, rx) = mpsc::sync_channel(1);
+            let mut studio = Studio::from_parts(tx, rx, std::env::temp_dir());
+            studio.roto.capability_check_started = true;
+            studio.roto.capability = Some(Err("Not installed in preview fixture".into()));
+            studio.roto.caption_package = Some(caption_package_absent());
+            studio.roto.runtime_locations = Some(Snapshot {
+                models_root: Some(PathBuf::from(
+                    "/Users/artist/Library/Application Support/AetherFlow/Models",
+                )),
+                image_provider: ImageProvider::Flux2Klein,
+                components: [
+                    ComponentId::RotoSamSmall,
+                    ComponentId::Flux2KleinModel,
+                    ComponentId::MfluxRuntime,
+                    ComponentId::CaptionPackage,
+                ]
+                .into_iter()
+                .map(|id| ComponentResolution {
+                    id,
+                    path: None,
+                    status: ComponentStatus::Missing,
+                    bytes: None,
+                    detail: String::new(),
+                })
+                .collect(),
+                caption_transcribe: ComponentStatus::Missing,
+                caption_translate: ComponentStatus::Missing,
+            });
+            let context = super::super::property_ui_capture::capture_context();
+            context.all_styles_mut(theme::apply);
+            let height = if width > 600 { 840 } else { 1300 };
+            let output = context.run_ui(
+                super::super::property_ui_capture::capture_raw_input(width, height, 1.),
+                |root| {
+                    egui::CentralPanel::default()
+                        .frame(egui::Frame::new().fill(theme::PANEL).inner_margin(14))
+                        .show(root, |ui| {
+                            ui.strong("RUNTIME MANAGER");
+                            ui.add_space(8.);
+                            studio.runtime_manager(ui, &context);
+                        });
+                },
+            );
+            let path = out.join(format!("runtime-manager-{width}.png"));
+            super::super::property_ui_capture::render_full_output_to_png(
+                &context, output, width, height, &path,
+            );
+            eprintln!("captured {}", path.display());
+        }
+    }
+
+    #[test]
+    fn runtime_install_search_keeps_verification_distinct_from_inference() {
+        use aetherflow_headless::runtime_locations::{
+            ComponentId, ComponentResolution, ComponentStatus, ImageProvider, Snapshot,
+        };
+        let (tx, _) = mpsc::sync_channel(1);
+        let (_, rx) = mpsc::sync_channel(1);
+        let mut studio = Studio::from_parts(tx, rx, std::env::temp_dir());
+        studio.roto.runtime_search = "sam".into();
+        studio.roto.runtime_locations = Some(Snapshot {
+            models_root: Some(PathBuf::from("/tmp/AetherFlow/Models")),
+            image_provider: ImageProvider::Flux2Klein,
+            components: vec![ComponentResolution {
+                id: ComponentId::RotoSamSmall,
+                path: None,
+                status: ComponentStatus::Verified,
+                bytes: Some(184_416_285),
+                detail: String::new(),
+            }],
+            caption_transcribe: ComponentStatus::Missing,
+            caption_translate: ComponentStatus::Missing,
+        });
+        let before = studio.session.revision();
+        let ctx = egui::Context::default();
+        let mut output = ctx.run_ui(egui::RawInput::default(), |root| {
+            egui::CentralPanel::default().show(root, |ui| studio.runtime_install_cards(ui, &ctx));
+        });
+        let text = output
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) => Some(text.galley.text().to_string()),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        output.textures_delta.clear();
+        assert!(text.iter().any(|text| text == "SAM 2.1 Small"));
+        assert!(text.iter().any(|text| text == "Install model"));
+        assert!(text.iter().any(|text| text == "VERIFIED FILES"));
+        assert!(!text
+            .iter()
+            .any(|text| text == "READY" || text == "FLUX.2 Klein 4B"));
+        assert!(studio.roto.runtime_locations_busy.is_none());
+        assert_eq!(studio.session.revision(), before);
     }
 
     #[test]
@@ -3605,7 +3986,7 @@ mod tests {
                                 |ui| {
                                     runtime_component_row(
                                         ui,
-                                        "Translation · OPUS English → Spanish",
+                                        "Translation · OPUS English to Spanish",
                                         false,
                                         "Model files not found",
                                     );

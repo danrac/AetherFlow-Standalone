@@ -1,0 +1,18 @@
+name: Release tooling checks
+on:
+  push:
+    paths: ['tools/package_release.py', 'tools/test_package_release.py', '.github/workflows/release-tooling.yml']
+  pull_request:
+    paths: ['tools/package_release.py', 'tools/test_package_release.py', '.github/workflows/release-tooling.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  release-gates:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test model exclusion, bundle containment, and provenance
+        run: python3 tools/test_package_release.py
+      - name: Check release CLI
+        run: python3 tools/package_release.py --help

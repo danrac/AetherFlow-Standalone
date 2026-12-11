@@ -36,6 +36,11 @@ class DistributionMetadataTests(unittest.TestCase):
             "model_sha256": "b" * 64,
         }
         validate_roto_bundle_metadata(valid, model)
+        validate_roto_bundle_metadata(
+            {**valid, "model_included": False, "external_model_transport": "stdio-checkpoint-v1"}, model
+        )
+        with self.assertRaisesRegex(SystemExit, "does not match the broker policy"):
+            validate_roto_bundle_metadata({**valid, "model_included": False}, model)
         for changed in (
             {**valid, "strict_mode": "mps-only-stdio-broker-v1"},
             {**valid, "strict_mode": "mps-only-stdio-broker-v2"},

@@ -473,6 +473,7 @@ mod tests {
         assert_eq!(cache.frames.len(), 0, "no CPU texture was inserted");
         assert_eq!(cache.cached_count_in_range(0, 2), 1);
         assert!(cache.contains(0));
+        assert_eq!(cached_ranges(cache.cached_frames(), 0, 2), vec![(0, 0)]);
 
         let context = egui::Context::default();
         let cpu_image = egui::ColorImage::new([1, 1], vec![Color32::WHITE]);

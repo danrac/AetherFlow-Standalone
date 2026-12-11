@@ -56,6 +56,7 @@ def main() -> int:
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--runtime", type=Path, default=DEFAULT_RUNTIME)
     parser.add_argument("--runtime-provenance", type=Path)
+    parser.add_argument("--without-model", action="store_true", help="package runtime and model manifest only; download checkpoint in Runtime Manager")
     args = parser.parse_args()
     output = args.output.expanduser().resolve()
     runtime_source = args.runtime.expanduser().resolve()
@@ -67,12 +68,12 @@ def main() -> int:
     report_path = output.with_name(output.name + ".manifest.json")
     if report_path.exists():
         raise SystemExit(f"Preserving existing report: {report_path}")
-    if not runtime_source.is_dir() or not MODEL.is_file() or not LIBOMP.is_file():
+    if not runtime_source.is_dir() or (not args.without_model and not MODEL.is_file()) or not LIBOMP.is_file():
         raise SystemExit("Missing the pinned runtime, model checkpoint, or LLVM libomp 22.1.8")
     if sha256(LIBOMP) != LIBOMP_SHA256:
         raise SystemExit("LLVM libomp 22.1.8 hash differs from the reviewed source dylib")
     manifest = json.loads((ROOT / "native/roto/model-manifest.json").read_text())
-    if sha256(MODEL) != manifest["sha256"]:
+    if not args.without_model and sha256(MODEL) != manifest["sha256"]:
         raise SystemExit("SAM checkpoint does not match the enrolled model manifest")
     worker_source = runtime_source / "afs-roto"
     try:
@@ -125,7 +126,8 @@ def main() -> int:
         if "@rpath/libomp.dylib" not in library:
             raise RuntimeError("Torch CPU runtime does not resolve the fixed OpenMP dylib")
         post_transform_pre_sign_tree = tree_fingerprint(runtime)
-        run(["/bin/cp", "-c", str(MODEL), str(model_resources / MODEL.name)])
+        if not args.without_model:
+            run(["/bin/cp", "-c", str(MODEL), str(model_resources / MODEL.name)])
         for name in (
             "model-manifest.json", "SAM2-LICENSE.txt", "SAM2-CC-LICENSE.txt",
             "RUNTIME.md", "requirements.lock", "dependencies.json",
@@ -171,7 +173,9 @@ def main() -> int:
         result = {
             "bundle_identifier": info["CFBundleIdentifier"],
             "worker_sha256": sha256(worker),
-            "model_sha256": sha256(model_resources / MODEL.name),
+            "model_sha256": manifest["sha256"],
+            "model_included": not args.without_model,
+            "external_model_transport": "stdio-checkpoint-v1",
             "libomp_source_sha256": sha256(LIBOMP),
             "torch_libomp_sha256": sha256(runtime / "_internal/torch/lib/libomp.dylib"),
             "runtime_signed_objects": signed_count,
@@ -190,7 +194,8 @@ def main() -> int:
         run(["/usr/bin/codesign", "--verify", "--strict", str(worker)])
         attestation = make_bundle_attestation(
             ROOT, "roto", app, "Contents/MacOS/afs-roto-sandbox",
-            {"Contents/Resources/roto-model/" + MODEL.name: sha256(model_resources / MODEL.name)},
+            ({"Contents/Resources/roto-model/" + MODEL.name: sha256(model_resources / MODEL.name)}
+             if not args.without_model else {}),
             {"Contents/Resources/afs-roto": post_sign_runtime_tree},
             {"Contents/Resources/afs-roto": {
                 "copied_pre_sign_tree_sha256": copied_pre_sign_tree,

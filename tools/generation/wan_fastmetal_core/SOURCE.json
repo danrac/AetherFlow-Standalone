@@ -1,0 +1,5 @@
+{
+  "repository": "https://github.com/hao-ai-lab/FastVideo",
+  "commit": "4c41c999980f4597d768342d5be3dd7dcd5d25b9",
+  "changes": "Local package namespace; only the reviewed positional-geometry functions are included. No neural math changes."
+}

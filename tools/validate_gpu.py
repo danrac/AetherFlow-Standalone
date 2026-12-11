@@ -49,6 +49,43 @@ def stats(xs):
 def sha(p):return hashlib.sha256(p.read_bytes()).hexdigest()
 report=dict(task='AFS-002',status='running',date_utc=datetime.datetime.now(datetime.timezone.utc).isoformat(),commands=commands,hardware=dict(machine=platform.machine(),macos=platform.mac_ver()[0],cpu='Apple M4',physical_memory_bytes=34359738368,source='system_profiler observed; raw unique device identifiers omitted'),gates=dict(windows='not run',FP16='not run; optional',display_artist_acceptance='not run',release='not run'))
 try:
+    wan_python = ROOT / '.tooling/generation/venv/bin/python'
+    if wan_python.is_file():
+        attention = subprocess.run([str(wan_python), 'tools/generation/test_wan_attention.py'], capture_output=True, text=True)
+        (OUT/'wan-attention.stdout.log').write_text(attention.stdout)
+        (OUT/'wan-attention.stderr.log').write_text(attention.stderr)
+        if attention.returncode:
+            raise RuntimeError('WAN attention oracle failed: ' + attention.stderr[-2000:])
+        report['wan_attention'] = dict(status='not_run' if 'skipped=' in attention.stderr else 'pass', scope='FP32/BF16 independent query-chunk math, production processor callsite and refusal; not full model qualification')
+    else:
+        report['wan_attention'] = dict(status='not_run', reason='Pinned WAN development Python is unavailable')
+    fast_python = os.environ.get('AETHERFLOW_WAN_FAST_PYTHON')
+    if fast_python:
+        fast_attention = subprocess.run([fast_python, 'tools/generation/test_wan_attention.py'], capture_output=True, text=True)
+        (OUT/'wan-fast-attention.stdout.log').write_text(fast_attention.stdout)
+        (OUT/'wan-fast-attention.stderr.log').write_text(fast_attention.stderr)
+        if fast_attention.returncode:
+            raise RuntimeError('WAN fast attention oracle failed: ' + fast_attention.stderr[-2000:])
+        report['wan_fast_attention'] = dict(status='not_run' if 'skipped=' in fast_attention.stderr else 'pass', scope='native fast sampling runtime; FP32/BF16 independent attention oracle and production WAN attention callsite; not full-model quality qualification')
+        compilation = subprocess.run([fast_python, 'tools/generation/test_wan_compilation.py'], capture_output=True, text=True)
+        (OUT/'wan-compilation.stdout.log').write_text(compilation.stdout)
+        (OUT/'wan-compilation.stderr.log').write_text(compilation.stderr)
+        if compilation.returncode:
+            raise RuntimeError('WAN compilation oracle failed: ' + compilation.stderr[-2000:])
+        report['wan_compilation'] = dict(status='not_run' if 'skipped=' in compilation.stderr else 'pass', scope='independent rounded-input attention and FP32 normalization/modulation math on compiled MPS; not full-model qualification')
+    else:
+        report['wan_fast_attention'] = dict(status='not_run', reason='Set AETHERFLOW_WAN_FAST_PYTHON to qualify the isolated sampling runtime')
+        report['wan_compilation'] = dict(status='not_run', reason='Set AETHERFLOW_WAN_FAST_PYTHON to qualify compilation')
+    fastmetal_python = os.environ.get('AETHERFLOW_WAN_FASTMETAL_PYTHON')
+    if fastmetal_python:
+        result = subprocess.run([fastmetal_python, 'tools/generation/test_wan_fastmetal_gpu.py'], capture_output=True, text=True)
+        (OUT/'wan-fastmetal.stdout.log').write_text(result.stdout)
+        (OUT/'wan-fastmetal.stderr.log').write_text(result.stderr)
+        if result.returncode:
+            raise RuntimeError('FastMetal numerical oracle failed: ' + result.stderr[-2000:])
+        report['wan_fastmetal'] = dict(status='not_run' if 'skipped=' in result.stderr else 'pass', scope='independent INT8 unpack/projection, FP32-sensitive normalization, dense attention, prescribed warped DMD update, and first-image-latent/zero-token-timestep callsite; not full-model quality equivalence')
+    else:
+        report['wan_fastmetal'] = dict(status='not_run', reason='Set AETHERFLOW_WAN_FASTMETAL_PYTHON to qualify the local MLX runtime')
     correctness=run(['/usr/bin/time','-l','target/release/afs-gpu','verify','out/gpu/frames'],'correctness')
     report['luma_key']=run(['sh','tools/cargo.sh','run','--release','--offline','--locked','--example','verify_luma','--','out/gpu/luma-key'],'luma-key')
     report['mesh_scene']=run(['sh','tools/cargo.sh','run','--release','--offline','--locked','--example','verify_scene_gpu','--','out/gpu/mesh-scenes'],'mesh-scene')

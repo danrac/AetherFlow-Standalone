@@ -1572,6 +1572,8 @@ impl Studio {
             layer.source = Some(source.clone());
             editor::feature(&mut next, "project-items.v1");
             editor::feature(&mut next, "project-shapes.v1");
+            editor::feature(&mut next, "transform-2d.v1");
+            editor::center_new_layer_anchor(&mut layer);
             self.project_selection = source;
             let id = editor::unique_layer_id(&next);
             layer.id = id.clone();

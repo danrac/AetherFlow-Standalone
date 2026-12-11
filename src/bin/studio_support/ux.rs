@@ -38,6 +38,7 @@ pub struct Preferences {
     pub embed_project_path: bool,
     pub preview_cache_mib: usize,
     pub preview_divisor: u32,
+    pub show_layer_bounds: bool,
     pub node_positions: BTreeMap<String, [f32; 2]>,
     pub keys: BTreeMap<String, String>,
     pub space_hand: bool,
@@ -1013,6 +1014,7 @@ impl Default for Preferences {
             embed_project_path: true,
             preview_cache_mib: preview::DEFAULT_MIB,
             preview_divisor: 1,
+            show_layer_bounds: false,
             node_positions: Default::default(),
             space_hand: true,
             ui_scale: 1.,
@@ -1713,8 +1715,10 @@ impl Studio {
                             .find(|l| l.id == id)
                             .unwrap();
                         layer.position = [
-                            p[0] + index as f64 * 24. - layer.size[0] / 2.,
-                            p[1] + index as f64 * 24. - layer.size[1] / 2.,
+                            p[0] + index as f64 * 24. - layer.size[0] / 2.
+                                + layer.transform.anchor[0],
+                            p[1] + index as f64 * 24. - layer.size[1] / 2.
+                                + layer.transform.anchor[1],
                         ];
                     }
                     next = document;
@@ -2358,7 +2362,7 @@ impl Studio {
         self.fields_for = None;
     }
     pub(super) fn selected_ids(&self) -> BTreeSet<String> {
-        let doc = self.session.snapshot().document;
+        let doc = self.session.document();
         let mut ids: BTreeSet<_> = doc
             .composition()
             .layer_order
