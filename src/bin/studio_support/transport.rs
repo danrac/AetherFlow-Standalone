@@ -182,6 +182,29 @@ impl Studio {
             };
         }
     }
+    pub(super) fn finish_preview_cache_fill(&mut self, now: Instant) {
+        match self.cache_intent {
+            preview::CacheIntent::RamFillAndPlay { first, last }
+                if self.preview_cache.contains_range(first, last) =>
+            {
+                self.cache_intent = preview::CacheIntent::RamPlayCached { first, last };
+                self.frame = self.frame.clamp(first, last);
+                self.play_frame = self.frame;
+                self.play_start = now;
+                self.preview_cache.warming = false;
+                self.status = format!("Playing cached RAM range {first}–{last}");
+            }
+            preview::CacheIntent::SpaceFillAndPlay { first, last }
+                if self.preview_cache.contains_range(first, last) =>
+            {
+                self.cache_intent = preview::CacheIntent::Idle;
+                self.preview_cache.warming = false;
+                self.status = "Work area cache complete; playback continues".into();
+            }
+            _ => {}
+        }
+    }
+
     pub(super) fn toggle_ram_preview(&mut self, doc: &Document) {
         let fill_range = match self.cache_intent {
             preview::CacheIntent::SpaceFillAndPlay { first, last }
@@ -288,5 +311,38 @@ impl Studio {
                         );
                 });
             });
+    }
+}
+
+#[cfg(test)]
+mod ram_completion_tests {
+    use super::*;
+
+    #[test]
+    fn ram_fill_transitions_only_after_the_whole_range_is_ready() {
+        let (tx, _) = mpsc::sync_channel(1);
+        let (_, rx) = mpsc::sync_channel(1);
+        let mut studio = Studio::from_parts(tx, rx, std::env::temp_dir());
+        let context = egui::Context::default();
+        studio.cache_intent = preview::CacheIntent::RamFillAndPlay { first: 4, last: 5 };
+        studio.playing = true;
+        studio.preview_cache.warming = true;
+        let now = Instant::now();
+        for frame in 4..=5 {
+            let texture = context.load_texture(
+                "RAM completion fixture",
+                egui::ColorImage::filled([1, 1], Color32::WHITE),
+                Default::default(),
+            );
+            studio.preview_cache.insert(frame, texture);
+            studio.finish_preview_cache_fill(now);
+            assert_eq!(studio.preview_cache.warming, frame == 4);
+        }
+        assert_eq!(
+            studio.cache_intent,
+            preview::CacheIntent::RamPlayCached { first: 4, last: 5 }
+        );
+        assert_eq!(studio.play_frame, 4);
+        assert!(studio.playing);
     }
 }

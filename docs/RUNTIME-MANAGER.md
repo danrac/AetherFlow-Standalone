@@ -1,3 +1,67 @@
+# Runtime Manager — 1.02.34 preview
+
+Open **Window → Runtime Manager**. The manager uses the original CEP reference's
+shared graphite palette, four summary tiles, teal primary actions, uppercase
+component groups, and two columns of cards where space permits. Narrow windows
+stack cards vertically. Search filters by component name and operation. Folder
+bindings, backup settings and technical paths remain in expandable sections.
+In-app menus and dialogs share the same palette; the macOS menu bar uses the
+system appearance.
+
+## Model storage
+
+New installations offer this default without asking the user to find a folder:
+
+| System | Default model folder |
+| --- | --- |
+| macOS | `~/Library/Application Support/AetherFlow/Models` |
+| Windows | `%LOCALAPPDATA%/AetherFlow/Models` |
+
+An isolated development/test profile keeps its Models folder inside that profile.
+The folder is created on an explicit install or import/binding action;
+opening the manager alone does not write model data. **Change…** selects
+another existing folder or drive; **Copy path** copies the displayed location.
+Existing explicit locations are retained. Changing a folder does not move existing models or
+silently fall back if an external drive is disconnected.
+
+Keeping model files in application support avoids administrator permissions and
+lets app updates replace the app without replacing large downloads. Models are
+installed separately from GitHub application downloads. No weights are committed
+to the repository or included in the new release candidate.
+
+## Downloads and readiness
+
+The first enrolled online checkpoint is **SAM 2.1 Small** (184,416,285 bytes,
+Apache 2.0). The app uses the official URL and SHA-256 already pinned in
+[`native/roto/model-manifest.json`](../native/roto/model-manifest.json). Installation
+runs in the background, verifies the staged file's exact size and digest, publishes
+it without overwriting another file, and binds the verified model automatically.
+Failed downloads never become the active model; a matching prior download can be
+reused. Other architectures and arbitrary checkpoint URLs are unsupported.
+
+The model-free signed Roto helper receives the bound checkpoint over its fixed
+bounded binary transport. It verifies the checkpoint again in its private scratch
+folder before MPS inference, then removes that temporary copy on job exit. No
+weights are written into the signed application bundle. The download remains in
+the chosen model library for later jobs.
+
+Model files, an installed runtime, a verified GPU capability and successful
+inference are separate states. **Verified files** does not mean inference has
+been tested. Runtime absence or disabled components are shown separately.
+
+**FLUX / MFLUX** currently connects existing compatible local folders and uses
+background verification. **Captions** installs only from an optional verified
+local payload; the model-free preview does not include that payload. Their
+complete runtime downloads still need versioned, platform-specific packages
+and acceptance before they can offer the same one-click experience. No disabled
+or placeholder download control is presented as a working installer.
+
+The older sections below record historical behavior and validation. In particular,
+claims of no network downloads and a mandatory user-selected library describe
+older builds, not the 1.02.34 preview.
+
+---
+
 # Runtime Manager current model library (2026-12-07)
 
 The unpublished local source now has a visible **Library folder** path with Set

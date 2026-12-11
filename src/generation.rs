@@ -20,27 +20,464 @@ pub struct Version {
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct VideoSettings {
+    pub frames: u32,
+    pub fps: u32,
+}
+impl Default for VideoSettings {
+    fn default() -> Self {
+        Self { frames: 9, fps: 12 }
+    }
+}
+impl VideoSettings {
+    pub fn valid(&self) -> bool {
+        (9..=65).contains(&self.frames)
+            && (self.frames - 1).is_multiple_of(4)
+            && [12, 24].contains(&self.fps)
+    }
+}
+/// The quality presets and workload caps are mirrored by the offline worker.
+pub const WAN_RESOLUTIONS: [(u32, u32); 3] = [(416, 240), (640, 368), (832, 480)];
+pub fn wan_frame_limit(width: u32, height: u32) -> Option<u32> {
+    match (width, height) {
+        (128, 128) | (416, 240) => Some(65),
+        (640, 368) => Some(49),
+        (832, 480) => Some(33),
+        _ => None,
+    }
+}
+pub fn wan_settings_ready(settings: &Settings) -> bool {
+    settings.valid()
+        && settings.video.as_ref().is_some_and(|video| {
+            wan_frame_limit(settings.width, settings.height)
+                .is_some_and(|limit| video.frames <= limit)
+        })
+}
+pub const FAST_WAN_RESOLUTIONS: [(u32, u32); 3] = [(416, 256), (640, 384), (832, 480)];
+/// Stable serialized workflow identities, independent of the node's display name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VideoWorkflow {
+    WanLegacy,
+    WanFast,
+    OneToAll13bV1,
+}
+#[derive(Clone, Copy, Debug)]
+pub struct VideoInput {
+    pub label: &'static str,
+    pub port_type: &'static str,
+    pub required: bool,
+    pub supported: bool,
+}
+#[derive(Clone, Copy, Debug)]
+pub struct VideoProvider {
+    pub id: VideoWorkflow,
+    pub label: &'static str,
+    pub inputs: &'static [VideoInput],
+    pub resolutions: &'static [(u32, u32)],
+    pub frame_rates: &'static [u32],
+    pub min_frames: u32,
+    pub frame_step: u32,
+    pub experimental: bool,
+    pub blocked_reason: Option<&'static str>,
+    pub prompt_required: bool,
+    pub output_type: &'static str,
+}
+const WAN_INPUTS: [VideoInput; 2] = [
+    VideoInput {
+        label: "Image (unsupported legacy connection)",
+        port_type: "Image",
+        required: false,
+        supported: false,
+    },
+    VideoInput {
+        label: "Text",
+        port_type: "Text",
+        required: false,
+        supported: true,
+    },
+];
+const FAST_INPUTS: [VideoInput; 2] = [
+    VideoInput {
+        label: "Image",
+        port_type: "Image",
+        required: false,
+        supported: true,
+    },
+    VideoInput {
+        label: "Text",
+        port_type: "Text",
+        required: false,
+        supported: true,
+    },
+];
+// Slots 0 and 1 retain their Image/Text semantics across provider changes.
+const ONE_TO_ALL_INPUTS: [VideoInput; 3] = [
+    VideoInput {
+        label: "Character Image",
+        port_type: "Image",
+        required: true,
+        supported: true,
+    },
+    VideoInput {
+        label: "Text",
+        port_type: "Text",
+        required: false,
+        supported: true,
+    },
+    VideoInput {
+        label: "Motion Video",
+        port_type: "Video",
+        required: true,
+        supported: true,
+    },
+];
+pub const VIDEO_PROVIDERS: [VideoProvider; 3] = [
+    VideoProvider {
+        id: VideoWorkflow::WanLegacy,
+        label: "WAN 2.1 VACE 1.3B",
+        inputs: &WAN_INPUTS,
+        resolutions: &WAN_RESOLUTIONS,
+        frame_rates: &[12, 24],
+        min_frames: 9,
+        frame_step: 4,
+        experimental: false,
+        blocked_reason: None,
+        prompt_required: true,
+        output_type: "Video",
+    },
+    VideoProvider {
+        id: VideoWorkflow::WanFast,
+        label: "FastMetal WAN 2.2 5B",
+        inputs: &FAST_INPUTS,
+        resolutions: &FAST_WAN_RESOLUTIONS,
+        frame_rates: &[12, 24],
+        min_frames: 9,
+        frame_step: 4,
+        experimental: true,
+        blocked_reason: None,
+        prompt_required: true,
+        output_type: "Video",
+    },
+    VideoProvider {
+        id: VideoWorkflow::OneToAll13bV1,
+        label: "One-to-All Animation 1.3B v1 · body motion pilot",
+        inputs: &ONE_TO_ALL_INPUTS,
+        resolutions: &[(384, 512)],
+        frame_rates: &[24],
+        min_frames: 25,
+        frame_step: 1,
+        experimental: true,
+        blocked_reason: None,
+        prompt_required: false,
+        output_type: "Video",
+    },
+];
+pub fn is_video_kind(kind: &str) -> bool {
+    matches!(
+        kind,
+        "video_generate" | "wan_video_generate" | "wan_fast_video_generate"
+    )
+}
+pub fn video_provider(kind: &str, settings: &Settings) -> Option<&'static VideoProvider> {
+    let id = match kind {
+        "wan_video_generate" => VideoWorkflow::WanLegacy,
+        "wan_fast_video_generate" => VideoWorkflow::WanFast,
+        "video_generate" => settings.video_workflow.unwrap_or(VideoWorkflow::WanFast),
+        _ => return None,
+    };
+    VIDEO_PROVIDERS.iter().find(|provider| provider.id == id)
+}
+/// Legacy compatibility helper. New callers must pass authored settings.
+pub fn video_frame_limit(kind: &str, width: u32, height: u32) -> Option<u32> {
+    video_frame_limit_for(kind, &Settings::default(), width, height)
+}
+pub fn video_frame_limit_for(
+    kind: &str,
+    settings: &Settings,
+    width: u32,
+    height: u32,
+) -> Option<u32> {
+    match video_provider(kind, settings)?.id {
+        VideoWorkflow::WanFast => match (width, height) {
+            (416, 256) => Some(65),
+            (640, 384) => Some(49),
+            (832, 480) => Some(33),
+            _ => None,
+        },
+        VideoWorkflow::WanLegacy => wan_frame_limit(width, height),
+        VideoWorkflow::OneToAll13bV1 => ((width, height) == (384, 512)).then_some(25),
+    }
+}
+pub fn video_settings_ready(kind: &str, settings: &Settings) -> bool {
+    let Some(provider) = video_provider(kind, settings) else {
+        return false;
+    };
+    provider.blocked_reason.is_none()
+        && (provider.id != VideoWorkflow::OneToAll13bV1 || one_to_all_recipe_ready(settings))
+        && settings.valid()
+        && settings.video.as_ref().is_some_and(|video| {
+            provider.frame_rates.contains(&video.fps)
+                && video_frame_limit_for(kind, settings, settings.width, settings.height)
+                    .is_some_and(|limit| video.frames <= limit)
+        })
+}
+pub const ONE_TO_ALL_MAX_INPUT_SIDE: u32 = 4096;
+pub const ONE_TO_ALL_MAX_INPUT_PIXELS: u64 = 8 * 1024 * 1024;
+pub const ONE_TO_ALL_MAX_IMAGE_BYTES: u64 = 64 * 1024 * 1024;
+pub const ONE_TO_ALL_MAX_VIDEO_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+/// A bounded inclusive window of ORIGINAL source-video frame ordinals.
+/// The worker samples physical source PTS at the authored output FPS; this is
+/// not an instruction to reinterpret source frames at a different speed.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MotionSettings {
+    pub start_frame: u32,
+    pub end_frame: u32,
+    /// Original source coordinates, normalized xyxy; used for subject extraction.
+    pub subject_bbox: [f64; 4],
+}
+impl Default for MotionSettings {
+    fn default() -> Self {
+        Self {
+            start_frame: 0,
+            end_frame: 24,
+            subject_bbox: [0., 0., 1., 1.],
+        }
+    }
+}
+pub fn normalized_subject_bbox_valid(value: &[f64; 4]) -> bool {
+    value
+        .iter()
+        .all(|v| v.is_finite() && (0. ..=1.).contains(v))
+        && value[0] < value[2]
+        && value[1] < value[3]
+}
+impl MotionSettings {
+    pub fn valid(&self) -> bool {
+        self.start_frame <= self.end_frame
+            && self.end_frame <= 216000
+            && self.end_frame - self.start_frame < 4096
+            && normalized_subject_bbox_valid(&self.subject_bbox)
+    }
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReferencePoseMode {
+    #[default]
+    Automatic,
+    ManualImported,
+}
+impl ReferencePoseMode {
+    fn is_automatic(&self) -> bool {
+        *self == Self::Automatic
+    }
+}
+pub const REFERENCE_BODY18_JOINT_NAMES: [&str; 18] = [
+    "nose",
+    "neck",
+    "right_shoulder",
+    "right_elbow",
+    "right_wrist",
+    "left_shoulder",
+    "left_elbow",
+    "left_wrist",
+    "right_hip",
+    "right_knee",
+    "right_ankle",
+    "left_hip",
+    "left_knee",
+    "left_ankle",
+    "right_eye",
+    "left_eye",
+    "right_ear",
+    "left_ear",
+];
+/// BODY18/OpenPose order. Invisible joints are explicitly absent, never inferred.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReferenceBodyJoint {
+    pub position: [f64; 2],
+    pub visible: bool,
+    pub confidence: f64,
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ImportedReferencePose {
+    pub reference_image_sha256: String,
+    pub body: [ReferenceBodyJoint; 18],
+}
+impl ImportedReferencePose {
+    pub fn valid(&self) -> bool {
+        self.reference_image_sha256.len() == 64
+            && self
+                .reference_image_sha256
+                .bytes()
+                .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+            && self.body.iter().any(|joint| joint.visible)
+            && self.body.iter().all(|joint| {
+                joint
+                    .position
+                    .iter()
+                    .all(|v| v.is_finite() && (0. ..=1.).contains(v))
+                    && joint.confidence.is_finite()
+                    && if joint.visible {
+                        joint.confidence > 0. && joint.confidence <= 1.
+                    } else {
+                        joint.confidence == 0. && joint.position == [0., 0.]
+                    }
+            })
+    }
+    pub fn parse_json(bytes: &[u8]) -> R<Self> {
+        if bytes.is_empty() || bytes.len() > 32 * 1024 {
+            return Err("Reference pose JSON must contain 1–32768 bytes".into());
+        }
+        let pose: Self = serde_json::from_slice(bytes)
+            .map_err(|e| format!("Invalid BODY18 reference pose: {e}"))?;
+        if !pose.valid() {
+            return Err("Reference pose requires an image SHA-256 and 18 explicit normalized joints with valid visibility/confidence".into());
+        }
+        Ok(pose)
+    }
+}
+/// Request-only original media binding. No decoded still stands in for a video.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct OriginalAssetInput {
+    pub asset_id: String,
+    pub path: PathBuf,
+    pub width: u32,
+    pub height: u32,
+    pub kind: String,
+}
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct OriginalGenerationInputs {
+    pub reference: OriginalAssetInput,
+    pub motion: OriginalAssetInput,
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SourceFileIdentity {
+    pub bytes: u64,
+    pub modified_ns: Option<u128>,
+    pub device: Option<u64>,
+    pub inode: Option<u64>,
+}
+impl OriginalAssetInput {
+    /// Metadata-only admission for the pending worker thread. Full hashing,
+    /// timestamp probing and immutable snapshotting belong to that worker.
+    pub fn file_identity(&self) -> R<SourceFileIdentity> {
+        let metadata = std::fs::symlink_metadata(&self.path).map_err(|e| e.to_string())?;
+        let limit = if self.kind == "video" {
+            ONE_TO_ALL_MAX_VIDEO_BYTES
+        } else {
+            ONE_TO_ALL_MAX_IMAGE_BYTES
+        };
+        if !metadata.is_file()
+            || metadata.len() == 0
+            || metadata.len() > limit
+            || !self.path.is_absolute()
+            || self.path.canonicalize().map_err(|e| e.to_string())? != self.path
+        {
+            return Err(
+                "Original generation input must be a bounded canonical regular file".into(),
+            );
+        }
+        let modified_ns = metadata
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|t| t.as_nanos());
+        #[cfg(unix)]
+        let (device, inode) = {
+            use std::os::unix::fs::MetadataExt;
+            (Some(metadata.dev()), Some(metadata.ino()))
+        };
+        #[cfg(not(unix))]
+        let (device, inode) = (None, None);
+        Ok(SourceFileIdentity {
+            bytes: metadata.len(),
+            modified_ns,
+            device,
+            inode,
+        })
+    }
+}
+/// Proven pilot output envelope only. Does not bypass provider qualification.
+pub fn one_to_all_recipe_ready(settings: &Settings) -> bool {
+    settings.valid()
+        && (settings.width, settings.height) == (384, 512)
+        && settings
+            .video
+            .as_ref()
+            .is_some_and(|v| v.frames == 25 && v.fps == 24)
+        && settings
+            .motion
+            .as_ref()
+            .is_some_and(|motion| motion.valid() && motion.start_frame < motion.end_frame)
+        && (settings.reference_pose_mode == ReferencePoseMode::Automatic
+            || settings.reference_pose.is_some())
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Settings {
+    /// Request-only GPU-rendered reference; never serialized into authored settings.
+    #[serde(skip)]
+    pub conditioning_png: Option<Vec<u8>>,
+    #[serde(skip)]
+    pub original_inputs: Option<OriginalGenerationInputs>,
     pub prompt: String,
     pub seed: u32,
     pub width: u32,
     pub height: u32,
     pub versions: Vec<Version>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub video: Option<VideoSettings>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub video_workflow: Option<VideoWorkflow>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub motion: Option<MotionSettings>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference_subject_bbox: Option<[f64; 4]>,
+    #[serde(default, skip_serializing_if = "ReferencePoseMode::is_automatic")]
+    pub reference_pose_mode: ReferencePoseMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference_pose: Option<ImportedReferencePose>,
 }
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            conditioning_png: None,
+            original_inputs: None,
             prompt: String::new(),
             seed: 42,
             width: 512,
             height: 512,
             versions: vec![],
+            video: None,
+            video_workflow: None,
+            motion: None,
+            reference_subject_bbox: None,
+            reference_pose_mode: ReferencePoseMode::Automatic,
+            reference_pose: None,
         }
     }
 }
 impl Settings {
     pub fn valid(&self) -> bool {
-        self.prompt.len() <= 4096
+        self.conditioning_png
+            .as_ref()
+            .is_none_or(|bytes| !bytes.is_empty() && bytes.len() <= 16 * 1024 * 1024)
+            && self.video.as_ref().is_none_or(VideoSettings::valid)
+            && self.motion.as_ref().is_none_or(MotionSettings::valid)
+            && self
+                .reference_subject_bbox
+                .as_ref()
+                .is_none_or(normalized_subject_bbox_valid)
+            && self
+                .reference_pose
+                .as_ref()
+                .is_none_or(ImportedReferencePose::valid)
+            && self.prompt.len() <= 4096
             && self.width >= 128
             && self.height >= 128
             && self.width <= 1024
@@ -71,6 +508,31 @@ fn selection_path() -> R<PathBuf> {
 }
 
 const MAX_WORKER_BYTES: u64 = 256 * 1024 * 1024;
+const ONE_TO_ALL_WORKER: &[u8] = include_bytes!("../tools/generation/one_to_all_worker.py");
+const ONE_TO_ALL_SOURCES: [(&str, &[u8]); 6] = [
+    ("one_to_all_worker.py", ONE_TO_ALL_WORKER),
+    (
+        "one_to_all_media.py",
+        include_bytes!("../tools/generation/one_to_all_media.py"),
+    ),
+    (
+        "one_to_all_stage.py",
+        include_bytes!("../tools/generation/one_to_all_stage.py"),
+    ),
+    (
+        "one_to_all_core.zip",
+        include_bytes!("../tools/generation/one_to_all_core.zip"),
+    ),
+    (
+        "wan_node_worker.py",
+        include_bytes!("../tools/generation/wan_node_worker.py"),
+    ),
+    (
+        "wan_quality_worker.py",
+        include_bytes!("../tools/generation/wan_quality_worker.py"),
+    ),
+];
+
 const FLUX_NODE_WORKER: &[u8] = include_bytes!("../tools/generation/flux_node_worker.py");
 const FLUX_NODE_ADAPTERS: [(&str, &[u8]); 3] = [
     (
@@ -548,6 +1010,86 @@ impl Job {
         }
     }
 
+    fn pending_one_to_all(
+        worker: PathBuf,
+        library: PathBuf,
+        directory: PathBuf,
+        settings: Settings,
+    ) -> Self {
+        let (tx, rx) = mpsc::sync_channel(1);
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let thread_cancelled = Arc::clone(&cancelled);
+        std::thread::spawn(move || {
+            let result = (|| {
+                if thread_cancelled.load(Ordering::Acquire) {
+                    return Err("Cancelled".into());
+                }
+                if directory.exists() || directory.is_symlink() {
+                    return Err("Choose a new One-to-All scratch directory".into());
+                }
+                let parent = worker
+                    .parent()
+                    .ok_or("One-to-All worker directory missing")?;
+                let mut identities = Vec::with_capacity(ONE_TO_ALL_SOURCES.len());
+                for (name, bytes) in ONE_TO_ALL_SOURCES {
+                    let path = parent.join(name);
+                    identities.push((
+                        path.clone(),
+                        verify_worker_digest(&path, &hex_digest(bytes))?,
+                    ));
+                }
+                if library.canonicalize().map_err(|e| e.to_string())? != library
+                    || !library.is_dir()
+                {
+                    return Err("One-to-All model library must remain a canonical directory".into());
+                }
+                let request = one_to_all_request(&settings)?;
+                for (path, identity) in &identities {
+                    let metadata = std::fs::symlink_metadata(path).map_err(|e| e.to_string())?;
+                    if file_identity(&metadata)? != *identity {
+                        return Err("One-to-All worker sources changed before launch".into());
+                    }
+                }
+                let inputs = settings
+                    .original_inputs
+                    .as_ref()
+                    .ok_or("Original input bindings missing")?;
+                for (input, field) in [
+                    (&inputs.reference, "reference"),
+                    (&inputs.motion, "motion_source"),
+                ] {
+                    let current =
+                        serde_json::to_value(input.file_identity()?).map_err(|e| e.to_string())?;
+                    if current != request[field]["identity"] {
+                        return Err("Original source changed before One-to-All launch".into());
+                    }
+                }
+                let sandbox = Path::new("/usr/bin/sandbox-exec");
+                if !sandbox.is_file() {
+                    return Err("One-to-All network-denied worker sandbox unavailable".into());
+                }
+                let args = [
+                    PathBuf::from("-p"),
+                    PathBuf::from(FLUX_NODE_NETWORK_PROFILE),
+                    PathBuf::from("/usr/bin/python3"),
+                    PathBuf::from("-I"),
+                    PathBuf::from("-B"),
+                    worker,
+                    library,
+                    directory,
+                ];
+                spawn_if_not_cancelled(&thread_cancelled, || {
+                    crate::language::Job::spawn(sandbox, &args, &request)
+                })
+            })();
+            let _ = tx.send(result);
+        });
+        Self {
+            state: JobState::Pending(rx),
+            cancelled,
+        }
+    }
+
     pub fn from_running(job: crate::language::Job) -> Self {
         Self {
             state: JobState::Running(job),
@@ -663,7 +1205,285 @@ pub fn model_bytes(root: &Path) -> Option<u64> {
         sum.checked_add(std::fs::metadata(root.join(name)).ok()?.len())
     })
 }
+/// Resolve an optional connected text source without changing the authored fallback.
+pub fn workflow_prompt(doc: &Document, workflow: &str, node: &str) -> R<String> {
+    let book = wf::read(doc)?;
+    wf::check(&book)?;
+    let w = book
+        .workflows
+        .iter()
+        .find(|w| w.id == workflow)
+        .ok_or("Workflow missing")?;
+    let n = w
+        .nodes
+        .iter()
+        .find(|n| n.id == node)
+        .ok_or("Generator missing")?;
+    let s = n.generation.as_ref().ok_or("Not a generator")?;
+    if !is_video_kind(&n.kind) {
+        return Ok(s.prompt.clone());
+    }
+    let Some(link) = n.inputs.get(1).and_then(Option::as_ref) else {
+        return Ok(s.prompt.clone());
+    };
+    let source = w
+        .nodes
+        .iter()
+        .find(|n| n.id == link.node)
+        .ok_or("Text source missing")?;
+    if link.port != "Text" || !wf::source_has_port(source, "Text") {
+        return Err("Connect an editable Text source to the Text input".into());
+    }
+    let text = crate::text::source(doc, source.item.as_deref().ok_or("Bind the Text source")?)
+        .ok_or("Editable text content missing")?
+        .content;
+    if text.trim().is_empty() || text.len() > 4096 {
+        return Err("Connected Text must contain 1–4096 bytes".into());
+    }
+    Ok(text)
+}
+
+/// Build the strict worker wire request in the pending admission thread only.
+/// The worker hashes/snapshots original media and validates timestamp sampling.
+fn one_to_all_request(settings: &Settings) -> R<serde_json::Value> {
+    if !one_to_all_recipe_ready(settings) || settings.conditioning_png.is_some() {
+        return Err(
+            "One-to-All requires its exact bounded output recipe and original media inputs".into(),
+        );
+    }
+    let inputs = settings
+        .original_inputs
+        .as_ref()
+        .ok_or("Original One-to-All image/video bindings are missing")?;
+    fn source(value: &OriginalAssetInput, kind: &str) -> R<serde_json::Value> {
+        if value.kind != kind
+            || value.asset_id.is_empty()
+            || value.asset_id.len() > 128
+            || value.width == 0
+            || value.height == 0
+            || value.width > ONE_TO_ALL_MAX_INPUT_SIDE
+            || value.height > ONE_TO_ALL_MAX_INPUT_SIDE
+            || u64::from(value.width) * u64::from(value.height) > ONE_TO_ALL_MAX_INPUT_PIXELS
+        {
+            return Err("Invalid original generation input metadata".into());
+        }
+        let mut result = serde_json::to_value(value).map_err(|e| e.to_string())?;
+        result["identity"] =
+            serde_json::to_value(value.file_identity()?).map_err(|e| e.to_string())?;
+        Ok(result)
+    }
+    Ok(serde_json::json!({
+        "protocol": 1, "operation": "one_to_all_generate",
+        "prompt": settings.prompt, "seed": settings.seed,
+        "width": settings.width, "height": settings.height, "video": settings.video,
+        "motion": settings.motion,
+        "reference_subject_bbox": settings.reference_subject_bbox.unwrap_or([0.,0.,1.,1.]),
+        "reference_pose_mode": settings.reference_pose_mode,
+        "reference_pose": settings.reference_pose,
+        "reference": source(&inputs.reference, "image")?,
+        "motion_source": source(&inputs.motion, "video")?,
+    }))
+}
+
+/// Resolve raw original bindings from graph/document metadata only; no file I/O,
+/// decoding, hashing or pixels are performed on the caller/UI thread.
+pub fn workflow_original_inputs(
+    doc: &Document,
+    workflow: &str,
+    node: &str,
+) -> R<OriginalGenerationInputs> {
+    let book = wf::read(doc)?;
+    wf::check(&book)?;
+    let workflow = book
+        .workflows
+        .iter()
+        .find(|w| w.id == workflow)
+        .ok_or("Workflow missing")?;
+    let generator = workflow
+        .nodes
+        .iter()
+        .find(|n| n.id == node)
+        .ok_or("Generator missing")?;
+    let settings = generator
+        .generation
+        .as_ref()
+        .ok_or("Generator settings missing")?;
+    if video_provider(&generator.kind, settings)
+        .is_none_or(|p| p.id != VideoWorkflow::OneToAll13bV1)
+    {
+        return Err("Original motion inputs require One-to-All".into());
+    }
+    fn resolve(
+        doc: &Document,
+        workflow: &wf::Workflow,
+        generator: &wf::Node,
+        slot: usize,
+        kind: &str,
+    ) -> R<OriginalAssetInput> {
+        let link = generator
+            .inputs
+            .get(slot)
+            .and_then(Option::as_ref)
+            .ok_or(if slot == 0 {
+                "Connect Character Image"
+            } else {
+                "Connect Motion Video"
+            })?;
+        let source = workflow
+            .nodes
+            .iter()
+            .find(|n| n.id == link.node)
+            .ok_or("Original input node missing")?;
+        if source.kind != "object"
+            || source.object_layer.is_some()
+            || source.instance != wf::Instance::default()
+        {
+            return Err("One-to-All requires direct original image/video Objects with default transforms and no composition-layer timing; bake unsupported branches first".into());
+        }
+        if (slot == 2 && link.port != "Video")
+            || (slot == 0 && !["Layer", "Image"].contains(&link.port.as_str()))
+        {
+            return Err("Original input socket type does not match".into());
+        }
+        let asset = doc
+            .assets
+            .iter()
+            .find(|a| Some(&a.id) == source.item.as_ref())
+            .ok_or("Bind an original project asset")?;
+        if asset.kind != kind {
+            return Err(format!("Choose an original {kind} asset"));
+        }
+        let path = PathBuf::from(
+            asset
+                .path
+                .as_ref()
+                .ok_or("Original asset has no source file")?,
+        );
+        if !path.is_absolute() {
+            return Err("Relink the original input to an absolute source file".into());
+        }
+        let extension = path
+            .extension()
+            .and_then(|v| v.to_str())
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        if kind == "image" && !["png", "jpg", "jpeg"].contains(&extension.as_str()) {
+            return Err("Character Image currently requires an original PNG or JPEG".into());
+        }
+        if asset.size.iter().any(|v| {
+            !v.is_finite()
+                || *v < 1.
+                || *v > f64::from(ONE_TO_ALL_MAX_INPUT_SIDE)
+                || v.fract() != 0.
+        }) || asset.size[0] * asset.size[1] > ONE_TO_ALL_MAX_INPUT_PIXELS as f64
+        {
+            return Err("Original input dimensions exceed the bounded pixel envelope".into());
+        }
+        Ok(OriginalAssetInput {
+            asset_id: asset.id.clone(),
+            path,
+            width: asset.size[0] as u32,
+            height: asset.size[1] as u32,
+            kind: asset.kind.clone(),
+        })
+    }
+    Ok(OriginalGenerationInputs {
+        reference: resolve(doc, workflow, generator, 0, "image")?,
+        motion: resolve(doc, workflow, generator, 2, "video")?,
+    })
+}
+
+/// Capture image/text inputs from the same immutable revision used by the job.
+/// Image rendering and PNG packing stay on the GPU; the CPU only encodes PNG.
+pub fn workflow_settings(doc: &Document, workflow: &str, node: &str) -> R<Settings> {
+    let book = wf::read(doc)?;
+    wf::check(&book)?;
+    let w = book
+        .workflows
+        .iter()
+        .find(|w| w.id == workflow)
+        .ok_or("Workflow missing")?;
+    let n = w
+        .nodes
+        .iter()
+        .find(|n| n.id == node)
+        .ok_or("Generator missing")?;
+    let mut settings = n.generation.clone().ok_or("Not a generator")?;
+    settings.prompt = workflow_prompt(doc, workflow, node)?;
+    if is_video_kind(&n.kind) {
+        let provider = video_provider(&n.kind, &settings).ok_or("Video workflow missing")?;
+        if let Some(reason) = provider.blocked_reason {
+            return Err(reason.into());
+        }
+        for (index, input) in provider.inputs.iter().enumerate() {
+            let connected = n.inputs.get(index).is_some_and(Option::is_some);
+            if connected && !input.supported {
+                return Err(format!(
+                    "{} does not support {} conditioning",
+                    provider.label, input.port_type
+                ));
+            }
+            if !connected && input.required {
+                return Err(format!("Connect {}", input.label));
+            }
+        }
+        if provider.id == VideoWorkflow::OneToAll13bV1 {
+            if !one_to_all_recipe_ready(&settings) {
+                return Err("One-to-All requires 384×512, 25 frames at 24 fps, a valid source interval and explicit reference-pose mode".into());
+            }
+            settings.original_inputs = Some(workflow_original_inputs(doc, workflow, node)?);
+            return Ok(settings);
+        }
+        if let Some(link) = n.inputs.first().and_then(Option::as_ref) {
+            if video_provider(&n.kind, &settings).is_none_or(|p| p.id != VideoWorkflow::WanFast) {
+                return Err(
+                    "Image conditioning requires FastMetal WAN 2.2 5B (experimental)".into(),
+                );
+            }
+            if !video_settings_ready(&n.kind, &settings) {
+                return Err(
+                    "Choose a supported WAN resolution and length before rendering its Image input"
+                        .into(),
+                );
+            }
+            let mut branch = w.clone();
+            branch.width = settings.width;
+            branch.height = settings.height;
+            let frame = wf::evaluate_image_branch_gpu_cancelable(
+                doc,
+                &branch,
+                &link.node,
+                &link.port,
+                crate::document::Time::new(0, 1).unwrap(),
+                &|| false,
+            )?;
+            settings.conditioning_png = Some(
+                crate::export::gpu_image_bytes(
+                    &frame,
+                    crate::export::ImageFormat::Png8,
+                    None,
+                    &AtomicBool::new(false),
+                )
+                .map_err(|e| e.to_string())?,
+            );
+        }
+    }
+    Ok(settings)
+}
+
 pub fn start(kind: &str, settings: &Settings, directory: &Path) -> R<Job> {
+    if is_video_kind(kind) {
+        if let Some(reason) = video_provider(kind, settings).and_then(|p| p.blocked_reason) {
+            return Err(reason.into());
+        }
+        if video_provider(kind, settings).is_some_and(|p| p.id == VideoWorkflow::OneToAll13bV1) {
+            return start_one_to_all_node(settings, directory);
+        }
+        return start_wan_node(kind, settings, directory);
+    }
+    if settings.conditioning_png.is_some() {
+        return Err("Image conditioning requires FastMetal WAN".into());
+    }
     if kind == "image_generate" {
         return match crate::runtime_locations::resolve_image_provider()? {
             crate::runtime_locations::ResolvedImageProvider::LegacySelectedPackage {
@@ -683,6 +1503,147 @@ pub fn start(kind: &str, settings: &Settings, directory: &Path) -> R<Job> {
         .and_then(Path::parent)
         .ok_or("Generation package root unavailable")?;
     start_in_package(root, kind, settings, directory)
+}
+
+fn start_one_to_all_node(settings: &Settings, directory: &Path) -> R<Job> {
+    if !cfg!(target_os = "macos") {
+        return Err("One-to-All currently requires macOS Metal".into());
+    }
+    if !one_to_all_recipe_ready(settings)
+        || settings.original_inputs.is_none()
+        || settings.conditioning_png.is_some()
+    {
+        return Err("Choose the bounded One-to-All recipe and connect original Character Image/Motion Video Objects".into());
+    }
+    let library = crate::runtime_locations::library_root()?
+        .ok_or("Choose the model library folder in Runtime Manager")?;
+    let executable = std::env::current_exe().map_err(|e| e.to_string())?;
+    let bundled = executable
+        .parent()
+        .ok_or("Application path unavailable")?
+        .join("../Resources/generation/one_to_all_worker.py");
+    let worker = if bundled.is_file() {
+        bundled
+    } else {
+        PathBuf::from(
+            std::env::var_os("AETHERFLOW_GENERATION_DEVELOPMENT_ROOT")
+                .ok_or("One-to-All worker is not bundled; rebuild the app")?,
+        )
+        .join("tools/generation/one_to_all_worker.py")
+    };
+    Ok(Job::pending_one_to_all(
+        worker,
+        library,
+        directory.to_path_buf(),
+        settings.clone(),
+    ))
+}
+
+const WAN_NODE_WORKER: &[u8] = include_bytes!("../tools/generation/wan_node_worker.py");
+const WAN_QUALITY_WORKER: &[u8] = include_bytes!("../tools/generation/wan_quality_worker.py");
+fn start_wan_node(kind: &str, settings: &Settings, directory: &Path) -> R<Job> {
+    if !cfg!(target_os = "macos") {
+        return Err("WAN currently requires macOS Metal".into());
+    }
+    if !video_settings_ready(kind, settings) || settings.prompt.trim().is_empty() {
+        return Err("Choose a WAN quality resolution, supported video length, 12 or 24 fps, and enter a prompt".into());
+    }
+    if directory.exists() || directory.is_symlink() {
+        return Err("Choose a new WAN scratch directory".into());
+    }
+    let library = crate::runtime_locations::library_root()?
+        .ok_or("Choose the model library folder in Runtime Manager")?;
+    let fast = video_provider(kind, settings).is_some_and(|p| p.id == VideoWorkflow::WanFast);
+    if settings.conditioning_png.is_some() && !fast {
+        return Err("Image conditioning requires FastMetal WAN".into());
+    }
+    let worker_name = if fast {
+        "wan_fastmetal_worker.py"
+    } else {
+        "wan_node_worker.py"
+    };
+    let executable = std::env::current_exe().map_err(|e| e.to_string())?;
+    let bundled = executable
+        .parent()
+        .ok_or("Application path unavailable")?
+        .join("../Resources/generation")
+        .join(worker_name);
+    let worker = if bundled.is_file() {
+        bundled.canonicalize().map_err(|e| e.to_string())?
+    } else {
+        PathBuf::from(
+            std::env::var_os("AETHERFLOW_GENERATION_DEVELOPMENT_ROOT")
+                .ok_or("WAN worker is not bundled; rebuild the app")?,
+        )
+        .join("tools/generation")
+        .join(worker_name)
+    };
+    if fast {
+        for (name, content) in [
+            (
+                "wan_fastmetal_worker.py",
+                include_bytes!("../tools/generation/wan_fastmetal_worker.py").as_slice(),
+            ),
+            (
+                "wan_fastmetal_sample.py",
+                include_bytes!("../tools/generation/wan_fastmetal_sample.py").as_slice(),
+            ),
+            (
+                "wan_fastmetal_decode.py",
+                include_bytes!("../tools/generation/wan_fastmetal_decode.py").as_slice(),
+            ),
+            (
+                "wan_fastmetal_core.zip",
+                include_bytes!("../tools/generation/wan_fastmetal_core.zip").as_slice(),
+            ),
+            (
+                "wan_fastmetal_encode.py",
+                include_bytes!("../tools/generation/wan_fastmetal_encode.py").as_slice(),
+            ),
+            ("wan_node_worker.py", WAN_NODE_WORKER),
+        ] {
+            verify_worker_digest(&worker.with_file_name(name), &hex_digest(content))?;
+        }
+    } else {
+        verify_worker_digest(&worker, &hex_digest(WAN_NODE_WORKER))?;
+        verify_worker_digest(
+            &worker.with_file_name("wan_quality_worker.py"),
+            &hex_digest(WAN_QUALITY_WORKER),
+        )?;
+    }
+    let sandbox = Path::new("/usr/bin/sandbox-exec");
+    if !sandbox.is_file() {
+        return Err("WAN network-denied worker sandbox unavailable".into());
+    }
+    let args = [
+        PathBuf::from("-p"),
+        PathBuf::from(FLUX_NODE_NETWORK_PROFILE),
+        PathBuf::from("/usr/bin/python3"),
+        PathBuf::from("-I"),
+        PathBuf::from("-B"),
+        worker,
+        library,
+        directory.to_path_buf(),
+    ];
+    let mut request = serde_json::json!({"prompt": settings.prompt, "seed": settings.seed, "width": settings.width, "height": settings.height, "video": settings.video});
+    let prepared = settings.conditioning_png.is_some();
+    if let Some(png) = &settings.conditioning_png {
+        if png.len() > 16 * 1024 * 1024 || !png.starts_with(b"\x89PNG\r\n\x1a\n") {
+            return Err("Invalid bounded conditioning PNG".into());
+        }
+        std::fs::create_dir(directory).map_err(|e| e.to_string())?;
+        if let Err(error) = std::fs::write(directory.join("starting-image.png"), png) {
+            let _ = std::fs::remove_dir_all(directory);
+            return Err(error.to_string());
+        }
+        request["image"] =
+            serde_json::json!({"file":"starting-image.png", "sha256":hex_digest(png)});
+    }
+    let result = crate::language::Job::spawn(sandbox, &args, &request).map(Job::from_running);
+    if prepared && result.is_err() {
+        let _ = std::fs::remove_dir_all(directory);
+    }
+    result
 }
 
 pub fn runtime_provider_label() -> R<String> {
@@ -795,6 +1756,7 @@ pub fn accept(
     directory: &Path,
     provider: &str,
 ) -> R<Document> {
+    let effective_prompt = workflow_prompt(doc, workflow, node)?;
     let mut next = doc.clone();
     let mut book = wf::read(doc)?;
     let n = book
@@ -810,6 +1772,7 @@ pub fn accept(
     let expected = match n.kind.as_str() {
         "image_generate" => "png",
         "hdri_generate" => "exr",
+        "video_generate" | "wan_video_generate" | "wan_fast_video_generate" => "mp4",
         _ => return Err("Not a generator".into()),
     };
     if file.extension().and_then(|v| v.to_str()) != Some(expected)
@@ -821,16 +1784,21 @@ pub fn accept(
     }
     let id = editor::unique_layer_id(&next);
     let mut item = crate::media::import(file, directory, id.clone()).map_err(|e| e.to_string())?;
-    if item.kind != "image" {
-        return Err("Generator must return an image".into());
+    let expected_kind = if is_video_kind(&n.kind) {
+        "video"
+    } else {
+        "image"
+    };
+    if item.kind != expected_kind {
+        return Err("Generator output has the wrong media type".into());
     }
     item.name = format!("{} · version {}", n.name, s.versions.len() + 1);
     n.item = Some(id.clone());
     n.item_name = item.name.clone();
-    n.item_kind = "image".into();
+    n.item_kind = expected_kind.into();
     s.versions.push(Version {
         asset: id,
-        prompt: s.prompt.clone(),
+        prompt: effective_prompt,
         seed: s.seed,
         provider: provider.into(),
     });
@@ -972,11 +1940,19 @@ mod admission_v3_tests {
         )
         .unwrap();
         let settings = Settings {
+            conditioning_png: None,
+            original_inputs: None,
             prompt: "shape refusal".into(),
             seed: 1,
             width: 256,
             height: 256,
             versions: vec![],
+            video: None,
+            video_workflow: None,
+            motion: None,
+            reference_subject_bbox: None,
+            reference_pose_mode: ReferencePoseMode::Automatic,
+            reference_pose: None,
         };
         let output = root.join("output-must-not-be-created");
         let error = start_in_package(&root, "image_generate", &settings, &output)
@@ -1129,5 +2105,97 @@ wait "$child"
             serde_json::from_value::<Version>(version_value).unwrap(),
             version
         );
+    }
+    #[test]
+    fn fast_wan_admits_native_shapes_and_preserves_original_recipes() {
+        let mut settings = Settings {
+            width: 832,
+            height: 480,
+            video: Some(VideoSettings::default()),
+            ..Settings::default()
+        };
+        assert!(video_settings_ready("wan_fast_video_generate", &settings));
+        assert!(video_settings_ready("wan_video_generate", &settings));
+        settings.width = 640;
+        settings.height = 368;
+        let original = settings.clone();
+        assert!(video_settings_ready("wan_video_generate", &settings));
+        assert!(!video_settings_ready("wan_fast_video_generate", &settings));
+        assert_eq!(settings, original);
+        settings.height = 384;
+        assert!(video_settings_ready("wan_fast_video_generate", &settings));
+        assert!(!video_settings_ready("wan_video_generate", &settings));
+        settings.video.as_mut().unwrap().frames = 53;
+        assert!(!video_settings_ready("wan_fast_video_generate", &settings));
+        assert!(!video_settings_ready("image_generate", &settings));
+    }
+    #[test]
+    fn one_to_all_wire_preserves_source_ordinals_and_explicit_reference_mode() {
+        let root = std::env::temp_dir().join(format!("afs-one-to-all-wire-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let reference = root.join("reference.png");
+        let motion = root.join("motion.mov");
+        std::fs::write(&reference, b"codec fixture reference").unwrap();
+        std::fs::write(&motion, b"codec fixture motion").unwrap();
+        let mut settings = Settings {
+            width: 384,
+            height: 512,
+            video: Some(VideoSettings {
+                frames: 25,
+                fps: 24,
+            }),
+            video_workflow: Some(VideoWorkflow::OneToAll13bV1),
+            motion: Some(MotionSettings {
+                start_frame: 127,
+                end_frame: 184,
+                subject_bbox: [0.1, 0.2, 0.9, 1.],
+            }),
+            original_inputs: Some(OriginalGenerationInputs {
+                reference: OriginalAssetInput {
+                    asset_id: "reference".into(),
+                    path: reference.canonicalize().unwrap(),
+                    width: 800,
+                    height: 1200,
+                    kind: "image".into(),
+                },
+                motion: OriginalAssetInput {
+                    asset_id: "motion".into(),
+                    path: motion.canonicalize().unwrap(),
+                    width: 1920,
+                    height: 1080,
+                    kind: "video".into(),
+                },
+            }),
+            ..Default::default()
+        };
+        let request = one_to_all_request(&settings).unwrap();
+        assert_eq!(request["protocol"], 1);
+        assert_eq!(request["operation"], "one_to_all_generate");
+        assert_eq!(request["motion"]["start_frame"], 127);
+        assert_eq!(request["motion"]["end_frame"], 184);
+        assert_eq!(request["video"], serde_json::json!({"frames":25,"fps":24}));
+        assert_eq!(request["reference"]["width"], 800);
+        assert_eq!(request["reference"]["height"], 1200);
+        assert_eq!(request["reference_pose_mode"], "automatic");
+        assert!(request["reference_pose"].is_null());
+        assert!(
+            request["motion_source"]["identity"]["bytes"]
+                .as_u64()
+                .unwrap()
+                > 0
+        );
+        assert!(request.get("versions").is_none());
+        settings.reference_pose_mode = ReferencePoseMode::ManualImported;
+        assert!(
+            one_to_all_request(&settings).is_err(),
+            "Manual mode must never silently run automatic pose extraction"
+        );
+        settings.reference_pose_mode = ReferencePoseMode::Automatic;
+        settings.conditioning_png = Some(vec![1, 2, 3]);
+        assert!(
+            one_to_all_request(&settings).is_err(),
+            "A rendered still cannot replace original motion media"
+        );
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

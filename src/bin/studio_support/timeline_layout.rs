@@ -1,5 +1,24 @@
 use super::*;
 const WORK_AREA: &str = "org.aetherflow.work-areas";
+
+/// Timeline range metadata controls transport and export defaults, not rendered pixels.
+pub(super) fn same_preview_content(before: &Document, after: &Document) -> bool {
+    before.active_composition == after.active_composition
+        && before.format == after.format
+        && before.schema_version == after.schema_version
+        && before.required_features == after.required_features
+        && before.document_id == after.document_id
+        && before.assets == after.assets
+        && before.compositions == after.compositions
+        && before
+            .extensions
+            .iter()
+            .filter(|(key, _)| key.as_str() != WORK_AREA)
+            .eq(after
+                .extensions
+                .iter()
+                .filter(|(key, _)| key.as_str() != WORK_AREA))
+}
 pub(super) fn work_area(doc: &Document) -> (i64, i64) {
     let end = editor::timeline_frames(doc).unwrap_or(1).max(1) - 1;
     let value = doc
@@ -94,7 +113,7 @@ impl Studio {
             let visible_first = view_start.floor() as i64 - 1;
             let visible_last = (view_start + view_span).ceil() as i64 + 1;
             for (first_cached, last_cached) in preview::cached_ranges(
-                self.preview_cache.frames.iter().map(|(frame, _, _)| *frame),
+                self.preview_cache.cached_frames(),
                 visible_first,
                 visible_last,
             ) {

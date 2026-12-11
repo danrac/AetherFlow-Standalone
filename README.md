@@ -2,7 +2,7 @@
 
 A native motion-design and compositing application for macOS, built with Rust, egui and a macOS media helper.
 
-**Development source version: 1.02.33.** This snapshot consolidates the latest Standalone development changes audited and validated on 2026-12-09. See the [repository synchronization audit](docs/REPOSITORY-SYNC-AUDIT-2026-12-09.md) for scope, exclusions, and current validation. The `v0.21.0` tag remains the historical alpha baseline. This source update does not publish a binary release or establish native UI, Windows, or distribution acceptance. Earlier validation and bundle hashes below describe their dated snapshots.
+**Development source version: 1.02.34 preview.** This update prepares model-free app releases, a CEP-inspired Runtime Manager, a default model library and verified SAM download/binding. See the [release preparation and validation record](docs/RELEASE-PREPARATION-2026-12-11.md), [Runtime Manager guide](docs/RUNTIME-MANAGER.md), and [release process](docs/RELEASING.md). The previous [1.02.33 source audit](docs/REPOSITORY-SYNC-AUDIT-2026-12-09.md) and all older validation/bundle hashes below describe their dated snapshots; they do not establish acceptance of this preview.
 
 [Browse the 0.21.0 source tag](https://github.com/danrac/AetherFlow-Standalone/tree/v0.21.0) · [User guide](docs/USER-GUIDE.md) · [Build from source](docs/BUILDING.md) · [Current implementation status](docs/LOCAL-IMPLEMENTATION-STATUS-1.02.33.md) · [Implementation audit](docs/IMPLEMENTATION-AUDIT-2026-10-03.md) · [Documentation index](docs/FEATURE-INDEX.md)
 
@@ -16,9 +16,10 @@ A native motion-design and compositing application for macOS, built with Rust, e
 
 ## What is present in the inspected local source
 
-The bullets below describe the 1.02.33 development source. See the repository
-synchronization audit for current checks and the historical implementation audit
-for earlier feature evidence and test boundaries.
+The bullets below summarize the earlier 1.02.33 development baseline. The
+1.02.34 preview adds release preparation, Runtime Manager updates and the local
+generation/tracking work recorded in the release preparation audit. See that
+record for current checks and the historical audits for earlier test boundaries.
 
 - Native tracking, camera solving and Roto Brush analysis workflows, with real-footage and packaging acceptance still tracked separately.
 - External effect packages and a Plugin Manager; Runtime Manager for supported local runtimes and models.
@@ -29,9 +30,11 @@ for earlier feature evidence and test boundaries.
 
 See the [current implementation status](docs/LOCAL-IMPLEMENTATION-STATUS-1.02.33.md) and [documentation index](docs/FEATURE-INDEX.md) for detailed coverage and limits.
 
-## Build the tagged alpha source
+## Download AetherFlow
 
-The repository contains a `v0.21.0` source tag, but no published GitHub Release or downloadable release asset was found on 2026-10-03. Follow [Build from source](docs/BUILDING.md) to build a checkout. The local 1.02.33 app/PKG are development artifacts and are not available from this source tag. The test app was staged on 2026-10-05; the PKG was not verified as current.
+Use [GitHub Releases](https://github.com/danrac/AetherFlow-Standalone/releases) and download the attached app archive. GitHub's **Source code** ZIP/TAR files require a developer build. The repository is currently private, so downloads require repository access. The existing `v0.21.0` prerelease is a historical alpha; current development source is newer and must not be confused with that binary.
+
+Models are separate from application downloads. Runtime Manager manages model locations and supported install/binding actions; see the [Runtime Manager guide](docs/RUNTIME-MANAGER.md). App replacement preserves models stored in the user's support folder. See [releasing](docs/RELEASING.md) for candidate packaging, checksums, draft prereleases, and remaining signing/acceptance requirements, or [build from source](docs/BUILDING.md) for development.
 
 The source tree includes sample projects; start with [the effects and camera source sample](examples/effects-camera-playground.json).
 
@@ -45,6 +48,8 @@ The source tree includes sample projects; start with [the effects and camera sou
 | Measured workflow preview performance and optimized local test app | [Preview performance profile, 2026-10-06](docs/PREVIEW-PERFORMANCE-2026-10-06.md) |
 | Feature specifications and workflow docs | [Documentation index](docs/FEATURE-INDEX.md) |
 | Toolchains, builds and validation | [Building](docs/BUILDING.md) |
+| 1.02.34 scope, current verification and release status | [Release preparation](docs/RELEASE-PREPARATION-2026-12-11.md) |
+| Candidate packaging, checksums and GitHub draft prereleases | [Releasing](docs/RELEASING.md) |
 | Alpha/beta distribution, opt-in updates, and future plugin catalog | [Distribution and updates](docs/DISTRIBUTION-AND-UPDATES.md) |
 | Ownership, validation and rendering | [Architecture](docs/ARCHITECTURE.md) |
 | Alpha scope and missing features | [Known limits](docs/LIMITATIONS.md) |

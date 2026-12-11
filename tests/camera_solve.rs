@@ -108,6 +108,7 @@ fn fixture() -> (Document, Solve, std::path::PathBuf) {
         poses,
         features: vec![],
         origin_frame: None,
+        ground: None,
         camera_layer: None,
     };
     (doc, solve, path)
@@ -1557,4 +1558,206 @@ fn native_sandbox_scene_passes_the_host_camera_quality_parser() {
         "the same reconstructed 3D anchor must project identically for source and analysis sizes"
     );
     let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn tracked_null_and_solid_share_one_camera_and_round_trip() {
+    use camera_solve::{AttachmentKind, FeatureCandidate, FeatureObservation};
+    let (doc, mut solve, path) = fixture();
+    let _source = TempSource(path);
+    for pose in &mut solve.poses {
+        pose.center[2] = -100.;
+        pose.rotation = [0.; 3];
+    }
+    let points = [
+        [-10., -10., 0.],
+        [10., -10., 0.],
+        [0., 20., 15.],
+        [0., -10., 0.],
+    ];
+    for (index, position) in points.into_iter().enumerate() {
+        solve.features.push(FeatureCandidate {
+            id: index as u64 + 1,
+            position,
+            reference_frame: 0,
+            reference_pixel: [320., 180.],
+            observed_frames: 3,
+            occupied_regions: 1,
+            median_reprojection_error: 0.,
+            observations: vec![FeatureObservation {
+                frame: 0,
+                pixel: [320., 180.],
+            }],
+        });
+    }
+    let aligned = camera_solve::with_ground_plane(&solve, 0, &[1, 2, 3]).unwrap();
+    let (grounded, _) = camera_solve::apply(&doc, &aligned).unwrap();
+    let (original, _) = camera_solve::apply(&doc, &solve).unwrap();
+    let stored = camera_solve::read(&grounded).pop().unwrap();
+    assert!(stored.ground.is_some());
+    for id in 1..=3 {
+        let (next, null_id) =
+            camera_solve::create_attachment(&grounded, &stored, 0, &[id], AttachmentKind::Null)
+                .unwrap();
+        let ground = next
+            .composition()
+            .layers
+            .iter()
+            .find(|layer| layer.id == null_id)
+            .unwrap()
+            .object_transform
+            .as_ref()
+            .unwrap()
+            .position;
+        assert!(ground[1].abs() < 1e-8, "{ground:?}");
+        let [x, y, z] = points[id as usize - 1];
+        for frame in [0, 12, 24] {
+            let time = Time::new(frame, 24).unwrap();
+            let project = aetherflow_headless::scene3d::project_point;
+            let a = project(&grounded, ground, time).unwrap().unwrap();
+            let b = project(&original, [x, y, -z], time).unwrap().unwrap();
+            assert!(
+                a.into_iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-8),
+                "{a:?} vs {b:?}"
+            );
+        }
+    }
+    assert!(
+        camera_solve::create_attachment(&doc, &solve, 0, &[1, 2, 4], AttachmentKind::Solid)
+            .is_err()
+    );
+    assert!(camera_solve::create_attachment(&doc, &solve, 12, &[1], AttachmentKind::Null).is_err());
+    assert!(
+        camera_solve::create_attachment(&doc, &solve, 0, &[1, 1], AttachmentKind::Null).is_err()
+    );
+    let (placed, null_id) =
+        camera_solve::create_attachment(&doc, &solve, 0, &[1], AttachmentKind::Null).unwrap();
+    let mut session = Session::new(doc).unwrap();
+    session
+        .apply(
+            0,
+            &[Command::ReplaceDocument {
+                document: placed.clone(),
+            }],
+        )
+        .unwrap();
+    session.undo(1).unwrap();
+    assert!(session
+        .snapshot()
+        .document
+        .composition()
+        .layers
+        .iter()
+        .all(|layer| layer.camera.is_none() && layer.id != null_id));
+
+    let reopened = Document::parse(&serde_json::to_vec(&placed).unwrap()).unwrap();
+    let stored = &camera_solve::read(&reopened)[0];
+    let (next, solid_id) =
+        camera_solve::create_attachment(&reopened, stored, 0, &[1, 2, 3], AttachmentKind::Solid)
+            .unwrap();
+    let layers = &next.composition().layers;
+    assert_eq!(
+        layers.iter().filter(|layer| layer.camera.is_some()).count(),
+        1
+    );
+    let null = layers.iter().find(|layer| layer.id == null_id).unwrap();
+    assert_eq!(null.kind, "null");
+    assert_eq!(
+        null.object_transform.as_ref().unwrap().position,
+        [-10., -10., 0.]
+    );
+    let solid = layers.iter().find(|layer| layer.id == solid_id).unwrap();
+    assert!(solid.scene_3d && solid.spatial_coordinates);
+    let transform = solid.object_transform.as_ref().unwrap();
+    assert_eq!(transform.position, [0., 0., -5.]);
+    assert!((transform.rotation[0] - (-0.5_f64).atan().to_degrees()).abs() < 1e-8);
+    assert_eq!(&transform.rotation[1..], &[0., 0.]);
+    for (frame, x, z) in [(0, 0., 100.), (12, 2., 100.), (24, 4., 100.)] {
+        let projected = aetherflow_headless::scene3d::project_point(
+            &next,
+            transform.position,
+            Time::new(frame, 24).unwrap(),
+        )
+        .unwrap()
+        .unwrap();
+        assert!((projected[0] - (320. - 900. * x / (z + 5.))).abs() < 1e-8);
+        assert!((projected[1] - 180.).abs() < 1e-8);
+    }
+}
+
+#[test]
+#[ignore = "requires native Metal for the resident scene compositor"]
+fn tracked_shadow_catcher_is_transparent_until_occluded_on_gpu() {
+    use camera_solve::{AttachmentKind, FeatureCandidate};
+    let (doc, mut solve, path) = fixture();
+    let _source = TempSource(path);
+    for pose in &mut solve.poses {
+        pose.center[2] = -100.;
+        pose.rotation = [0.; 3];
+    }
+    for (index, position) in [[-20., -20., 0.], [20., -20., 0.], [0., 40., 0.]]
+        .into_iter()
+        .enumerate()
+    {
+        solve.features.push(FeatureCandidate {
+            id: index as u64 + 1,
+            position,
+            reference_frame: 0,
+            reference_pixel: [320., 180.],
+            observed_frames: 3,
+            occupied_regions: 1,
+            median_reprojection_error: 0.,
+            observations: vec![],
+        });
+    }
+    let (mut doc, receiver) =
+        camera_solve::create_attachment(&doc, &solve, 0, &[1, 2, 3], AttachmentKind::ShadowCatcher)
+            .unwrap();
+    for layer in &mut doc.composition_mut().layers {
+        if layer.camera.is_none() && layer.light.is_none() && layer.id != receiver {
+            layer.visible = false;
+        }
+    }
+    let render = |doc: &Document| {
+        aetherflow_headless::render::at_time_gpu_cancelable(doc, Time::new(0, 1).unwrap(), &|| {
+            false
+        })
+        .unwrap()
+        .readback_image()
+        .unwrap()
+    };
+    let clear = render(&doc);
+    assert!(clear.pixels.iter().all(|pixel| pixel[3] == 0.));
+    let (mut doc, caster) = aetherflow_headless::primitives::add(&doc, "sphere").unwrap();
+    let caster = doc
+        .composition_mut()
+        .layers
+        .iter_mut()
+        .find(|layer| layer.id == caster)
+        .unwrap();
+    caster.size = [8.; 2];
+    caster.spatial_coordinates = true;
+    caster.object_transform.as_mut().unwrap().position = [0., 0., 20.];
+    aetherflow_headless::editor::feature(&mut doc, "spatial-coordinates.v1");
+    let light = doc
+        .composition_mut()
+        .layers
+        .iter_mut()
+        .find(|layer| layer.light.is_some())
+        .unwrap();
+    light.object_transform.as_mut().unwrap().rotation[1] = 35.;
+    let shadow = render(&doc);
+    let light = doc
+        .composition_mut()
+        .layers
+        .iter_mut()
+        .find(|layer| layer.light.is_some())
+        .unwrap();
+    light.light.as_mut().unwrap().shadows = false;
+    let unshadowed = render(&doc);
+    assert!(shadow
+        .pixels
+        .iter()
+        .zip(unshadowed.pixels)
+        .any(|(a, b)| a == &[0., 0., 0., 1.] && b == [0.; 4]));
 }

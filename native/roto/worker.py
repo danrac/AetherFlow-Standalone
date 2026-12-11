@@ -964,7 +964,20 @@ def _read_record_fd(fd):
 def _exact_keys(value,keys):
  if not isinstance(value,dict) or set(value)!=set(keys):raise ValueError('Invalid broker fields')
 
-def broker_main():
+def _receive_checkpoint(input_fd, destination, expected_bytes=184416285,
+                        expected_sha256='6d1aa6f30de5c92224f8172114de081d104bbd23dd9dc5c58996f0cad5dc4d38'):
+ """Accept fixed enrolled checkpoint bytes, never a caller filesystem path."""
+ length=struct.unpack('>Q',_read_exact_fd(input_fd,8))[0]
+ if length!=expected_bytes:raise ValueError('External checkpoint size differs from enrollment')
+ digest=hashlib.sha256();remaining=length
+ with destination.open('xb') as output:
+  while remaining:
+   block=_read_exact_fd(input_fd,min(1024*1024,remaining))
+   output.write(block);digest.update(block);remaining-=len(block)
+ if digest.hexdigest()!=expected_sha256:raise ValueError('External checkpoint checksum differs from enrollment')
+ return destination
+
+def broker_main(external_model=False):
  """Read only bounded decoded pixels; never accept caller paths or commands."""
  root=None
  input_fd=sys.stdin.fileno()
@@ -972,6 +985,10 @@ def broker_main():
   # Use raw descriptor reads consistently: the cancellation watcher runs
   # concurrently after the request body, and must not hold BufferedReader's
   # lock while the interpreter closes stdin during worker shutdown.
+  external_checkpoint=None
+  if external_model:
+   root=Path(tempfile.mkdtemp(prefix='afs-roto-broker-'))
+   external_checkpoint=_receive_checkpoint(input_fd,root/'checkpoint.pt')
   header=_read_record_fd(input_fd)
   _exact_keys(header,('protocol','operation','token','device','seed_ordinal','reverse','band','refine_only','frames','strokes'))
   token=header['token']
@@ -994,7 +1011,7 @@ def broker_main():
    _exact_keys(stroke,('ordinal','mode','radius','points'))
    if type(stroke['ordinal']) is not int or stroke['ordinal'] not in ordinals or stroke['mode'] not in ('foreground','background','unknown','known_foreground','known_background') or not isinstance(stroke['radius'],(int,float)) or not 0.5<=float(stroke['radius'])<=512 or not isinstance(stroke['points'],list) or not 1<=len(stroke['points'])<=4096:raise ValueError('Invalid broker stroke')
    if not all(isinstance(p,list) and len(p)==2 and all(isinstance(v,(int,float)) and np.isfinite(v) for v in p) for p in stroke['points']):raise ValueError('Invalid broker point')
-  root=Path(tempfile.mkdtemp(prefix='afs-roto-broker-'))
+  if root is None:root=Path(tempfile.mkdtemp(prefix='afs-roto-broker-'))
   frames=[]
   for ordinal,width,height in dims:
    desc=next(f for f in descriptors if f['ordinal']==ordinal)
@@ -1047,7 +1064,7 @@ def broker_main():
     return control['decision']
   # The host owns the source-frame mapping. This worker sees only contiguous
   # local ordinals, and the immutable bundled runtime/model paths.
-  model=Path(os.environ.get('AFS_ROTO_MODEL_RESOURCE',''))
+  model=external_checkpoint if external_checkpoint is not None else Path(os.environ.get('AFS_ROTO_MODEL_RESOURCE',''))
   if not model.is_file():raise ValueError('Fixed Roto model resource missing')
   request={'version':VERSION,'id':token,'op':'analyze','directory':str(root),'model':str(model),'device':header['device'],'source_size':[max(w for _,w,_ in dims),max(h for _,_,h in dims)],'seed':header['seed_ordinal'],'reverse':header['reverse'],'band':float(header['band']),'refine_only':header['refine_only'],'defer_refinement':True,'frames':frames,'strokes':[{'id':f'broker-{i}','frame':s['ordinal'],'mode':s['mode'],'radius':float(s['radius']),'points':s['points']} for i,s in enumerate(strokes)]}
   if not header['refine_only']:request['_seed_gate']=seed_gate
@@ -1105,6 +1122,8 @@ if __name__=='__main__':
   except Exception as exc:
    print(json.dumps({'protocol':1,'status':'error','message':str(exc)[:512]},separators=(',',':')),flush=True)
    raise SystemExit(2)
+ elif sys.argv[1:]==['--stdio-broker-v3-external']:
+  raise SystemExit(broker_main(external_model=True))
  elif sys.argv[1:]==['--stdio-broker-v3']:
   raise SystemExit(broker_main())
  else:

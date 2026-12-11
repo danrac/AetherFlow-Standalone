@@ -878,8 +878,7 @@ fn verified_roto_helper() -> io::Result<PathBuf> {
     let app_contents = app.join("Contents");
     let helper = app_contents.join("MacOS/afs-roto-sandbox");
     let worker = app_contents.join("Resources/afs-roto/afs-roto");
-    let model = app_contents.join("Resources/roto-model/sam2.1_hiera_small.pt");
-    for path in [&helper, &worker, &model] {
+    for path in [&helper, &worker] {
         let metadata = std::fs::symlink_metadata(path)
             .map_err(|_| io::Error::other("Roto sandbox resource is missing"))?;
         if !metadata.file_type().is_file() {
@@ -985,7 +984,27 @@ pub fn capability_status() -> io::Result<HelperCapability> {
         .map_err(|_| io::Error::other("Enrolled Roto model manifest is invalid"))?;
     let helper_hash = digest(&helper)?;
     let worker_hash = digest(&worker)?;
-    let model_hash = digest(&model)?;
+    let model_hash = if model.is_file() {
+        digest(&model)?
+    } else if manifest
+        .get("model_included")
+        .and_then(serde_json::Value::as_bool)
+        == Some(false)
+        && manifest
+            .get("external_model_transport")
+            .and_then(serde_json::Value::as_str)
+            == Some("stdio-checkpoint-v1")
+    {
+        expected_model
+            .get("sha256")
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(|| io::Error::other("Enrolled Roto checkpoint hash is missing"))?
+            .to_owned()
+    } else {
+        return Err(io::Error::other(
+            "Roto checkpoint is absent and external transport is not enrolled",
+        ));
+    };
     let host_executable = std::env::current_exe()?;
     let host_contents = host_executable
         .parent()
@@ -1087,7 +1106,21 @@ pub(crate) fn run_worker(
 ) -> io::Result<ValidatedResponse> {
     let helper = verified_roto_helper()?;
     let mut command = Command::new(helper);
-    run_child(
+    let model = crate::runtime_locations::component_binding(
+        crate::runtime_locations::ComponentId::RotoSamSmall,
+    )
+    .map_err(io::Error::other)?;
+    let checkpoint = match model {
+        Some(path) => {
+            command.arg("--external-model");
+            Some(
+                crate::runtime_locations::verified_roto_model_file(&path)
+                    .map_err(io::Error::other)?,
+            )
+        }
+        None => None,
+    };
+    run_child_with_checkpoint(
         &mut command,
         token,
         seed_ordinal,
@@ -1099,10 +1132,11 @@ pub(crate) fn run_worker(
         expected,
         cancel,
         seed_gate,
+        checkpoint,
     )
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, test))]
 #[allow(clippy::too_many_arguments)] // Keep process I/O and the exact broker job explicit at the child boundary.
 fn run_child(
     command: &mut Command,
@@ -1116,6 +1150,38 @@ fn run_child(
     expected: Vec<(u32, u32, u32)>,
     cancel: Arc<AtomicBool>,
     seed_gate: Option<SeedGate>,
+) -> io::Result<ValidatedResponse> {
+    run_child_with_checkpoint(
+        command,
+        token,
+        seed_ordinal,
+        reverse,
+        band,
+        refine_only,
+        frames,
+        strokes,
+        expected,
+        cancel,
+        seed_gate,
+        None,
+    )
+}
+
+#[cfg(unix)]
+#[allow(clippy::too_many_arguments)]
+fn run_child_with_checkpoint(
+    command: &mut Command,
+    token: String,
+    seed_ordinal: u32,
+    reverse: bool,
+    band: f64,
+    refine_only: bool,
+    frames: Vec<InputFrame>,
+    strokes: Vec<WireStroke>,
+    expected: Vec<(u32, u32, u32)>,
+    cancel: Arc<AtomicBool>,
+    seed_gate: Option<SeedGate>,
+    checkpoint: Option<std::fs::File>,
 ) -> io::Result<ValidatedResponse> {
     command
         .stdin(Stdio::piped())
@@ -1142,7 +1208,16 @@ fn run_child(
         .name("roto-broker-writer".into())
         .spawn(move || {
             let mut stdin = stdin;
-            let result = write_request(
+            let result = (|| {
+                if let Some(mut checkpoint) = checkpoint {
+                    let length = checkpoint.metadata()?.len();
+                    if length != 184_416_285 { return Err(io::Error::other("Roto checkpoint size changed")); }
+                    stdin.write_all(&length.to_be_bytes())?;
+                    if io::copy(&mut Read::by_ref(&mut checkpoint).take(length), &mut stdin)? != length {
+                        return Err(io::Error::other("Roto checkpoint transmission was truncated"));
+                    }
+                }
+                write_request(
                 &mut stdin,
                 &writer_token,
                 seed_ordinal,
@@ -1151,7 +1226,8 @@ fn run_child(
                 refine_only,
                 &frames,
                 &strokes,
-            );
+            )
+            })();
             let _ = writer_tx.send(result.as_ref().map(|_| ()).map_err(|e| e.to_string()));
             if result.is_ok() {
                 loop { match control_rx.recv() {
@@ -2293,6 +2369,200 @@ mod tests {
             );
         }
         assert!(initially_empty, "Roto broker returned while its verified task-owned process group still had live members; cleanup attempted, but acceptance fails");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "requires a model-free signed Test.app and marked profile with an installed checkpoint; runs real MPS inference"]
+    fn native_signed_helper_uses_external_installed_checkpoint() {
+        use std::{collections::BTreeSet, fs, path::PathBuf};
+
+        let scratch_root = PathBuf::from(std::env::var_os("HOME").expect("HOME is required"))
+            .join("Library/Containers/org.aetherflow.RotoSandbox/Data/tmp");
+        assert!(
+            scratch_root.is_dir(),
+            "Roto sandbox temp container must already exist"
+        );
+        let capability =
+            capability_status().expect("the helper must be enrolled by this task-owned app bundle");
+        assert_eq!(capability.bundle_identifier, "org.aetherflow.RotoSandbox");
+        assert_eq!(capability.gpu_device, "mps:0");
+        assert!(capability.fallback_disabled);
+        assert!(
+            crate::runtime_locations::component_binding(
+                crate::runtime_locations::ComponentId::RotoSamSmall
+            )
+            .unwrap()
+            .is_some(),
+            "Bind the externally installed checkpoint in this isolated profile"
+        );
+        let helper_contents = capability.helper_path.parent().unwrap().parent().unwrap();
+        assert!(
+            !helper_contents
+                .join("Resources/roto-model/sam2.1_hiera_small.pt")
+                .exists(),
+            "Acceptance requires a model-free helper bundle"
+        );
+        let before = fs::read_dir(&scratch_root)
+            .expect("read only Roto sandbox temp entries")
+            .filter_map(Result::ok)
+            .filter_map(|entry| entry.file_name().to_str().map(str::to_owned))
+            .filter(|name| name.starts_with("afs-roto-broker-"))
+            .collect::<BTreeSet<_>>();
+
+        let pixels = image::load_from_memory(include_bytes!("../examples/roto/astronaut.png"))
+            .expect("bundled Roto source fixture decodes")
+            .to_rgb8();
+        assert_eq!(pixels.dimensions(), (512, 512));
+        let rgb = pixels.into_raw();
+        let frames = (0..8)
+            .map(|ordinal| InputFrame {
+                ordinal,
+                width: 512,
+                height: 512,
+                rgb: rgb.clone(),
+                prior_mask: None,
+            })
+            .collect::<Vec<_>>();
+        let strokes = vec![
+            WireStroke {
+                ordinal: 0,
+                mode: "foreground".into(),
+                radius: 10.0,
+                points: vec![[256.0, 256.0]],
+            },
+            WireStroke {
+                ordinal: 0,
+                mode: "background".into(),
+                radius: 8.0,
+                points: vec![[12.0, 12.0]],
+            },
+        ];
+        let expected = (0..8)
+            .map(|ordinal| (ordinal, 512, 512))
+            .collect::<Vec<_>>();
+        let expected_worker = std::env::current_exe()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join("Helpers/AetherFlowRotoSandbox.app/Contents/Resources/afs-roto/afs-roto");
+        let cancel = Arc::new(AtomicBool::new(false));
+        let worker_cancel = Arc::clone(&cancel);
+        let worker = thread::spawn(move || {
+            run_worker(
+                TOKEN.into(),
+                0,
+                false,
+                6.0,
+                false,
+                frames,
+                strokes,
+                expected,
+                worker_cancel,
+                Some(Box::new(|_| Ok(false))),
+            )
+        });
+        let mut guarded = BrokerCancelJoin::new(cancel, worker, expected_worker.clone());
+
+        let deadline = Instant::now() + Duration::from_secs(150);
+        let mut active_scratch = None;
+        let mut saw_first_output = false;
+        let mut saw_second_output = false;
+        while Instant::now() < deadline {
+            for entry in fs::read_dir(&scratch_root).expect("Roto temp container remains readable")
+            {
+                let entry = entry.expect("Roto scratch entry is readable");
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if !name.starts_with("afs-roto-broker-") || before.contains(&name) {
+                    continue;
+                }
+                let metadata = fs::symlink_metadata(entry.path()).expect("Roto scratch metadata");
+                assert!(metadata.is_dir() && !metadata.file_type().is_symlink());
+                let first = entry.path().join("seg-0.png");
+                let second = entry.path().join("seg-1.png");
+                if first.is_file() {
+                    saw_first_output = true;
+                    saw_second_output = second.exists();
+                    active_scratch = Some(entry.path());
+                    break;
+                }
+                active_scratch = Some(entry.path());
+            }
+            if saw_first_output || guarded.is_finished() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(25));
+        }
+        let Some(scratch) = active_scratch else {
+            let result = guarded.cancel_and_join();
+            panic!("signed MPS helper did not create an observable task scratch: {result:?}");
+        };
+        if !saw_first_output {
+            let result = guarded.cancel_and_join();
+            panic!("helper started but produced no first-frame model output: {result:?}");
+        }
+
+        let process_table = Command::new("/bin/ps")
+            .env("LC_ALL", "C")
+            .args(["-axo", "pid=,ppid=,pgid=,lstart=,command="])
+            .output()
+            .expect("inspect current task process table");
+        assert!(process_table.status.success());
+        let helper = String::from_utf8_lossy(&process_table.stdout).lines().filter_map(ProcessIdentity::parse).find(|identity| {
+            identity.ppid == std::process::id() as i32 && identity.pgid == identity.pid && command_starts_with_executable(&identity.command, expected_worker.to_str().unwrap())
+        }).expect("first output must come from the live direct signed worker in its own process group");
+        let helper_pid = helper.pid;
+        let helper_group = OwnedProcessGroup::from_leader(helper)
+            .expect("observed worker is its own process-group leader");
+        guarded.set_process_group(helper_group);
+        assert_ne!(helper_pid, std::process::id() as i32);
+        assert!(
+            !saw_second_output,
+            "cancellation must be requested before the second frame artifact"
+        );
+
+        guarded.cancel();
+        let result = guarded
+            .join_with_timeout(Duration::from_secs(10))
+            .expect("Roto broker worker panicked");
+        let error =
+            result.expect_err("cancelled Roto analysis unexpectedly returned a completed result");
+        assert_eq!(
+            error.kind(),
+            io::ErrorKind::Interrupted,
+            "only the explicit broker-cancel outcome counts; got {error}"
+        );
+        assert!(
+            !scratch.exists(),
+            "Roto helper did not clean its exact task-created scratch"
+        );
+        assert_process_group_gone(
+            guarded
+                .process_group
+                .as_mut()
+                .expect("observed task-owned Roto group retained"),
+        );
+        guarded.disarm_after_reap_verification();
+        println!(
+            "{}",
+            serde_json::json!({
+                "phase":"signed_roto_helper_external_checkpoint_output",
+                "helperSha256":capability.helper_sha256,
+                "workerSha256":crate::particle_bake::hex(&crate::particle_bake::sha256(&fs::read(&expected_worker).unwrap())),
+                "modelSha256":"6d1aa6f30de5c92224f8172114de081d104bbd23dd9dc5c58996f0cad5dc4d38",
+                "device":capability.gpu_device,
+                "fallbackDisabled":capability.fallback_disabled,
+                "firstFrameArtifactObserved":saw_first_output,
+                "secondFrameArtifactObserved":saw_second_output,
+                "helperPid":helper_pid,
+                "cancelledErrorKind":"Interrupted",
+                "scratchRemoved":true,
+                "helperProcessGroupReaped":true,
+                "kernelPreemptionClaim":false
+            })
+        );
     }
 
     #[cfg(target_os = "macos")]

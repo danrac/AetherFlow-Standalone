@@ -2619,7 +2619,7 @@ impl Studio {
     }
 
     pub(super) fn object_controls(&mut self, ui: &mut egui::Ui) {
-        let doc = self.session.snapshot().document;
+        let doc = self.session.shared_document();
         let Some(layer) = self.layer() else {
             return;
         };
@@ -6608,25 +6608,28 @@ impl Studio {
         }
     }
     pub(super) fn sync_audio(&mut self) {
-        let snap = self.session.snapshot();
-        let frames = editor::timeline_frames(&snap.document).unwrap();
-        let cycle = (self.play_frame
-            + (self.play_start.elapsed().as_secs_f64() * snap.document.composition().fps.seconds())
-                as i64)
-            / frames;
-        let key = (snap.session_id, snap.revision, self.play_start, cycle);
         if !self.playing {
             self.audio = None;
             self.audio_key = None;
             return;
         }
+        let doc = self.session.document();
+        let frames = editor::timeline_frames(doc).unwrap();
+        let cycle = (self.play_frame
+            + (self.play_start.elapsed().as_secs_f64() * doc.composition().fps.seconds()) as i64)
+            / frames;
+        let key = (
+            self.session.session_id(),
+            self.session.revision(),
+            self.play_start,
+            cycle,
+        );
         if self.audio_key == Some(key) {
             return;
         }
         self.audio = None;
         self.audio_key = Some(key);
-        if !snap
-            .document
+        if !doc
             .assets
             .iter()
             .any(|a| a.kind == "audio" || a.kind == "video")
@@ -6644,7 +6647,7 @@ impl Studio {
                 .unwrap()
                 .as_nanos()
         ));
-        if let Ok(bytes) = snap.document.serialize() {
+        if let Ok(bytes) = doc.serialize() {
             if std::fs::write(&path, bytes).is_ok() {
                 match std::process::Command::new(helper)
                     .arg("play")
@@ -14078,7 +14081,12 @@ mod drag_regressions {
             .find(|l| l.id == s.selected)
             .unwrap();
         assert_eq!(layer.source.as_deref(), Some("orbit"));
-        assert_eq!(layer.position, [272., 122.]);
+        assert_eq!(layer.transform.anchor, [128., 128.]);
+        assert_eq!(layer.position, [400., 250.]);
+        assert_eq!(
+            evaluate::world([0.; 2], layer.position, &layer.transform),
+            [272., 122.]
+        );
         assert_eq!(
             layer.timing.as_ref().unwrap().in_point,
             Time::new(1, 1).unwrap()

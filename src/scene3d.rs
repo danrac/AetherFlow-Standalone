@@ -638,6 +638,16 @@ fn composite_impl(
     } else {
         vec![[0f32; 4]; width * height * if accelerated { 1 } else { samples }]
     };
+    let reference_catchers = !accelerated
+        && collect.is_none()
+        && layers
+            .iter()
+            .any(|layer| crate::camera_solve::is_shadow_catcher(doc, &layer.id));
+    let mut catcher_samples = if reference_catchers {
+        vec![(f64::NEG_INFINITY, 0.); front.len()]
+    } else {
+        Vec::new()
+    };
     for layer in layers {
         if cancelled() {
             return Err(crate::error(
@@ -726,6 +736,10 @@ fn composite_impl(
                 .any(|composition| &composition.id == source)
         });
         let shadow_collection = collect.is_some();
+        let catcher = crate::camera_solve::is_shadow_catcher(doc, &layer.id);
+        if catcher && shadow_collection {
+            continue;
+        }
         let has_base_texture = item
             .is_some_and(|item| matches!(item.kind.as_str(), "image" | "video"))
             || crate::lighting::surface(doc, &layer.id)
@@ -1990,6 +2004,12 @@ fn composite_impl(
                     ];
                 }
                 packet[12] = rgba;
+                if catcher {
+                    packet[70][1] = 1.;
+                    for (index, point) in face.map(|i| world_vertices[i]).into_iter().enumerate() {
+                        packet[3 + index][..3].copy_from_slice(&point.map(|v| v as f32));
+                    }
+                }
                 if resident_prepared_source_plane {
                     // Unlike a direct decoded file, the local composition
                     // frame already contains its layer opacity and premultiplied
@@ -2152,6 +2172,33 @@ fn composite_impl(
                         // Include shared triangle edges despite barycentric roundoff.
                         if a >= -1e-7 && b >= -1e-7 && cc >= -1e-7 {
                             let z = a * screen[0][2] + b * screen[1][2] + cc * screen[2][2];
+                            if catcher {
+                                let i = (y * width + x) * samples + sample;
+                                if z > catcher_samples[i].0 {
+                                    let point: [f64; 3] = std::array::from_fn(|axis| {
+                                        (a * world_vertices[face[0]][axis] * screen[0][2]
+                                            + b * world_vertices[face[1]][axis] * screen[1][2]
+                                            + cc * world_vertices[face[2]][axis] * screen[2][2])
+                                            / z
+                                    });
+                                    let obscured = lights
+                                        .iter()
+                                        .filter(|light| {
+                                            light.source.shadows && light.source.intensity > 0.
+                                        })
+                                        .map(|light| {
+                                            1. - crate::scene_lights::visibility_with_transparent(
+                                                light,
+                                                point,
+                                                &occluders,
+                                                &transparent_occluders,
+                                            )
+                                        })
+                                        .fold(0., f64::max);
+                                    catcher_samples[i] = (z, obscured as f32 * alpha);
+                                }
+                                continue;
+                            }
                             let prepared_source_texel = texture.as_ref().map(|image| {
                                 let uv = [[0., 0.], [1., 0.], [1., 1.], [0., 1.]];
                                 let coords = face.map(|index| uv[index]);
@@ -2465,6 +2512,16 @@ fn composite_impl(
                     );
                 }
             }
+        }
+    }
+    for ((pixel, depth), (receiver_depth, alpha)) in
+        front.iter_mut().zip(depth).zip(catcher_samples)
+    {
+        if receiver_depth > depth && alpha > 0. {
+            for channel in pixel.iter_mut() {
+                *channel *= 1. - alpha;
+            }
+            pixel[3] += alpha;
         }
     }
     let resolve_samples = if accelerated { 1 } else { samples };

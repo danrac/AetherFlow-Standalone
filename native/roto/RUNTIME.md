@@ -1,5 +1,28 @@
 # Offline Roto runtime
 
+## 1.02.34 model-free preview
+
+Release preview helpers can be built with `tools/roto/package_sandbox_helper.py
+--without-model`. They include the frozen Python/Torch runtime and enrolled model
+manifest, with `model_included=false` and
+`external_model_transport=stdio-checkpoint-v1`; no checkpoint is packaged.
+Runtime Manager downloads the pinned SAM 2.1 Small checkpoint into the selected
+model library (default `~/Library/Application Support/AetherFlow/Models`) and
+automatically binds it. The host opens and verifies the bound file, then sends
+its exact bounded bytes through the helper's fixed `--external-model` mode.
+The sandboxed worker checks its exact size and SHA-256 again before inference
+and removes its private temporary checkpoint when the job exits. The helper
+receives no arbitrary user filesystem path or network permission.
+
+The MPS capability probe tests the runtime independently of model presence. A
+model-free helper alone is insufficient for Roto readiness. The GPU analysis and
+refinement pipeline is unchanged; CPU work here is file/transport/codec work.
+The following original installation/residency description is historical; the
+production signed broker is a per-job process rather than the older resident
+worker, and its model can now come from the managed external library.
+
+## Earlier local baseline
+
 The app stays Rust/egui. `src/roto_runtime.rs` manages a private resident child process with bounded JSON control messages and job-owned PNG files. It does not listen on a port, load project scripts, upload footage, or download models. SAM tensors/state stay in `worker.py`. The app owns authored state and immutable result assets.
 
 ## Selected components

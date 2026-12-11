@@ -1,3 +1,262 @@
+# Video Generation node
+
+Add **Node Library → Generation → Video Generation**. There is one video node;
+its **Workflow / Model** dropdown selects the backend without replacing the node.
+New nodes select FastMetal WAN. The selected workflow determines the input names and requirements, available resolutions, frame rates,
+length bounds, and Generate readiness. Unsupported or unavailable workflows do
+not launch a worker or manufacture an output.
+
+| Workflow / Model | Generation inputs | Availability |
+| --- | --- | --- |
+| WAN 2.1 VACE 1.3B | Optional Text; authored prompt otherwise | Local legacy text-to-video worker |
+| FastMetal WAN 2.2 5B | Optional Image and Text; authored prompt otherwise | Experimental local Metal workflow |
+| One-to-All Animation 1.3B v1 · body motion pilot | Required Character Image and Motion Video; optional Text | Bounded experimental pilot in the isolated candidate; full node run and visual review pending |
+
+One-to-All's character reference supplies identity and style; there is no separate
+Style Image port. The isolated candidate exposes an experimental body-motion
+pilot at 384×512, 25 output frames and 24 fps. A verified local native GPU runtime,
+model package and valid original inputs are required. Full node execution and
+visual review remain pending; successful tensor or pose checks do not establish
+character identity, usable digging motion or hand-to-tool contact.
+
+Connect a generated node's **Layer** output to **Composition Input → Timeline
+Layers** to use the selected saved clip in the actual composition. Its **Video**
+output supplies a typed motion reference to another Video Generation node's
+**Motion Video** input. An Object bound to a video asset also supplies Video.
+Connecting a reference does not establish visual quality or enable an unsupported
+runtime or recipe.
+
+## One-to-All source and reference controls
+
+Connect **Character Image** directly to an Object bound to the original image,
+and **Motion Video** directly to an Object bound to the original video. Effect,
+transform and generated intermediary branches cannot supply the original source
+file and timing required for this workflow. The inspector reports unsupported
+connections; no decoded still is substituted for a motion video.
+
+**Source frames** are an inclusive interval displayed with the first source
+frame numbered 1. Choose First and Last, then **Apply source range** when using
+the initial defaults. The saved range uses original source frame ordinals;
+output sampling preserves source presentation times, including variable-rate
+footage, rather than reinterpreting frames at the output frame rate. Keep the
+range within the clip and long enough for the selected output preset.
+
+**Motion crop** and **Reference crop** use Left, Top, Right and Bottom fractions
+of their original images, from 0 to 1. Include the full subject with margin.
+Extraction must preserve aspect ratio before pose prediction and carry that
+coordinate transform into alignment; mapping a widescreen skeleton directly to
+a portrait canvas would distort its proportions.
+
+The body-motion alignment policy chooses an observed driving anchor whose
+pixel-space neck-to-hip direction best matches the reference torso. Equivalent
+directions prefer the longer projected torso to avoid deriving limb ratios from
+a foreshortened bent pose. The chosen frame and comparison scores are recorded.
+Each visible limb can additionally be capped by its guide length divided by the
+maximum confidently observed source length over the selected interval. These
+independent two-dimensional caps do not infer 3D anatomy or reapply bilateral
+maximum scaling. Witness frames and used ratios are recorded. This deterministic
+body-alignment policy is a documented adaptation, not a claim of bit-identical
+full-face retargeting by the upstream author pipeline.
+
+**Reference pose → Automatic** is the default. The initial body-motion policy
+requires genuinely predicted neck and twelve limb joints and omits the five head
+joints and facial motion, whose human-pose predictions can be misleading on a
+stylized character. Low-confidence body predictions refuse this route rather than
+silently adopting imported controls. For a stylized character whose body-pose
+prediction is unreliable, **Import reference pose…** accepts at most
+32 KiB of strict JSON containing an original-image SHA-256 and exactly 18 BODY18
+joints. Each joint has normalized `position: [x, y]`, `visible`, and `confidence`.
+Visible joints require a positive confidence up to 1. Missing joints use
+`position: [0, 0]`, `visible: false`, `confidence: 0`; absent facial or hand anatomy
+must not be invented. The imported points are tied to the original image bytes,
+not merely a similarly named asset. **Imported BODY18 points** shows the stored
+positions and absence markers for review.
+
+A successful import explicitly selects **Imported BODY18**. Choosing Automatic
+keeps the imported data for a later explicit switch; it does not use that data as
+a hidden fallback. **Clear imported pose** removes the payload and returns to
+Automatic. An invalid import leaves the existing settings untouched. Imported
+rig or manual controls must remain labelled as such; they are not neural detector
+results. This remains a bounded experimental body-motion pilot; full node and
+visual acceptance are separate checks.
+
+## Saved WAN projects and model changes
+
+Old WAN and FastMetal node kinds migrate in memory to Video Generation with their
+original workflow selection. Prompt, seed, dimensions, frame settings, links,
+retained versions and the selected output are preserved. Existing projects with
+no WAN sockets gain unconnected Image/Text slots; their saved text-to-video recipe
+remains available. The legacy worker remains text-only: an old connected Image
+slot stays visible as unsupported so it can be repaired explicitly, and Generate
+is disabled while that incompatible connection remains.
+
+A model change preserves compatible links and the complete authored recipe and
+version history. If the target workflow cannot accept an occupied input, the
+whole change is refused with an explanation; the previous selection, links and
+settings stay intact. Disconnect that input explicitly before retrying. Switching
+to a model with different size or length limits preserves the current values and
+disables Generate until a supported recipe is selected.
+
+## WAN Image and Text inputs
+
+Connect the **Text** output of a Text Input node (or an Object bound to an editable text asset) to supply the prompt. Connected text overrides the prompt box for that request and is recorded in the retained version; disconnecting restores the authored fallback. Text is data here, not a rasterized title.
+
+The **Image** socket is available for generation with **FastMetal WAN 2.2 5B (experimental)**. It captures the upstream picture branch at frame zero, using the selected video output extent and the branch's normal transforms/composition. It does not infer an automatic crop or fit policy; frame your input branch at the desired video dimensions. Transparency is composited over black on Metal. The graph render, pixel packing, full learned Wan VAE image encoder, first-frame conditioning, denoising and full VAE decoder run on the local GPU. PNG codec/file I/O stays on CPU. No new model or package download is required for the provisioned runtime.
+
+The encoded image is the first latent frame, with zero timestep for that frame's patch tokens; it is restored after every denoising/re-noise update. This is actual model conditioning, not insertion of a still after generation. Missing text content, wrong input types, unsupported model/image combinations, corrupt or redirected PNG references, and invalid dimensions fail explicitly. Running jobs retain the existing revision/session cancellation rule. Sampling never occurs during graph evaluation.
+
+**Support boundary:** the upstream FastMetal Mac example and model card are text-to-video. Wan 2.2's per-token architecture permits this image-conditioning experiment, but upstream does not qualify this Mac path as I2V. Local sailboat tests preserve the supplied scene into later frames; this does not establish general I2V quality or prompt compliance. Original WAN 2.1 remains text-only in this integration. Native GUI button acceptance and Windows are separate checks.
+
+Sources: [support matrix](https://github.com/hao-ai-lab/FastVideo/blob/main/docs/inference/support_matrix.md#apple-silicon-native-runtime), [FastMetal model](https://huggingface.co/FastVideo/FastMetal-5B-QAD), [Wan22 architecture](https://haoailab.com/FastVideo/api/fastvideo/mlx_runtime/wan22/).
+
+# Local WAN model choice
+
+Choose **WAN 2.1 VACE 1.3B** or **FastMetal WAN 2.2 5B** in the Video Generation node's **Workflow / Model** dropdown. FastMetal is marked experimental. The backend details and measurements below describe these local WAN providers; they do not qualify One-to-All.
+
+FastMetal uses the trained INT8 QAT checkpoint from [FastVideo](https://huggingface.co/FastVideo/FastMetal-5B-QAD), three prescribed flow-shift-5 timesteps, FP16 activations, FP32-sensitive normalization/update, dense attention, and the complete learned Wan 2.2 VAE decoder. Sampling and decoding run on this Mac's Metal GPU; network access is denied for the worker. No frame interpolation, smaller intermediate render or spatial upscale is used. The original 30-step model remains available because different trained models produce different results; the sailboat comparison does not establish universal quality equivalence.
+
+On this M4 / 32 GB Mac, a fresh prompt at **832×480, 9 frames, 12 fps** completed in **81.87 seconds**, including dependency hashing, UMT5 text encoding, sampling and full-frame decoding (previous original-model run: 656.99 seconds). Model download is a separate one-time setup cost. Larger or longer clips have not been timed or visually qualified. FastMetal native presets are 416×256 (up to 65 frames), 640×384 (49 frames), and 832×480 (33 frames), at 12 or 24 fps, in increments of four frames starting at nine. Memory guards can refuse a request when other apps use too much RAM.
+
+The model library requires `models/fastmetal-5b-qad-pilot` and `runtime/wan-fastmetal-mlx/venv`, plus the pinned local UMT5 encoder and sd-cli. Every job verifies exact model sizes/hashes and runtime versions. Bundled worker files and the licensed source archive are authenticated by the application. Missing or changed dependencies fail explicitly. This provisioned runtime reuses the already installed local Python package stores; moving or deleting those stores requires reprovisioning.
+
+The FastMetal core derives from FastVideo commit `4c41c999980f4597d768342d5be3dd7dcd5d25b9` under Apache 2.0; reviewable sources, provenance and license are beside the deterministic runtime archive. Contract and small independent GPU numerical checks are included in validation. These checks do not constitute a full-model independent oracle. Native Generate-button acceptance, Windows and broader artist acceptance remain separate checks.
+
+# WAN video generator · local quality pipeline
+
+Selecting **WAN 2.1 VACE 1.3B** in Video Generation uses the legacy quality
+pipeline. Its standard recipe is **832×480**, 9 frames at 12 fps (0.75 seconds),
+with **30 UniPC steps, CFG 5 and flow shift 3**. These sampling constants are
+worker settings, not additional inspector controls.
+Enter the prompt as you want it interpreted; it is not silently rewritten. Seed,
+resolution, video length and frame rate are authored per node and survive project
+save/reopen. Length is shown in seconds and frames. Rendering consumes the saved
+MP4 and never invokes a model. Retained output versions, selected output, timeline
+Layer connections, undo/redo and cancellation use the existing generation lifecycle.
+
+| Resolution | Supported frame counts | Maximum at 12 fps | Maximum at 24 fps |
+| --- | --- | --- | --- |
+| 416×240 | 9 through 65, in increments of 4 | 5.42 s | 2.71 s |
+| 640×368 | 9 through 49, in increments of 4 | 4.08 s | 2.04 s |
+| 832×480 | 9 through 33, in increments of 4 | 2.75 s | 1.38 s |
+
+An old 128×128 recipe remains readable and is not silently resized. All supported
+sizes now use the quality pipeline. If a resolution change makes the current
+length too large, choose a shorter length before Generate becomes available;
+the previous length is preserved while editing. The bounds limit the local
+workload, not a guarantee that every preset will fit every machine or finish at
+the same speed. A memory refusal advises a smaller resolution or shorter clip.
+
+## Native MPS sampling acceleration
+
+Sampling now uses the isolated `runtime/wan-quality-fast-mps/venv` environment
+with PyTorch 2.15.0 and the same Diffusers 0.38.0 / Transformers 4.57.6 sources.
+The existing PyTorch 2.5.1 runtime still performs VAE control encoding, initial
+noise generation and full-frame VAE decoding. Saved initial-noise data is passed
+to the newer sampler, preserving the established seed stream exactly. Weights,
+resolution, frame count, 30-step UniPC schedule, CFG 5 and flow shift 3 are retained.
+No quantization, approximate inference cache, skipped model steps or frame
+interpolation is enabled. Optional MPS fast-math flags are cleared before import.
+
+The new environment reuses already-installed, read-only local packages. It does
+not replace the working VAE environment or the FLUX runtime and is not a
+self-contained distribution. Both runtime versions are checked before generation.
+If the fast runtime is missing, the node reports the missing dependency rather
+than silently changing its execution backend. The prior test app remains usable
+with the original environment.
+
+Cold/warm tests at WAN's actual attention and projection sizes, plus real
+transformer calls, identified native attention as the useful speedup. QKV fusion,
+forced Metal matmul selection and batched CFG did not provide enough extra gain
+to justify enabling their additional complexity or memory use. Floating-point
+kernels can produce small numerical differences; acceleration is not a claim of
+bit-identical videos or universal perceptual equivalence. Paired video checks use
+the same prompt, seed, conditioning, initial noise and quality settings.
+
+The matched-input 832×480 / 9-frame / 12 fps sailboat sampling pass took
+563.2 seconds (9.4 minutes), down from 993.5 seconds (16.6 minutes). Text
+embeddings, VAE conditioning and initial noise were bit-identical at the sampler
+input; only the sampling runtime changed. The complete job took 657.0 seconds (10.9 minutes), versus
+1084.3 seconds (18.1 minutes): 39.4% less time. The 30-step schedule and
+original full-frame decoder were retained. This is one measured local comparison, not a
+latency guarantee for every prompt, machine or clip length.
+
+## Further local acceleration of the default 480p short clip
+
+The default 832×480 / 9-frame preset regionally compiles the repeated transformer
+blocks with the existing PyTorch 2.15.0 MPS backend. Optional fast math remains
+disabled. Compilation and its caches belong to the cancellable private job;
+no compiler state or model tensors are shared between jobs. Other resolutions
+and frame counts keep the preceding native sampling path pending separate qualification.
+The model, precision, UniPC schedule, step count, CFG and decoder are unchanged.
+
+Within that frozen model, exact text projections and the fixed control-input
+projection are reused for identical, immutable pipeline-owned tensor objects.
+The bounded cache holds strong input references and evaluates unseen inputs
+normally. No timestep-dependent transformer hidden states or previous denoising
+steps are reused or estimated.
+
+An optional, SHA-pinned reference encoding of the blank control video is stored at
+`runtime/wan-quality-fast-mps/control-cache/832x480-f9.npy` in the selected model
+library. Its bytes match repeated full-frame FP32 VAE encodes exactly. Reusing this
+GPU-produced data is file I/O, with no CPU inference. The worker preserves the
+original PyTorch 2.5.1 MPS seed stream. Missing data uses the existing VAE encoder;
+corruption or redirection is refused. Other geometries encode normally. This
+cache is not a prompt, result or approximate denoising cache. No download occurs.
+
+The second paired default-preset run took **605.3 seconds (10:05)** through the worker pipeline,
+versus **657.0 seconds (10:57)** for the preceding native sampler: **7.9% less time**.
+Sampling alone fell from 563.2 to 512.0 seconds. Text, control and initial-noise
+arrays were bit-identical. Inspected frames 0/4/8 retained comparable boat,
+reflection and mountain detail; floating-point differences and temporal shimmer
+remain. SSIM 0.9420 is a difference diagnostic, not a perceptual-quality score or
+proof of universal equivalence. Source validation compiled concurrently, so this
+is an observed local job time, not a dedicated idle-machine latency guarantee.
+
+At the actual WAN projection and attention sizes, the installed MLX backend did
+not outperform native MPS. Regional compilation reduced an isolated real-model
+warm call from 8.94 to 7.76 seconds, with a 12.04-second first call including
+compilation. That isolated gain does not translate directly into end-to-end
+latency. This modest improvement does not make the local model interactive.
+Job times use coordinator receipts after dependency verification: initial hashing
+and app/OS launch are additional. Stage startup, compilation, loading and final
+MP4 checks are included. No cloud resource, transfer or paid job is part of this
+qualification.
+
+The quality route was derived from the inspected 832×480 sailboat experiment:
+FP32 full-frame VAE control encoding, a BF16 transformer with FP32 sensitive
+modules, and a separate-process full-frame BF16 VAE decode with FP32 normalization.
+There are no tiny spatial VAE tiles. Each stage exits to release Metal graph and
+workspace allocations. Long token sequences use full-key/value query chunking;
+each query still attends to all key/value tokens. Independent FP32 and BF16 GPU
+checks cover the chunking math and unsupported-input refusal. Default 480p / 9
+frames uses the original tested full-attention route.
+
+Models and runtime come from the selected Runtime Manager model library. Required
+files are fingerprinted before loading. The installed Q8 GGUF is not used; the
+FP16 WAN 2.1 VACE 1.3B checkpoint, UMT5 Q4_K_M encoder and WAN VAE are required,
+plus the existing `runtime/wan-lora-mps-pilot/venv` Python 3.12 environment and
+`runtime/stable-diffusion.cpp-f036d77/bin/sd-cli`. The pilot environment currently
+links to the compatible installed Python wheel store recorded in its
+`Environment.json`; this is not a newly self-contained runtime distribution.
+Dependency versions are checked before inference. FFmpeg/FFprobe must be installed
+in `/opt/homebrew/bin` or `/usr/local/bin`. No model or runtime is downloaded.
+
+The coordinator and stage worker are bundled and checked against the app's embedded
+source digests. The network-denied sandbox and cancellable process group cover all
+stages. Inference, VAE processing and long-clip attention run on Metal/MPS, with
+implicit CPU fallback disabled. Explicit CPU work is limited to bounded 1×1/2×2
+UniPC timestep coefficient solves, process control, hashing, weight/file I/O and
+codec I/O. This local provider remains experimental: temporal shimmer is visible
+in the short sailboat test, and independent full-model math, production quality,
+Windows and a redistributable runtime are not qualified.
+
+The original measured 480p / 0.75-second reference sampling pass took about 17 minutes on
+the test Mac, plus roughly 40 seconds for BF16 decode and preparation. Larger and
+longer requests cost more. WAN has an 89-minute worker deadline and 90-minute
+Studio deadline; image/HDRI jobs keep their existing 30-minute limit. Cancel,
+document edits and project/session changes terminate the worker process group
+before scratch removal and preserve prior saved versions.
+
 # Image and HDRI generator nodes
 
 ## Current provider workflow (local 2026-12-07, unpublished)

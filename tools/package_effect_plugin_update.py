@@ -158,6 +158,8 @@ def validate_roto_bundle_metadata(metadata: dict, enrolled_model: dict) -> None:
         metadata.get("bundle_identifier") != "org.aetherflow.RotoSandbox"
         or metadata.get("strict_mode") != "mps-only-stdio-broker-v3"
         or metadata.get("model_sha256") != enrolled_model.get("sha256")
+        or (metadata.get("model_included") is False
+            and metadata.get("external_model_transport") != "stdio-checkpoint-v1")
     ):
         raise SystemExit("Roto helper metadata does not match the broker policy")
 
@@ -186,7 +188,15 @@ def verify_roto_helper_bundle(app: Path) -> dict:
         )
     if model_manifest.read_bytes() != (ROOT / "native/roto/model-manifest.json").read_bytes():
         raise SystemExit("Roto helper model manifest differs from the enrolled manifest")
-    for label, path in (("helper", helper), ("worker", worker), ("model", model)):
+    model_included = metadata.get("model_included", True)
+    if not isinstance(model_included, bool):
+        raise SystemExit("Roto model_included must be a boolean")
+    if not model_included and (model.exists() or model.is_symlink()):
+        raise SystemExit("Model-free Roto helper unexpectedly contains a checkpoint")
+    required_files = [("helper", helper), ("worker", worker)]
+    if model_included:
+        required_files.append(("model", model))
+    for label, path in required_files:
         if not path.is_file() or path.is_symlink():
             raise SystemExit(f"Roto helper {label} must be a regular packaged file")
         expected = metadata.get(f"{label}_sha256")

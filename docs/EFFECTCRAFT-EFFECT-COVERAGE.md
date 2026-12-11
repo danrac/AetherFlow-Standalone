@@ -304,7 +304,7 @@ or a verified mapping. The catalog includes audio, tracking, time sampling,
 
 | Reference ID | Effect | AetherFlow package | Status |
 | --- | --- | --- | --- |
-| `ec.perspective.cameratracker` | 3D Camera Tracker | com.aetherflow.builtin.camera-tracker | Name match; parity review open. |
+| `ec.perspective.cameratracker` | 3D Camera Tracker | com.aetherflow.builtin.camera-tracker | Tracking panel uses sandboxed OpenMVG with host GPU feature analysis. Reconstructed points can be selected in the viewer for a tracked 3D null or three-point solid. Creation reuses the solved camera. Supports three-point ground alignment before camera creation, editable tracked text, and a GPU shadow catcher with a directional light. |
 | `ec.perspective.3dglasses` | 3D Glasses | 3D Glasses node | Related; combines two GPU Image branches with nine stereo, interlaced or anaglyph views, eye swap and pixel alignment. Host-layer effect placement and percentage units remain open. |
 | `ec.perspective.bevelalpha` | Bevel Alpha | com.aetherflow.builtin.bevel-alpha | Name match; bounded alpha-contour smoothing differs. |
 | `ec.perspective.beveledges` | Bevel Edges | com.aetherflow.builtin.bevel-edges | Name match; uses local layer bounds, color, and directional light. Corner response may differ. |

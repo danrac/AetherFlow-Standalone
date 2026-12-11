@@ -170,13 +170,20 @@ pub fn duplicate(doc: &Document, layer: &str) -> crate::Result<(String, Vec<Comm
     let index = order.iter().position(|s| s == layer).unwrap();
     order.insert(index + 1, id.clone());
     let parent = crate::parenting::link(doc, layer);
-    if parent.is_some() || crate::lighting::surface(doc, layer).is_some() {
+    let shadow_catcher = crate::camera_solve::is_shadow_catcher(doc, layer);
+    if parent.is_some() || shadow_catcher || crate::lighting::surface(doc, layer).is_some() {
         let mut document = doc.clone();
         document.composition_mut().layers.push(l);
         document.composition_mut().layer_order = order;
         if let Some(link) = parent {
             document.extensions.get_mut(crate::parenting::EXT).unwrap()[&id] =
                 serde_json::to_value(link).unwrap();
+        }
+        if shadow_catcher {
+            document
+                .extensions
+                .get_mut(crate::camera_solve::SHADOW_CATCHERS)
+                .unwrap()[&id] = true.into();
         }
         crate::lighting::copy_surface(&mut document, layer, &id)?;
         document.validate()?;
@@ -298,7 +305,27 @@ pub fn move_to_index(doc: &Document, id: &str, index: usize) -> crate::Result<Co
     order.insert(count - index.clamp(1, count), id.into());
     Ok(Command::LayerOrder { value: order })
 }
+/// Give a newly created 2D layer a centered pivot while preserving its placement.
+pub fn center_new_layer_anchor(layer: &mut Layer) {
+    layer.transform.anchor = layer.size.map(|dimension| dimension * 0.5);
+    for (position, anchor) in layer.position.iter_mut().zip(layer.transform.anchor) {
+        *position += anchor;
+    }
+}
+
 pub fn instance(doc: &Document, source: &str) -> crate::Result<(String, Command)> {
+    instance_with_anchor(doc, source, false)
+}
+
+pub fn centered_instance(doc: &Document, source: &str) -> crate::Result<(String, Command)> {
+    instance_with_anchor(doc, source, true)
+}
+
+fn instance_with_anchor(
+    doc: &Document,
+    source: &str,
+    center_anchor: bool,
+) -> crate::Result<(String, Command)> {
     let mut next = doc.clone();
     let (name, size, color) = if let Some(item) = doc.assets.iter().find(|a| a.id == source) {
         (item.name.clone(), item.size, item.color_linear)
@@ -309,7 +336,7 @@ pub fn instance(doc: &Document, source: &str) -> crate::Result<(String, Command)
     };
     let id = unique_layer_id(&next);
     let c = next.composition_mut();
-    c.layers.push(Layer {
+    let mut layer = Layer {
         solo: false,
         scale_unlinked: false,
         modifiers: vec![],
@@ -362,8 +389,20 @@ pub fn instance(doc: &Document, source: &str) -> crate::Result<(String, Command)
         visible: true,
         blend: "normal".into(),
         tracks: vec![],
-    });
+    };
+    let center_anchor = center_anchor
+        && !doc
+            .assets
+            .iter()
+            .any(|a| a.id == source && matches!(a.kind.as_str(), "audio" | "mesh"));
+    if center_anchor {
+        center_new_layer_anchor(&mut layer);
+    }
+    c.layers.push(layer);
     c.layer_order.push(id.clone());
+    if center_anchor {
+        feature(&mut next, "transform-2d.v1");
+    }
     feature(&mut next, "project-items.v1");
     if doc
         .assets
@@ -540,7 +579,7 @@ pub fn instance_at_source_range(
     frame: i64,
     source_range: Option<(Time, Time)>,
 ) -> crate::Result<(String, Command)> {
-    let (id, Command::ReplaceDocument { mut document }) = instance(doc, source)? else {
+    let (id, Command::ReplaceDocument { mut document }) = centered_instance(doc, source)? else {
         unreachable!()
     };
     let c = document.composition();
@@ -648,7 +687,7 @@ pub fn new_null(doc: &Document) -> crate::Result<(String, Command)> {
         path: None,
         duration: None,
     });
-    instance(&next, &source)
+    centered_instance(&next, &source)
 }
 
 /// Make a composition from one live source reference, preserving source duration.

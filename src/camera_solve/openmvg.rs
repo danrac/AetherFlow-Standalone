@@ -993,6 +993,7 @@ pub fn parse_scene_with_quality(
         poses: solved,
         features: feature_candidates,
         origin_frame: None,
+        ground: None,
         camera_layer: None,
     })
 }

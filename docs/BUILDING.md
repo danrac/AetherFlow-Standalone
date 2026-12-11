@@ -2,7 +2,7 @@
 
 ## Requirements
 
-The validated desktop platform is Apple Silicon macOS. The bundle targets macOS 13+. Development requires Rust 1.95.0, Python 3, and Xcode command-line tools with Swift and the macOS SDK. Dependencies are pinned in Cargo.lock. Other toolchains and Windows are not validated.
+The validated desktop platform is Apple Silicon macOS. The historical core target is macOS 13+, but the current 1.02.34 preview runtime closure requires macOS 26.0+. Release staging inspects every Mach-O leaf and sets the bundle minimum to the highest actual requirement. This preview is validated on Apple M4 / macOS 26.5.2; earlier macOS support requires compatible rebuilt runtime dependencies and separate acceptance. Development requires Rust 1.95.0, Python 3, and Xcode command-line tools with Swift and the macOS SDK. Dependencies are pinned in Cargo.lock. Other toolchains and Windows are not validated.
 
 Install those prerequisites with your preferred tooling. Then, from a fresh clone:
 
@@ -30,6 +30,8 @@ python3 tools/validate_movie.py
 The first command runs formatting, clippy, tests, a release build and an independent CPU pixel oracle. GPU checks require real Metal access and include benchmarks/soak; they are not a headless CI substitute. Movie checks require the compiled macOS helper and exercise codec identity, timing, alpha, audio and re-import. Python validation uses the standard library. Reports are written under `out/` and excluded from Git.
 
 ## Packaging
+
+For the current release-candidate and draft GitHub Release procedure, see [Releasing](RELEASING.md). Application archives exclude model weights. The procedure requires exact-build evidence and distinguishes ad-hoc previews from trusted notarized releases.
 
 The 0.21.0 download was created by `tools/package_alpha.py` from a validated release build. That script also collects historical evidence already present in the original development workspace; it is **not yet a self-contained fresh-clone release pipeline**. Do not run it against missing evidence and imply a new validated release.
 

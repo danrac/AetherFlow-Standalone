@@ -2649,6 +2649,11 @@ impl Studio {
                 .show(&mut lib, |ui| {
                     let entries: Vec<_> = [
                         (
+                            "video_generate".into(),
+                            "Video Generation".into(),
+                            "Generation",
+                        ),
+                        (
                             "image_generate".into(),
                             "Image Generator".into(),
                             "Generation",
@@ -4899,6 +4904,19 @@ impl Studio {
                     if left && n.kind == "composition" {
                         continue;
                     }
+                    if left && aetherflow_headless::generation::is_video_kind(&n.kind) {
+                        let unsupported = n
+                            .generation
+                            .as_ref()
+                            .and_then(|settings| {
+                                aetherflow_headless::generation::video_provider(&n.kind, settings)
+                            })
+                            .and_then(|provider| provider.inputs.get(i))
+                            .is_some_and(|input| !input.supported);
+                        if unsupported && n.inputs.get(i).is_none_or(Option::is_none) {
+                            continue;
+                        }
+                    }
                     let row = if left && n.kind == "composition" {
                         n.timeline_inputs.len() + i
                     } else {
@@ -4921,6 +4939,27 @@ impl Studio {
                         } else {
                             "Foreground".to_owned()
                         }
+                    } else if left && aetherflow_headless::generation::is_video_kind(&n.kind) {
+                        n.generation
+                            .as_ref()
+                            .and_then(|settings| {
+                                aetherflow_headless::generation::video_provider(&n.kind, settings)
+                            })
+                            .and_then(|provider| provider.inputs.get(i))
+                            .map_or_else(
+                                || (*port).to_owned(),
+                                |input| {
+                                    if input.supported {
+                                        format!(
+                                            "{}{}",
+                                            input.label,
+                                            if input.required { " *" } else { "" }
+                                        )
+                                    } else {
+                                        format!("{} (unsupported)", input.label)
+                                    }
+                                },
+                            )
                     } else if left && n.kind == "matte" && i == 1 {
                         "Matte".to_owned()
                     } else if left && n.kind == "composition" {

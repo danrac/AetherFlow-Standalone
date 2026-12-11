@@ -133,8 +133,9 @@ pub(super) fn publish(
         );
         layer.size = asset.size;
         layer.position = [
-            (width - asset.size[0]) * 0.5,
-            height * (1. - track.layout.vertical_margin) - asset.size[1],
+            (width - asset.size[0]) * 0.5 + layer.transform.anchor[0],
+            height * (1. - track.layout.vertical_margin) - asset.size[1]
+                + layer.transform.anchor[1],
         ];
         layer.timing = Some(aetherflow_headless::document::LayerTiming {
             start: Time::new(0, 1).unwrap(),
@@ -254,8 +255,8 @@ mod tests {
                 .content,
             "First\ncaption"
         );
-        assert!(p.position[0] >= 32.);
-        assert!((p.position[1] + p.size[1] - 144.).abs() < 0.001);
+        assert!(p.position[0] - p.transform.anchor[0] >= 32.);
+        assert!((p.position[1] - p.transform.anchor[1] + p.size[1] - 144.).abs() < 0.001);
         let mut overflow = track.clone();
         overflow.style.size = 160.;
         assert!(publish(&doc, &overflow, &dir, false).is_err());

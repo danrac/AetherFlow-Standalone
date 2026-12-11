@@ -678,7 +678,7 @@ pub(super) fn precompose(
     next.compositions.push(comp);
     editor::feature(&mut next, "composition-instances.v1");
     let (id, Command::ReplaceDocument { mut document }) =
-        editor::instance(&next, &source).map_err(|e| e.to_string())?
+        editor::centered_instance(&next, &source).map_err(|e| e.to_string())?
     else {
         unreachable!()
     };

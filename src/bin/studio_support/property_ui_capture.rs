@@ -10,7 +10,7 @@ use std::path::Path;
 
 const CAPTURE_LABEL: &str = "Offscreen actual AetherFlow widgets";
 
-fn render_full_output_to_png(
+pub(super) fn render_full_output_to_png(
     context: &egui::Context,
     mut output: egui::FullOutput,
     logical_width: u32,
@@ -185,7 +185,7 @@ fn capture_root() -> std::path::PathBuf {
         .expect("set AFS_PROPERTY_CAPTURE_DIR to a new absolute review directory")
 }
 
-fn capture_context() -> egui::Context {
+pub(super) fn capture_context() -> egui::Context {
     let context = egui::Context::default();
     context.set_theme(egui::ThemePreference::Dark);
     context.style_mut_of(egui::Theme::Dark, |style| {
@@ -207,7 +207,11 @@ fn capture_context() -> egui::Context {
     context
 }
 
-fn capture_raw_input(width: u32, height: u32, native_pixels_per_point: f32) -> egui::RawInput {
+pub(super) fn capture_raw_input(
+    width: u32,
+    height: u32,
+    native_pixels_per_point: f32,
+) -> egui::RawInput {
     let mut input = egui::RawInput {
         screen_rect: Some(Rect::from_min_size(
             egui::Pos2::ZERO,

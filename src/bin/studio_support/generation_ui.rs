@@ -7,6 +7,7 @@ pub struct State {
     directory: PathBuf,
     started: Option<Instant>,
     pub message: String,
+    long_video: bool,
 }
 impl State {
     #[cfg(test)]
@@ -22,6 +23,7 @@ impl State {
         }
         self.context = None;
         self.started = None;
+        self.long_video = false;
     }
 }
 impl Drop for State {
@@ -48,6 +50,200 @@ fn select_image_generation_shape(settings: &mut generation::Settings, shape: (u3
     true
 }
 
+fn import_reference_pose(settings: &mut generation::Settings, bytes: &[u8]) -> Result<(), String> {
+    let pose = generation::ImportedReferencePose::parse_json(bytes)?;
+    settings.reference_pose = Some(pose);
+    settings.reference_pose_mode = generation::ReferencePoseMode::ManualImported;
+    Ok(())
+}
+
+fn normalized_crop_controls(ui: &mut egui::Ui, label: &str, crop: &mut [f64; 4]) -> bool {
+    let mut changed = false;
+    icons::property_row(ui, label, |ui| {
+        let width = icons::property_field_width(ui.available_width(), 2);
+        for (axis, value) in ["Left ", "Top "].into_iter().zip(&mut crop[..2]) {
+            changed |= ui
+                .add_sized(
+                    [width, 20.],
+                    icons::Number::new(value)
+                        .prefix(axis)
+                        .speed(0.002)
+                        .range(0.0..=1.0),
+                )
+                .changed();
+        }
+    });
+    icons::property_row(ui, "", |ui| {
+        let width = icons::property_field_width(ui.available_width(), 2);
+        for (axis, value) in ["Right ", "Bottom "].into_iter().zip(&mut crop[2..]) {
+            changed |= ui
+                .add_sized(
+                    [width, 20.],
+                    icons::Number::new(value)
+                        .prefix(axis)
+                        .speed(0.002)
+                        .range(0.0..=1.0),
+                )
+                .changed();
+        }
+    });
+    if !generation::normalized_subject_bbox_valid(crop) {
+        ui.colored_label(
+            Color32::from_rgb(235, 184, 95),
+            "Crop requires Left < Right and Top < Bottom.",
+        );
+    }
+    changed
+}
+
+fn one_to_all_motion_controls(
+    ui: &mut egui::Ui,
+    node_id: &str,
+    settings: &mut generation::Settings,
+) {
+    let mut motion = settings.motion.clone().unwrap_or_default();
+    let mut start = motion.start_frame.saturating_add(1);
+    let mut end = motion.end_frame.saturating_add(1);
+    let mut changed = false;
+    icons::property_row(ui, "Source frames", |ui| {
+        let width = icons::property_field_width(ui.available_width(), 2);
+        changed |= ui
+            .add_sized(
+                [width, 20.],
+                icons::Number::new(&mut start)
+                    .prefix("First ")
+                    .range(1..=216001),
+            )
+            .changed();
+        changed |= ui
+            .add_sized(
+                [width, 20.],
+                icons::Number::new(&mut end)
+                    .prefix("Last ")
+                    .range(1..=216001),
+            )
+            .changed();
+    });
+    motion.start_frame = start.saturating_sub(1);
+    motion.end_frame = end.saturating_sub(1);
+    ui.small("Source frame numbers start at 1; both endpoints are included. Source timing is preserved when sampling output frames.");
+    changed |= normalized_crop_controls(ui, "Motion crop", &mut motion.subject_bbox);
+    ui.small("Crop coordinates are fractions of the original source. Use a box containing the whole subject; aspect is preserved during extraction.");
+    if settings.motion.is_none() && ui.small_button("Apply source range").clicked() {
+        changed = true;
+    }
+    if changed {
+        settings.motion = Some(motion.clone());
+    }
+    if settings.motion.is_none() {
+        ui.small("Apply a source range before generating.");
+    } else if !motion.valid() {
+        ui.colored_label(
+            Color32::from_rgb(235, 184, 95),
+            "Choose an ordered source interval of at most 4096 frames and a valid crop.",
+        );
+    }
+    let mut reference_crop = settings.reference_subject_bbox.unwrap_or([0., 0., 1., 1.]);
+    if normalized_crop_controls(ui, "Reference crop", &mut reference_crop) {
+        settings.reference_subject_bbox = Some(reference_crop);
+    }
+    icons::property_row(ui, "Reference pose", |ui| {
+        egui::ComboBox::from_id_salt(("reference-pose-mode", node_id))
+            .selected_text(match settings.reference_pose_mode {
+                generation::ReferencePoseMode::Automatic => "Automatic",
+                generation::ReferencePoseMode::ManualImported => "Imported BODY18",
+            })
+            .show_ui(ui, |ui| {
+                ui.selectable_value(
+                    &mut settings.reference_pose_mode,
+                    generation::ReferencePoseMode::Automatic,
+                    "Automatic",
+                );
+                ui.add_enabled_ui(settings.reference_pose.is_some(), |ui| {
+                    ui.selectable_value(
+                        &mut settings.reference_pose_mode,
+                        generation::ReferencePoseMode::ManualImported,
+                        "Imported BODY18",
+                    );
+                });
+            });
+    });
+    if settings.reference_pose_mode == generation::ReferencePoseMode::Automatic {
+        ui.small("Automatic uses observed neck and limb joints. Facial motion is omitted by this body-motion workflow; unreliable body predictions require review.");
+    }
+    let error_id = ui.id().with(("reference-pose-import-error", node_id));
+    ui.horizontal_wrapped(|ui| {
+        if ui.small_button("Import reference pose…").clicked() {
+            if let Some(path) = rfd::FileDialog::new()
+                .add_filter("BODY18 reference pose", &["json"])
+                .pick_file()
+            {
+                let result = (|| {
+                    use std::io::Read;
+                    let file = std::fs::File::open(path).map_err(|error| error.to_string())?;
+                    let mut bytes = Vec::new();
+                    file.take(32769)
+                        .read_to_end(&mut bytes)
+                        .map_err(|error| error.to_string())?;
+                    import_reference_pose(settings, &bytes)
+                })();
+                match result {
+                    Ok(()) => {
+                        ui.data_mut(|data| data.remove::<String>(error_id));
+                    }
+                    Err(error) => {
+                        ui.data_mut(|data| data.insert_temp(error_id, error));
+                    }
+                }
+            }
+        }
+        if settings.reference_pose.is_some() && ui.small_button("Clear imported pose").clicked() {
+            settings.reference_pose = None;
+            settings.reference_pose_mode = generation::ReferencePoseMode::Automatic;
+            ui.data_mut(|data| data.remove::<String>(error_id));
+        }
+    });
+    if let Some(error) = ui.data(|data| data.get_temp::<String>(error_id)) {
+        ui.colored_label(Color32::from_rgb(235, 184, 95), error);
+    }
+    if let Some(pose) = &settings.reference_pose {
+        let visible = pose.body.iter().filter(|joint| joint.visible).count();
+        ui.small(format!(
+            "Imported points: {visible}/18 · image SHA-256 {}…",
+            &pose.reference_image_sha256[..12]
+        ));
+        if settings.reference_pose_mode == generation::ReferencePoseMode::Automatic {
+            ui.small("Imported points are retained but are not used in Automatic mode.");
+        }
+        egui::CollapsingHeader::new("Imported BODY18 points")
+            .id_salt(("imported-body18", node_id))
+            .show(ui, |ui| {
+                ui.monospace(&pose.reference_image_sha256);
+                egui::Grid::new(("imported-body18-table", node_id)).show(ui, |ui| {
+                    ui.strong("Joint");
+                    ui.strong("Position / confidence");
+                    ui.end_row();
+                    for (name, joint) in generation::REFERENCE_BODY18_JOINT_NAMES
+                        .iter()
+                        .zip(&pose.body)
+                    {
+                        ui.label(*name);
+                        if joint.visible {
+                            ui.monospace(format!(
+                                "{:.4}, {:.4} · {:.3}",
+                                joint.position[0], joint.position[1], joint.confidence
+                            ));
+                        } else {
+                            ui.label("Absent");
+                        }
+                        ui.end_row();
+                    }
+                });
+            });
+    }
+    ui.small("Imported points are explicit reference controls tied to the original image SHA-256. Missing joints stay absent; automatic detection never falls back to imported points silently.");
+}
+
 impl Studio {
     pub(super) fn generation_controls(
         &mut self,
@@ -55,13 +251,177 @@ impl Studio {
         doc: &aetherflow_headless::document::Document,
         n: &mut wf::Node,
     ) -> bool {
+        if generation::is_video_kind(&n.kind) {
+            let selection_error = ui.id().with(("video-workflow-selection-error", &n.id));
+            if let Some(provider) = n
+                .generation
+                .as_ref()
+                .and_then(|settings| generation::video_provider(&n.kind, settings))
+            {
+                let mut selected = provider.id;
+                icons::property_row(ui, "Workflow / Model", |ui| {
+                    egui::ComboBox::from_id_salt(("video-workflow", &n.id))
+                        .selected_text(provider.label)
+                        .show_ui(ui, |ui| {
+                            for option in generation::VIDEO_PROVIDERS {
+                                ui.selectable_value(&mut selected, option.id, option.label);
+                            }
+                        });
+                });
+                if selected != provider.id {
+                    match wf::select_video_workflow(n, selected) {
+                        Ok(()) => {
+                            ui.data_mut(|data| data.remove::<String>(selection_error));
+                        }
+                        Err(error) => {
+                            ui.data_mut(|data| data.insert_temp(selection_error, error));
+                        }
+                    }
+                }
+            }
+            if let Some(error) = ui.data(|data| data.get_temp::<String>(selection_error)) {
+                ui.colored_label(Color32::from_rgb(235, 184, 95), error);
+                ui.small("Disconnect the incompatible input explicitly before changing workflow. Saved versions are kept.");
+            }
+        }
+        let mut original_motion_inputs_ready = true;
         let Some(s) = n.generation.as_mut() else {
             return false;
         };
         ui.add(
-            egui::TextEdit::multiline(&mut s.prompt).hint_text("Describe the image or environment"),
+            egui::TextEdit::multiline(&mut s.prompt)
+                .hint_text("Describe the image, environment or video"),
         );
-        if n.kind == "hdri_generate" {
+        if generation::is_video_kind(&n.kind) {
+            let Some(provider) = generation::video_provider(&n.kind, s) else {
+                ui.colored_label(
+                    Color32::from_rgb(235, 184, 95),
+                    "Unknown video workflow. Choose a supported model.",
+                );
+                return false;
+            };
+            if provider.experimental {
+                ui.small("Experimental workflow · quality and runtime acceptance are limited.");
+            }
+            if let Some(reason) = provider.blocked_reason {
+                ui.colored_label(Color32::from_rgb(235, 184, 95), reason);
+            }
+            if provider.id == generation::VideoWorkflow::OneToAll13bV1 {
+                ui.small("Character Image supplies identity and style. Motion Video supplies movement. Text guides the result.");
+                one_to_all_motion_controls(ui, &n.id, s);
+                match generation::workflow_original_inputs(
+                    doc,
+                    &self.authoring.nodes.workflows.active,
+                    &n.id,
+                ) {
+                    Ok(inputs) => {
+                        ui.small(format!(
+                            "Original reference: {} × {} · motion: {} × {}",
+                            inputs.reference.width,
+                            inputs.reference.height,
+                            inputs.motion.width,
+                            inputs.motion.height
+                        ));
+                    }
+                    Err(error) => {
+                        original_motion_inputs_ready = false;
+                        ui.colored_label(Color32::from_rgb(235, 184, 95), error);
+                    }
+                }
+                ui.small("Connect original image and video Objects directly. Transformed branches cannot supply original motion timing or reference anchors.");
+            }
+            for (slot, input) in provider.inputs.iter().enumerate() {
+                let connected = n.inputs.get(slot).is_some_and(Option::is_some);
+                let state = if !input.supported {
+                    if connected {
+                        "connected · unsupported; disconnect to generate"
+                    } else {
+                        "unsupported by this model"
+                    }
+                } else if connected {
+                    "connected"
+                } else if input.required {
+                    "required · connect an input"
+                } else {
+                    "optional"
+                };
+                ui.small(format!("{}: {state}", input.label));
+            }
+            ui.small("Connected Text overrides the prompt textbox.");
+            if !provider.resolutions.is_empty() {
+                icons::property_row(ui, "Seed", |ui| {
+                    ui.add(icons::Number::new(&mut s.seed));
+                });
+                icons::property_row(ui, "Resolution", |ui| {
+                    egui::ComboBox::from_id_salt(("wan-resolution", &n.id))
+                        .selected_text(format!("{} × {}", s.width, s.height))
+                        .show_ui(ui, |ui| {
+                            for &(width, height) in provider.resolutions {
+                                if ui
+                                    .selectable_label(
+                                        (s.width, s.height) == (width, height),
+                                        format!("{width} × {height}"),
+                                    )
+                                    .clicked()
+                                {
+                                    s.width = width;
+                                    s.height = height;
+                                }
+                            }
+                        });
+                });
+                let limit =
+                    generation::video_frame_limit_for(&n.kind, s, s.width, s.height).unwrap_or(0);
+                if let Some(video) = s.video.as_mut() {
+                    icons::property_row(ui, "Video length", |ui| {
+                        egui::ComboBox::from_id_salt(("wan-length", &n.id))
+                            .selected_text(format!(
+                                "{:.2} s · {} frames",
+                                video.frames as f64 / video.fps as f64,
+                                video.frames
+                            ))
+                            .show_ui(ui, |ui| {
+                                for frames in (provider.min_frames..=limit)
+                                    .step_by(provider.frame_step as usize)
+                                {
+                                    let label = format!(
+                                        "{:.2} s · {frames} frames",
+                                        frames as f64 / video.fps as f64
+                                    );
+                                    ui.selectable_value(&mut video.frames, frames, label);
+                                }
+                            });
+                    });
+                    icons::property_row(ui, "Frame rate", |ui| {
+                        egui::ComboBox::from_id_salt(("wan-fps", &n.id))
+                            .selected_text(format!("{} fps", video.fps))
+                            .show_ui(ui, |ui| {
+                                for &fps in provider.frame_rates {
+                                    ui.selectable_value(&mut video.fps, fps, format!("{fps} fps"));
+                                }
+                            });
+                    });
+                    ui.small(format!(
+                        "Maximum at this resolution: {:.2} s at {} fps",
+                        limit as f64 / video.fps as f64,
+                        video.fps
+                    ));
+                }
+                ui.small("Generation can take several minutes. Smaller resolutions and shorter clips finish sooner. Some temporal shimmer may remain.");
+                if provider.blocked_reason.is_none()
+                    && !generation::video_settings_ready(&n.kind, s)
+                {
+                    ui.colored_label(
+                        Color32::from_rgb(235, 184, 95),
+                        if provider.id == generation::VideoWorkflow::OneToAll13bV1 {
+                            "Choose 384 × 512, 25 output frames at 24 fps, and apply a valid source range."
+                        } else {
+                            "Choose a supported resolution and shorter video length."
+                        },
+                    );
+                }
+            }
+        } else if n.kind == "hdri_generate" {
             ui.small("Research HDRI · 256×128 · semantic lighting model, limited vocabulary · not production accepted");
         } else {
             let label = match self.cached_runtime_locations_snapshot() {
@@ -114,7 +474,19 @@ impl Studio {
             }
         }
         let active = self.authoring.nodes.workflows.generation.job.is_some();
-        let image_size_ready = generation_shape_ready(&n.kind, s.width, s.height);
+        let image_size_ready = generation_shape_ready(&n.kind, s.width, s.height)
+            && (!generation::is_video_kind(&n.kind)
+                || generation::video_settings_ready(&n.kind, s));
+        let image_size_ready = image_size_ready
+            && original_motion_inputs_ready
+            && (!generation::is_video_kind(&n.kind)
+                || generation::video_provider(&n.kind, s).is_some_and(|provider| {
+                    provider.blocked_reason.is_none()
+                        && provider.inputs.iter().enumerate().all(|(slot, input)| {
+                            let connected = n.inputs.get(slot).is_some_and(Option::is_some);
+                            (input.supported || !connected) && (!input.required || connected)
+                        })
+                }));
         let generate = ui
             .add_enabled(!active && image_size_ready, egui::Button::new("Generate"))
             .clicked();
@@ -155,8 +527,15 @@ impl Studio {
         else {
             return;
         };
-        let Some(settings) = &n.generation else {
+        if n.generation.is_none() {
             return;
+        }
+        let settings = match generation::workflow_settings(&snap.document, workflow, node) {
+            Ok(settings) => settings,
+            Err(error) => {
+                self.authoring.nodes.workflows.generation.message = error;
+                return;
+            }
         };
         let scratch_root = match aetherflow_headless::runtime_locations::generation_scratch_root() {
             Ok(root) => root,
@@ -174,14 +553,19 @@ impl Studio {
                 .as_nanos()
         ));
         let state = &mut self.authoring.nodes.workflows.generation;
-        match start(&n.kind, settings, &directory) {
+        match start(&n.kind, &settings, &directory) {
             Ok(job) => {
                 state.job = Some(job);
                 state.context =
                     Some((snap.session_id, snap.revision, workflow.into(), node.into()));
                 state.directory = directory;
                 state.started = Some(Instant::now());
-                state.message = "Verifying GPU package".into();
+                state.long_video = generation::is_video_kind(&n.kind);
+                state.message = if state.long_video {
+                    "Preparing WAN quality generation".into()
+                } else {
+                    "Verifying GPU package".into()
+                };
             }
             Err(e) => state.message = e,
         }
@@ -196,9 +580,9 @@ impl Studio {
             .context
             .as_ref()
             .is_none_or(|(s, r, _, _)| *s != snap.session_id || *r != snap.revision)
-            || state
-                .started
-                .is_some_and(|t| t.elapsed() > Duration::from_secs(1800))
+            || state.started.is_some_and(|t| {
+                t.elapsed() > Duration::from_secs(if state.long_video { 5400 } else { 1800 })
+            })
         {
             state.stop();
             state.message = "Project changed or time limit reached · saved versions kept".into();
@@ -220,7 +604,7 @@ impl Studio {
             state.job = None;
             let (_, _, workflow, node) = state.context.clone().unwrap();
             let filename = result["file"].as_str().unwrap_or("");
-            if !["result.png", "result.exr"].contains(&filename) {
+            if !["result.png", "result.exr", "result.mp4"].contains(&filename) {
                 state.stop();
                 state.message = "Invalid generated output".into();
                 return;
@@ -249,7 +633,7 @@ impl Studio {
                     self.authoring.nodes.workflows.generation.message = if self.session.revision()
                         != snap.revision
                     {
-                        "Generated · connect Image to Composition Input → Timeline Layers, Viewer or Render".into()
+                        "Generated · connect output to Composition Input → Timeline Layers, Viewer or Render".into()
                     } else {
                         self.status.clone()
                     };
@@ -897,11 +1281,15 @@ mod tests {
         std::fs::create_dir_all(&base).unwrap();
         let refusal_directory = base.join("image-generate-refusal");
         let settings = generation::Settings {
+            conditioning_png: None,
             prompt: "blue studio with softboxes".into(),
             seed: 12345,
             width: 128,
             height: 128,
             versions: vec![],
+            video: None,
+            video_workflow: None,
+            ..Default::default()
         };
         assert!(generation::operation_available(&package, "hdri_generate"));
         let refusal =
@@ -1009,6 +1397,228 @@ mod tests {
             bytes.len(),
             readback.width,
             readback.height,
+        );
+    }
+    #[test]
+    fn wan_quality_inspector_changes_resolution_and_length_and_blocks_invalid_job() {
+        fn frame(
+            studio: &mut Studio,
+            node: &mut wf::Node,
+            ctx: &egui::Context,
+            events: Vec<egui::Event>,
+        ) -> (bool, Vec<egui::epaint::ClippedShape>) {
+            let doc = studio.session.snapshot().document;
+            let mut generate = false;
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(800., 1200.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    ui.set_width(500.);
+                    generate = studio.generation_controls(ui, &doc, node);
+                },
+            );
+            output.textures_delta.clear();
+            (generate, std::mem::take(&mut output.shapes))
+        }
+        fn center(shapes: &[egui::epaint::ClippedShape], label: &str) -> egui::Pos2 {
+            shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::epaint::Shape::Text(text) if text.galley.job.text == label => {
+                        Some(egui::Rect::from_min_size(text.pos, text.galley.size()).center())
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("Inspector label missing: {label}"))
+        }
+        fn click(
+            studio: &mut Studio,
+            node: &mut wf::Node,
+            ctx: &egui::Context,
+            pos: egui::Pos2,
+        ) -> (bool, Vec<egui::epaint::ClippedShape>) {
+            let event = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            frame(
+                studio,
+                node,
+                ctx,
+                vec![egui::Event::PointerMoved(pos), event(true)],
+            );
+            frame(studio, node, ctx, vec![event(false)])
+        }
+        let (tx, _) = mpsc::sync_channel(1);
+        let (_, rx) = mpsc::sync_channel(1);
+        let mut studio = Studio::from_parts(tx, rx, std::env::temp_dir());
+        let mut node = wf::new_node(&wf::new_workflow("wan-ui", "WAN UI"), "wan_video_generate");
+        node.generation.as_mut().unwrap().prompt = "A red sailboat on a blue lake".into();
+        let ctx = egui::Context::default();
+        ctx.all_styles_mut(|style| style.animation_time = 0.);
+        let (_, shapes) = frame(&mut studio, &mut node, &ctx, vec![]);
+        let pos = center(&shapes, "832 × 480");
+        click(&mut studio, &mut node, &ctx, pos);
+        let (_, shapes) = frame(&mut studio, &mut node, &ctx, vec![]);
+        let pos = center(&shapes, "416 × 240");
+        click(&mut studio, &mut node, &ctx, pos);
+        assert_eq!(
+            (
+                node.generation.as_ref().unwrap().width,
+                node.generation.as_ref().unwrap().height
+            ),
+            (416, 240)
+        );
+        let (_, shapes) = frame(&mut studio, &mut node, &ctx, vec![]);
+        let pos = center(&shapes, "0.75 s · 9 frames");
+        click(&mut studio, &mut node, &ctx, pos);
+        let (_, shapes) = frame(&mut studio, &mut node, &ctx, vec![]);
+        let pos = center(&shapes, "1.42 s · 17 frames");
+        click(&mut studio, &mut node, &ctx, pos);
+        assert_eq!(
+            node.generation
+                .as_ref()
+                .unwrap()
+                .video
+                .as_ref()
+                .unwrap()
+                .frames,
+            17
+        );
+        let settings = node.generation.as_mut().unwrap();
+        settings.width = 832;
+        settings.height = 480;
+        settings.video.as_mut().unwrap().frames = 65;
+        let (_, shapes) = frame(&mut studio, &mut node, &ctx, vec![]);
+        let pos = center(&shapes, "Generate");
+        assert!(!click(&mut studio, &mut node, &ctx, pos).0);
+        assert_eq!(
+            node.generation
+                .as_ref()
+                .unwrap()
+                .video
+                .as_ref()
+                .unwrap()
+                .frames,
+            65
+        );
+        node.generation
+            .as_mut()
+            .unwrap()
+            .video
+            .as_mut()
+            .unwrap()
+            .frames = 9;
+        let (_, shapes) = frame(&mut studio, &mut node, &ctx, vec![]);
+        let pos = center(&shapes, "Generate");
+        assert!(click(&mut studio, &mut node, &ctx, pos).0);
+
+        // Select workflows through actual inspector events. This keeps the same
+        // node and authored recipe, updates ports, and refuses unsafe switches.
+        let canonical_kind = node.kind.clone();
+        let legacy = generation::VIDEO_PROVIDERS
+            .iter()
+            .find(|p| p.id == generation::VideoWorkflow::WanLegacy)
+            .unwrap();
+        let fast = generation::VIDEO_PROVIDERS
+            .iter()
+            .find(|p| p.id == generation::VideoWorkflow::WanFast)
+            .unwrap();
+        let animation = generation::VIDEO_PROVIDERS
+            .iter()
+            .find(|p| p.id == generation::VideoWorkflow::OneToAll13bV1)
+            .unwrap();
+        let (_, shapes) = frame(&mut studio, &mut node, &ctx, vec![]);
+        click(&mut studio, &mut node, &ctx, center(&shapes, legacy.label));
+        let (_, shapes) = frame(&mut studio, &mut node, &ctx, vec![]);
+        click(&mut studio, &mut node, &ctx, center(&shapes, fast.label));
+        assert_eq!(node.kind, canonical_kind);
+        assert_eq!(
+            node.generation.as_ref().unwrap().video_workflow,
+            Some(fast.id)
+        );
+        assert_eq!(node.generation.as_ref().unwrap().width, 832);
+        let image_link = wf::Link {
+            node: "character".into(),
+            port: "Layer".into(),
+        };
+        node.inputs[0] = Some(image_link.clone());
+        let before = node.clone();
+        let (_, shapes) = frame(&mut studio, &mut node, &ctx, vec![]);
+        click(&mut studio, &mut node, &ctx, center(&shapes, fast.label));
+        let (_, shapes) = frame(&mut studio, &mut node, &ctx, vec![]);
+        click(&mut studio, &mut node, &ctx, center(&shapes, legacy.label));
+        assert_eq!(
+            node, before,
+            "Refused selection preserves all authored node data"
+        );
+        let (_, shapes) = frame(&mut studio, &mut node, &ctx, vec![]);
+        click(&mut studio, &mut node, &ctx, center(&shapes, fast.label));
+        let (_, shapes) = frame(&mut studio, &mut node, &ctx, vec![]);
+        click(
+            &mut studio,
+            &mut node,
+            &ctx,
+            center(&shapes, animation.label),
+        );
+        assert_eq!(node.kind, canonical_kind);
+        assert_eq!(node.inputs[0], Some(image_link));
+        assert_eq!(node.inputs.len(), animation.inputs.len());
+        let (_, shapes) = frame(&mut studio, &mut node, &ctx, vec![]);
+        let pos = center(&shapes, "Generate");
+        assert!(
+            !click(&mut studio, &mut node, &ctx, pos).0,
+            "Incomplete animation inputs and recipe must not launch"
+        );
+    }
+    #[test]
+    fn imported_reference_controls_preserve_missing_joints_and_refuse_bad_json_atomically() {
+        let mut body = [generation::ReferenceBodyJoint::default(); 18];
+        body[1] = generation::ReferenceBodyJoint {
+            position: [0.5, 0.55],
+            visible: true,
+            confidence: 1.0,
+        };
+        let pose = generation::ImportedReferencePose {
+            reference_image_sha256: "a".repeat(64),
+            body,
+        };
+        let mut settings = generation::Settings {
+            prompt: "Keep the authored prompt".into(),
+            ..Default::default()
+        };
+        import_reference_pose(&mut settings, &serde_json::to_vec(&pose).unwrap()).unwrap();
+        assert_eq!(
+            settings.reference_pose_mode,
+            generation::ReferencePoseMode::ManualImported
+        );
+        assert_eq!(settings.reference_pose, Some(pose));
+        assert_eq!(settings.prompt, "Keep the authored prompt");
+        let prior = settings.clone();
+        assert!(import_reference_pose(&mut settings, br#"{"body":[]}"#).is_err());
+        assert_eq!(settings, prior);
+        settings.reference_pose_mode = generation::ReferencePoseMode::Automatic;
+        assert!(
+            settings.reference_pose.is_some(),
+            "Automatic mode keeps imported controls for an explicit later switch"
+        );
+        let mut hidden = settings.reference_pose.clone().unwrap();
+        hidden.body[0].position = [0.3, 0.2];
+        let prior = settings.clone();
+        assert!(
+            import_reference_pose(&mut settings, &serde_json::to_vec(&hidden).unwrap()).is_err()
+        );
+        assert_eq!(
+            settings, prior,
+            "Invisible joints must remain explicit absence markers"
         );
     }
 }

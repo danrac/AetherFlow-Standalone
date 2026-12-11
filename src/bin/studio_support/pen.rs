@@ -1656,6 +1656,8 @@ fn commit_path_unvalidated(
     if target.is_none() {
         layer.name = "Bézier shape".into();
         layer.position = min;
+        layer.size = size;
+        editor::center_new_layer_anchor(&mut layer);
         layer.tracks.clear();
         layer.color_linear = [0.5, 0.2, 0.9, 1.];
     } else {

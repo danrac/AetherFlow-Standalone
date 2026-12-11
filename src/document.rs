@@ -26,7 +26,7 @@ pub const BLEND_MODES: [&str; 9] = [
     "lighten",
 ];
 pub const MATTE_MODES: [&str; 4] = ["alpha", "alpha-inverted", "luma", "luma-inverted"];
-pub const FEATURES: [&str; 109] = [
+pub const FEATURES: [&str; 110] = [
     "camera-solving.v1",
     "generation-nodes.v1",
     "material-data-maps.v1",
@@ -130,6 +130,7 @@ pub const FEATURES: [&str; 109] = [
     "project-shapes.v1",
     "path-strokes.v1",
     "scene-3d.v1",
+    "shadow-catchers.v1",
     "scene-3d-translation-parenting.v1",
     "scene-3d-affine-parenting.v1",
     "particle-over-life.v1",
@@ -1279,6 +1280,7 @@ impl Document {
         crate::markers::validate(self)?;
         crate::tracking::validate(self)?;
         crate::camera_solve::validate(self)?;
+        crate::camera_solve::validate_shadow_catchers(self)?;
         crate::roto::validate(self)?;
         let curved = self
             .assets

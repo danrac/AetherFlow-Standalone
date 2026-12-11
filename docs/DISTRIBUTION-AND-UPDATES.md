@@ -1,6 +1,10 @@
 # Distribution, Updates, and Plugin Catalog
 
-## Alpha and beta distribution
+## Current release procedure
+
+The repository currently has a published historical `v0.21.0` prerelease with an application ZIP and evidence attachments. The repository is private, so access is required to download it. Earlier audit statements below about no release object describe historical observations and are superseded by this verified current state. Current development source is not that old release. See [Releasing](RELEASING.md) for the new model-free candidate packager and draft-prerelease process; no new binary is published merely by updating these documents. Production signing/notarization and fresh-user acceptance remain separate gates.
+
+## Historical alpha and beta distribution plan
 
 The intended alpha/beta download source is the AetherFlow GitHub Releases page. As of 2026-10-03, the repository has a `v0.21.0` source tag but the GitHub Releases API returns no release object or downloadable binary, so there is currently no verified release to install. When a release is published, the target is a versioned `.dmg` containing a signed `.pkg` and concise release notes. Opening the PKG launches the macOS Installer, which places the `.app` in `/Applications`. The app should contain the default plugin packages in its signed bundle; on first launch, it copies them into `~/Library/Application Support/AetherFlow/Effects` and enables the exact bundled set. Users can drop compatible third-party packages into that same per-user folder. The application must not silently download, install, or restart itself.
 
