@@ -927,8 +927,6 @@ pub struct ItemDraft {
     pub name: String,
     pub size: [f64; 2],
     pub color: [f32; 4],
-    pub original_color: [f64; 4],
-    pub lock_aspect: bool,
     pub error: String,
 }
 fn project_tree(
@@ -1618,9 +1616,7 @@ impl Studio {
                 id: item.id.clone(),
                 name: item.name.clone(),
                 size: item.size,
-                color: solid_color_to_srgb(item.color_linear),
-                original_color: item.color_linear,
-                lock_aspect: true,
+                color: item.color_linear.map(|v| v as f32),
                 error: String::new(),
             });
         }
@@ -1666,62 +1662,20 @@ impl Studio {
         let Some(mut draft) = self.item_editor.take() else {
             return;
         };
-        let mut doc = self.session.snapshot().document;
-        let Some(item) = doc.assets.iter().find(|item| item.id == draft.id) else {
-            return;
-        };
-        let solid = item.kind == "solid";
-        let comp = doc.composition();
-        let comp_size = [f64::from(comp.width), f64::from(comp.height)];
-        let modal = egui::Modal::new(egui::Id::new("project_item_editor")).show(ctx, |ui| {
-            if solid {
-                solid_settings_fields(
-                    ui,
-                    &mut draft.name,
-                    &mut draft.size,
-                    &mut draft.color,
-                    &mut draft.lock_aspect,
-                    comp_size,
-                );
-                ui.small("Changes apply to every layer using this solid.");
-            } else {
-                ui.heading("Project Item");
-                ui.text_edit_singleline(&mut draft.name);
-                if let Some(path) = &item.path {
-                    ui.label(path);
-                }
-            }
-            if !draft.error.is_empty() {
-                ui.colored_label(Color32::LIGHT_RED, &draft.error);
-            }
-            settings_dialog_actions(ui)
+        let mut keep = true;
+        egui::Modal::new(egui::Id::new("project_item_editor")).show(ctx,|ui|{
+            ui.heading("Project item");ui.text_edit_singleline(&mut draft.name);
+            let doc=self.session.snapshot().document;let Some(item)=doc.assets.iter().find(|a|a.id==draft.id)else{keep=false;return;};
+            ui.label(format!("{} · {} × {}",item.kind,item.size[0],item.size[1]));
+            if item.kind=="solid" {ui.horizontal(|ui|{ui.add(icons::Number::new(&mut draft.size[0]).prefix("Width ").range(1.0..=8192.));ui.add(icons::Number::new(&mut draft.size[1]).prefix("Height ").range(1.0..=8192.));});ui.label("Source color (linear RGB)");ui.color_edit_button_rgba_unmultiplied(&mut draft.color);}
+            if let Some(path)=&item.path {ui.label(path);}
+            ui.small("Source changes affect every instance. Layer transforms and animation remain independent.");
+            ui.colored_label(Color32::LIGHT_RED,&draft.error);
+            ui.horizontal(|ui|{if ui.button("Apply source").clicked(){let mut doc=self.session.snapshot().document;let item=doc.assets.iter_mut().find(|a|a.id==draft.id).unwrap();item.name=draft.name.clone();let solid=item.kind=="solid";let result=if solid {editor::visual_item(&doc,&draft.id,draft.size,draft.color.map(|v|v as f64))}else{doc.validate().map(|()|doc)};match result{Ok(document)=>{self.apply(vec![Command::ReplaceDocument{document}]);keep=false;},Err(e)=>draft.error=e.to_string()}}
+                if ui.button("Cancel").clicked(){keep=false;}
+            });
         });
-        let (confirm, cancel) = modal.inner;
-        if confirm {
-            doc.assets
-                .iter_mut()
-                .find(|item| item.id == draft.id)
-                .unwrap()
-                .name = draft.name.trim().to_owned();
-            let result = if solid {
-                let color = if solid_color_to_srgb(draft.original_color) == draft.color {
-                    draft.original_color
-                } else {
-                    solid_color_to_linear(draft.color)
-                };
-                editor::visual_item(&doc, &draft.id, draft.size, color)
-            } else {
-                doc.validate().map(|()| doc)
-            };
-            match result {
-                Ok(document) => {
-                    self.apply(vec![Command::ReplaceDocument { document }]);
-                    return;
-                }
-                Err(error) => draft.error = error.to_string(),
-            }
-        }
-        if !cancel && !modal.should_close() {
+        if keep {
             self.item_editor = Some(draft);
         }
     }

@@ -139,3 +139,14 @@ signing/notarization and clean-machine artist acceptance remain separate gates.
 
 See [Runtime Manager](RUNTIME-MANAGER.md) for installation behavior and limits,
 and [release process](RELEASING.md) for packaging and publication.
+
+## Concurrent authoring boundary
+
+New generator-controls edits appeared in the shared checkout after validation
+and during Git staging. Release preparation moved to an isolated worktree on
+`agent/releases/1.02.34-preview`. The Studio and workspace files were recovered
+from the other task's original preimage and independently matched against the
+GPU report's SHA-256 values before inclusion. Every tracked source file in the
+release snapshot matches that validated GPU inventory, except this audit's final
+evidence wording. Newer generator-controls work remains in the original working
+checkout and is outside this release's acceptance; it was not overwritten.

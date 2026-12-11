@@ -402,8 +402,6 @@ struct KeyDrag {
 }
 struct CompositionDraft {
     creating: bool,
-    advanced: bool,
-    lock_aspect: bool,
     scene_samples: u32,
     motion_blur: aetherflow_headless::document::MotionBlur,
     name: String,
@@ -417,109 +415,11 @@ struct SolidDraft {
     session: u64,
     composition: String,
     name: String,
-    size: [f64; 2],
-    lock_aspect: bool,
-    color: [f32; 4],
+    width: u32,
+    height: u32,
+    color: [f32; 3],
     error: String,
 }
-fn edit_dialog_dimensions(ui: &mut egui::Ui, size: &mut [f64; 2], lock: &mut bool, max: f64) {
-    let [width, height] = *size;
-    let edited_width = icons::property_row(ui, "Width", |ui| {
-        let changed = ui
-            .add(
-                icons::Number::new(&mut size[0])
-                    .range(1.0..=max)
-                    .suffix(" px"),
-            )
-            .changed();
-        ui.checkbox(lock, "Lock Aspect Ratio");
-        changed
-    });
-    let edited_height = icons::property_row(ui, "Height", |ui| {
-        ui.add(
-            icons::Number::new(&mut size[1])
-                .range(1.0..=max)
-                .suffix(" px"),
-        )
-        .changed()
-    });
-    if *lock && width > 0. && height > 0. {
-        if edited_width {
-            size[1] = (size[0] * height / width).round().clamp(1., max);
-        } else if edited_height {
-            size[0] = (size[1] * width / height).round().clamp(1., max);
-        }
-    }
-}
-
-fn solid_settings_fields(
-    ui: &mut egui::Ui,
-    name: &mut String,
-    size: &mut [f64; 2],
-    color: &mut [f32; 4],
-    lock_aspect: &mut bool,
-    comp_size: [f64; 2],
-) {
-    ui.set_width(460.);
-    ui.heading("Solid Settings");
-    icons::property_row(ui, "Name", |ui| {
-        ui.add_sized(
-            [ui.available_width(), 22.],
-            egui::TextEdit::singleline(name),
-        );
-    });
-    ui.separator();
-    ui.strong("Size");
-    edit_dialog_dimensions(ui, size, lock_aspect, 8192.);
-    icons::property_row(ui, "", |ui| {
-        if ui.button("Make Comp Size").clicked() {
-            *size = comp_size;
-        }
-    });
-    ui.separator();
-    icons::property_row(ui, "Color", |ui| {
-        ui.color_edit_button_rgba_unmultiplied(color);
-    });
-}
-
-fn solid_color_to_linear([r, g, b, a]: [f32; 4]) -> [f64; 4] {
-    let [r, g, b] = [r, g, b].map(|channel| {
-        let v = f64::from(channel);
-        if v <= 0.04045 {
-            v / 12.92
-        } else {
-            ((v + 0.055) / 1.055).powf(2.4)
-        }
-    });
-    [r, g, b, f64::from(a)]
-}
-
-fn solid_color_to_srgb([r, g, b, a]: [f64; 4]) -> [f32; 4] {
-    let [r, g, b] = [r, g, b].map(|v| {
-        if v <= 0.0031308 {
-            (12.92 * v) as f32
-        } else {
-            (1.055 * v.powf(1. / 2.4) - 0.055) as f32
-        }
-    });
-    [r, g, b, a as f32]
-}
-
-fn settings_dialog_actions(ui: &mut egui::Ui) -> (bool, bool) {
-    ui.separator();
-    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-        let ok = ui
-            .add(
-                egui::Button::new("OK")
-                    .min_size(egui::vec2(66., 22.))
-                    .fill(ui.visuals().selection.bg_fill),
-            )
-            .clicked();
-        (ok, ui.button("Cancel").clicked())
-    })
-    .inner
-}
-
 struct KeyDraft {
     layer: String,
     target: key_selection::TrackTarget,
@@ -2854,7 +2754,7 @@ impl Studio {
                     );
                 ui.painter()
                     .circle_stroke(anchor, 5., egui::Stroke::new(1., Color32::WHITE));
-                for delta in [egui::vec2(9., 0.), egui::vec2(0., 9.)] {
+                for delta in [egui::vec2(8., 0.), egui::vec2(0., 8.)] {
                     ui.painter().line_segment(
                         [anchor - delta, anchor + delta],
                         egui::Stroke::new(1., Color32::WHITE),
@@ -3879,8 +3779,6 @@ impl Studio {
         };
         self.settings = Some(CompositionDraft {
             creating,
-            advanced: false,
-            lock_aspect: false,
             scene_samples: c.scene_samples,
             motion_blur: c.motion_blur.clone(),
             name,
@@ -3897,96 +3795,104 @@ impl Studio {
         };
         let mut keep = true;
         let modal = egui::Modal::new(egui::Id::new("composition_settings")).show(ctx, |ui| {
-            ui.set_width(460.);
-            ui.heading("Composition Settings");
-            icons::property_row(ui, "Composition Name", |ui| {
-                ui.add_sized(
-                    [ui.available_width(), 22.],
-                    egui::TextEdit::singleline(&mut settings.name),
+            ui.set_min_width(330.);
+            ui.heading(if settings.creating {
+                "New Composition"
+            } else {
+                "Composition Settings"
+            });
+            icons::property_row(ui, "Name", |ui| {
+                ui.text_edit_singleline(&mut settings.name);
+            });
+            icons::property_row(ui, "Preset", |ui| {
+                let presets = [
+                    ("HD 720 · 24 fps", 1280, 720, 24),
+                    ("HD 1080 · 24 fps", 1920, 1080, 24),
+                    ("UHD 4K · 25 fps", 3840, 2160, 25),
+                    ("Square · 30 fps", 1080, 1080, 30),
+                    ("Portrait · 30 fps", 1080, 1920, 30),
+                ];
+                let current = presets
+                    .iter()
+                    .find(|(_, w, h, f)| {
+                        *w == settings.width
+                            && *h == settings.height
+                            && settings.fps == Time::new(*f, 1).unwrap()
+                    })
+                    .map_or("Custom", |p| p.0);
+                egui::ComboBox::from_id_salt("new-comp-preset")
+                    .selected_text(current)
+                    .show_ui(ui, |ui| {
+                        for (label, w, h, f) in presets {
+                            if ui.selectable_label(label == current, label).clicked() {
+                                settings.width = w;
+                                settings.height = h;
+                                settings.fps = Time::new(f, 1).unwrap();
+                            }
+                        }
+                    });
+            });
+            icons::property_row(ui, "Width × Height", |ui| {
+                ui.add(icons::Number::new(&mut settings.width).range(1..=4096));
+                ui.add(icons::Number::new(&mut settings.height).range(1..=4096));
+            });
+            icons::property_row(ui, "Frame Rate", |ui| {
+                egui::ComboBox::from_id_salt("composition-fps")
+                    .selected_text(format!("{:.3} fps", settings.fps.seconds()))
+                    .show_ui(ui, |ui| {
+                        for (num, den, label) in [
+                            (24, 1, "24"),
+                            (25, 1, "25"),
+                            (30, 1, "30"),
+                            (50, 1, "50"),
+                            (60, 1, "60"),
+                            (24000, 1001, "23.976"),
+                            (30000, 1001, "29.97"),
+                            (60000, 1001, "59.94"),
+                        ] {
+                            ui.selectable_value(
+                                &mut settings.fps,
+                                Time::new(num, den).unwrap(),
+                                label,
+                            );
+                        }
+                    });
+            });
+            icons::property_row(ui, "Duration", |ui| {
+                ui.add(
+                    icons::Number::new(&mut settings.seconds)
+                        .suffix(" s")
+                        .range(0.001..=3600.)
+                        .speed(0.1),
                 );
             });
-            ui.horizontal(|ui| {
-                ui.selectable_value(&mut settings.advanced, false, "Basic");
-                ui.selectable_value(&mut settings.advanced, true, "Advanced");
-            });
-            ui.separator();
-            if settings.advanced {
-                alpha::scene_quality(ui, &mut settings.scene_samples);
-                alpha::motion_settings(ui, &mut settings.motion_blur);
-            } else {
-                icons::property_row(ui, "Preset", |ui| {
-                    let presets = [
-                        ("HD 720 · 24 fps", 1280, 720, 24),
-                        ("HD 1080 · 24 fps", 1920, 1080, 24),
-                        ("UHD 4K · 25 fps", 3840, 2160, 25),
-                        ("Square · 30 fps", 1080, 1080, 30),
-                        ("Portrait · 30 fps", 1080, 1920, 30),
-                    ];
-                    let current = presets
-                        .iter()
-                        .find(|(_, w, h, f)| {
-                            *w == settings.width
-                                && *h == settings.height
-                                && settings.fps == Time::new(*f, 1).unwrap()
-                        })
-                        .map_or("Custom", |p| p.0);
-                    egui::ComboBox::from_id_salt("new-comp-preset")
-                        .selected_text(current)
-                        .show_ui(ui, |ui| {
-                            for (label, w, h, f) in presets {
-                                if ui.selectable_label(label == current, label).clicked() {
-                                    settings.width = w;
-                                    settings.height = h;
-                                    settings.fps = Time::new(f, 1).unwrap();
-                                }
-                            }
-                        });
-                });
-                let mut size = [f64::from(settings.width), f64::from(settings.height)];
-                edit_dialog_dimensions(ui, &mut size, &mut settings.lock_aspect, 4096.);
-                [settings.width, settings.height] = size.map(|dimension| dimension as u32);
-                icons::property_row(ui, "Frame Rate", |ui| {
-                    egui::ComboBox::from_id_salt("composition-fps")
-                        .selected_text(format!("{:.3} fps", settings.fps.seconds()))
-                        .show_ui(ui, |ui| {
-                            for (num, den, label) in [
-                                (24, 1, "24"),
-                                (25, 1, "25"),
-                                (30, 1, "30"),
-                                (50, 1, "50"),
-                                (60, 1, "60"),
-                                (24000, 1001, "23.976"),
-                                (30000, 1001, "29.97"),
-                                (60000, 1001, "59.94"),
-                            ] {
-                                ui.selectable_value(
-                                    &mut settings.fps,
-                                    Time::new(num, den).unwrap(),
-                                    label,
-                                );
-                            }
-                        });
-                });
-                icons::property_row(ui, "Duration", |ui| {
-                    ui.add(
-                        icons::Number::new(&mut settings.seconds)
-                            .suffix(" s")
-                            .range(0.001..=3600.)
-                            .speed(0.1),
-                    );
+            if !settings.creating {
+                egui::CollapsingHeader::new("Advanced").show(ui, |ui| {
+                    alpha::scene_quality(ui, &mut settings.scene_samples);
+                    alpha::motion_settings(ui, &mut settings.motion_blur);
                 });
             }
             if !settings.error.is_empty() {
                 ui.colored_label(Color32::LIGHT_RED, &settings.error);
             }
-            let (confirm, cancel) = settings_dialog_actions(ui);
-            if confirm {
-                match self.commit_composition_dialog(&settings) {
-                    Ok(()) => keep = false,
-                    Err(error) => settings.error = error.to_string(),
+            ui.horizontal(|ui| {
+                if ui
+                    .button(if settings.creating {
+                        "Create Composition"
+                    } else {
+                        "Apply"
+                    })
+                    .clicked()
+                {
+                    match self.commit_composition_dialog(&settings) {
+                        Ok(()) => keep = false,
+                        Err(error) => settings.error = error.to_string(),
+                    }
                 }
-            }
-            keep &= !cancel;
+                if ui.button("Cancel").clicked() {
+                    keep = false;
+                }
+            });
         });
         keep &= !modal.should_close();
         if keep {
@@ -4089,9 +3995,9 @@ impl Studio {
             session: snap.session_id,
             composition: comp.id.clone(),
             name,
-            size: [f64::from(comp.width), f64::from(comp.height)],
-            lock_aspect: true,
-            color: [0.22, 0.36, 0.57, 1.],
+            width: comp.width,
+            height: comp.height,
+            color: [0.22, 0.36, 0.57],
             error: String::new(),
         });
     }
@@ -4107,30 +4013,51 @@ impl Studio {
         }
         let mut keep = true;
         let modal = egui::Modal::new(egui::Id::new("new-solid")).show(ctx, |ui| {
-            solid_settings_fields(
-                ui,
-                &mut draft.name,
-                &mut draft.size,
-                &mut draft.color,
-                &mut draft.lock_aspect,
-                [f64::from(comp.width), f64::from(comp.height)],
-            );
+            ui.set_min_width(300.);
+            ui.heading("New Solid");
+            icons::property_row(ui, "Name", |ui| {
+                ui.text_edit_singleline(&mut draft.name);
+            });
+            icons::property_row(ui, "Width × Height", |ui| {
+                ui.add(icons::Number::new(&mut draft.width).range(1..=8192));
+                ui.add(icons::Number::new(&mut draft.height).range(1..=8192));
+            });
+            icons::property_row(ui, "Color", |ui| {
+                ui.color_edit_button_rgb(&mut draft.color);
+            });
+            icons::property_row(ui, "", |ui| {
+                if ui.button("Match Comp Size").clicked() {
+                    draft.width = comp.width;
+                    draft.height = comp.height;
+                }
+            });
             if !draft.error.is_empty() {
                 ui.colored_label(Color32::LIGHT_RED, &draft.error);
             }
-            let (confirm, cancel) = settings_dialog_actions(ui);
-            if confirm {
-                match self.insert_plane_layer(
-                    "solid",
-                    draft.name.trim(),
-                    draft.size,
-                    solid_color_to_linear(draft.color),
-                ) {
-                    Ok(()) => keep = false,
-                    Err(error) => draft.error = error.to_string(),
+            ui.horizontal(|ui| {
+                if ui.button("Create Solid").clicked() {
+                    let rgb = draft.color.map(|channel| {
+                        let v = f64::from(channel);
+                        if v <= 0.04045 {
+                            v / 12.92
+                        } else {
+                            ((v + 0.055) / 1.055).powf(2.4)
+                        }
+                    });
+                    match self.insert_plane_layer(
+                        "solid",
+                        draft.name.trim(),
+                        [draft.width as f64, draft.height as f64],
+                        [rgb[0], rgb[1], rgb[2], 1.],
+                    ) {
+                        Ok(()) => keep = false,
+                        Err(error) => draft.error = error.to_string(),
+                    }
                 }
-            }
-            keep &= !cancel;
+                if ui.button("Cancel").clicked() {
+                    keep = false;
+                }
+            });
         });
         if keep && !modal.should_close() {
             self.solid_draft = Some(draft);
