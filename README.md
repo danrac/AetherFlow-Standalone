@@ -2,7 +2,7 @@
 
 A native motion-design and compositing application for macOS, built with Rust, egui and a macOS media helper.
 
-**Development source version: 1.02.34 preview.** This update prepares model-free app releases, a CEP-inspired Runtime Manager, a default model library and verified SAM download/binding. See the [release preparation and validation record](docs/RELEASE-PREPARATION-2026-12-11.md), [Runtime Manager guide](docs/RUNTIME-MANAGER.md), and [release process](docs/RELEASING.md). The previous [1.02.33 source audit](docs/REPOSITORY-SYNC-AUDIT-2026-12-09.md) and all older validation/bundle hashes below describe their dated snapshots; they do not establish acceptance of this preview.
+**Development source version: 1.02.35 preview.** This update adds automatic FLUX and caption runtime/model installation to the CEP-inspired Runtime Manager and default model library. Final signed runtime downloads and release acceptance remain pending; see the [1.02.35 qualification record](docs/RELEASE-QUALIFICATION-1.02.35.md). See the [release preparation and validation record](docs/RELEASE-PREPARATION-2026-12-11.md), [Runtime Manager guide](docs/RUNTIME-MANAGER.md), and [release process](docs/RELEASING.md). The previous [1.02.33 source audit](docs/REPOSITORY-SYNC-AUDIT-2026-12-09.md) and all older validation/bundle hashes below describe their dated snapshots; they do not establish acceptance of this preview.
 
 [Browse the 0.21.0 source tag](https://github.com/danrac/AetherFlow-Standalone/tree/v0.21.0) · [User guide](docs/USER-GUIDE.md) · [Build from source](docs/BUILDING.md) · [Current implementation status](docs/LOCAL-IMPLEMENTATION-STATUS-1.02.33.md) · [Implementation audit](docs/IMPLEMENTATION-AUDIT-2026-10-03.md) · [Documentation index](docs/FEATURE-INDEX.md)
 
@@ -49,6 +49,7 @@ The source tree includes sample projects; start with [the effects and camera sou
 | Feature specifications and workflow docs | [Documentation index](docs/FEATURE-INDEX.md) |
 | Toolchains, builds and validation | [Building](docs/BUILDING.md) |
 | 1.02.34 scope, current verification and release status | [Release preparation](docs/RELEASE-PREPARATION-2026-12-11.md) |
+| 1.02.35 automatic installs and remaining release gates | [Release qualification](docs/RELEASE-QUALIFICATION-1.02.35.md) |
 | Candidate packaging, checksums and GitHub draft prereleases | [Releasing](docs/RELEASING.md) |
 | Alpha/beta distribution, opt-in updates, and future plugin catalog | [Distribution and updates](docs/DISTRIBUTION-AND-UPDATES.md) |
 | Ownership, validation and rendering | [Architecture](docs/ARCHITECTURE.md) |

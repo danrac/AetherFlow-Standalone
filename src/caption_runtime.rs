@@ -1,9 +1,14 @@
-//! Verified, offline installation of the grouped caption runtime.
+//! Verified installation of the grouped caption runtime.
 //!
 //! The app bundle carries an immutable install source. Installation copies that
 //! exact flattened tree to the app-support root and verifies every byte before
-//! atomically making it active. This module never fetches models or follows links.
+//! atomically making it active. Explicit download actions enroll the same receipt.
 use crate::particle_bake::sha256;
+mod download;
+pub use download::{
+    automatic_download_available, automatic_download_bytes, prepare_downloaded_component_source,
+    PreparedSource,
+};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
@@ -333,6 +338,49 @@ fn install_component_with_hook(
     destination: &Path,
     component: CaptionComponent,
     busy: bool,
+    hook: impl FnMut(bool) -> Result<(), String>,
+) -> Result<(u64, Vec<CaptionComponent>), String> {
+    install_component_source_with_hook(
+        payload,
+        manifest_path,
+        destination,
+        component,
+        busy,
+        false,
+        hook,
+    )
+}
+
+/// Install a downloaded component from a selected/shared source while using the
+/// complete enrolled manifest to check compatibility with retained components.
+/// Callers must supply the source-pinned catalog manifest, never remote metadata.
+pub fn install_downloaded_component_at(
+    payload: &Path,
+    manifest_path: &Path,
+    destination: &Path,
+    component: CaptionComponent,
+    busy: bool,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Result<(u64, Vec<CaptionComponent>), String> {
+    install_component_source_with_hook(
+        payload,
+        manifest_path,
+        destination,
+        component,
+        busy,
+        true,
+        |_| crate::runtime_download::check_cancel(cancel),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn install_component_source_with_hook(
+    payload: &Path,
+    manifest_path: &Path,
+    destination: &Path,
+    component: CaptionComponent,
+    busy: bool,
+    selected_source: bool,
     mut hook: impl FnMut(bool) -> Result<(), String>,
 ) -> Result<(u64, Vec<CaptionComponent>), String> {
     if busy {
@@ -340,8 +388,13 @@ fn install_component_with_hook(
     }
     let payload_bytes = read_bounded(manifest_path, MANIFEST_MAX_BYTES)?;
     let parsed_payload_manifest = parse_manifest(&payload_bytes)?;
-    verify_tree(payload, &parsed_payload_manifest, false)?;
     let payload_manifest = normalize_manifest(parsed_payload_manifest)?;
+    if selected_source {
+        let selected = manifest_for_components(&payload_manifest, &[component])?;
+        verify_tree(payload, &selected, false)?;
+    } else {
+        verify_tree(payload, &payload_manifest, false)?;
+    }
     if !payload_manifest.components.contains(&component) {
         return Err("The selected caption component is not available in this package".into());
     }
@@ -2761,6 +2814,76 @@ mod tests {
             .unwrap()
             .file_type()
             .is_symlink());
+        let _ = fs::remove_dir_all(base);
+    }
+    #[test]
+    fn selected_download_sources_add_components_without_fetching_the_other_model() {
+        let base = root("download-selected-components");
+        fs::create_dir_all(&base).unwrap();
+        let (payload, manifest_path) = fixture_package(&base);
+        let manifest = normalize_manifest(read_manifest(&manifest_path).unwrap()).unwrap();
+        let destination = base.join("managed/runtime");
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        for component in [CaptionComponent::Transcribe, CaptionComponent::Translate] {
+            let selected_root = base.join(format!("selected-{component:?}"));
+            fs::create_dir(&selected_root).unwrap();
+            let selected = manifest_for_components(&manifest, &[component]).unwrap();
+            copy_tree(&payload, &selected_root, &selected).unwrap();
+            install_downloaded_component_at(
+                &selected_root,
+                &manifest_path,
+                &destination,
+                component,
+                false,
+                &cancel,
+            )
+            .unwrap();
+        }
+        assert_eq!(
+            managed_components(&destination).unwrap(),
+            vec![CaptionComponent::Transcribe, CaptionComponent::Translate]
+        );
+        assert_eq!(
+            fs::read(destination.join("models/whisper-tiny/model.bin")).unwrap(),
+            fs::read(payload.join("models/whisper-tiny/model.bin")).unwrap()
+        );
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn cancelled_selected_download_install_never_publishes_a_receipt() {
+        let base = root("download-selected-cancel");
+        fs::create_dir_all(&base).unwrap();
+        let (payload, manifest_path) = fixture_package(&base);
+        let manifest = normalize_manifest(read_manifest(&manifest_path).unwrap()).unwrap();
+        let selected_root = base.join("selected");
+        fs::create_dir(&selected_root).unwrap();
+        let selected = manifest_for_components(&manifest, &[CaptionComponent::Transcribe]).unwrap();
+        copy_tree(&payload, &selected_root, &selected).unwrap();
+        let destination = base.join("managed/runtime");
+        let cancelled = std::sync::atomic::AtomicBool::new(true);
+        assert!(install_downloaded_component_at(
+            &selected_root,
+            &manifest_path,
+            &destination,
+            CaptionComponent::Transcribe,
+            false,
+            &cancelled
+        )
+        .is_err());
+        assert!(!destination.exists());
+        fs::write(selected_root.join("unexpected"), b"unowned").unwrap();
+        let active = std::sync::atomic::AtomicBool::new(false);
+        assert!(install_downloaded_component_at(
+            &selected_root,
+            &manifest_path,
+            &destination,
+            CaptionComponent::Transcribe,
+            false,
+            &active
+        )
+        .is_err());
+        assert!(!destination.exists());
         let _ = fs::remove_dir_all(base);
     }
 }

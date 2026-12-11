@@ -2,6 +2,36 @@ use super::*;
 
 use aetherflow_headless::{media, roto, roto_runtime};
 
+type RuntimeInstallReporter =
+    Box<dyn Fn(aetherflow_headless::runtime_locations::InstallProgress) + Send + Sync>;
+
+/// The installer retains its worker until cancellation/transaction cleanup has
+/// completed. Dropping a receiver or JoinHandle alone would detach downloads.
+struct OwnedRuntimeTask {
+    cancel: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+impl OwnedRuntimeTask {
+    fn cancel(&self) {
+        self.cancel.store(true, Ordering::Release);
+    }
+    fn finish(mut self) {
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+impl Drop for OwnedRuntimeTask {
+    fn drop(&mut self) {
+        if let Some(thread) = self.thread.take() {
+            self.cancel();
+            // Never detach an active installer. Backend child owners kill/reap
+            // during cancellation before this join returns.
+            let _ = thread.join();
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum RuntimeAvailability {
     Ready,
@@ -113,6 +143,17 @@ impl RuntimeAvailability {
             Self::Disabled => Color32::from_rgb(160, 168, 180),
             Self::Checking => Color32::from_rgb(185, 190, 199),
         }
+    }
+}
+
+fn runtime_install_name(id: aetherflow_headless::runtime_locations::ComponentId) -> &'static str {
+    use aetherflow_headless::runtime_locations::ComponentId;
+    match id {
+        ComponentId::RotoSamSmall => "SAM 2.1 Small",
+        ComponentId::Flux2KleinModel => "FLUX image generator",
+        ComponentId::MfluxRuntime => "MFLUX runtime",
+        ComponentId::CaptionPackage => "Speech & translation",
+        ComponentId::ZImageModel => "Legacy image model",
     }
 }
 
@@ -525,6 +566,7 @@ pub struct State {
     caption_package_check:
         Option<mpsc::Receiver<aetherflow_headless::caption_runtime::PackageStatus>>,
     caption_package_operation: Option<mpsc::Receiver<Result<String, String>>>,
+    caption_operation_task: Option<OwnedRuntimeTask>,
     caption_package_busy: bool,
     caption_component_operation:
         Option<(aetherflow_headless::caption_runtime::CaptionComponent, bool)>,
@@ -548,9 +590,15 @@ pub struct State {
         Option<mpsc::Receiver<Result<aetherflow_headless::runtime_locations::Snapshot, String>>>,
     runtime_locations_operation:
         Option<mpsc::Receiver<Result<aetherflow_headless::runtime_locations::Snapshot, String>>>,
+    runtime_locations_task: Option<OwnedRuntimeTask>,
     runtime_locations_busy: Option<String>,
     runtime_locations_force_check: bool,
     runtime_search: String,
+    runtime_install_component: Option<aetherflow_headless::runtime_locations::ComponentId>,
+    runtime_install_cancel: Option<Arc<AtomicBool>>,
+    runtime_install_progress:
+        Option<Arc<std::sync::Mutex<aetherflow_headless::runtime_locations::InstallProgress>>>,
+    runtime_install_status: Option<String>,
 }
 // Propagate from an actual painted foreground anchor, never invent a prompt on a new frame.
 fn propagation_range(o: &roto::Object, frame: i64) -> Option<(i64, i64, i64, bool)> {
@@ -624,13 +672,40 @@ impl Studio {
         match operation {
             Some(Ok(result)) => {
                 self.roto.runtime_locations_operation = None;
+                if let Some(task) = self.roto.runtime_locations_task.take() {
+                    task.finish();
+                }
                 self.roto.runtime_locations_busy = None;
+                let completed_install = self.roto.runtime_install_component.is_some();
+                if let Some(id) = self.roto.runtime_install_component.take() {
+                    self.roto.runtime_install_status = Some(match &result {
+                        Ok(_) => format!(
+                            "{} installed and connected. Component readiness is shown below.",
+                            runtime_install_name(id)
+                        ),
+                        Err(error) => format!(
+                            "{} installation did not finish: {error}",
+                            runtime_install_name(id)
+                        ),
+                    });
+                    self.roto.runtime_install_cancel = None;
+                    self.roto.runtime_install_progress = None;
+                    self.roto.caption_package = None;
+                }
                 match result {
                     Ok(snapshot) => {
                         self.roto.runtime_locations = Some(snapshot);
                         self.roto.runtime_locations_error = None;
                     }
-                    Err(error) => self.roto.runtime_locations_error = Some(error),
+                    Err(error) => {
+                        self.roto.runtime_locations_error = Some(error);
+                        if completed_install {
+                            // A grouped install may have finished one component before
+                            // cancellation or failure. Refresh authoritative receipts.
+                            self.roto.runtime_locations = None;
+                            self.roto.runtime_locations_force_check = true;
+                        }
+                    }
                 }
                 invalidate_library_snapshot(
                     &mut self.roto.library_snapshot,
@@ -640,7 +715,16 @@ impl Studio {
             }
             Some(Err(mpsc::TryRecvError::Disconnected)) => {
                 self.roto.runtime_locations_operation = None;
+                if let Some(task) = self.roto.runtime_locations_task.take() {
+                    task.finish();
+                }
                 self.roto.runtime_locations_busy = None;
+                if self.roto.runtime_install_component.take().is_some() {
+                    self.roto.runtime_locations = None;
+                    self.roto.runtime_locations_force_check = true;
+                }
+                self.roto.runtime_install_cancel = None;
+                self.roto.runtime_install_progress = None;
                 self.roto.runtime_locations_error =
                     Some("Runtime settings operation did not complete".into());
             }
@@ -800,11 +884,82 @@ impl Studio {
         self.roto.runtime_locations.as_ref()
     }
 
+    fn start_runtime_install(
+        &mut self,
+        ctx: &egui::Context,
+        id: aetherflow_headless::runtime_locations::ComponentId,
+    ) {
+        self.start_runtime_install_with(ctx, id, |id, cancel, progress| {
+            aetherflow_headless::runtime_locations::install_model_with_progress(
+                id, cancel, progress,
+            )
+        });
+    }
+
+    fn start_runtime_install_with(
+        &mut self,
+        ctx: &egui::Context,
+        id: aetherflow_headless::runtime_locations::ComponentId,
+        operation: impl FnOnce(
+                aetherflow_headless::runtime_locations::ComponentId,
+                Arc<AtomicBool>,
+                RuntimeInstallReporter,
+            ) -> Result<aetherflow_headless::runtime_locations::Snapshot, String>
+            + Send
+            + 'static,
+    ) {
+        if self.roto.runtime_locations_busy.is_some()
+            || self.roto.library_busy.is_some()
+            || self.roto.library_check.is_some()
+            || self.roto.backup_job.is_some()
+            || self.roto.caption_package_busy
+        {
+            return;
+        }
+        let cancel = Arc::new(AtomicBool::new(false));
+        let progress = Arc::new(std::sync::Mutex::new(
+            aetherflow_headless::runtime_locations::InstallProgress {
+                phase: "Preparing installation…".into(),
+                bytes_done: 0,
+                bytes_total: None,
+            },
+        ));
+        self.roto.runtime_install_component = Some(id);
+        self.roto.runtime_install_cancel = Some(cancel.clone());
+        self.roto.runtime_install_progress = Some(progress.clone());
+        self.roto.runtime_install_status = None;
+        let repaint = ctx.clone();
+        self.start_runtime_locations_operation(
+            ctx,
+            format!("Installing {}…", runtime_install_name(id)),
+            move || {
+                let report: RuntimeInstallReporter = Box::new(move |update| {
+                    *progress.lock().unwrap_or_else(|error| error.into_inner()) = update;
+                    repaint.request_repaint();
+                });
+                operation(id, cancel, report)
+            },
+        );
+    }
+
     fn start_runtime_locations_operation(
         &mut self,
         ctx: &egui::Context,
         label: impl Into<String>,
         operation: impl FnOnce() -> Result<aetherflow_headless::runtime_locations::Snapshot, String>
+            + Send
+            + 'static,
+    ) {
+        self.start_runtime_locations_operation_with_cancel(ctx, label, move |_| operation());
+    }
+
+    fn start_runtime_locations_operation_with_cancel(
+        &mut self,
+        ctx: &egui::Context,
+        label: impl Into<String>,
+        operation: impl FnOnce(
+                Arc<AtomicBool>,
+            ) -> Result<aetherflow_headless::runtime_locations::Snapshot, String>
             + Send
             + 'static,
     ) {
@@ -821,9 +976,20 @@ impl Studio {
         let (tx, rx) = mpsc::sync_channel(1);
         self.roto.runtime_locations_operation = Some(rx);
         let repaint = ctx.clone();
-        std::thread::spawn(move || {
-            let _ = tx.send(operation());
+        let cancel = self
+            .roto
+            .runtime_install_cancel
+            .clone()
+            .unwrap_or_else(|| Arc::new(AtomicBool::new(false)));
+        let worker_cancel = cancel.clone();
+        let thread = std::thread::spawn(move || {
+            let result = operation(worker_cancel);
             repaint.request_repaint();
+            let _ = tx.send(result);
+        });
+        self.roto.runtime_locations_task = Some(OwnedRuntimeTask {
+            cancel,
+            thread: Some(thread),
         });
     }
 
@@ -1225,11 +1391,11 @@ impl Studio {
                                     )
                                     .clicked()
                             {
-                                self.start_runtime_locations_operation(
+                                self.start_runtime_locations_operation_with_cancel(
                                     ctx,
                                     format!("Verifying {label}…"),
-                                    move || {
-                                        aetherflow_headless::runtime_locations::verify_component(id)
+                                    move |cancel| {
+                                        aetherflow_headless::runtime_locations::verify_component_with_cancel(id, &cancel)
                                     },
                                 );
                             }
@@ -1934,12 +2100,26 @@ impl Studio {
     }
 
     fn runtime_install_cards(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        self.runtime_install_cards_with_launcher(ui, ctx, Self::start_runtime_install);
+    }
+
+    fn runtime_install_cards_with_launcher(
+        &mut self,
+        ui: &mut egui::Ui,
+        ctx: &egui::Context,
+        mut launch: impl FnMut(
+            &mut Self,
+            &egui::Context,
+            aetherflow_headless::runtime_locations::ComponentId,
+        ),
+    ) {
         use aetherflow_headless::runtime_locations::{self, ComponentId, ComponentStatus};
         let locations = self.roto.runtime_locations.clone();
         let busy = self.roto.runtime_locations_busy.is_some()
             || self.roto.library_busy.is_some()
             || self.roto.library_check.is_some()
-            || self.roto.backup_job.is_some();
+            || self.roto.backup_job.is_some()
+            || self.roto.caption_package_busy;
         ui.horizontal_wrapped(|ui| {
             ui.add(
                 egui::TextEdit::singleline(&mut self.roto.runtime_search)
@@ -2016,12 +2196,12 @@ impl Studio {
             (
                 ComponentId::RotoSamSmall,
                 "SAM 2.1 Small",
-                "Roto Brush · segmentation · 176 MiB download · Apache 2.0",
+                "Roto Brush · segmentation · Apache 2.0",
             ),
             (
                 ComponentId::Flux2KleinModel,
                 "FLUX.2 Klein 4B",
-                "Image generation · requires a compatible MFLUX runtime",
+                aetherflow_headless::runtime_locations::FLUX_REQUIREMENTS,
             ),
             (
                 ComponentId::CaptionPackage,
@@ -2031,13 +2211,15 @@ impl Studio {
             (
                 ComponentId::MfluxRuntime,
                 "MFLUX runtime",
-                "Python environment for FLUX image generation",
+                "Apple silicon · macOS 26.2+ · portable FLUX runtime",
             ),
         ];
         let visible = cards
             .into_iter()
-            .filter(|(_, name, detail)| {
-                query.is_empty() || format!("{name} {detail}").to_lowercase().contains(&query)
+            .filter(|(id, name, detail)| {
+                query.is_empty()
+                    || self.roto.runtime_install_component == Some(*id)
+                    || format!("{name} {detail}").to_lowercase().contains(&query)
             })
             .collect::<Vec<_>>();
         if visible.is_empty() {
@@ -2072,55 +2254,64 @@ impl Studio {
                     runtime_labeled_card(column, title, availability, label, |ui| {
                         ui.set_min_height(72.);
                         ui.label(egui::RichText::new(detail).small().weak());
+                        if let Some(bytes) = runtime_locations::install_download_bytes(id) {
+                            let size = if bytes >= 1_073_741_824 { format!("{:.1} GiB", bytes as f64 / 1_073_741_824.) } else { format!("{:.0} MiB", bytes as f64 / 1_048_576.) };
+                            ui.small(format!("Download up to {size}"));
+                        }
                         if let Some(component) = component
                             .filter(|component| component.status != ComponentStatus::Missing)
                         {
                             ui.small(runtime_location_status_label(component.status));
                         }
-                        ui.add_space(4.);
-                        if id == ComponentId::RotoSamSmall {
-                            if runtime_install_button(ui, "Install model", !busy).clicked() {
-                                self.start_runtime_locations_operation(
-                                    ctx,
-                                    "Downloading & verifying SAM 2.1 Small…",
-                                    || runtime_locations::install_model(ComponentId::RotoSamSmall),
-                                );
-                            }
-                            ui.small("Downloads, verifies and connects the model automatically.");
-                            ui.small("Roto processing also requires the signed Roto helper.");
-                        } else if id == ComponentId::CaptionPackage {
-                            self.caption_runtime_controls(
-                                ui,
-                                ctx,
-                                aetherflow_headless::language::runtime_status(),
-                            );
-                            if self
-                                .roto
-                                .caption_package
-                                .as_ref()
-                                .is_some_and(|package| !package.payload_available)
-                            {
-                                ui.small("Install source unavailable in this app build.");
-                            }
-                        } else {
-                            if runtime_install_button(ui, "Connect existing folder…", !busy)
-                                .clicked()
-                            {
-                                if let Some(path) = rfd::FileDialog::new()
-                                    .set_title(format!("Connect {title}"))
-                                    .pick_folder()
-                                {
-                                    self.start_runtime_locations_operation(
-                                        ctx,
-                                        format!("Connecting {title}…"),
-                                        move || {
-                                            runtime_locations::ensure_models_root()?;
-                                            runtime_locations::bind_component(id, &path)
-                                        },
-                                    );
+                        if id == ComponentId::CaptionPackage {
+                            if let Some(snapshot) = &locations {
+                                for (operation, status) in [("Transcribe", snapshot.caption_transcribe), ("Translate", snapshot.caption_translate)] {
+                                    let state = if status == ComponentStatus::Missing { "Not installed" } else { runtime_location_status_label(status) };
+                                    ui.small(format!("{operation}: {state}"));
                                 }
                             }
-                            ui.small("Automatic download is not yet available for this component.");
+                        }
+                        ui.add_space(4.);
+                        let install_label = match id {
+                            ComponentId::RotoSamSmall => "Install model",
+                            ComponentId::Flux2KleinModel => "Install image generator",
+                            ComponentId::MfluxRuntime => "Install runtime",
+                            ComponentId::CaptionPackage => "Install speech & translation",
+                            ComponentId::ZImageModel => unreachable!(),
+                        };
+                        let caption_in_use = id == ComponentId::CaptionPackage
+                            && aetherflow_headless::language::caption_jobs_active();
+                        if self.roto.runtime_install_component == Some(id) {
+                            self.runtime_install_feedback(ui);
+                        } else if runtime_install_button(ui, install_label, !busy && !caption_in_use).clicked() {
+                            launch(self, ctx, id);
+                        }
+                        match id {
+                            ComponentId::RotoSamSmall => {
+                                ui.small("Downloads, verifies and connects the model automatically.");
+                                ui.small("Roto processing also requires the signed Roto helper.");
+                            }
+                            ComponentId::Flux2KleinModel => {
+                                ui.small("Downloads and connects the runtime and model together.");
+                                ui.small("GPU qualification runs before the generator is selected.");
+                            }
+                            ComponentId::CaptionPackage => {
+                                ui.small("Installs the caption runtime, Whisper Tiny and translation models.");
+                                if caption_in_use { ui.small("Finish the active caption job before installing."); }
+                            }
+                            ComponentId::MfluxRuntime => {
+                                ui.small("Downloads a verified runtime without changing your system Python.");
+                            }
+                            ComponentId::ZImageModel => {}
+                        }
+                        if matches!(id, ComponentId::Flux2KleinModel | ComponentId::MfluxRuntime)
+                            && ui.horizontal(|ui| ui.add_enabled(!busy, egui::Button::new("Connect existing folder…").small())).inner.clicked() {
+                            if let Some(path) = rfd::FileDialog::new().set_title(format!("Connect {title}")).pick_folder() {
+                                self.start_runtime_locations_operation(ctx, format!("Connecting {title}…"), move || {
+                                    runtime_locations::ensure_models_root()?;
+                                    runtime_locations::bind_component(id, &path)
+                                });
+                            }
                         }
                     });
                 }
@@ -2130,14 +2321,61 @@ impl Studio {
         if runtime_catalog::loading() {
             ui.small("Checking local model catalog…");
         }
-        if let Some(label) = &self.roto.runtime_locations_busy {
-            ui.horizontal(|ui| {
-                ui.spinner();
-                ui.label(label);
-            });
+        if self.roto.runtime_install_component.is_none() {
+            if let Some(label) = &self.roto.runtime_locations_busy {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spinner();
+                    ui.label(label);
+                });
+            }
+        }
+        if let Some(status) = &self.roto.runtime_install_status {
+            ui.label(status);
         }
         if let Some(error) = &self.roto.runtime_locations_error {
             ui.colored_label(Color32::from_rgb(240, 178, 93), error);
+        }
+    }
+
+    fn runtime_install_feedback(&self, ui: &mut egui::Ui) {
+        if let Some(label) = &self.roto.runtime_locations_busy {
+            ui.horizontal_wrapped(|ui| {
+                ui.spinner();
+                ui.label(label);
+                if let Some(cancel) = &self.roto.runtime_install_cancel {
+                    let requested = cancel.load(Ordering::Acquire);
+                    if ui
+                        .add_enabled(
+                            !requested,
+                            egui::Button::new(if requested {
+                                "Cancelling…"
+                            } else {
+                                "Cancel install"
+                            }),
+                        )
+                        .clicked()
+                    {
+                        cancel.store(true, Ordering::Release);
+                    }
+                }
+            });
+        }
+        if let Some(progress) = &self.roto.runtime_install_progress {
+            let progress = progress.lock().unwrap_or_else(|error| error.into_inner());
+            ui.label(&progress.phase);
+            if let Some(total) = progress.bytes_total.filter(|total| *total > 0) {
+                let fraction = (progress.bytes_done as f64 / total as f64).clamp(0., 1.) as f32;
+                ui.add(egui::ProgressBar::new(fraction).text(format!(
+                    "{:.1} / {:.1} MiB",
+                    progress.bytes_done as f64 / 1_048_576.,
+                    total as f64 / 1_048_576.
+                )));
+            } else if progress.bytes_done > 0 {
+                ui.small(format!(
+                    "{:.1} MiB downloaded",
+                    progress.bytes_done as f64 / 1_048_576.
+                ));
+            }
         }
     }
 
@@ -2155,8 +2393,11 @@ impl Studio {
             .as_ref()
             .is_some_and(|status| status.payload_available);
         let package_state = package.as_ref().map(|status| status.managed.clone());
-        let busy =
-            self.roto.caption_package_busy || aetherflow_headless::language::caption_jobs_active();
+        let busy = self.roto.caption_package_busy
+            || self.roto.runtime_locations_busy.is_some()
+            || self.roto.library_busy.is_some()
+            || self.roto.backup_job.is_some()
+            || aetherflow_headless::language::caption_jobs_active();
         let damaged = matches!(
             package_state.as_ref(),
             Some(aetherflow_headless::caption_runtime::ManagedState::Damaged)
@@ -2217,6 +2458,28 @@ impl Studio {
                 }
             });
         }
+        if self
+            .roto
+            .caption_component_operation
+            .is_some_and(|(_, install)| install)
+        {
+            if let Some(task) = &self.roto.caption_operation_task {
+                let requested = task.cancel.load(Ordering::Acquire);
+                if ui
+                    .add_enabled(
+                        !requested,
+                        egui::Button::new(if requested {
+                            "Cancelling…"
+                        } else {
+                            "Cancel caption install"
+                        }),
+                    )
+                    .clicked()
+                {
+                    task.cancel();
+                }
+            }
+        }
         if repairable {
             ui.horizontal_wrapped(|ui| {
                 if model_write_button(ui, "Repair", library_available, busy).clicked() {
@@ -2256,6 +2519,9 @@ impl Studio {
             match rx.try_recv() {
                 Ok(result) => {
                     self.roto.caption_package_operation = None;
+                    if let Some(task) = self.roto.caption_operation_task.take() {
+                        task.finish();
+                    }
                     self.roto.caption_package_busy = false;
                     self.roto.caption_component_operation = None;
                     self.roto.caption_repair_operation = false;
@@ -2269,6 +2535,9 @@ impl Studio {
                 }
                 Err(mpsc::TryRecvError::Disconnected) => {
                     self.roto.caption_package_operation = None;
+                    if let Some(task) = self.roto.caption_operation_task.take() {
+                        task.finish();
+                    }
                     self.roto.caption_package_busy = false;
                     self.roto.caption_component_operation = None;
                     self.roto.caption_repair_operation = false;
@@ -2289,7 +2558,10 @@ impl Studio {
         component: aetherflow_headless::caption_runtime::CaptionComponent,
         install: bool,
     ) {
-        if self.roto.caption_package_busy || aetherflow_headless::language::caption_jobs_active() {
+        if self.roto.caption_package_busy
+            || self.roto.runtime_locations_busy.is_some()
+            || aetherflow_headless::language::caption_jobs_active()
+        {
             return;
         }
         self.roto.caption_package_busy = true;
@@ -2298,13 +2570,20 @@ impl Studio {
         let (tx, rx) = mpsc::sync_channel(1);
         self.roto.caption_package_operation = Some(rx);
         let repaint = ctx.clone();
-        std::thread::spawn(move || {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let worker_cancel = cancel.clone();
+        let thread = std::thread::spawn(move || {
             let component_label = match component {
                 aetherflow_headless::caption_runtime::CaptionComponent::Transcribe => "Transcribe",
                 aetherflow_headless::caption_runtime::CaptionComponent::Translate => "Translate",
             };
             let result = if install {
-                aetherflow_headless::language::install_caption_component(component).map(|bytes| {
+                aetherflow_headless::language::install_caption_component_with_progress(
+                    component,
+                    worker_cancel,
+                    |_| {},
+                )
+                .map(|bytes| {
                     format!(
                         "{component_label} component installed · {:.0} MiB",
                         bytes as f64 / 1_048_576.
@@ -2314,13 +2593,20 @@ impl Studio {
                 aetherflow_headless::language::remove_caption_component(component)
                     .map(|()| format!("{component_label} component removed"))
             };
-            let _ = tx.send(result);
             repaint.request_repaint();
+            let _ = tx.send(result);
+        });
+        self.roto.caption_operation_task = Some(OwnedRuntimeTask {
+            cancel,
+            thread: Some(thread),
         });
     }
 
     fn start_caption_repair(&mut self, ctx: &egui::Context) {
-        if self.roto.caption_package_busy || aetherflow_headless::language::caption_jobs_active() {
+        if self.roto.caption_package_busy
+            || self.roto.runtime_locations_busy.is_some()
+            || aetherflow_headless::language::caption_jobs_active()
+        {
             return;
         }
         self.roto.caption_package_busy = true;
@@ -2330,7 +2616,8 @@ impl Studio {
         let (tx, rx) = mpsc::sync_channel(1);
         self.roto.caption_package_operation = Some(rx);
         let repaint = ctx.clone();
-        std::thread::spawn(move || {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let thread = std::thread::spawn(move || {
             let result = aetherflow_headless::language::repair_caption_package().map(|outcome| {
                 if outcome.previous_copy_retained {
                     format!(
@@ -2344,8 +2631,12 @@ impl Studio {
                     )
                 }
             });
-            let _ = tx.send(result);
             repaint.request_repaint();
+            let _ = tx.send(result);
+        });
+        self.roto.caption_operation_task = Some(OwnedRuntimeTask {
+            cancel,
+            thread: Some(thread),
         });
     }
 
@@ -3377,6 +3668,14 @@ impl Studio {
 }
 impl Drop for State {
     fn drop(&mut self) {
+        for task in [&self.runtime_locations_task, &self.caption_operation_task]
+            .into_iter()
+            .flatten()
+        {
+            task.cancel();
+        }
+        drop(self.runtime_locations_task.take());
+        drop(self.caption_operation_task.take());
         if let Some(job) = &self.job {
             job.cancel.store(true, Ordering::Release);
         }
@@ -3733,7 +4032,12 @@ mod tests {
             .expect("absolute capture directory");
         assert!(out.is_absolute());
         std::fs::create_dir_all(&out).unwrap();
-        for width in [1000u32, 360u32] {
+        for (width, installing) in [
+            (1000u32, false),
+            (360u32, false),
+            (1000u32, true),
+            (360u32, true),
+        ] {
             let (tx, _) = mpsc::sync_channel(1);
             let (_, rx) = mpsc::sync_channel(1);
             let mut studio = Studio::from_parts(tx, rx, std::env::temp_dir());
@@ -3763,6 +4067,19 @@ mod tests {
                 caption_transcribe: ComponentStatus::Missing,
                 caption_translate: ComponentStatus::Missing,
             });
+            if installing {
+                studio.roto.runtime_locations_busy =
+                    Some("Installing FLUX image generator…".into());
+                studio.roto.runtime_install_component = Some(ComponentId::Flux2KleinModel);
+                studio.roto.runtime_install_cancel = Some(Arc::new(AtomicBool::new(false)));
+                studio.roto.runtime_install_progress = Some(Arc::new(std::sync::Mutex::new(
+                    aetherflow_headless::runtime_locations::InstallProgress {
+                        phase: "Downloading FLUX model".into(),
+                        bytes_done: 1_610_612_736,
+                        bytes_total: Some(3_221_225_472),
+                    },
+                )));
+            }
             let context = super::super::property_ui_capture::capture_context();
             context.all_styles_mut(theme::apply);
             let height = if width > 600 { 840 } else { 1300 };
@@ -3778,11 +4095,411 @@ mod tests {
                         });
                 },
             );
-            let path = out.join(format!("runtime-manager-{width}.png"));
+            let suffix = if installing { "-installing" } else { "" };
+            let path = out.join(format!("runtime-manager-{width}{suffix}.png"));
             super::super::property_ui_capture::render_full_output_to_png(
                 &context, output, width, height, &path,
             );
             eprintln!("captured {}", path.display());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn installer_manual_cancel_and_studio_drop_wait_for_real_child_cleanup() {
+        use aetherflow_headless::runtime_locations::{
+            ComponentId, ComponentStatus, ImageProvider, Snapshot,
+        };
+        fn child_operation(
+            cancel: Arc<AtomicBool>,
+            ready: mpsc::SyncSender<u32>,
+            observed: Arc<AtomicBool>,
+            cleaned: Arc<AtomicBool>,
+        ) -> Result<Snapshot, String> {
+            let mut child = aetherflow_headless::language::Job::spawn(
+                std::path::Path::new("/bin/sh"),
+                &[
+                    PathBuf::from("-c"),
+                    PathBuf::from(r#"printf '{"fixture_pid":%s}\n' "$$"; exec /bin/sleep 60"#),
+                ],
+                &serde_json::json!({"fixture":true}),
+            )?;
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let pid = loop {
+                if let Some(event) = child.poll() {
+                    if let Some(pid) = event["fixture_pid"].as_u64() {
+                        break pid as u32;
+                    }
+                    if let Some(error) = event.get("error") {
+                        return Err(error.to_string());
+                    }
+                }
+                if Instant::now() > deadline {
+                    return Err("Fixture child did not start".into());
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            };
+            ready.send(pid).map_err(|e| e.to_string())?;
+            while !cancel.load(Ordering::Acquire) && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            observed.store(cancel.load(Ordering::Acquire), Ordering::Release);
+            // Production inference transport owns this actual process group;
+            // installer ownership must wait for its Drop kill/wait to finish.
+            drop(child);
+            cleaned.store(true, Ordering::Release);
+            Err("Fixture installation cancelled".into())
+        }
+        fn cancel_button(
+            studio: &Studio,
+            context: &egui::Context,
+            events: Vec<egui::Event>,
+        ) -> egui::Pos2 {
+            let mut output = context.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(400., 160.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |root| {
+                    egui::CentralPanel::default()
+                        .show(root, |ui| studio.runtime_install_feedback(ui));
+                },
+            );
+            let position = output.shapes.iter().find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text)
+                    if text.galley.text() == "Cancel install"
+                        || text.galley.text() == "Cancelling…" =>
+                {
+                    Some(text.pos + text.galley.rect.center().to_vec2())
+                }
+                _ => None,
+            });
+            output.textures_delta.clear();
+            position.expect("active install cancellation button")
+        }
+        for mode in ["manual", "studio-drop", "caption-slot-drop"] {
+            let (tx, _) = mpsc::sync_channel(1);
+            let (_, rx) = mpsc::sync_channel(1);
+            let mut studio = Studio::from_parts(tx, rx, std::env::temp_dir());
+            studio.roto.runtime_locations = Some(Snapshot {
+                models_root: Some(PathBuf::from("/fixture/Models")),
+                image_provider: ImageProvider::Flux2Klein,
+                components: Vec::new(),
+                caption_transcribe: ComponentStatus::Missing,
+                caption_translate: ComponentStatus::Missing,
+            });
+            let context = egui::Context::default();
+            let observed = Arc::new(AtomicBool::new(false));
+            let cleaned = Arc::new(AtomicBool::new(false));
+            let (ready_tx, ready_rx) = mpsc::sync_channel(1);
+            if mode == "caption-slot-drop" {
+                let cancel = Arc::new(AtomicBool::new(false));
+                let worker_cancel = cancel.clone();
+                let observed = observed.clone();
+                let cleaned = cleaned.clone();
+                let thread = std::thread::spawn(move || {
+                    let _ = child_operation(worker_cancel, ready_tx, observed, cleaned);
+                });
+                studio.roto.caption_operation_task = Some(OwnedRuntimeTask {
+                    cancel,
+                    thread: Some(thread),
+                });
+            } else {
+                let observed = observed.clone();
+                let cleaned = cleaned.clone();
+                studio.start_runtime_install_with(
+                    &context,
+                    ComponentId::RotoSamSmall,
+                    move |_, cancel, _| child_operation(cancel, ready_tx, observed, cleaned),
+                );
+            }
+            let pid = ready_rx
+                .recv_timeout(Duration::from_secs(5))
+                .expect("real fixture child PID");
+            let start = Instant::now();
+            if mode == "manual" {
+                let position = cancel_button(&studio, &context, vec![]);
+                let click = |pressed| egui::Event::PointerButton {
+                    pos: position,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Default::default(),
+                };
+                cancel_button(
+                    &studio,
+                    &context,
+                    vec![egui::Event::PointerMoved(position), click(true)],
+                );
+                cancel_button(&studio, &context, vec![click(false)]);
+                while studio.roto.runtime_locations_operation.is_some() {
+                    studio.poll_runtime_locations(&context);
+                    assert!(
+                        start.elapsed() < Duration::from_secs(5),
+                        "manual cancellation must finish cleanup"
+                    );
+                    std::thread::yield_now();
+                }
+                assert!(studio.roto.runtime_locations_task.is_none());
+            }
+            drop(studio);
+            assert!(
+                observed.load(Ordering::Acquire),
+                "{mode} must signal cancellation"
+            );
+            assert!(
+                cleaned.load(Ordering::Acquire),
+                "{mode} must join after child cleanup"
+            );
+            assert!(
+                start.elapsed() < Duration::from_secs(5),
+                "shutdown must not wait for the 60-second child to finish naturally"
+            );
+            let mut status = 0;
+            let waited = unsafe { libc::waitpid(pid as i32, &mut status, libc::WNOHANG) };
+            let error = std::io::Error::last_os_error().raw_os_error();
+            if waited == 0 {
+                unsafe {
+                    libc::kill(-(pid as i32), libc::SIGKILL);
+                    libc::waitpid(pid as i32, &mut status, 0);
+                }
+            }
+            assert_eq!(
+                waited, -1,
+                "{mode} must have reaped the child before returning"
+            );
+            assert_eq!(error, Some(libc::ECHILD));
+        }
+    }
+
+    #[test]
+    fn runtime_manager_install_clicks_dispatch_async_progress_completion_and_cancel() {
+        use aetherflow_headless::runtime_locations::{
+            ComponentId, ComponentResolution, ComponentStatus, ImageProvider, InstallProgress,
+            Snapshot,
+        };
+        fn draw(
+            studio: &mut Studio,
+            context: &egui::Context,
+            events: Vec<egui::Event>,
+            launch: &mut dyn FnMut(&mut Studio, &egui::Context, ComponentId),
+        ) -> std::collections::BTreeMap<String, egui::Pos2> {
+            let mut output = context.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1000., 1300.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |root| {
+                    egui::CentralPanel::default().show(root, |ui| {
+                        studio.runtime_install_cards_with_launcher(ui, context, &mut *launch);
+                    });
+                },
+            );
+            let labels = output
+                .shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) => Some((
+                        text.galley.text().to_string(),
+                        text.pos + text.galley.rect.center().to_vec2(),
+                    )),
+                    _ => None,
+                })
+                .collect();
+            output.textures_delta.clear();
+            labels
+        }
+        let click = |position, pressed| egui::Event::PointerButton {
+            pos: position,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        for (id, button, should_cancel) in [
+            (
+                ComponentId::Flux2KleinModel,
+                "Install image generator",
+                false,
+            ),
+            (ComponentId::MfluxRuntime, "Install runtime", false),
+            (
+                ComponentId::CaptionPackage,
+                "Install speech & translation",
+                false,
+            ),
+            (ComponentId::RotoSamSmall, "Install model", true),
+        ] {
+            let (tx, _) = mpsc::sync_channel(1);
+            let (_, rx) = mpsc::sync_channel(1);
+            let mut studio = Studio::from_parts(tx, rx, std::env::temp_dir());
+            let mut expected = Snapshot {
+                models_root: Some(PathBuf::from("/fixture/AetherFlow/Models")),
+                image_provider: ImageProvider::Flux2Klein,
+                components: vec![ComponentResolution {
+                    id,
+                    path: None,
+                    status: ComponentStatus::Missing,
+                    bytes: None,
+                    detail: String::new(),
+                }],
+                caption_transcribe: ComponentStatus::Missing,
+                caption_translate: ComponentStatus::Missing,
+            };
+            studio.roto.runtime_locations = Some(expected.clone());
+            studio.roto.caption_package = Some(caption_package_absent());
+            expected.components[0].status = ComponentStatus::Verified;
+            let revision = studio.session.revision();
+            let context = egui::Context::default();
+            let dispatched = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let recorded = dispatched.clone();
+            let (started_tx, started_rx) = mpsc::sync_channel(1);
+            let (finish_tx, finish_rx) = mpsc::sync_channel(1);
+            let mut finish_rx = Some(finish_rx);
+            let mut launch = |studio: &mut Studio, ctx: &egui::Context, requested_id| {
+                recorded.lock().unwrap().push(requested_id);
+                let finish = finish_rx
+                    .take()
+                    .expect("one explicit click must start exactly one worker");
+                let started = started_tx.clone();
+                let completed = expected.clone();
+                studio.start_runtime_install_with(
+                    ctx,
+                    requested_id,
+                    move |actual_id, cancel, report| {
+                        report(InstallProgress {
+                            phase: "Downloading fixture model".into(),
+                            bytes_done: 512,
+                            bytes_total: Some(1024),
+                        });
+                        started.send(actual_id).unwrap();
+                        finish
+                            .recv_timeout(Duration::from_secs(5))
+                            .expect("test releases installer worker");
+                        if cancel.load(Ordering::Acquire) {
+                            Err("Installation cancelled; existing files preserved".into())
+                        } else {
+                            Ok(completed)
+                        }
+                    },
+                );
+            };
+            let labels = draw(&mut studio, &context, vec![], &mut launch);
+            let position = labels[button];
+            draw(
+                &mut studio,
+                &context,
+                vec![egui::Event::PointerMoved(position), click(position, true)],
+                &mut launch,
+            );
+            draw(
+                &mut studio,
+                &context,
+                vec![click(position, false)],
+                &mut launch,
+            );
+            assert_eq!(started_rx.recv_timeout(Duration::from_secs(5)).unwrap(), id);
+            assert_eq!(*dispatched.lock().unwrap(), [id]);
+            assert!(studio.roto.runtime_locations_busy.is_some());
+            let progress = studio
+                .roto
+                .runtime_install_progress
+                .as_ref()
+                .unwrap()
+                .lock()
+                .unwrap();
+            assert_eq!(progress.phase, "Downloading fixture model");
+            assert_eq!(progress.bytes_done, 512);
+            drop(progress);
+            let labels = draw(&mut studio, &context, vec![], &mut launch);
+            assert!(labels.contains_key("Downloading fixture model"));
+            assert!(labels.contains_key("Cancel install"));
+            // An active install disables another install action.
+            draw(
+                &mut studio,
+                &context,
+                vec![egui::Event::PointerMoved(position), click(position, true)],
+                &mut launch,
+            );
+            draw(
+                &mut studio,
+                &context,
+                vec![click(position, false)],
+                &mut launch,
+            );
+            assert_eq!(dispatched.lock().unwrap().len(), 1);
+            studio.roto.runtime_search = "unrelated search".into();
+            let labels = draw(&mut studio, &context, vec![], &mut launch);
+            assert!(
+                labels.contains_key("Cancel install"),
+                "the active card remains available when search changes"
+            );
+            if should_cancel {
+                let position = labels["Cancel install"];
+                draw(
+                    &mut studio,
+                    &context,
+                    vec![egui::Event::PointerMoved(position), click(position, true)],
+                    &mut launch,
+                );
+                draw(
+                    &mut studio,
+                    &context,
+                    vec![click(position, false)],
+                    &mut launch,
+                );
+                assert!(studio
+                    .roto
+                    .runtime_install_cancel
+                    .as_ref()
+                    .unwrap()
+                    .load(Ordering::Acquire));
+                assert!(
+                    studio.roto.runtime_locations_busy.is_some(),
+                    "cancellation waits for worker cleanup"
+                );
+            }
+            finish_tx.send(()).unwrap();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while studio.roto.runtime_locations_operation.is_some() {
+                studio.poll_runtime_locations(&context);
+                assert!(
+                    Instant::now() < deadline,
+                    "background result must reach the UI"
+                );
+                std::thread::yield_now();
+            }
+            assert!(studio.roto.runtime_locations_busy.is_none());
+            assert!(studio.roto.runtime_install_cancel.is_none());
+            assert!(studio.roto.runtime_install_progress.is_none());
+            if should_cancel {
+                assert!(studio
+                    .roto
+                    .runtime_locations_error
+                    .as_ref()
+                    .unwrap()
+                    .contains("cancelled"));
+                assert!(studio.roto.runtime_locations.is_none(), "cancelled grouped installs refresh receipts rather than retaining stale readiness");
+                assert!(studio.roto.runtime_locations_force_check);
+            } else {
+                assert_eq!(
+                    studio.roto.runtime_locations.as_ref().unwrap().components[0].status,
+                    ComponentStatus::Verified
+                );
+                assert!(studio
+                    .roto
+                    .runtime_install_status
+                    .as_ref()
+                    .unwrap()
+                    .contains("installed and connected"));
+            }
+            assert_eq!(studio.session.revision(), revision);
         }
     }
 

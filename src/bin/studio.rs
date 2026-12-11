@@ -6857,8 +6857,10 @@ mod tests {
 
     #[test]
     fn recovery_media_preview_fixture_passes_feature_admission() {
+        // Regular admission coverage uses the tracked, self-contained fixture;
+        // dated native profiles below intentionally retain their historical input.
         let project_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("out/perf-audit-2026-10-06/Firstmotionstudy-recovery.afp");
+            .join("fixtures/Firstmotionstudy-recovery.afp");
         let source = storage::open(&project_path).expect("parse immutable recovery project");
         let doc = recovery_media_preview_document(&source);
         doc.validate()

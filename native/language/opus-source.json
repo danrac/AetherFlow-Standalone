@@ -1,0 +1,36 @@
+{
+  "url": "https://object.pouta.csc.fi/Tatoeba-MT-models/eng-spa/opus-2021-02-19.zip",
+  "bytes": 289668492,
+  "sha256": "f76bd91280deb275a36ccee61c1069e7808badd3e19ac73f0def08f18aaf896d",
+  "source_page": "https://github.com/Helsinki-NLP/Tatoeba-Challenge/tree/master/models/eng-spa",
+  "files": {
+    "README.md": {
+      "bytes": 1228,
+      "sha256": "0c2de3b69d0afd7cd6f59cc9910e2dfa4e114bdf9849e60b6e5b5f2fca17d282"
+    },
+    "LICENSE": {
+      "bytes": 18652,
+      "sha256": "945fbcb37deca05bccd7c3ca0e261679f1f5373515504fdbad68f6f3cf6f49b9"
+    },
+    "opus.spm32k-spm32k.transformer.model1.npz.best-perplexity.npz": {
+      "bytes": 309987327,
+      "sha256": "e025852f34c1928989a4e5dceb54bc861aadfe1e64b06b57a9a5fdfcc14a2c56"
+    },
+    "opus.spm32k-spm32k.vocab.yml": {
+      "bytes": 1110869,
+      "sha256": "70a4abeee6024920b9c7490c6c0b4bc8e0ba6f47728a312bf17c6ccd6067e7d3"
+    },
+    "source.spm": {
+      "bytes": 801636,
+      "sha256": "4dd547c24816a335e7b0b2e63376a8f1b3cbfc671eda5ab808dd44fdadaa8791"
+    },
+    "target.spm": {
+      "bytes": 825924,
+      "sha256": "e236ee6d866b635c0142114f8647f39831f9d92534aa2aad75c942f6a78ad0e3"
+    },
+    "decoder.yml": {
+      "bytes": 259,
+      "sha256": "aec96eb0d7bb8fe173121f3e53bc50306bd6233cb008cac9aab4f561fed43057"
+    }
+  }
+}

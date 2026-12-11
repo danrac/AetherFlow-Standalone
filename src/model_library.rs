@@ -1659,7 +1659,7 @@ mod tests {
 
 // Small streaming SHA-256 state: model files are never buffered as a whole.
 #[derive(Clone)]
-struct Sha256 {
+pub(crate) struct Sha256 {
     state: [u32; 8],
     block: [u8; 64],
     used: usize,
@@ -1667,7 +1667,7 @@ struct Sha256 {
 }
 
 impl Sha256 {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             state: [
                 0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
@@ -1678,7 +1678,7 @@ impl Sha256 {
             bytes: 0,
         }
     }
-    fn update(&mut self, mut data: &[u8]) {
+    pub(crate) fn update(&mut self, mut data: &[u8]) {
         self.bytes = self.bytes.wrapping_add(data.len() as u64);
         while !data.is_empty() {
             let count = (64 - self.used).min(data.len());
@@ -1692,7 +1692,7 @@ impl Sha256 {
             }
         }
     }
-    fn finish_hex(mut self) -> String {
+    pub(crate) fn finish_hex(mut self) -> String {
         let bits = self.bytes.wrapping_mul(8);
         self.block[self.used] = 0x80;
         self.used += 1;

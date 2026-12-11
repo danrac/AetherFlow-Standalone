@@ -4,6 +4,7 @@ pub mod document;
 pub mod evaluate;
 pub mod model_library;
 pub mod render;
+pub(crate) mod runtime_download;
 pub mod runtime_locations;
 pub mod session;
 pub mod storage;

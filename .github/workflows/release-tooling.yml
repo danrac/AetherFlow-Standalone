@@ -1,9 +1,9 @@
 name: Release tooling checks
 on:
   push:
-    paths: ['tools/package_release.py', 'tools/test_package_release.py', 'tools/stage_release_preview.py', 'tools/build_local_test.py', 'tools/test_build_local_test.py', 'tools/test_distribution_metadata.py', 'tools/roto/package_sandbox_helper.py', 'tools/package_installer_pipeline_test.py', '.github/workflows/release-tooling.yml']
+    paths: ['tools/generation/package_flux_distribution.py', 'tools/generation/test_package_flux_distribution.py', 'tools/language/package_download_runtime.py', 'tools/package_release.py', 'tools/test_package_release.py', 'tools/notarize_release.py', 'tools/test_notarize_release.py', 'tools/configure_notarization.command', 'native/language/prepare_opus.py', 'tools/language/test_prepare_opus.py', 'tools/stage_release_preview.py', 'tools/build_local_test.py', 'tools/test_build_local_test.py', 'tools/test_distribution_metadata.py', 'tools/roto/package_sandbox_helper.py', 'tools/package_installer_pipeline_test.py', '.github/workflows/release-tooling.yml']
   pull_request:
-    paths: ['tools/package_release.py', 'tools/test_package_release.py', 'tools/stage_release_preview.py', 'tools/build_local_test.py', 'tools/test_build_local_test.py', 'tools/test_distribution_metadata.py', 'tools/roto/package_sandbox_helper.py', 'tools/package_installer_pipeline_test.py', '.github/workflows/release-tooling.yml']
+    paths: ['tools/generation/package_flux_distribution.py', 'tools/generation/test_package_flux_distribution.py', 'tools/language/package_download_runtime.py', 'tools/package_release.py', 'tools/test_package_release.py', 'tools/notarize_release.py', 'tools/test_notarize_release.py', 'tools/configure_notarization.command', 'native/language/prepare_opus.py', 'tools/language/test_prepare_opus.py', 'tools/stage_release_preview.py', 'tools/build_local_test.py', 'tools/test_build_local_test.py', 'tools/test_distribution_metadata.py', 'tools/roto/package_sandbox_helper.py', 'tools/package_installer_pipeline_test.py', '.github/workflows/release-tooling.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -18,5 +18,8 @@ jobs:
         run: |
           python3 tools/test_build_local_test.py
           python3 tools/test_distribution_metadata.py
+          python3 tools/test_notarize_release.py
+          python3 tools/generation/test_package_flux_distribution.py
+          python3 tools/language/test_prepare_opus.py
       - name: Check release CLI
         run: python3 tools/package_release.py --help

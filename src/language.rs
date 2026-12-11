@@ -10,8 +10,8 @@ use std::{
     io::{BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
-    sync::atomic::{AtomicUsize, Ordering},
-    sync::{mpsc, Mutex, OnceLock, RwLock},
+    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
+    sync::{mpsc, Arc, Mutex, OnceLock, RwLock},
 };
 
 static RUNTIME_OPERATION_LOCK: OnceLock<RwLock<()>> = OnceLock::new();
@@ -356,9 +356,7 @@ fn managed_runtime_root() -> Result<PathBuf, String> {
 }
 
 fn managed_runtime_root_for_write() -> Result<PathBuf, String> {
-    if crate::runtime_locations::library_root()?.is_none() {
-        return Err("Choose a model library folder before installing caption models".into());
-    }
+    crate::runtime_locations::ensure_models_root()?;
     crate::runtime_locations::library_subdirectory("captions-runtime")?
         .ok_or("Choose a model library folder before installing caption models")?;
     managed_runtime_root()
@@ -519,7 +517,8 @@ pub fn caption_package_status() -> caption_runtime::PackageStatus {
     );
     let status = caption_runtime::PackageStatus {
         payload_present,
-        payload_available: assessment.payload_available,
+        payload_available: assessment.payload_available
+            || caption_runtime::automatic_download_available(),
         managed: assessment.managed,
         installed_components: assessment.installed_components,
         busy: ACTIVE_JOBS.load(Ordering::Acquire) > 0,
@@ -647,6 +646,14 @@ pub fn remove_caption_package() -> Result<(), String> {
 pub fn install_caption_component(
     component: caption_runtime::CaptionComponent,
 ) -> Result<u64, String> {
+    install_caption_component_with_progress(component, Arc::new(AtomicBool::new(false)), |_| {})
+}
+
+pub fn install_caption_component_with_progress(
+    component: caption_runtime::CaptionComponent,
+    cancel: Arc<AtomicBool>,
+    progress: impl Fn(crate::runtime_locations::InstallProgress),
+) -> Result<u64, String> {
     if !cfg!(target_os = "macos") {
         return Err("Caption package installation is supported only on macOS".into());
     }
@@ -657,20 +664,61 @@ pub fn install_caption_component(
         return Err("Caption jobs are active".into());
     }
     let destination = managed_runtime_root_for_write()?;
+    crate::runtime_download::check_cancel(&cancel)?;
     let (payload, manifest) = payload_paths()?;
-    let result =
-        caption_runtime::install_component_at(&payload, &manifest, &destination, component, false);
+    let downloaded;
+    let bundled = payload.is_dir() && manifest.is_file();
+    let result = if bundled {
+        progress(crate::runtime_locations::InstallProgress {
+            phase: "Installing bundled caption component".into(),
+            bytes_done: 0,
+            bytes_total: None,
+        });
+        caption_runtime::install_component_at(&payload, &manifest, &destination, component, false)
+    } else {
+        downloaded = caption_runtime::prepare_downloaded_component_source(
+            component,
+            &destination,
+            &cancel,
+            &progress,
+        )?;
+        progress(crate::runtime_locations::InstallProgress {
+            phase: "Installing verified caption component".into(),
+            bytes_done: 0,
+            bytes_total: None,
+        });
+        caption_runtime::install_downloaded_component_at(
+            &downloaded.payload,
+            &downloaded.manifest,
+            &destination,
+            component,
+            false,
+            &cancel,
+        )
+    };
     match result {
         Ok((bytes, installed_components)) => {
             let managed = caption_runtime::ManagedState::Valid { bytes };
             set_package_status(caption_runtime::PackageStatus {
-                payload_present: true,
+                payload_present: bundled,
                 payload_available: true,
                 managed: managed.clone(),
                 installed_components,
                 busy: false,
             });
             cache_managed_state(managed);
+            drop(_guard);
+            crate::runtime_locations::bind_component(
+                crate::runtime_locations::ComponentId::CaptionPackage,
+                &destination,
+            )?;
+            crate::runtime_locations::set_component_enabled(
+                crate::runtime_locations::ComponentId::CaptionPackage,
+                true,
+            )?;
+            crate::runtime_locations::verify_component(
+                crate::runtime_locations::ComponentId::CaptionPackage,
+            )?;
             Ok(bytes)
         }
         Err(error) => {
@@ -704,6 +752,7 @@ pub fn remove_caption_component(
         .unwrap_or((false, false));
     match caption_runtime::remove_component_at(&destination, component, false) {
         Ok((bytes, installed_components)) => {
+            let has_components = !installed_components.is_empty();
             let managed = if installed_components.is_empty() {
                 caption_runtime::ManagedState::Empty
             } else {
@@ -717,6 +766,16 @@ pub fn remove_caption_component(
                 busy: false,
             });
             cache_managed_state(managed);
+            drop(_guard);
+            crate::runtime_locations::bind_component(
+                crate::runtime_locations::ComponentId::CaptionPackage,
+                &destination,
+            )?;
+            if has_components {
+                crate::runtime_locations::verify_component(
+                    crate::runtime_locations::ComponentId::CaptionPackage,
+                )?;
+            }
             Ok(())
         }
         Err(error) => {
@@ -1254,7 +1313,7 @@ mod runtime_tests {
     }
 
     #[test]
-    fn caption_install_and_repair_require_a_selected_library_root() {
+    fn caption_install_defaults_to_library_and_cancel_never_creates_package() {
         if !cfg!(target_os = "macos") {
             return;
         }
@@ -1277,23 +1336,27 @@ mod runtime_tests {
         std::env::set_var("AETHERFLOW_LOCAL_TEST_PROFILE", &profile);
         std::env::set_var("HOME", &home);
 
-        for result in [
-            repair_caption_package().map(|_| ()),
-            install_caption_package().map(|_| ()),
-            install_caption_component(caption_runtime::CaptionComponent::Transcribe).map(|_| ()),
-        ] {
-            assert!(
-                result
-                    .unwrap_err()
-                    .contains("Choose a model library folder"),
-                "caption writes must refuse before reading install payloads"
-            );
-        }
+        let destination = managed_runtime_root_for_write().unwrap();
+        assert_eq!(
+            destination,
+            profile.join("AetherFlow/Models/captions-runtime")
+        );
+        let cancelled = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let result = install_caption_component_with_progress(
+            caption_runtime::CaptionComponent::Transcribe,
+            cancelled,
+            |_| panic!("cancelled install must not download"),
+        );
+        assert!(result.unwrap_err().contains("cancelled"));
+        assert!(
+            !destination.exists(),
+            "cancelled install must not publish a package"
+        );
         assert!(
             !home
                 .join("Library/Application Support/AetherFlow/captions-runtime")
                 .exists(),
-            "caption writes without a selected library must not create an internal install"
+            "default caption writes must use the model library, never an internal fallback"
         );
 
         match previous_profile {
@@ -1422,5 +1485,45 @@ mod runtime_tests {
             .status()
             .unwrap()
             .success());
+    }
+    #[test]
+    #[ignore = "requires an explicitly marked isolated profile containing a verified downloaded caption package"]
+    fn real_downloaded_caption_component_removal_refreshes_receipts() {
+        use crate::runtime_locations::{self, ComponentId, ComponentStatus};
+        crate::app_profile::validate_startup().unwrap();
+        let profile = PathBuf::from(
+            std::env::var_os("AETHERFLOW_LOCAL_TEST_PROFILE").expect("explicit test profile"),
+        );
+        let destination = profile.join("AetherFlow/Models/captions-runtime");
+        assert_eq!(
+            caption_runtime::managed_components(&destination).unwrap(),
+            vec![
+                caption_runtime::CaptionComponent::Transcribe,
+                caption_runtime::CaptionComponent::Translate
+            ]
+        );
+        runtime_locations::bind_component(ComponentId::CaptionPackage, &destination).unwrap();
+        runtime_locations::verify_component(ComponentId::CaptionPackage).unwrap();
+        remove_caption_component(caption_runtime::CaptionComponent::Transcribe).unwrap();
+        let snapshot = runtime_locations::snapshot().unwrap();
+        assert_eq!(snapshot.caption_transcribe, ComponentStatus::Missing);
+        assert_eq!(snapshot.caption_translate, ComponentStatus::Verified);
+        assert!(!runtime_status().transcription_available);
+        assert!(runtime_status().translation_available);
+        remove_caption_component(caption_runtime::CaptionComponent::Translate).unwrap();
+        let snapshot = runtime_locations::snapshot().unwrap();
+        assert_eq!(snapshot.caption_transcribe, ComponentStatus::Missing);
+        assert_eq!(snapshot.caption_translate, ComponentStatus::Missing);
+        assert_eq!(
+            caption_runtime::managed_state(&destination),
+            caption_runtime::ManagedState::Empty
+        );
+        assert!(!runtime_status().transcription_available);
+        assert!(!runtime_status().translation_available);
+        assert_eq!(
+            fs::read_dir(&destination).unwrap().count(),
+            1,
+            "only empty ownership receipt remains"
+        );
     }
 }
