@@ -1,14 +1,20 @@
 {
   "format": "aetherflow.runtime-distribution",
   "version": 1,
-  "runtime_identity_sha256": "2803ec27b1e42488145a78f8100b671f1e02b98e805f7c41df9b8a05a9cde1e7",
+  "runtime_identity_sha256": "c3164bc573bd2c1e209ead43582fbf7f019ac62cf485e3c2fe52140f639b6009",
   "asset": {
     "name": "FLUX Metal runtime",
     "url": "https://github.com/danrac/AetherFlow-Standalone/releases/download/runtime-mflux-0.24.0-mlx0.32.5-v1/aetherflow-mflux-0.24.0-macos-arm64.tar.gz",
-    "bytes": 225507071,
-    "sha256": "e8a7754a516a40effa02aabf23ce2282011a85d56e8cbc7c97288d1f1ed815ac"
+    "bytes": 225816067,
+    "sha256": "0d820078a17066cd58426dbf8be08ac2800c38c63cd3d8aa1f5d6bec7ce1befc"
   },
   "files": [
+    {
+      "path": "AetherFlowFluxRuntime.app/Contents/CodeResources",
+      "bytes": 4152,
+      "sha256": "da13c3d22d9399de6f2db7f960a455de04ff532c196d2e7900d5775231811bb7",
+      "executable": false
+    },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Info.plist",
       "bytes": 625,
@@ -17,116 +23,116 @@
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/MacOS/afs-flux-runtime",
-      "bytes": 51792,
-      "sha256": "34fb110780c332e0c2d32d02f3cc06e5f65eb058f4f552eb1415f38a56ce110c",
+      "bytes": 52336,
+      "sha256": "e218d60992331c8d3bb69b0fee8c53a914f1d9763696d74091c6d1dec7b14fc9",
       "executable": true
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/PIL/.dylibs/libXau.6.dylib",
-      "bytes": 69584,
-      "sha256": "59c58e4a9780468f268b4553cafb7448e8c15ea55fdd12000c895a65b67852d8",
+      "bytes": 69744,
+      "sha256": "32e05cdefe0a2ae4bbcb4c97f3a3468cdad02cdc10d5069332957c53bac3c91f",
       "executable": true
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/PIL/.dylibs/libavif.16.4.2.dylib",
-      "bytes": 2999136,
-      "sha256": "8a9aa2ab054f2e79b4504b354d0b0034f5247c0a9150fe2ab70a609c43835a70",
+      "bytes": 2999312,
+      "sha256": "67500eac7277878080d76caecf2c7aacbd464248968fab86b9cbcef7a6caf2d4",
       "executable": true
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/PIL/.dylibs/libbrotlicommon.1.2.0.dylib",
-      "bytes": 183712,
-      "sha256": "9082633c801443d44c28717b8ca968b5139cc2d33a7212251a94b2f2849c3b6c",
+      "bytes": 183888,
+      "sha256": "cc13d1680c15518f03fd7fe2d78b969a3d3f3226b953f2bb02c095a1fc8603c8",
       "executable": true
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/PIL/.dylibs/libbrotlidec.1.2.0.dylib",
-      "bytes": 104080,
-      "sha256": "b962bab36164be93dc650410582faa993431e0ac03b52a6aed4dd14eadff9c7f",
+      "bytes": 104256,
+      "sha256": "5a65b6d0f86a7f433306609ca280566ac975edc77d7fcd9ed4f1d8a2af12ae1a",
       "executable": true
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/PIL/.dylibs/libfreetype.6.dylib",
-      "bytes": 769872,
-      "sha256": "983ffd4479effd95aa85150ff4034c4f784dfde083bd57c7753ca0a9399a5aa8",
+      "bytes": 770048,
+      "sha256": "4b5a1847c54f487bca0ba0919882717b2f68c393865e45fee31002b87ae3dc48",
       "executable": true
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/PIL/.dylibs/libharfbuzz.0.dylib",
-      "bytes": 1625248,
-      "sha256": "cacde0275a3ff39324bce8384c435d877de50471e7f2ea8c423f7d9e867d2584",
+      "bytes": 1625424,
+      "sha256": "e3d6315da6c0d3aa7a03509a7ddfc998a39d548ae6d6cf384fa3edb0fc004329",
       "executable": true
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/PIL/.dylibs/libjpeg.62.4.0.dylib",
-      "bytes": 701120,
-      "sha256": "057306a2b92af233f0de57e6cf668677f05c4563f61029a2d26e3dc89f13449b",
+      "bytes": 701296,
+      "sha256": "ab0bb5b3de7ed73db6ad5a7f910f2b7d9fa9e51b8594f6461dd56f2cf13e2093",
       "executable": true
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/PIL/.dylibs/liblcms2.2.dylib",
-      "bytes": 421168,
-      "sha256": "a8e8efd2ca4896b76884c9b640c57494a849147196f736ab154f12da096028d6",
+      "bytes": 421376,
+      "sha256": "0335e4ad0033b0808f65b81fb333f192f5711766d0965808a2fabaf982ff1216",
       "executable": true
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/PIL/.dylibs/liblzma.5.dylib",
-      "bytes": 216944,
-      "sha256": "d157caef89915907f53e3f34b34a30ac8323c94e68c165762dd5eaf94c31cca1",
+      "bytes": 217120,
+      "sha256": "ed3fd91bfd7c62b38dea33113e5ae225577b4a6f45b43854f16c291e76a12049",
       "executable": true
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/PIL/.dylibs/libopenjp2.2.5.4.dylib",
-      "bytes": 430576,
-      "sha256": "f99bbb6ff10dd5b3fb7bdba864effee82dddcc9d9eb8d4956a212d5d2647de8b",
+      "bytes": 430784,
+      "sha256": "54ab768fe66f2a41748bb7dd18134379d516283d5e22e961cca4a6c3a205d861",
       "executable": true
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/PIL/.dylibs/libpng16.16.dylib",
-      "bytes": 257296,
-      "sha256": "f1462823ce9a477d71329863c859bbaa2b82b055e432ba5ad729fad087949b5f",
+      "bytes": 257504,
+      "sha256": "47027c33ef80920ed284ccd22b3dd9d312620a0784bd10c91f189c92e26187af",
       "executable": true
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/PIL/.dylibs/libsharpyuv.0.dylib",
-      "bytes": 85856,
-      "sha256": "8ad8748b62925d6b31d82273ae1406afe8f099497ffda3f023a46e3ed82d9fd7",
+      "bytes": 86032,
+      "sha256": "b0f91e92fd79ad0b263edcd9ea803cbb68b6a3ed37c086b66a35f086a72ca82e",
       "executable": true
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/PIL/.dylibs/libtiff.6.dylib",
-      "bytes": 572544,
-      "sha256": "2339a12b26582ea8ac0ba8510a6c97d9526cbc0d20f7b6c5596a4fa13aec30a5",
+      "bytes": 572720,
+      "sha256": "09cafbd22ba2586ddd3230bfeed391702eadd86947c62c2f14ee34291f922f3d",
       "executable": true
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/PIL/.dylibs/libwebp.7.dylib",
-      "bytes": 512672,
-      "sha256": "13e29093a737485fa1ad9898560a671718dda10bfdf00431e300795edf3124d2",
+      "bytes": 512848,
+      "sha256": "6568d759496bfb8d7fc7aa909eeca4f03de0036961017b1fa2047b1d2c0ccdbc",
       "executable": true
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/PIL/.dylibs/libwebpdemux.2.dylib",
-      "bytes": 69616,
-      "sha256": "49edb93048e21510331f771517fc3e7434321c2cafcc03c58d6b99cb7b2f738f",
+      "bytes": 69792,
+      "sha256": "e0b76f74183e664291c696e478b2f9de485bb8b6ea6afd970d76af2331b23ec7",
       "executable": true
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/PIL/.dylibs/libwebpmux.3.dylib",
-      "bytes": 105792,
-      "sha256": "8fe5e366e9990a52df2a9b86295fcaa81505b55b20162c1d2abf56166a5eca3a",
+      "bytes": 105968,
+      "sha256": "12c56da92396b602e4224c620067eb72e7b9832c53f4624a8bc02e5ca5e7863f",
       "executable": true
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/PIL/.dylibs/libxcb.1.1.0.dylib",
-      "bytes": 193760,
-      "sha256": "f2b34c9743d52dd1314be70acaf0e4cab3b8a70a69ebb2edbcc79d105b1f2ca0",
+      "bytes": 193920,
+      "sha256": "ca62f191ddfaa3be23156051d9536368ed8af86439a50f836bee9d8f15e8e118",
       "executable": true
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/PIL/.dylibs/libz.1.3.1.zlib-ng.dylib",
-      "bytes": 176320,
-      "sha256": "5c5a029252824c5234aceb404ae79dd609c8b1741507ebe71411cc8813c87ca4",
+      "bytes": 176496,
+      "sha256": "4e1c923f3479181c8237684c8ca75503e44a72656cc2ddbe94f8c45fd8c49e07",
       "executable": true
     },
     {
@@ -665,8 +671,8 @@
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/PIL/_avif.cpython-312-darwin.so",
-      "bytes": 73680,
-      "sha256": "d7b0872395f54a370cb5f309f6659f155e0beff47dab29865840e5cd27aeeb5d",
+      "bytes": 73856,
+      "sha256": "ea158b05885c91953b0a112ff719661680bd7e89b33c4d03d51e69438d1ebd58",
       "executable": true
     },
     {
@@ -689,8 +695,8 @@
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/PIL/_imaging.cpython-312-darwin.so",
-      "bytes": 634480,
-      "sha256": "0b023b92a86a3abf8b148e66472d8fecb34ead108087aef0947448ddb3c3db60",
+      "bytes": 634672,
+      "sha256": "0eeaab362c30cb3abfdeef03c4ec4fa918720eb7f175d3bb7ebbf802d3dfa4e1",
       "executable": true
     },
     {
@@ -701,8 +707,8 @@
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/PIL/_imagingcms.cpython-312-darwin.so",
-      "bytes": 97856,
-      "sha256": "b91632c7d915130b98458fb88e7b43335d96314f92c8f37436f9e516620ab7fe",
+      "bytes": 98048,
+      "sha256": "487d8531c82ed332bae5a8a88828fb06a34abb8d267eaa0c8628e321000de965",
       "executable": true
     },
     {
@@ -713,8 +719,8 @@
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/PIL/_imagingft.cpython-312-darwin.so",
-      "bytes": 117344,
-      "sha256": "22654a4c7da57be5f9c6716314a88aa4621346d49e5e8dad8092afa95bd7962a",
+      "bytes": 117536,
+      "sha256": "3418c86c835bd32d6ce370f6e4a713db55749dfc1eafae08dc3dcfce98b1ddfe",
       "executable": true
     },
     {
@@ -725,8 +731,8 @@
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/PIL/_imagingmath.cpython-312-darwin.so",
-      "bytes": 89840,
-      "sha256": "9016994b09015d4d1c95e838e35d2befc19ad35aa5c1510a190d7c5abbebbf58",
+      "bytes": 90032,
+      "sha256": "4023a12b8e85ef5d95cca1c0b0e63bf903008ac07ab4e174262a23c537fffe2e",
       "executable": true
     },
     {
@@ -737,8 +743,8 @@
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/PIL/_imagingmorph.cpython-312-darwin.so",
-      "bytes": 69296,
-      "sha256": "371a8c0624c028c1455e1920e03ec237baae87938bb90b41efc983a4362f1b71",
+      "bytes": 69472,
+      "sha256": "ae617851535c3566b13c1bc7d8fa9268fb9ed8e49c7a17522170ffa89061084d",
       "executable": true
     },
     {
@@ -749,8 +755,8 @@
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/PIL/_imagingtk.cpython-312-darwin.so",
-      "bytes": 70592,
-      "sha256": "de32a6fbd12b3715ec225feb1c6fc930f79f4ad69b1194d9257e6ea8af1dda01",
+      "bytes": 70784,
+      "sha256": "920d7d7ad905a03ed60f9daf7d05fb3e48b1895a16638730b1a05becd8f71ce7",
       "executable": true
     },
     {
@@ -785,8 +791,8 @@
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/PIL/_webp.cpython-312-darwin.so",
-      "bytes": 75760,
-      "sha256": "884ce81181e41c7cfb2d488c40e8411e76b94f0b3e23f032aaa6a5e00c1375b5",
+      "bytes": 75936,
+      "sha256": "b35d160b5f6dc782a5a052a212c1768a85b812fa13472b563a548e7aa5bb9143",
       "executable": true
     },
     {
@@ -815,8 +821,8 @@
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/Python",
-      "bytes": 5984656,
-      "sha256": "b5d855170fa058e38f38fe8c3c833ca1ed8fad0e447c5ebc583825e964517f95",
+      "bytes": 5984864,
+      "sha256": "3585a914b742c974a04d1767b8d30675addf0a3db0463c3749a0e1317241ceaf",
       "executable": true
     },
     {
@@ -839,14 +845,14 @@
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/charset_normalizer/cd.cpython-312-darwin.so",
-      "bytes": 182496,
-      "sha256": "19e01edb1eb6419742576a7c252fc83aabe1420476d5d36de5a9184bb5920a12",
+      "bytes": 182672,
+      "sha256": "c98073390827d8bb0fab565039da4fd1b5956de133b65df4dfa730ca865a7a57",
       "executable": true
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/charset_normalizer/md.cpython-312-darwin.so",
-      "bytes": 301952,
-      "sha256": "ed90b9183dabb8b1edffd09a843d3fde28c081740abf9af161fab40f5c49cba5",
+      "bytes": 302128,
+      "sha256": "5c370a2e709aff1dbf8630ae6f425865aee7b289aa5276266bddc2e640643586",
       "executable": true
     },
     {
@@ -929,14 +935,14 @@
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/google/_upb/_message.abi3.so",
-      "bytes": 367696,
-      "sha256": "9a20086a80be3ab3079a1c79305e071453a53266f0cc43648531841390e01889",
+      "bytes": 367872,
+      "sha256": "78b42bd03aaa7fd26e357df2aa494667b42a5d1f7b8e8e50e4c67f79bb4b5be8",
       "executable": true
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/hf_xet/hf_xet.abi3.so",
-      "bytes": 7458512,
-      "sha256": "c959f2fde29eede700e0ef1fe6f3d345700b6fab71deab319ea5def18363f3b5",
+      "bytes": 7458688,
+      "sha256": "0e78336cbe23750dd388bbd06329351bbb8fe9f39ce9407fdbfa97d58630662e",
       "executable": true
     },
     {
@@ -2159,152 +2165,152 @@
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/libXau.6.dylib",
-      "bytes": 69584,
-      "sha256": "59c58e4a9780468f268b4553cafb7448e8c15ea55fdd12000c895a65b67852d8",
+      "bytes": 69744,
+      "sha256": "680242dea322ab6530ca38bec775e932b3419a0984aa0c823e32ef231be7cebe",
       "executable": true
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/libavif.16.4.2.dylib",
-      "bytes": 2999136,
-      "sha256": "8a9aa2ab054f2e79b4504b354d0b0034f5247c0a9150fe2ab70a609c43835a70",
+      "bytes": 2999312,
+      "sha256": "573c788c3c33764031e7c81bb4e9712d204cf69c3329af2cbd06b5ed22f6e960",
       "executable": true
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/libbrotlicommon.1.2.0.dylib",
-      "bytes": 183712,
-      "sha256": "9082633c801443d44c28717b8ca968b5139cc2d33a7212251a94b2f2849c3b6c",
+      "bytes": 183888,
+      "sha256": "167fd0e6fa28344bd26d0aedb126e1d139e7e9a112e7965bc5c7172073844a37",
       "executable": true
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/libbrotlidec.1.2.0.dylib",
-      "bytes": 104080,
-      "sha256": "b962bab36164be93dc650410582faa993431e0ac03b52a6aed4dd14eadff9c7f",
+      "bytes": 104256,
+      "sha256": "b928c8bb8f77506d8a7018731c25199947379918b7579f204e0614d1177da958",
       "executable": true
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/libcrypto.3.dylib",
-      "bytes": 4845712,
-      "sha256": "00cec405286530f4c5142db0a2b4337b2841ea3bab2199aa15a630d44bd974b6",
+      "bytes": 4845888,
+      "sha256": "f67d3bfe28bec643d3b82f4973b9f3bf96dac39ef867d41632c0150328011972",
       "executable": true
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/libfreetype.6.dylib",
-      "bytes": 769872,
-      "sha256": "983ffd4479effd95aa85150ff4034c4f784dfde083bd57c7753ca0a9399a5aa8",
+      "bytes": 770048,
+      "sha256": "66720fce84f64106bc3d12863ce3aa550fc64c58f35a69741810aaa2ec377571",
       "executable": true
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/libharfbuzz.0.dylib",
-      "bytes": 1625248,
-      "sha256": "cacde0275a3ff39324bce8384c435d877de50471e7f2ea8c423f7d9e867d2584",
+      "bytes": 1625424,
+      "sha256": "db6d7f3b05abfa21c4995f1179cc69f069b8e87f498f884c70877a05b56077d6",
       "executable": true
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/libjaccl.dylib",
-      "bytes": 2503696,
-      "sha256": "2920c63ddc9f95ee2f052b5b73a8e57a67076a81b626bff4f5ac76dbd206a9f7",
+      "bytes": 2503904,
+      "sha256": "f49b3e2b3d119aef402ff20e99f8efa853ab0a1a0ca6332b8e28227e7bd58091",
       "executable": true
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/libjpeg.62.4.0.dylib",
-      "bytes": 701120,
-      "sha256": "057306a2b92af233f0de57e6cf668677f05c4563f61029a2d26e3dc89f13449b",
+      "bytes": 701296,
+      "sha256": "b82a7190fb47d2a047e503970622671813a429581cd1a5ffd6ce6f37798b66a5",
       "executable": true
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/liblcms2.2.dylib",
-      "bytes": 421168,
-      "sha256": "a8e8efd2ca4896b76884c9b640c57494a849147196f736ab154f12da096028d6",
+      "bytes": 421376,
+      "sha256": "bef581411d4634e3e3add86e741a53ece25a543ecf5620e6a4a79c7111d1acd8",
       "executable": true
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/liblzma.5.dylib",
-      "bytes": 216944,
-      "sha256": "d157caef89915907f53e3f34b34a30ac8323c94e68c165762dd5eaf94c31cca1",
+      "bytes": 217120,
+      "sha256": "e5ef6ec204f12ec6d01a54a0fc137d0e804105cfdd7feeb4d0f66b225cde645f",
       "executable": true
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/libmlx.dylib",
-      "bytes": 21799152,
-      "sha256": "236c815fc0dc190ee3074afef4bd15fe44b0fb5805e5cf36d2de3544bc2681c7",
+      "bytes": 21799360,
+      "sha256": "4b5acaa4c65ce5d75f4442bb468fc78c8fa23e9c3b1e707d70cde7cd68fea74e",
       "executable": true
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/libmpdec.4.dylib",
-      "bytes": 188176,
-      "sha256": "6767d6c8f1a20e74c0dd42b2ed5abeb2343c3eedd1b3d41ec14b2ef30c2e942d",
+      "bytes": 188352,
+      "sha256": "8f22e16dcac80d046c4b8f416341ac04b023b7bacc3d9bf4c2ba2c55724cff08",
       "executable": true
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/libopenjp2.2.5.4.dylib",
-      "bytes": 430576,
-      "sha256": "f99bbb6ff10dd5b3fb7bdba864effee82dddcc9d9eb8d4956a212d5d2647de8b",
+      "bytes": 430784,
+      "sha256": "88f694bbe828f36e4fa3ebbe1c566233561481ec88dc897b8cb9a0f081beb029",
       "executable": true
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/libpng16.16.dylib",
-      "bytes": 257296,
-      "sha256": "f1462823ce9a477d71329863c859bbaa2b82b055e432ba5ad729fad087949b5f",
+      "bytes": 257504,
+      "sha256": "ec27428bb64d0fdfa02c04a6fc799cef3d9f4531c4b9a93b026dd93ea0682c21",
       "executable": true
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/libsharpyuv.0.dylib",
-      "bytes": 85856,
-      "sha256": "8ad8748b62925d6b31d82273ae1406afe8f099497ffda3f023a46e3ed82d9fd7",
+      "bytes": 86032,
+      "sha256": "4c401cf51683e930cf379c8d345666d49a055622c0267ea25acf5cfe8b848ddb",
       "executable": true
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/libsqlite3.dylib",
-      "bytes": 1270496,
-      "sha256": "a9ea01a16da8cff675f3fb184a248e886ac817dda84c80d876e663dc7ebfbec8",
+      "bytes": 1270704,
+      "sha256": "3a6d927093c4673c3ac8103dd272a6f0248204f1f55e6b7cce532ef7e89bc3fa",
       "executable": true
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/libssl.3.dylib",
-      "bytes": 884560,
-      "sha256": "7bc4c3a34a7f6b90eb3715de8ccb76bf0262882b9c3fb5dc2bdb13a30b0fe0bf",
+      "bytes": 884720,
+      "sha256": "70638a6ee853e4958677a0af43f2bbca47230ee7fe3537c7e6d2b6be7e82ed31",
       "executable": true
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/libtiff.6.dylib",
-      "bytes": 572544,
-      "sha256": "2339a12b26582ea8ac0ba8510a6c97d9526cbc0d20f7b6c5596a4fa13aec30a5",
+      "bytes": 572720,
+      "sha256": "64ea2a8f3ab99843d4e3b6e3335844decc2fd40cb59a55c574f5e711f5d3596a",
       "executable": true
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/libwebp.7.dylib",
-      "bytes": 512672,
-      "sha256": "13e29093a737485fa1ad9898560a671718dda10bfdf00431e300795edf3124d2",
+      "bytes": 512848,
+      "sha256": "30887dc3217bbe41342af009d253263966c14bd05c1d7d69cd22053ad8a521f0",
       "executable": true
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/libwebpdemux.2.dylib",
-      "bytes": 69616,
-      "sha256": "49edb93048e21510331f771517fc3e7434321c2cafcc03c58d6b99cb7b2f738f",
+      "bytes": 69792,
+      "sha256": "5b336f3d7a9f309467be32e707608effc67553a619e70e9701ce175546f995c7",
       "executable": true
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/libwebpmux.3.dylib",
-      "bytes": 105792,
-      "sha256": "8fe5e366e9990a52df2a9b86295fcaa81505b55b20162c1d2abf56166a5eca3a",
+      "bytes": 105968,
+      "sha256": "4c5c17b3eaae5b1350e4fe662c2239660985f24ccf8c4ecff5ee97548126fdc2",
       "executable": true
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/libxcb.1.1.0.dylib",
-      "bytes": 193760,
-      "sha256": "f2b34c9743d52dd1314be70acaf0e4cab3b8a70a69ebb2edbcc79d105b1f2ca0",
+      "bytes": 193920,
+      "sha256": "d92d3609d4c261346e75bd2dc73b2acb0f49f70a111acd3a143a35b9f9c5f6de",
       "executable": true
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/libz.1.3.1.zlib-ng.dylib",
-      "bytes": 176320,
-      "sha256": "5c5a029252824c5234aceb404ae79dd609c8b1741507ebe71411cc8813c87ca4",
+      "bytes": 176496,
+      "sha256": "26ce009bddc5cfb1a54184d6b26364a6306df449f63805af74237e13f154d784",
       "executable": true
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/markupsafe/_speedups.cpython-312-darwin.so",
-      "bytes": 68464,
-      "sha256": "cb885e4a91881cff8e5c7352c87b8725e93c882014b21dd9dfae0d3d058b9b46",
+      "bytes": 68656,
+      "sha256": "de66839ee034a73fdd92a3878e2f5666092244b0b2c2de7bb4f3454c581ec91e",
       "executable": true
     },
     {
@@ -8825,8 +8831,8 @@
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/mlx/core.cpython-312-darwin.so",
-      "bytes": 1688208,
-      "sha256": "9619f84bd359b83ec3fb2dafa83823d8b92ccec770cd812b8e6535e840fb8263",
+      "bytes": 1688384,
+      "sha256": "f20ddef8ddce5f427a7fed6ed7c8653dc5a25786d38e85f291c7e0bdc00f442b",
       "executable": true
     },
     {
@@ -11237,14 +11243,14 @@
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/mlx/lib/libjaccl.dylib",
-      "bytes": 2503696,
-      "sha256": "2920c63ddc9f95ee2f052b5b73a8e57a67076a81b626bff4f5ac76dbd206a9f7",
+      "bytes": 2503904,
+      "sha256": "64b2f40d9abacd9a7793e0c407f6d43c88f42e1915c9b98cce08ab167a634c5a",
       "executable": true
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/mlx/lib/libmlx.dylib",
-      "bytes": 21799152,
-      "sha256": "236c815fc0dc190ee3074afef4bd15fe44b0fb5805e5cf36d2de3544bc2681c7",
+      "bytes": 21799360,
+      "sha256": "375b5a17e4c8934ca97c855702c5bd72b1ac18b64dea25dcf6cf512d0b11daee",
       "executable": true
     },
     {
@@ -11735,32 +11741,32 @@
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/numpy/_core/_multiarray_tests.cpython-312-darwin.so",
-      "bytes": 138544,
-      "sha256": "aeb3026e1da7eb6cdde4cff73038a163e8962872a8fdbc778fefe0888a23fc1b",
+      "bytes": 138736,
+      "sha256": "a4c02a8610ffdd3f1e563834e7e4c27e3d6e41ac9b70b01ceb218862d54f1eb6",
       "executable": true
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/numpy/_core/_multiarray_umath.cpython-312-darwin.so",
-      "bytes": 3944320,
-      "sha256": "abdc4d4aa75f135a10e52e66bfea37aaecd57ca149530c7f388a51e9f7a7d09e",
+      "bytes": 3944512,
+      "sha256": "ddeacdaab93e39bc4581fba7675ea3ccc2dcca21c7d14f7fe96f9988cc971158",
       "executable": true
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/numpy/_core/_operand_flag_tests.cpython-312-darwin.so",
-      "bytes": 69056,
-      "sha256": "d41134377f0f2be870c3cfd14c2da9752968bf3fe730d96344093b4344bdca19",
+      "bytes": 69248,
+      "sha256": "d8500833ee91bd43f690ec60e212567f392bbc19a185b98836b42116c500bbe5",
       "executable": true
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/numpy/_core/_rational_tests.cpython-312-darwin.so",
-      "bytes": 91040,
-      "sha256": "9913d156334544a4a86b2f635726b1881ff22759d7fa799d632bd5e06ea66cb3",
+      "bytes": 91232,
+      "sha256": "a936c1d18c2c3951685a7232429c446e45f65b454cd675c0638ec67a6c98e17b",
       "executable": true
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/numpy/_core/_simd.cpython-312-darwin.so",
-      "bytes": 355760,
-      "sha256": "82ec9402ed4d26ca035dee7cdef57581c63ff371ae1a882e7bea50ca71dcab73",
+      "bytes": 355936,
+      "sha256": "06fdfda3cd5245ed79264b24e0bf96dffbd57e9b8470944a5f8dede400bff720",
       "executable": true
     },
     {
@@ -11783,8 +11789,8 @@
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/numpy/_core/_struct_ufunc_tests.cpython-312-darwin.so",
-      "bytes": 69312,
-      "sha256": "8869ab92b3b26f8af94cdbfe92d9a5529a62a0f9523ae6e7fafb1f88be55155c",
+      "bytes": 69504,
+      "sha256": "9c970d9ee30ff998592014c41b2071d35c7f07f00edc1d34871419aac6e704d5",
       "executable": true
     },
     {
@@ -11813,8 +11819,8 @@
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/numpy/_core/_umath_tests.cpython-312-darwin.so",
-      "bytes": 89680,
-      "sha256": "631253a1274c24225ac84d82f76822d5338ac174f76efda85b172a870f616f00",
+      "bytes": 89872,
+      "sha256": "e9b58c979abefa32a34b6d8251cb30720a03ab831415ec3d56255ef998a8863b",
       "executable": true
     },
     {
@@ -13007,8 +13013,8 @@
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/numpy/fft/_pocketfft_umath.cpython-312-darwin.so",
-      "bytes": 329552,
-      "sha256": "59f8cbf5cd3f883c3dae72dcf8852296c0c04450123ac10299d2e0c9cf32e2d1",
+      "bytes": 329744,
+      "sha256": "f99ccfe34de6e867d1cc10d33db5c28581e0667f0889a8c25c1931b9c8abb797",
       "executable": true
     },
     {
@@ -13421,8 +13427,8 @@
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/numpy/linalg/_umath_linalg.cpython-312-darwin.so",
-      "bytes": 172096,
-      "sha256": "ccedf94632acd9bd6d50802ce6e53a9ab141ba22f1390bd063dfb8f5caae2576",
+      "bytes": 172272,
+      "sha256": "dda385066e2a2c02bfe4a1646f7c40c3005c0896da1bcdb393112ffecb266acc",
       "executable": true
     },
     {
@@ -13433,8 +13439,8 @@
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/numpy/linalg/lapack_lite.cpython-312-darwin.so",
-      "bytes": 70832,
-      "sha256": "19505701c5ff0832e31fec0b7b68f6bfa198da6379dac01b2f78df4738599383",
+      "bytes": 71024,
+      "sha256": "f5249f140c8e104f66b66da9234965d3cc61ba018d67975d0728fc20fe6d2e22",
       "executable": true
     },
     {
@@ -13703,8 +13709,8 @@
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/numpy/random/_bounded_integers.cpython-312-darwin.so",
-      "bytes": 358848,
-      "sha256": "20447aa61dad4a0f9b5247e2a2c82d1d4413b29750eec60febc79f7a066037d2",
+      "bytes": 359040,
+      "sha256": "b11006b71e2fe8c0555f88d0f47241e89f62599500253900d588fd70a3c5f80b",
       "executable": true
     },
     {
@@ -13721,8 +13727,8 @@
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/numpy/random/_common.cpython-312-darwin.so",
-      "bytes": 282592,
-      "sha256": "51cf1e652abd391f9008aa153d26833aeceda0f4e06bec37ab74e15eccb49e91",
+      "bytes": 282784,
+      "sha256": "c81500e1934f8032f6ff767dbd1b3fbc8a89bcb4bc4f8017d90bd069b5ccf95a",
       "executable": true
     },
     {
@@ -13781,8 +13787,8 @@
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/numpy/random/_generator.cpython-312-darwin.so",
-      "bytes": 770656,
-      "sha256": "8d8e3dae7f343fe698684b1d3daf58d9ac8b59088a618b2de73bd5f5eb08c245",
+      "bytes": 770848,
+      "sha256": "fb344edc579520d05c5dc4265bcd536da7b322598ac12d2503e835e4156425a7",
       "executable": true
     },
     {
@@ -13793,8 +13799,8 @@
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/numpy/random/_mt19937.cpython-312-darwin.so",
-      "bytes": 172848,
-      "sha256": "5d3e1707bc639714400183254bcfecce2f8562c213b8804520200c2c7f3141a5",
+      "bytes": 173040,
+      "sha256": "3c0c27c6a232541e41759436bb52a3ad6996a29f2368d0528fa2d218ff0144be",
       "executable": true
     },
     {
@@ -13805,8 +13811,8 @@
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/numpy/random/_pcg64.cpython-312-darwin.so",
-      "bytes": 176512,
-      "sha256": "7b990fbbe5d296693a9e1136e09f24d4d47d74237bd9c8f7103f192043568080",
+      "bytes": 176704,
+      "sha256": "6dff3ada63139e048f805e43a2fae53594ec0ca406109cbc3638dfbed4b4a779",
       "executable": true
     },
     {
@@ -13817,8 +13823,8 @@
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/numpy/random/_philox.cpython-312-darwin.so",
-      "bytes": 156896,
-      "sha256": "d281a2bb28161433bb5014c31cce4df76538f0d201eeb59e165b5d951ee607d2",
+      "bytes": 157088,
+      "sha256": "ea535d2d45cfceae5552ef0b25ea072fe53f13aaa1340581014a6dc4043c599f",
       "executable": true
     },
     {
@@ -13841,8 +13847,8 @@
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/numpy/random/_sfc64.cpython-312-darwin.so",
-      "bytes": 119504,
-      "sha256": "5704457f848c42c5e4a11f03f1e99c89b150465138f457585c56e65796d457ba",
+      "bytes": 119696,
+      "sha256": "aefb99e646352655c48db68dee321da0d0e1a836d21b861616be4b79dbba2c28",
       "executable": true
     },
     {
@@ -13853,8 +13859,8 @@
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/numpy/random/bit_generator.cpython-312-darwin.so",
-      "bytes": 258368,
-      "sha256": "d6bca383803263d1f4a95c89f4dede6d395a42f6d8ebfff30a066b6489ebb427",
+      "bytes": 258544,
+      "sha256": "8e30cbb7e5b9275cc8427e85c15474db1108cfa7b012ca9128e2e843868aa374",
       "executable": true
     },
     {
@@ -13883,8 +13889,8 @@
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/numpy/random/mtrand.cpython-312-darwin.so",
-      "bytes": 634928,
-      "sha256": "7c191152795234f255fd0894737a28bed23b307cb43dd771db5ac53884680701",
+      "bytes": 635120,
+      "sha256": "ffaec3f7630d5911dbbbda511d95caa212cd050d3108562cdf03641b8f589567",
       "executable": true
     },
     {
@@ -14303,332 +14309,332 @@
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/pydantic_core/_pydantic_core.cpython-312-darwin.so",
-      "bytes": 4492240,
-      "sha256": "92a4d83309b159322966f394f51e1c0edc62e00ff62c83c9aaf07625ff85cfe9",
+      "bytes": 4492432,
+      "sha256": "818f1291074eb2da971676d723bde82846484bd7983aa0ed2bf72ad58b602e11",
       "executable": true
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/python3.12/lib-dynload/_asyncio.cpython-312-darwin.so",
-      "bytes": 117744,
-      "sha256": "120f232f01d7748b8ff68a2406a20a7f0c43cb11c69dda90f25499bff27440e3",
+      "bytes": 117936,
+      "sha256": "83a6275906d61b9acf17098d0f7de20cb8cbde63950fa8dc7ad04f00a7732457",
       "executable": true
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/python3.12/lib-dynload/_bisect.cpython-312-darwin.so",
-      "bytes": 70752,
-      "sha256": "7bdf2a075eb185a761abc8044eecf069aec2e912ab8b276dd772cc4b87815db6",
+      "bytes": 70944,
+      "sha256": "dc79780ad41f5818af5cc053805ee7d325e2c57246acbddd8c8a551847a62a39",
       "executable": true
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/python3.12/lib-dynload/_blake2.cpython-312-darwin.so",
-      "bytes": 89424,
-      "sha256": "12ce4aa92a35c08f1d9266c9368d88448f10311b82dbd6db5f3ab0d5f55e635d",
+      "bytes": 89616,
+      "sha256": "60ebb7f9965837e183484418b42d53f46c8f7634c13b132194716b0c8b002323",
       "executable": true
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/python3.12/lib-dynload/_bz2.cpython-312-darwin.so",
-      "bytes": 72880,
-      "sha256": "d8cd9d4a0fca999cc0be54275a2eb4ea78f62f4b725475f247f51c2a4c5be6dc",
+      "bytes": 73056,
+      "sha256": "9bc6285efa0a1e71b6682b1215fda343b0d5692b13b33a93d8a1a6a4ffdc28ac",
       "executable": true
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/python3.12/lib-dynload/_codecs_cn.cpython-312-darwin.so",
-      "bytes": 185264,
-      "sha256": "f41501280e109e17ff8989ec80667c3161d2db88383027ca1e6f32affc3e6e40",
+      "bytes": 185456,
+      "sha256": "f7523361112485835b9e92fd5f448cf8d12b81777267ae940ff6cb47c2dad602",
       "executable": true
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/python3.12/lib-dynload/_codecs_hk.cpython-312-darwin.so",
-      "bytes": 201776,
-      "sha256": "a30e04c3dd07be45e209a9c918dfea89f52cab28c1fde2e87c81a1c1401b84b1",
+      "bytes": 201968,
+      "sha256": "2291bec5365f4e0a9a16c3056d9124b4f133ba04f2ed8de4fef84e0db8aee517",
       "executable": true
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/python3.12/lib-dynload/_codecs_iso2022.cpython-312-darwin.so",
-      "bytes": 72016,
-      "sha256": "78eb2ad162c631ce810f83ac9740fac0c8d82e10499e05ab6a6382b3d1850170",
+      "bytes": 72208,
+      "sha256": "db72cedd825519c183cbdb1b20ae47d2a7dbbac8a50942974a60dd607ae00c11",
       "executable": true
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/python3.12/lib-dynload/_codecs_jp.cpython-312-darwin.so",
-      "bytes": 301104,
-      "sha256": "e93941d7cd989a0ebf2f23ad6d5ed19e4d4b073dfc135154401d96311acb5140",
+      "bytes": 301296,
+      "sha256": "82b85e037f2c857362833c4a566fa2e69adc78c99e3aabbe3386a4f3d9c9e360",
       "executable": true
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/python3.12/lib-dynload/_codecs_kr.cpython-312-darwin.so",
-      "bytes": 168928,
-      "sha256": "4fe04f7cf6d2b438365efc44e39451b4bd44fc6b1b8c131c746444309272605d",
+      "bytes": 169120,
+      "sha256": "d3dc278a8a8998bcd8ebcf8c0e85caacc1ba49a7358ac3cdefc3c29c65aa323b",
       "executable": true
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/python3.12/lib-dynload/_codecs_tw.cpython-312-darwin.so",
-      "bytes": 168432,
-      "sha256": "1eb2bd903906462e973b2ffa670ce49d54b2f2473a380897d2f6cb35e4c1b0fc",
+      "bytes": 168624,
+      "sha256": "0b15e8dfe36fc148718cbc1b8c73ccecbb63d82d0ddf6946f8f53b1056addec6",
       "executable": true
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/python3.12/lib-dynload/_contextvars.cpython-312-darwin.so",
-      "bytes": 68400,
-      "sha256": "a002335f84b262f4feb1573077d343db442beaf6b878baebef6488795af4cf1a",
+      "bytes": 68592,
+      "sha256": "6805fdd45311a00e8f42da4a4fffd04a0d41bd686a41038f20a122827a2a1621",
       "executable": true
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/python3.12/lib-dynload/_csv.cpython-312-darwin.so",
-      "bytes": 91232,
-      "sha256": "a0382737c36e0d69827cdf0b8f55b95daef208e6e5c1a3f8921cf8e176622871",
+      "bytes": 91408,
+      "sha256": "0f72e9a608b53cf9d250c6f00c29c89b2fe2f78ad23b82734fa803ac1e4e98d7",
       "executable": true
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/python3.12/lib-dynload/_ctypes.cpython-312-darwin.so",
-      "bytes": 158016,
-      "sha256": "4f5494254803b1c537b72da9b02165e29b7613cf5bd3bf67e5097e42b93426bf",
+      "bytes": 158208,
+      "sha256": "e03342ebe86716c682a5b608618067801862954e9dc698a649c3517f7cc25a31",
       "executable": true
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/python3.12/lib-dynload/_datetime.cpython-312-darwin.so",
-      "bytes": 133376,
-      "sha256": "4ecdb6637d4d2283ad3d676fff60c0255cc579202e95eaa627b9e6c39168e5f5",
+      "bytes": 133568,
+      "sha256": "74bcd8531b8133d4cd3663ea7fe108f7ed0b086117a3fae6563922ffa047e1a3",
       "executable": true
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/python3.12/lib-dynload/_decimal.cpython-312-darwin.so",
-      "bytes": 193136,
-      "sha256": "53084b02d0ca64ef72664864d2dd117ab838f918fe907b3ea1bef3881e070b2f",
+      "bytes": 193328,
+      "sha256": "0e528e490b353a39189e3eba4800f0662bf4a21abbb2e9cb72b6aa3436357a72",
       "executable": true
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/python3.12/lib-dynload/_elementtree.cpython-312-darwin.so",
-      "bytes": 117776,
-      "sha256": "b7bf9972a8a6390c8a4017c0f358ffa426e1896a77080385ce7a3fa64748fea6",
+      "bytes": 117968,
+      "sha256": "4d7f4efc7abc787bf204aa6874c8f9b99e3b8ad51826d7e930531cf6b7d9718f",
       "executable": true
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/python3.12/lib-dynload/_hashlib.cpython-312-darwin.so",
-      "bytes": 98160,
-      "sha256": "c3763eec68a0f8b70d95a9b3ab8372663111e7297033b98f952d5bc99c493563",
+      "bytes": 98352,
+      "sha256": "60a0c039acee4e893a4129ddf55a4615516c3b0af8260f4ffc051a5359ed2952",
       "executable": true
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/python3.12/lib-dynload/_heapq.cpython-312-darwin.so",
-      "bytes": 69648,
-      "sha256": "0fd6f5094e303483f9c14dc781095977c740cba8271a83ce7567f159537bb729",
+      "bytes": 69840,
+      "sha256": "d75d2555f40a7c651ff46318863b9e001c22f0065556c040a69bb58c13ac0998",
       "executable": true
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/python3.12/lib-dynload/_json.cpython-312-darwin.so",
-      "bytes": 90160,
-      "sha256": "c7d27bef51eb9f28b9e5361fcf8dcb49851eafdd5bc17735482359b4e3f302ac",
+      "bytes": 90336,
+      "sha256": "34e63c1988947e1c54d7a752fe7999d587da6a99960ff27eca327fc691f4ef8a",
       "executable": true
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/python3.12/lib-dynload/_lzma.cpython-312-darwin.so",
-      "bytes": 92368,
-      "sha256": "a38ba9de6f871137a696d998340b69df39ebd93a69ad0b53fc7860d13b49c146",
+      "bytes": 92544,
+      "sha256": "880454c7e56ab3d6639cbf379c92392da881a2edb3714b7913af838a7f3d29d2",
       "executable": true
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/python3.12/lib-dynload/_md5.cpython-312-darwin.so",
-      "bytes": 71552,
-      "sha256": "9f9a01edc0863e811385d66b8d09cbe871363c3ed85e6e4d981fd83672bd01e5",
+      "bytes": 71728,
+      "sha256": "1fe69caedbf4e61fcf8a33cb0db3764d23a1d4ae356d2c8d7b3ffd93c9e4a6a4",
       "executable": true
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/python3.12/lib-dynload/_multibytecodec.cpython-312-darwin.so",
-      "bytes": 96240,
-      "sha256": "880964e1b497fd38840e22ff1d0417ea61823f2f3a5fc389ae93312ee1bc59f2",
+      "bytes": 96432,
+      "sha256": "879ee058b60ad4c12ae4d01e44015d12e45e3eb2f60da62180301ef788f93387",
       "executable": true
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/python3.12/lib-dynload/_multiprocessing.cpython-312-darwin.so",
-      "bytes": 73632,
-      "sha256": "873a635037b9172dc43065e1d6a802d1c2f9ad3ef5fca197ef352759708ba57c",
+      "bytes": 73824,
+      "sha256": "67b2ded95471506546f8c1b3e5379d52485f4dc88092fd1e838ee6ca96a2f826",
       "executable": true
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/python3.12/lib-dynload/_opcode.cpython-312-darwin.so",
-      "bytes": 69056,
-      "sha256": "0f9d089c0a0e03750d255176f08cffe8ab05ab6f4bfdae0be21f71d5502ae8d8",
+      "bytes": 69248,
+      "sha256": "f313c42adafff30671932d1bae9ef8cb70d5250b423fb2f69198f3937fcf705c",
       "executable": true
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/python3.12/lib-dynload/_pickle.cpython-312-darwin.so",
-      "bytes": 151984,
-      "sha256": "177b3279daf3175a0e2dfe6f3755c3ec3d42b631db638f51cb78227500452cf2",
+      "bytes": 152176,
+      "sha256": "dbe72a3bbdf3e6f7a6929dc4d2b64ea59a9c52e084c8e2d066a547891be3b03e",
       "executable": true
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/python3.12/lib-dynload/_posixshmem.cpython-312-darwin.so",
-      "bytes": 69648,
-      "sha256": "07bd9fe01bed9142bcc9fc43025394a176f23640db62507f78d3bb3e0a491dee",
+      "bytes": 69840,
+      "sha256": "144364b6d1b2544134876d321480565f8329774ebeb44316b359189e7940e8cc",
       "executable": true
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/python3.12/lib-dynload/_posixsubprocess.cpython-312-darwin.so",
-      "bytes": 72176,
-      "sha256": "cdfd952c36c9701413510e97e5e4f3ae08eb9ac1ac409193a3710979e21790d0",
+      "bytes": 72368,
+      "sha256": "2f0360e7868b8498f92ae329c75671e2f3df846c6d36a04d449f967f7203c940",
       "executable": true
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/python3.12/lib-dynload/_queue.cpython-312-darwin.so",
-      "bytes": 72256,
-      "sha256": "3ef0ddf360d9c97df3d1a35b7f48a89f6f67c7610309548eab528581511531e0",
+      "bytes": 72448,
+      "sha256": "d09cfa2e70f15c47b419122130f8be45ce5ececea5015b3ade8c9de07dd5429c",
       "executable": true
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/python3.12/lib-dynload/_random.cpython-312-darwin.so",
-      "bytes": 71616,
-      "sha256": "0ae58d9413865b38bd7d9d7099d8c0dca5e84348f5d3d436657f1671a9e94fbd",
+      "bytes": 71808,
+      "sha256": "39c3a2398d3d4f7093b9ede07cffac8284b4b7ef9c8d3079918e856458231b9c",
       "executable": true
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/python3.12/lib-dynload/_scproxy.cpython-312-darwin.so",
-      "bytes": 71024,
-      "sha256": "6574cec888a0f0c78b98ce170e89e31ce8fc2c61c7b920a0ae4caa158ab108ec",
+      "bytes": 71216,
+      "sha256": "7f42d6fd91c9e065f5dffaba33f4b8111fbb4e3e153bfd704f6f0b0a1aefe5f9",
       "executable": true
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/python3.12/lib-dynload/_sha1.cpython-312-darwin.so",
-      "bytes": 71600,
-      "sha256": "8eeb39a38ebd362c0dbb66ed04bb34b73a4f487d50d6d134ec6168ded8931043",
+      "bytes": 71776,
+      "sha256": "9a9c094c452ce272790f9ff29d8245d1ab85578f73e35c28e65ff2b1e1d0fb29",
       "executable": true
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/python3.12/lib-dynload/_sha2.cpython-312-darwin.so",
-      "bytes": 89552,
-      "sha256": "c9a7010b4be85255e19209b28d645b3eaf5c3ccb7534abe63a46a7c78676a550",
+      "bytes": 89728,
+      "sha256": "9df519f57a7b553598f7c8cf85fa3d410a77a5845e7a39e14ea0df52bcc45825",
       "executable": true
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/python3.12/lib-dynload/_sha3.cpython-312-darwin.so",
-      "bytes": 73312,
-      "sha256": "4bd8cdd5436c985e3095e7cf9be347f00a81235fece6a626f2354a5658b12639",
+      "bytes": 73488,
+      "sha256": "9f9f672ca1fcbcd4310cc748dbc006012d8f4430bc78acd3b5b58c6cb6209504",
       "executable": true
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/python3.12/lib-dynload/_socket.cpython-312-darwin.so",
-      "bytes": 132064,
-      "sha256": "698a9db7def87c6e39fdca56525ee20564f9cb9be0221b9749dceeb97e38df5d",
+      "bytes": 132256,
+      "sha256": "7ec819c207321d2531a389776f71a2a882ccf5af614f91c9ca17c3cfbb93acdb",
       "executable": true
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/python3.12/lib-dynload/_sqlite3.cpython-312-darwin.so",
-      "bytes": 164816,
-      "sha256": "614b8e16c7620bd4804e4ef93b981f4a7e50180b96e52f4fc124bf8f2601cc49",
+      "bytes": 165008,
+      "sha256": "d47a6416abbb412d35e118223d81b5f6b6d030c6a316b935b6094500ee84ec0d",
       "executable": true
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/python3.12/lib-dynload/_ssl.cpython-312-darwin.so",
-      "bytes": 219024,
-      "sha256": "0ee339f86074a7fcd737621d6ba79ee68744059097f15fd61d4d820046edeee1",
+      "bytes": 219200,
+      "sha256": "afc09e539927401192d989e3157c1ab736053aebad0847eb574481cb7efd535a",
       "executable": true
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/python3.12/lib-dynload/_statistics.cpython-312-darwin.so",
-      "bytes": 68592,
-      "sha256": "d524f0c9c4fe42610fc7d05755e42063ba329f847eec298519b8cb6fb7d6b9fc",
+      "bytes": 68784,
+      "sha256": "b078d5d536c2a8f7458d85b0b596452be5259be58bc2d2606bf3c6f1a08329c8",
       "executable": true
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/python3.12/lib-dynload/_struct.cpython-312-darwin.so",
-      "bytes": 94560,
-      "sha256": "9a578de8b2f2de7748381175a1f58c62ff64c9b71198be620e410f2d7d6ef118",
+      "bytes": 94752,
+      "sha256": "8b2b09a027ddebf8c51f0716da9398926963c25e21edfa965264897e0d9c90d1",
       "executable": true
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/python3.12/lib-dynload/_uuid.cpython-312-darwin.so",
-      "bytes": 68352,
-      "sha256": "334c9c3f3d14c33dbcc154a223fb0e504dbccddeb081411b0f0714b16ce4f884",
+      "bytes": 68528,
+      "sha256": "d4d6f1f8dd87fa0692e381108ef85ce6a6dcf7d9a23ac3b48556bd09aff14f16",
       "executable": true
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/python3.12/lib-dynload/_zoneinfo.cpython-312-darwin.so",
-      "bytes": 91552,
-      "sha256": "4316206712f11019a6ce2f937486c3fc474b17a8562bcdfbd31f6ca8e154471d",
+      "bytes": 91744,
+      "sha256": "cf53abd35797b387fa5e1f87790f76e38055e3e5551adf445e25392b66e020ac",
       "executable": true
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/python3.12/lib-dynload/array.cpython-312-darwin.so",
-      "bytes": 97008,
-      "sha256": "51497a061648c216fd55e0b17fce5622914660b4f01d55fd76d16d663029306f",
+      "bytes": 97184,
+      "sha256": "4ceda792979faa1f96a39182d30454a7963ca1770276d2125c24a5192e580ddd",
       "executable": true
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/python3.12/lib-dynload/binascii.cpython-312-darwin.so",
-      "bytes": 88656,
-      "sha256": "1a352dd01468b5a895501a2fd679274dd902bc01de0a667f86544f3177675bbf",
+      "bytes": 88848,
+      "sha256": "aaca3d7539483b0d35290bc3cae2b674fde6c7b1343ce3c052fedded31efbf09",
       "executable": true
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/python3.12/lib-dynload/fcntl.cpython-312-darwin.so",
-      "bytes": 70288,
-      "sha256": "762b3c6d713f1873e77aab11904e82e8dc4b94dd19748144f55956fd03b34854",
+      "bytes": 70464,
+      "sha256": "eb6879ad3f059c52b13369f744a415138b0723b9a1dae5c3e5c5018ad654313f",
       "executable": true
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/python3.12/lib-dynload/grp.cpython-312-darwin.so",
-      "bytes": 70544,
-      "sha256": "eb71999f6fad091f3c4efff54554458d2b06912627bd58b58fb52595d2b77c05",
+      "bytes": 70720,
+      "sha256": "7ca5a5211cc16d7cfb06a1c3e075011b3a899bf586cce51899b4e82c384d9b42",
       "executable": true
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/python3.12/lib-dynload/math.cpython-312-darwin.so",
-      "bytes": 111424,
-      "sha256": "e603b7cb186733c31a420c2f1dcbb10c568dd9d1d2a868ea23e5957ac0c9b54b",
+      "bytes": 111600,
+      "sha256": "6a480ab0f1eb5831431e9385e25a35eca19e9b38a6f4393c4704a0fed3d67f28",
       "executable": true
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/python3.12/lib-dynload/mmap.cpython-312-darwin.so",
-      "bytes": 73248,
-      "sha256": "92e425521555586ab5e4683ea3c3bec5a949ef15e5b2374e76d36db5e30d35da",
+      "bytes": 73424,
+      "sha256": "47477fc6c43685ece1916c0de4b1a400be98f093ed424f10fe5496dedf984c48",
       "executable": true
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/python3.12/lib-dynload/pyexpat.cpython-312-darwin.so",
-      "bytes": 99488,
-      "sha256": "864f76a17d2824e4708b7517e42a07c6283bb01f9906833995ae1ca57c8dd95e",
+      "bytes": 99680,
+      "sha256": "ab41b3268325043f4b2f2298bfe53c5055b209e84847cd86d0536381ff2659bb",
       "executable": true
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/python3.12/lib-dynload/readline.cpython-312-darwin.so",
-      "bytes": 94848,
-      "sha256": "ee7643b4bed70eed7eff5f142a4bf436316c555f014a5dad47e95348cd1f0ecb",
+      "bytes": 95040,
+      "sha256": "0bb54fb405c042aec0c446e0f3b43bd42df6e0b12195da5cfe669fe6210a80be",
       "executable": true
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/python3.12/lib-dynload/resource.cpython-312-darwin.so",
-      "bytes": 70288,
-      "sha256": "bfe425e8dbd51e72915fb610a75348aa80b4f911489dfb9f3056f5154093255c",
+      "bytes": 70480,
+      "sha256": "bf028fb2d2f39df0dc1235450282b3bd5572f7bf50f66193903b0fc836941ad4",
       "executable": true
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/python3.12/lib-dynload/select.cpython-312-darwin.so",
-      "bytes": 92512,
-      "sha256": "45e86509e20f12befd1c80999fd0c093d5c2d2b39c3824f836e8303f1a5cb9be",
+      "bytes": 92704,
+      "sha256": "4bf0596a9edc9912c1805f86583fd6f3522a0ddc69882d207572e2bedd3c567f",
       "executable": true
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/python3.12/lib-dynload/syslog.cpython-312-darwin.so",
-      "bytes": 70352,
-      "sha256": "fc64f81c1ef9be8254d6c89b8cca5078e31bba87659b51ae4f061be08de61473",
+      "bytes": 70544,
+      "sha256": "7f219ed6d7632e4a1485525269f135139260cdceab1ef8ab432ce37814f09d51",
       "executable": true
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/python3.12/lib-dynload/termios.cpython-312-darwin.so",
-      "bytes": 71520,
-      "sha256": "de1cba0f63ea1d5e40ac8da0fc64681cd254b85856c56f6b1f73b05185ce2d26",
+      "bytes": 71712,
+      "sha256": "79a232c905cdbecef8e34e6522061f8aed3446d6752eeefa9020aab6d2ea9f03",
       "executable": true
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/python3.12/lib-dynload/unicodedata.cpython-312-darwin.so",
-      "bytes": 1174448,
-      "sha256": "51e419199498abc3eb05c7f8707284d4a6ea3bfed1c5ee2df6b95223d87ea754",
+      "bytes": 1174640,
+      "sha256": "e5d7faa64d6ee1214f647ab11a382b73562cf38f699b022c36c60b0521c86b0a",
       "executable": true
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/python3.12/lib-dynload/zlib.cpython-312-darwin.so",
-      "bytes": 93680,
-      "sha256": "0fdbbd5ad7402ec9f436d4910e53bf1b6ef0f0feb1fbea7972f8dc46072e0e43",
+      "bytes": 93856,
+      "sha256": "652459bc15d18159b48f115e4094c09e51d1fe85b07f7686579a82d6d3730779",
       "executable": true
     },
     {
@@ -14675,8 +14681,8 @@
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/regex/_regex.cpython-312-darwin.so",
-      "bytes": 822768,
-      "sha256": "07a07de8bb4852d556e60373085c05db0407f81db7956d5c08f8dbdf36b21167",
+      "bytes": 822960,
+      "sha256": "19f552217e9fb5c70069e6083733ea13667b6a2c3281ae2169f795ca74e8c6d0",
       "executable": true
     },
     {
@@ -14771,8 +14777,8 @@
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/safetensors/_safetensors_rust.abi3.so",
-      "bytes": 1103616,
-      "sha256": "2c4bc0bb09a95926134e5731e61d63ee762f66b7570290b1ccc7bfa620d66b62",
+      "bytes": 1103792,
+      "sha256": "999e69d3a626b6dae76a4d44192ba60035be3fe9d1f7f6098dbe90a5edd54afc",
       "executable": true
     },
     {
@@ -14861,8 +14867,8 @@
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/sentencepiece/_sentencepiece.cpython-312-darwin.so",
-      "bytes": 2305536,
-      "sha256": "3a047d8e9ae852f8294e07c147ef742c7e0fa05bf8da679639da9a167797e5e9",
+      "bytes": 2305728,
+      "sha256": "e742e221c9f38fcee084064a5b05faad8f5897cdef5ed2875cfb8caa1b923c74",
       "executable": true
     },
     {
@@ -15095,8 +15101,8 @@
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/tokenizers/tokenizers.abi3.so",
-      "bytes": 9581392,
-      "sha256": "3681a36e76a0bdfaa8a270a078324cd24d01cc07cdbbce178355f94b99734d54",
+      "bytes": 9581568,
+      "sha256": "f6635c6d399580183f3e5ee3dad1121e777f3b9d2b3a5966bdb4fa7194c2198c",
       "executable": true
     },
     {
@@ -33203,20 +33209,20 @@
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/_internal/yaml/_yaml.cpython-312-darwin.so",
-      "bytes": 399952,
-      "sha256": "5ce90ddd46ddc60ebafc5fe51502676d702fc252ab4a81ceb14b374445918e23",
+      "bytes": 400128,
+      "sha256": "009cba8a100896d126cb65239ac2b4e67cbf2b054bd7b2d21f001883cb572805",
       "executable": true
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/Resources/runtime/afs-flux-runtime",
-      "bytes": 21417680,
-      "sha256": "13938a439b655c18464851b075337dcc7ed7a2b71c0bd2ecd6ed8041cf65b6ec",
+      "bytes": 21418288,
+      "sha256": "06d57d65e88cfa3c0ad206f182580d52afb9b7687ba0955cf37324be289cc3d5",
       "executable": true
     },
     {
       "path": "AetherFlowFluxRuntime.app/Contents/_CodeSignature/CodeResources",
       "bytes": 1860784,
-      "sha256": "4df4983dd8429b18cb14bc9d6e1b4500d7a6d58f2d8ed0fcc8b260b2ede3ff4a",
+      "sha256": "499d6fcd8933a49cba240ec8c18e5742c743791c436daa06638e17f6d72b4f8f",
       "executable": false
     },
     {
@@ -34193,8 +34199,8 @@
     },
     {
       "path": "runtime-inventory.json",
-      "bytes": 1298597,
-      "sha256": "f55839298bae067db2fbe7c5e4c683959a194c1a07c67c5310c3a8071ed1e891",
+      "bytes": 1298765,
+      "sha256": "86acd553bd709272800f38942585afdc568564056b639f7d01041b610c1ffc29",
       "executable": false
     }
   ]

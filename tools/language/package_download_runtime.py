@@ -44,6 +44,15 @@ def stage(args):
     macos.mkdir(parents=True)
     runtime=app/'Contents/Resources/runtime'
     shutil.copytree(args.runtime.resolve(),runtime,symlinks=False)
+    # copytree flattened PyInstaller's _internal/Python alias to a private
+    # regular library. The duplicate framework aliases become an ambiguous
+    # bundle for Developer ID signing and are not used by the bootloader.
+    private_python=runtime/'_internal/Python'
+    framework=runtime/'_internal/Python.framework'
+    if framework.exists():
+        if not private_python.is_file() or private_python.is_symlink():
+            raise ValueError('A standalone private Python library is required before removing framework aliases')
+        shutil.rmtree(framework)
     subprocess.run(['/usr/bin/clang','-O2','-Wall','-Wextra','-Werror',str(ROOT/'native/language/caption-launcher.c'),'-o',str(macos/'afs-language')],check=True)
     # Upstream wheels contain VAD weights. They are fetched directly from the
     # primary upstream source during speech installation, never redistributed.

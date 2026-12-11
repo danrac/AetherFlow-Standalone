@@ -15,9 +15,9 @@ code; weights come directly from pinned upstream sources. See
 [model installation](AUTOMATIC-MODEL-INSTALLATION.md) and
 [caption downloads](CAPTION-DOWNLOADS.md).
 
-The current catalogs pin ad-hoc acceptance runtimes. Their final Developer ID
-signatures, notarization tickets and archive inventories are pending. Do not
-publish those provisional archives under the final immutable runtime tags.
+The current catalogs pin the final Developer ID-signed, notarized and stapled
+runtime archives. Original ad-hoc and failed signing attempts are preserved
+locally and are excluded from the final release packages.
 Runtime releases must be prereleases with `make_latest=false` so they do not
 replace the editor in GitHub's latest-release discovery.
 
@@ -75,20 +75,37 @@ revalidate app signatures/tickets after extracting the actual runtime TAR.
 
 A matching Developer ID Application certificate/private key is installed and the
 notarization Keychain profile authenticates successfully. Initial signing attempts
-timed out waiting for local private-key authorization. No submission or
-notarization acceptance is claimed for these attempts.
+timed out waiting for local private-key authorization; they are preserved locally.
+The key is now authorized. Apple accepted both final runtime apps with no issues
+in their notarization logs. Both apps have stapled, validated tickets and pass
+Gatekeeper assessment. Finalizers repeated those checks after extracting the
+actual release archives. The caption builder also removes redundant flattened
+Python framework aliases while retaining its private standalone Python library;
+actual conversion, transcription and translation passed after this change.
+
+Native GPU validation passed 164 correctness cases and a 60.005-second soak:
+6,638 completed frames, zero device errors. Its source inventory is
+`5bd0345bb0e61358d6575d4e7ab4929b9e8a2cb85f97a1a70854b16803fe4933`.
+Rust, shader, native-helper and test sources matched the CPU inventory; their
+only differences were CI metadata, this qualification document and ignored
+Finder metadata. Final runtime catalog pins were updated afterward; final source
+validation is being rerun against those pins before editor staging.
+
+Both final signed runtimes passed production host installation and jobs in new
+marked profiles. Only their exact unpublished code archives were preseeded.
+FLUX reused the previously real-downloaded model cache and reverified it; both
+Metal image sizes matched their expected hashes with CPU conversion forbidden.
+Caption model sources were downloaded upstream again; installation took 230.707s,
+and transcription had zero phrase word errors with translated cue timing retained.
+These cache-backed code-delivery checks do not claim anonymous public downloads.
 
 ## Remaining release gates
 
-1. Authorize local signing-key use without resetting the existing login Keychain;
-   see [notarization setup and credential errors](NOTARIZATION.md).
-2. Sign, exercise, notarize and staple separate runtime copies; regenerate final
-   archive hashes/inventories, verify tickets after extraction, then publish the
-   code-only runtime assets. Test anonymous public downloads.
-3. Build and qualify the exact model-free editor candidate, including live menus,
+1. Publish only the final code archives and verify anonymous public downloads.
+2. Build and qualify the exact model-free editor candidate, including live menus,
    default-folder install/cancel/restart behavior and actual model jobs. Notarize
    that exact app and validate its packaged/extracted ticket.
-4. Exercise the final public download path on a clean system. Current VM API tests
+3. Exercise the final public download path on a clean system. Current VM API tests
    are preliminary dependency evidence, not physical-clean-Mac acceptance or
    proof of the main GUI executable's Gatekeeper behavior.
 

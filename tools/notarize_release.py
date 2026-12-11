@@ -62,7 +62,7 @@ def sign(path: Path, identity: str, expected: dict) -> None:
         file.write_bytes(plistlib.dumps(expected))
         run('/usr/bin/codesign', '--force', '--sign', identity, '--options', 'runtime',
             '--timestamp', '--preserve-metadata=identifier',
-            '--entitlements', str(file), str(path))
+            '--entitlements', str(file), str(path), timeout=600)
     if entitlements(path) != expected:
         raise ValueError(f'Entitlements changed while signing: {path}')
     details = run('/usr/bin/codesign', '--display', '--verbose=4', str(path)).stderr.decode()
@@ -142,8 +142,11 @@ def sign_copy(source: Path, destination: Path, identity: str) -> dict:
     expected = {p: entitlements(p) for p in leaves + bundles}
     if any(value.get('com.apple.security.get-task-allow') for value in expected.values()):
         raise ValueError('Input contains a development debugging entitlement')
-    for leaf in leaves:
+    print(f"Signing {len(leaves)} native files and {len(bundles)} bundles", flush=True)
+    for index, leaf in enumerate(leaves, 1):
         sign(leaf, identity, expected[leaf])
+        if index == 1 or index % 10 == 0 or index == len(leaves):
+            print(f"Signed native files: {index}/{len(leaves)}", flush=True)
     for bundle in bundles:
         if bundle in receipts:
             update_helper_manifest(bundle)
@@ -159,6 +162,7 @@ def notarize(app: Path, profile: str, evidence_dir: Path) -> dict:
     evidence_dir.mkdir(parents=True, exist_ok=False)
     archive = evidence_dir / 'submission.zip'
     run('/usr/bin/ditto', '-c', '-k', '--sequesterRsrc', '--keepParent', str(app), str(archive), timeout=600)
+    print('Submitting signed app to Apple; waiting for notarization', flush=True)
     result = subprocess.run(
         ['/usr/bin/xcrun', 'notarytool', 'submit', str(archive),
          '--keychain-profile', profile, '--output-format', 'json',

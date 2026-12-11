@@ -62,10 +62,10 @@ available if translation fails or is cancelled. No development Python setup is
 needed. See [automatic model installation](AUTOMATIC-MODEL-INSTALLATION.md) and
 [caption downloads](CAPTION-DOWNLOADS.md) for the supported versions and limits.
 
-These are development-source features. The current runtime catalogs still pin
-ad-hoc acceptance candidates; their final Developer ID signatures, notarization,
-public runtime assets, and complete release acceptance remain pending. They are
-not yet an anonymously downloadable, notarized release experience.
+These are development-source features. The runtime catalogs now pin separate
+Developer ID-signed, notarized and stapled runtime archives, verified again after
+archive extraction. Public runtime assets and complete editor release acceptance
+remain pending. See the current [qualification record](RELEASE-QUALIFICATION-1.02.35.md).
 
 The older sections below record historical behavior and validation. Claims of
 no network downloads and a mandatory user-selected library describe older builds.

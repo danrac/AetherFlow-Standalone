@@ -3,10 +3,16 @@
   "runtime": {
     "name": "Caption runtime 1.0.0",
     "url": "https://github.com/danrac/AetherFlow-Standalone/releases/download/runtime-captions-1.0.0/AetherFlow-Caption-Runtime-1.0.0-macOS-arm64.tar.gz",
-    "bytes": 53906663,
-    "sha256": "44293b186e674b5f4fffba504cd25da868e19fa9df6e2f9a69c846dc086dbd95"
+    "bytes": 48547855,
+    "sha256": "0f9c567afa6d750155fa9e8cacbc5800310c0c8657916ee0cfc37155885c2343"
   },
   "runtime_files": [
+    {
+      "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/CodeResources",
+      "bytes": 3480,
+      "sha256": "2c65de92c2f8d9e77efb5e8e420668ac5a0d7a2ebb84457e1c17f3ea6fd8e5fd",
+      "executable": false
+    },
     {
       "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Info.plist",
       "bytes": 658,
@@ -15,8 +21,8 @@
     },
     {
       "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/MacOS/afs-language",
-      "bytes": 52112,
-      "sha256": "a6c86e70457caed92eda3cab4645c1d066e202117d0209d336bf27b5fe94d4a8",
+      "bytes": 52656,
+      "sha256": "81674ebda1760917251b3ead0476a458883893373bafd2d5c15bba930c9bb295",
       "executable": true
     },
     {
@@ -27,45 +33,9 @@
     },
     {
       "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/Python",
-      "bytes": 5454496,
-      "sha256": "3e7b3677542f05450233880695047c2d1e7630bbdd30fc7155dbeaa73191e4ba",
+      "bytes": 5454704,
+      "sha256": "7107274ca40ea75006ba7e4d2e711d99954e27802bce603fd5c204a6ea52b357",
       "executable": true
-    },
-    {
-      "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/Python.framework/Python",
-      "bytes": 5454496,
-      "sha256": "3e7b3677542f05450233880695047c2d1e7630bbdd30fc7155dbeaa73191e4ba",
-      "executable": true
-    },
-    {
-      "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/Python.framework/Resources/Info.plist",
-      "bytes": 973,
-      "sha256": "d9e13a85d0826fcf243e476c02ff2a2871d84642c9f98648c3e9c79b33610676",
-      "executable": false
-    },
-    {
-      "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/Python.framework/Versions/3.14/Python",
-      "bytes": 5454496,
-      "sha256": "3e7b3677542f05450233880695047c2d1e7630bbdd30fc7155dbeaa73191e4ba",
-      "executable": true
-    },
-    {
-      "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/Python.framework/Versions/3.14/Resources/Info.plist",
-      "bytes": 973,
-      "sha256": "d9e13a85d0826fcf243e476c02ff2a2871d84642c9f98648c3e9c79b33610676",
-      "executable": false
-    },
-    {
-      "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/Python.framework/Versions/Current/Python",
-      "bytes": 5454496,
-      "sha256": "3e7b3677542f05450233880695047c2d1e7630bbdd30fc7155dbeaa73191e4ba",
-      "executable": true
-    },
-    {
-      "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/Python.framework/Versions/Current/Resources/Info.plist",
-      "bytes": 973,
-      "sha256": "d9e13a85d0826fcf243e476c02ff2a2871d84642c9f98648c3e9c79b33610676",
-      "executable": false
     },
     {
       "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/base_library.zip",
@@ -87,20 +57,20 @@
     },
     {
       "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/charset_normalizer/cd.cpython-314-darwin.so",
-      "bytes": 184624,
-      "sha256": "003513c67ca52117a43993fe9197bf60898509360f334c3d008dee1a623f5f40",
+      "bytes": 184800,
+      "sha256": "0758d94f67b839d437e812fc758291d9174c3249d8ce49a0cf7efe2126075614",
       "executable": true
     },
     {
       "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/charset_normalizer/md.cpython-314-darwin.so",
-      "bytes": 267088,
-      "sha256": "3251f53053c3a8d9f250857c734d994d878b501439e1f2a1b8b8cb5276ee2fef",
+      "bytes": 267264,
+      "sha256": "a5fddf7dc1dbf3cc9c14cff6dbed8fd0702051f78741f3220c9c349a41b63d57",
       "executable": true
     },
     {
       "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/ctranslate2/.dylibs/libctranslate2.4.8.0.dylib",
-      "bytes": 2953680,
-      "sha256": "80836b04ee543119b65c144f4a45b142c1ac2479188f1deae27e9367ef51ff63",
+      "bytes": 2953888,
+      "sha256": "18e4156e9590df3507bb1d8bfc9e0557a79b339f04b7152ea9799fd9dd090549",
       "executable": true
     },
     {
@@ -111,8 +81,8 @@
     },
     {
       "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/ctranslate2/_ext.cpython-314-darwin.so",
-      "bytes": 1617040,
-      "sha256": "9bd385be904856bf8029176ba2d89541f85e256e1430c03b3c59cf8f43ee7238",
+      "bytes": 1617216,
+      "sha256": "4b3ffc9d071fa32f3caa28b5e1dd15382626910a5d8fa36c04495303f88ed95e",
       "executable": true
     },
     {
@@ -393,62 +363,62 @@
     },
     {
       "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/google/_upb/_message.abi3.so",
-      "bytes": 367696,
-      "sha256": "9a20086a80be3ab3079a1c79305e071453a53266f0cc43648531841390e01889",
+      "bytes": 367872,
+      "sha256": "2198de89ef47d1a043d56321641dadbb894e7124fcbc5d207420003656350c57",
       "executable": true
     },
     {
       "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/hf_xet/hf_xet.abi3.so",
-      "bytes": 7818800,
-      "sha256": "43cda0360f30649b5de97800edf149dee602fba9a7de18eb66757555900b698b",
+      "bytes": 7818976,
+      "sha256": "765883cf8b9e9af39364e0d0dcdbd452378fc4fe5ac6424d248d8b34a7650468",
       "executable": true
     },
     {
       "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/libcrypto.3.dylib",
-      "bytes": 4845712,
-      "sha256": "00cec405286530f4c5142db0a2b4337b2841ea3bab2199aa15a630d44bd974b6",
+      "bytes": 4845888,
+      "sha256": "d369a437d1020055920eb259b9c865ab213051c88772d71c14cd6e5f529c6cb2",
       "executable": true
     },
     {
       "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/libctranslate2.4.8.0.dylib",
-      "bytes": 2953680,
-      "sha256": "80836b04ee543119b65c144f4a45b142c1ac2479188f1deae27e9367ef51ff63",
+      "bytes": 2953888,
+      "sha256": "7512972ecd21374452da50d2e7693b3789cc2d9f2d1d458d157ce4563c1d3d40",
       "executable": true
     },
     {
       "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/liblzma.5.dylib",
-      "bytes": 184512,
-      "sha256": "ec4bde365cf42b434b83499ca668abc755576d01e0bf750b54cd2238163fc4eb",
+      "bytes": 184688,
+      "sha256": "c98239f7e82362e54581f337369f71a2a1bb46db44bb8dbcae23f89e11e578ff",
       "executable": true
     },
     {
       "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/libmpdec.4.dylib",
-      "bytes": 188176,
-      "sha256": "6767d6c8f1a20e74c0dd42b2ed5abeb2343c3eedd1b3d41ec14b2ef30c2e942d",
+      "bytes": 188352,
+      "sha256": "994df88c8e8534d00a04e8a676f953ae0bf1bb3acb5b9b162c3e0e9b9c516fc6",
       "executable": true
     },
     {
       "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/libsqlite3.dylib",
-      "bytes": 1270496,
-      "sha256": "a9ea01a16da8cff675f3fb184a248e886ac817dda84c80d876e663dc7ebfbec8",
+      "bytes": 1270704,
+      "sha256": "fb54f3b8cb71c6e7fde637d3e15f962b292915b17fae6c8b109b484c7a35ea80",
       "executable": true
     },
     {
       "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/libssl.3.dylib",
-      "bytes": 884560,
-      "sha256": "7bc4c3a34a7f6b90eb3715de8ccb76bf0262882b9c3fb5dc2bdb13a30b0fe0bf",
+      "bytes": 884720,
+      "sha256": "eeafe90ffcb6d83f00b79e4eaee682cc9411f227b15e905f65e625a2d140932e",
       "executable": true
     },
     {
       "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/libzstd.1.dylib",
-      "bytes": 649648,
-      "sha256": "2302cf00b428bd687c9df5fe936afdc6c7e5b0ced871d9f72181c344d1f5c39e",
+      "bytes": 649824,
+      "sha256": "980b8a2f0850518d22f3c10079f47f0784adfce742a265041e15ff4f8dee7658",
       "executable": true
     },
     {
       "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/markupsafe/_speedups.cpython-314-darwin.so",
-      "bytes": 68464,
-      "sha256": "ae5880884b4e675e902a21ae9717b8f9d100c3c783cdb42d68070f5be2c740aa",
+      "bytes": 68656,
+      "sha256": "3587acf35a6b0ffc81eb97a86392e2e5da9d3d46c72cba9333971c3d55497bd4",
       "executable": true
     },
     {
@@ -489,80 +459,80 @@
     },
     {
       "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/numpy/_core/_multiarray_tests.cpython-314-darwin.so",
-      "bytes": 138416,
-      "sha256": "fdff8663dc0da89c95352ea5cf751b48a8c4e59949cd941aa66a52b687cc64ab",
+      "bytes": 138608,
+      "sha256": "a6e0bc8606f903e2d1c67fd5e0dce6c2ec7f84f6bddae66d8744138a40c2820c",
       "executable": true
     },
     {
       "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/numpy/_core/_multiarray_umath.cpython-314-darwin.so",
-      "bytes": 4008128,
-      "sha256": "38458c9cc355631cb5b897fc48f08a77e75e1a6aa0b15045c1b80568b8f040e1",
+      "bytes": 4008320,
+      "sha256": "dba9b2d4176cf862dea7c8b09b10fc5f98655cd9408207b8d15d8027bc9816c2",
       "executable": true
     },
     {
       "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/numpy/fft/_pocketfft_umath.cpython-314-darwin.so",
-      "bytes": 346096,
-      "sha256": "48da636c0777958376110fb6be700159b8de420d4fb0496831a80f5f35df5df9",
+      "bytes": 346288,
+      "sha256": "1374ed60f2c8fab55f19385410938638f8fbb1220565722473b8f21deb97ad02",
       "executable": true
     },
     {
       "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/numpy/linalg/_umath_linalg.cpython-314-darwin.so",
-      "bytes": 172096,
-      "sha256": "70456a157129223752cc068632e94399e946a7729d0f4a6b27b91b6e905c11a3",
+      "bytes": 172272,
+      "sha256": "6f2a5bee5d5a2aa331e04e76c6122cd3a861dbba062fd2f20f35bca940a884b8",
       "executable": true
     },
     {
       "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/numpy/random/_bounded_integers.cpython-314-darwin.so",
-      "bytes": 330656,
-      "sha256": "05fdd4cb8e817a2c8b578fe1ef5fd66ef10df0140f2c309e6eeb59ddaad158ca",
+      "bytes": 330848,
+      "sha256": "b8deeeef0b1b40fc687798b6493df0d40fa550e110d2a82e7fc14350b8e44ea4",
       "executable": true
     },
     {
       "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/numpy/random/_common.cpython-314-darwin.so",
-      "bytes": 267296,
-      "sha256": "fc388a543014fb572a45ff95a1c504f5184038cce428f1f70c3178e592c52329",
+      "bytes": 267488,
+      "sha256": "03f44c285dd6448d7785d6c63051ec343565b0080fcd4de4f9a8587fbf14932c",
       "executable": true
     },
     {
       "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/numpy/random/_generator.cpython-314-darwin.so",
-      "bytes": 721744,
-      "sha256": "de416ac61da7ea936372fd8255a92a17802a87875131f9122cb0c9a7783582f9",
+      "bytes": 721936,
+      "sha256": "b1459d3618b08b02f256bcff91593adc550181430bd02457e560433f64fce1c9",
       "executable": true
     },
     {
       "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/numpy/random/_mt19937.cpython-314-darwin.so",
-      "bytes": 167344,
-      "sha256": "b37c7c5d185279081c764e0c9a6f432d44385b655a86da43bbb9eb6849d0f82d",
+      "bytes": 167536,
+      "sha256": "78c5ebf72f4e2fc9d3eebb352b1fabbcf403da5468fd806d3117c37ec594763d",
       "executable": true
     },
     {
       "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/numpy/random/_pcg64.cpython-314-darwin.so",
-      "bytes": 169776,
-      "sha256": "165b06f980bfafb0507c89a4f8bd4daaba86eb1dd7dfd00649ca1896afd64aef",
+      "bytes": 169968,
+      "sha256": "cff7aa64ba6b532e07503af53f54680d33490b77359f59929a02f87ec57f17cc",
       "executable": true
     },
     {
       "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/numpy/random/_philox.cpython-314-darwin.so",
-      "bytes": 151136,
-      "sha256": "909eb55c4c74d4d3de060d81380917bfb1be30b9104b9d35fbce31a78b78b761",
+      "bytes": 151328,
+      "sha256": "d8f596c3f7c9c175571632e0fb72eb1ac9417f1b73c03c4f82fc91030444920d",
       "executable": true
     },
     {
       "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/numpy/random/_sfc64.cpython-314-darwin.so",
-      "bytes": 115760,
-      "sha256": "78c36c6e637c7bc3d3837faaf232eb11197ca64b195efbf0dd5755ff44d14f6f",
+      "bytes": 115952,
+      "sha256": "adc199a57e87e6cc8f2191d616e8602aa78742d07956265917ad2c963bd916ce",
       "executable": true
     },
     {
       "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/numpy/random/bit_generator.cpython-314-darwin.so",
-      "bytes": 243360,
-      "sha256": "4a3e6f4fa097fa71d48c9f0ea172d09a9a658e448da0487f19b21c514ec40058",
+      "bytes": 243536,
+      "sha256": "4accc47f9ade963d61ebeadfac51882bc3befa9b2d530d43d6cec08e4f0e263a",
       "executable": true
     },
     {
       "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/numpy/random/mtrand.cpython-314-darwin.so",
-      "bytes": 612400,
-      "sha256": "14c56d3d45c3ffe195c1b5c2dd869f9883089b67c42e040ba815e6d03e824513",
+      "bytes": 612592,
+      "sha256": "285891e68a4fb0b9e34e79d4283003f90ec7fde31babb0bf50ef6b6b0b2bb4f8",
       "executable": true
     },
     {
@@ -699,14 +669,14 @@
     },
     {
       "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/onnxruntime/capi/libonnxruntime.1.30.0.dylib",
-      "bytes": 33034608,
-      "sha256": "e44f95bebbd31717626f3553e66a79614a14ffe3bf84746d2d6c569332bda571",
+      "bytes": 33034768,
+      "sha256": "af5e3157f0faf9250203cf73fd36b12895f3bd90470a5991b40a27cd57899a1d",
       "executable": true
     },
     {
       "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/onnxruntime/capi/onnxruntime_pybind11_state.so",
-      "bytes": 40603616,
-      "sha256": "8136caa3da9045592d680fae949e2c9df7eb2fada592f205e5d8c111fc92f518",
+      "bytes": 40603840,
+      "sha256": "471e4316aa7460affa8a76c54dea37cd598c2474f9d03fc74473eae4f94378b0",
       "executable": true
     },
     {
@@ -717,320 +687,320 @@
     },
     {
       "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/python3.14/lib-dynload/_asyncio.cpython-314-darwin.so",
-      "bytes": 119456,
-      "sha256": "9a14b77d04f2299ad5afcc9412a9816668a61ab39c71d4304fcb16d92fe28335",
+      "bytes": 119648,
+      "sha256": "649f7e98f8947aa15b7edc98397a515984f380a7bff40746f14c8a33a044cd58",
       "executable": true
     },
     {
       "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/python3.14/lib-dynload/_bisect.cpython-314-darwin.so",
-      "bytes": 70752,
-      "sha256": "570df2f12cfc50484cc93fed60f19e2dd37782daaca8b7753340ed15140dcd27",
+      "bytes": 70944,
+      "sha256": "e0eadc134c86341a73f8fd716d2837c97de441310116e31672f92f8a0469bc0a",
       "executable": true
     },
     {
       "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/python3.14/lib-dynload/_blake2.cpython-314-darwin.so",
-      "bytes": 89632,
-      "sha256": "111cad4afde2eac1102dd765c142098df9aef4f003ce5820c2c86ea537ce71eb",
+      "bytes": 89824,
+      "sha256": "bf623b9d2b1936c9ce3bbd90992ce81755d9099df805685b9c75a383b184126e",
       "executable": true
     },
     {
       "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/python3.14/lib-dynload/_bz2.cpython-314-darwin.so",
-      "bytes": 72736,
-      "sha256": "c08a699cd3f75480db139ae8f4e2a91b57bede7c08a5ed4771a64bec03b1d65f",
+      "bytes": 72912,
+      "sha256": "4ba62482341ea85c9c8508024fa1336105ffd5f6c33a81085bc66634fbdfd57a",
       "executable": true
     },
     {
       "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/python3.14/lib-dynload/_codecs_cn.cpython-314-darwin.so",
-      "bytes": 185248,
-      "sha256": "3b378a3b606a67ff2dff596dbd3f87a55ebe1286216ddf7bb7081c255928a1ab",
+      "bytes": 185440,
+      "sha256": "1ced9436cdd07ecb880e9001cce7ffd52101b7eb16e1138b6439c1d3257d57ee",
       "executable": true
     },
     {
       "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/python3.14/lib-dynload/_codecs_hk.cpython-314-darwin.so",
-      "bytes": 201760,
-      "sha256": "468537ca2ce735f351cb728d6292848a40d72c0368fa898d201a5c51a5a1d124",
+      "bytes": 201952,
+      "sha256": "8a98e71af3647807b6a07462b32fab428197a7deced423586be804eaa580a54e",
       "executable": true
     },
     {
       "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/python3.14/lib-dynload/_codecs_iso2022.cpython-314-darwin.so",
-      "bytes": 72016,
-      "sha256": "3e94857a1ada2e2b30a234154e711b4869abe686d3baab5073a1fe47f0336538",
+      "bytes": 72208,
+      "sha256": "fa7dc725ca58a2a293b9da26138fe168ece627b7ab2674d7b706c11ecd2a63c5",
       "executable": true
     },
     {
       "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/python3.14/lib-dynload/_codecs_jp.cpython-314-darwin.so",
-      "bytes": 301104,
-      "sha256": "ce92efc86ca251e7ba012a73501e6655ae3cad8f05735080771ab30c0e10cb1b",
+      "bytes": 301296,
+      "sha256": "c186a5fc999f46acad3722742549a11dea5fd1b800e2b7b95cb9a56bb85af28a",
       "executable": true
     },
     {
       "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/python3.14/lib-dynload/_codecs_kr.cpython-314-darwin.so",
-      "bytes": 168912,
-      "sha256": "798e5f2874590126ff3a7465ab8c5ef6cc556f50b30c225a39c3a65363854193",
+      "bytes": 169104,
+      "sha256": "c69c5da38be0692ea7ea47d7392a3b7dcea0804b354a72bc3053636a615161bf",
       "executable": true
     },
     {
       "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/python3.14/lib-dynload/_codecs_tw.cpython-314-darwin.so",
-      "bytes": 168416,
-      "sha256": "cbbe68dfa036723b33c985bf4533e97527014f341801cc0244cf11f80cfa2afb",
+      "bytes": 168608,
+      "sha256": "2adabaea3e4ee0e22ab8f36a2a3f94f4df9197f7dfff105ec8bd37cbd0e1058b",
       "executable": true
     },
     {
       "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/python3.14/lib-dynload/_csv.cpython-314-darwin.so",
-      "bytes": 91248,
-      "sha256": "ebb615f4a9179c192c081654c956087c7474c092b31662635fc3cab5b29cd98b",
+      "bytes": 91424,
+      "sha256": "1871241daac109cd1010df1fb0395ceef613ed2dd69cd6686406441bea70b2f7",
       "executable": true
     },
     {
       "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/python3.14/lib-dynload/_ctypes.cpython-314-darwin.so",
-      "bytes": 179664,
-      "sha256": "454ae6bea225a20d159dcaf3546f7c77572130c3e9adb35a55bb9797049e852b",
+      "bytes": 179856,
+      "sha256": "743b9de8fd40d1796c53cebca8321006cc7d48ab706dea2ca759acc943723bf4",
       "executable": true
     },
     {
       "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/python3.14/lib-dynload/_decimal.cpython-314-darwin.so",
-      "bytes": 211456,
-      "sha256": "1bc1f7852fc0dd43c6ca71c1cb12abe2ca99e01822b1a5a9d6f74f2c088ff52d",
+      "bytes": 211648,
+      "sha256": "45b8202272f7536dec5327231b1cc65d70cdbaa7ad894334855d37c32154820a",
       "executable": true
     },
     {
       "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/python3.14/lib-dynload/_hashlib.cpython-314-darwin.so",
-      "bytes": 97968,
-      "sha256": "73d08a7eea6548f37ca553b12d2ad9061cabc136164d2c94438c4c72a28bd839",
+      "bytes": 98160,
+      "sha256": "6891775145ea3b2ab23fc928ddfea6d49edcb86bcd21a7fffd23872249e316d4",
       "executable": true
     },
     {
       "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/python3.14/lib-dynload/_heapq.cpython-314-darwin.so",
-      "bytes": 69936,
-      "sha256": "9b2b9261c8c45a4365d24f985f238a77a52405784e70b7c8815c15279f8fb3fc",
+      "bytes": 70128,
+      "sha256": "49cb97d0856d0fd310d7b6e2578a773004f0fec6a99b3350b731bf97fb0da3fa",
       "executable": true
     },
     {
       "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/python3.14/lib-dynload/_hmac.cpython-314-darwin.so",
-      "bytes": 146096,
-      "sha256": "c86383d1eab93c3b53e07fb5b875888e6c5129aaf6a9ff04e6167098306dd455",
+      "bytes": 146272,
+      "sha256": "0c26bdf9794140fb45d2f4d5d221756d4c3fd55b83850f11c8c0dbab69124c08",
       "executable": true
     },
     {
       "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/python3.14/lib-dynload/_interpqueues.cpython-314-darwin.so",
-      "bytes": 74752,
-      "sha256": "dc56542c8588fedb9c2d8cf06686969d76b690d31ff8acc6ad1a09db358982df",
+      "bytes": 74928,
+      "sha256": "c3d06343a467b2e145a40888d5afb1c54da3be55c8a05e6200a6de4a03dbdb5f",
       "executable": true
     },
     {
       "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/python3.14/lib-dynload/_interpreters.cpython-314-darwin.so",
-      "bytes": 95104,
-      "sha256": "dcdc42954e0ff9e8205e48343f7683f299a2d73e1820932f77fbe8a42ad82a46",
+      "bytes": 95280,
+      "sha256": "5c0861c671e6d6344ad4b28df88368ccce027206e1fc85ec6ae4eb3425a52530",
       "executable": true
     },
     {
       "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/python3.14/lib-dynload/_json.cpython-314-darwin.so",
-      "bytes": 90496,
-      "sha256": "df902347d2fe2e7a1d47441cc81655307a99f3edb97067fc5b70e5c60cce74f9",
+      "bytes": 90672,
+      "sha256": "9da169cec129ee88399071b637203cc5d21b37822a37e4e735b9807adcc398c3",
       "executable": true
     },
     {
       "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/python3.14/lib-dynload/_lzma.cpython-314-darwin.so",
-      "bytes": 92256,
-      "sha256": "8c132a42aff96667adc6124786fcba45bfa514e85b952b5da75530dbd5856aa7",
+      "bytes": 92432,
+      "sha256": "ff2211e6c908d979c376a12d0882c952a7a808b564603a65aaf6f755e80fc937",
       "executable": true
     },
     {
       "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/python3.14/lib-dynload/_md5.cpython-314-darwin.so",
-      "bytes": 71536,
-      "sha256": "1954dac7b0061682d851cc8cf819ffd1a6297ceca5098d85de5d77be1c7d163b",
+      "bytes": 71712,
+      "sha256": "5be6723a6020f88912b33cd9afe81191a44389867ab84538541e8df58db88134",
       "executable": true
     },
     {
       "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/python3.14/lib-dynload/_multibytecodec.cpython-314-darwin.so",
-      "bytes": 96224,
-      "sha256": "d3295cbc0258852eb79fef81fe9ac3f74da1462df137db65ac1abd8818fec722",
+      "bytes": 96416,
+      "sha256": "cc2956631710506069b5688d3b6a2dd2cd7132ccbfea3b64819a3140bd2fb638",
       "executable": true
     },
     {
       "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/python3.14/lib-dynload/_multiprocessing.cpython-314-darwin.so",
-      "bytes": 73600,
-      "sha256": "50745eb0a14b301c82ff8fb68164df6c7f66b2b5a058431cd2922c826fd885f4",
+      "bytes": 73792,
+      "sha256": "68f12fff5f47b60f146d6f6070f0d649445cba26c67e050efac4edbf228fc987",
       "executable": true
     },
     {
       "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/python3.14/lib-dynload/_pickle.cpython-314-darwin.so",
-      "bytes": 169152,
-      "sha256": "b9ca4c1e56d123d5ba95d4173636a2fed15181ab57eb7d7c5135d0603b2c5c73",
+      "bytes": 169344,
+      "sha256": "abe57f5ec7afecb3552fd4a2e46ad702f6b0bf07860bdf43ca39e06c991f99dc",
       "executable": true
     },
     {
       "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/python3.14/lib-dynload/_posixshmem.cpython-314-darwin.so",
-      "bytes": 69456,
-      "sha256": "68cffca850476a11c9d5765857e0d17274674382a7a305a0cd8eb06c1f144def",
+      "bytes": 69648,
+      "sha256": "31b0a719508e61be786e6b208be9ddb21fce013a953fc788804d24c816512349",
       "executable": true
     },
     {
       "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/python3.14/lib-dynload/_posixsubprocess.cpython-314-darwin.so",
-      "bytes": 72464,
-      "sha256": "ae0b09a2e523fa4c2679420e422c4241a12c09307b09d11901c36420925e13f8",
+      "bytes": 72656,
+      "sha256": "91f4ea13bd654898fc7648496521f594f5137c55ef2abccc1d336f840ab8e339",
       "executable": true
     },
     {
       "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/python3.14/lib-dynload/_queue.cpython-314-darwin.so",
-      "bytes": 71872,
-      "sha256": "46850bc5d5bf217f9172295918a67af1f1d51815337d6c24444a052a76a62455",
+      "bytes": 72064,
+      "sha256": "7dcc2c5b4664eb075925044344db8d4dd00cfc8b7ac1588e348fe28a9d84bca5",
       "executable": true
     },
     {
       "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/python3.14/lib-dynload/_random.cpython-314-darwin.so",
-      "bytes": 71632,
-      "sha256": "b69f4596a42e15ba5ccc531436532d501f153b27054c4f12813e8ec3c0e40905",
+      "bytes": 71824,
+      "sha256": "60278e61f02f9e76445b80f0efa8adeddd6df8bd270e044722e60ae7737213c9",
       "executable": true
     },
     {
       "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/python3.14/lib-dynload/_scproxy.cpython-314-darwin.so",
-      "bytes": 71056,
-      "sha256": "e1ee7b8efd145a1e830e988ae93c16ca7961240c08a4b007286faa47318de97e",
+      "bytes": 71248,
+      "sha256": "f516e118b2f6321ca9303cc42281d7aa51c38548352d9b74847bb209665b2916",
       "executable": true
     },
     {
       "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/python3.14/lib-dynload/_sha1.cpython-314-darwin.so",
-      "bytes": 71520,
-      "sha256": "25353cc7d70c66577f5009273a48170a6ce2b557b489ed16fa28fd2419d6dba9",
+      "bytes": 71696,
+      "sha256": "0c6b7354a98370050cfa5247acca52ba8a93183c126876c99b0539c70a0aeff0",
       "executable": true
     },
     {
       "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/python3.14/lib-dynload/_sha2.cpython-314-darwin.so",
-      "bytes": 89504,
-      "sha256": "3ea2429ff86399205ec78b49a1567f837dd8f8a9916323235a3fb1486bd69abc",
+      "bytes": 89680,
+      "sha256": "7e3483f75bb0d1d158ba93f251e3aa86daec906d8b018b26722bbb441e1fdae3",
       "executable": true
     },
     {
       "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/python3.14/lib-dynload/_sha3.cpython-314-darwin.so",
-      "bytes": 73568,
-      "sha256": "8625d876ad5215e5b146727b904e2fc10fbd30e608ce2b5ebddd26c041788d52",
+      "bytes": 73744,
+      "sha256": "c6e7d004c9555169b5e659708d93bcb6b06f5b65f5eea061d96d5b7e69e5d3af",
       "executable": true
     },
     {
       "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/python3.14/lib-dynload/_socket.cpython-314-darwin.so",
-      "bytes": 133152,
-      "sha256": "57c6233d4962a9aa427a5226845f012455d24eb3ae72aa2261e9067986abb3a2",
+      "bytes": 133344,
+      "sha256": "1261df5568bdae29cc300b0422e3ccedee80f997351452db487b72c3e751c33a",
       "executable": true
     },
     {
       "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/python3.14/lib-dynload/_sqlite3.cpython-314-darwin.so",
-      "bytes": 165840,
-      "sha256": "0705533bf837dc9e1f63145c6c227b0f24ec16c91978e6fe1380af3fb678e24a",
+      "bytes": 166032,
+      "sha256": "795860dfb87a6fa9d35b8cd3b90b5a6b381f99fc70eb75ecd92f0091b8479a36",
       "executable": true
     },
     {
       "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/python3.14/lib-dynload/_ssl.cpython-314-darwin.so",
-      "bytes": 222128,
-      "sha256": "63cf0c27deaa2970378fbe54b025143c01389bf907afac2dc28a6780e057066c",
+      "bytes": 222304,
+      "sha256": "abffd7cd2301b869539bbf09571048b92c320a54214992c6190650d4587b0439",
       "executable": true
     },
     {
       "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/python3.14/lib-dynload/_statistics.cpython-314-darwin.so",
-      "bytes": 68528,
-      "sha256": "f07da6f839feaa9fb3492bc55f9107984bb102adf2773f1e37425abbca7e4d79",
+      "bytes": 68720,
+      "sha256": "95d0fecc261e44d1ad33887b529cd369067fc88b3f65d089cff18015683fe5ca",
       "executable": true
     },
     {
       "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/python3.14/lib-dynload/_struct.cpython-314-darwin.so",
-      "bytes": 95360,
-      "sha256": "7f5bd3369b09fbd86158b86503464703e1ac6af018ca8aece66b5fc3fc4ea294",
+      "bytes": 95552,
+      "sha256": "4d4b28044f0ecfbb8b1f13f0082bdcbd898d3fe56eff41e603adc08cd6a71273",
       "executable": true
     },
     {
       "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/python3.14/lib-dynload/_uuid.cpython-314-darwin.so",
-      "bytes": 68352,
-      "sha256": "7ab16932a0714e583813ec44881db9a223ac34ee36101df5eeb2141be9e13793",
+      "bytes": 68528,
+      "sha256": "062f9002846350cf72e3e23289ba7e37b4dea7aa2fab26d314465724fc322b9d",
       "executable": true
     },
     {
       "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/python3.14/lib-dynload/_zstd.cpython-314-darwin.so",
-      "bytes": 114176,
-      "sha256": "19268ad1a16b5b733c0c22f273164ba2078fd6114a7517579de5ab490b5ffa41",
+      "bytes": 114352,
+      "sha256": "3ac76e55d9f0a5b91bc188485e2557b256fcb573646c96b27ee7ce2c4801883f",
       "executable": true
     },
     {
       "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/python3.14/lib-dynload/array.cpython-314-darwin.so",
-      "bytes": 113888,
-      "sha256": "cd20648fac6743d066c5c000a69909f9dccd2677e87bb3dff91fa71126f2cd6a",
+      "bytes": 114064,
+      "sha256": "ecd8b14fcaa8c42e38d1c26c0062b5b89e156187445589a2650647a805e3921b",
       "executable": true
     },
     {
       "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/python3.14/lib-dynload/binascii.cpython-314-darwin.so",
-      "bytes": 72096,
-      "sha256": "804b8ac1f28bd9973912ff743ef72dac3ddff09681ad61bb332989e3e77c81be",
+      "bytes": 72288,
+      "sha256": "4f75c9b8dbe698285a9e3beac4732029ef9e728a8cf9153988b9f26db0fd3e80",
       "executable": true
     },
     {
       "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/python3.14/lib-dynload/fcntl.cpython-314-darwin.so",
-      "bytes": 70832,
-      "sha256": "85a93878e41290d5abdbc6e78c5d30aeb437dbee834fd1ea591a72bcbc6f72be",
+      "bytes": 71008,
+      "sha256": "0f584e1d728de3cb1e4d26e43bc85c433fbb90e9f599d4bda0a210dd0b412ee7",
       "executable": true
     },
     {
       "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/python3.14/lib-dynload/grp.cpython-314-darwin.so",
-      "bytes": 70928,
-      "sha256": "63949431579ecc50b20ab28c9b48e593b1edb51badc5dc74af4cfbf9a9c994e8",
+      "bytes": 71104,
+      "sha256": "e3520280b494de69187f2cd38a3d9802d2f64537e10601ba3885b01cd70111c9",
       "executable": true
     },
     {
       "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/python3.14/lib-dynload/math.cpython-314-darwin.so",
-      "bytes": 110880,
-      "sha256": "7c5fcb69bcbf45fd441ad1456e3980f17bed777fe7fb52ec571c405ca38a6a1c",
+      "bytes": 111056,
+      "sha256": "93be9627464f7876a0d9b60ca54e9702f464a4686b725e2aa13197fbad033885",
       "executable": true
     },
     {
       "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/python3.14/lib-dynload/mmap.cpython-314-darwin.so",
-      "bytes": 90848,
-      "sha256": "09431e964c897e703d167576aeeb22e0f33b2309e2bca65453cad9a9110d3dca",
+      "bytes": 91024,
+      "sha256": "02587bf28816bdc1fa13cb3c4418e45ae5c99382ab1d49de8a900490eee6fdd2",
       "executable": true
     },
     {
       "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/python3.14/lib-dynload/pyexpat.cpython-314-darwin.so",
-      "bytes": 118960,
-      "sha256": "04be9ce05aef2effc089a3a6d36978690bf78961b1d704ae856da561f5f781b6",
+      "bytes": 119152,
+      "sha256": "90bcac04e00ffd162202bd3e07206c275c9b31047e843254967a38c1df115cad",
       "executable": true
     },
     {
       "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/python3.14/lib-dynload/readline.cpython-314-darwin.so",
-      "bytes": 94816,
-      "sha256": "9a3727a0148fb1750ed9593af0303c3710d50cb16e479cf0e6f95ef731dd9135",
+      "bytes": 95008,
+      "sha256": "ebffef4f1188c6fba7cad4c8f491287ef7024c63311829a32d422c081ff17871",
       "executable": true
     },
     {
       "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/python3.14/lib-dynload/resource.cpython-314-darwin.so",
-      "bytes": 71024,
-      "sha256": "fd12617dc836138474385c5446f9445ac14a4ed7517e8e984baa9c7105dc6d30",
+      "bytes": 71216,
+      "sha256": "dd292e638ea797d3932283174cf1d619518abe0fc0d359fe5a1d1717bd3283c7",
       "executable": true
     },
     {
       "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/python3.14/lib-dynload/select.cpython-314-darwin.so",
-      "bytes": 92544,
-      "sha256": "6be43b32b36dfe8ecdd942d3fae88887b80b34477dba229e6c233735deee8fad",
+      "bytes": 92736,
+      "sha256": "207da7e61271b0e4c554c8f20b80b676f3189b0c89841bcda7ad81c5b1d87b4e",
       "executable": true
     },
     {
       "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/python3.14/lib-dynload/termios.cpython-314-darwin.so",
-      "bytes": 71952,
-      "sha256": "f066925d40349416c20b181c53039dce361d94e7073f04196c127783e8bc6a00",
+      "bytes": 72144,
+      "sha256": "a94c096b26dfa18bf3f2e82befaa324c0163f5fc37a8f19e74b17cdb50231f7e",
       "executable": true
     },
     {
       "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/python3.14/lib-dynload/unicodedata.cpython-314-darwin.so",
-      "bytes": 797088,
-      "sha256": "23fdfb5b0f5a162f321720938b319d812fb602e2a76a1fd2dd25e3c00c0af19e",
+      "bytes": 797280,
+      "sha256": "6f45311d5d4247fb86962dd39e43f2c737969cedc574788184c13e7fcde0326f",
       "executable": true
     },
     {
       "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/python3.14/lib-dynload/zlib.cpython-314-darwin.so",
-      "bytes": 93728,
-      "sha256": "d3a806ecf18da3b1ae060411d970150dc6ec836baf1f2a3974f65d969879ab12",
+      "bytes": 93904,
+      "sha256": "d8d62d14fec8fd4b23e333c7ea45fbbf45cd85b867fe76ea49ac00803c66ae2d",
       "executable": true
     },
     {
       "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/safetensors/_safetensors_rust.abi3.so",
-      "bytes": 1103616,
-      "sha256": "2c4bc0bb09a95926134e5731e61d63ee762f66b7570290b1ccc7bfa620d66b62",
+      "bytes": 1103792,
+      "sha256": "969ab847e9e52f406e4cdc440eaa995671a953d42c5e5226f699eb394ccef38f",
       "executable": true
     },
     {
@@ -1041,8 +1011,8 @@
     },
     {
       "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/sentencepiece/_sentencepiece.cpython-314-darwin.so",
-      "bytes": 2047376,
-      "sha256": "a0399171bf510b04b4a871033657280698a46847a39d9907ed8df36ae5e82485",
+      "bytes": 2047568,
+      "sha256": "29cc7a747a3d4610bd533476955b2839ff14a4d8c4e7371fe4822126234574da",
       "executable": true
     },
     {
@@ -1113,8 +1083,8 @@
     },
     {
       "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/tokenizers/tokenizers.abi3.so",
-      "bytes": 8231120,
-      "sha256": "6b74c3e8cbe94b0efa019987aff9e25ff0eb545f04172a35900e2a14f9f61d6e",
+      "bytes": 8231296,
+      "sha256": "e4b4b6c20bfc1b151f1f67573f3d49a6d921334a75ff1af5977d008f210fd97e",
       "executable": true
     },
     {
@@ -1161,26 +1131,26 @@
     },
     {
       "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/yaml/_yaml.cpython-314-darwin.so",
-      "bytes": 397632,
-      "sha256": "2410d927de692f1e44ab64cff805f39cf42c8e6881351b1954b7de743bf2bf83",
+      "bytes": 397808,
+      "sha256": "7c9986637398f1e8994a09d9259c6b084abf921e22ee7f5df4c3a272551e2bcd",
       "executable": true
     },
     {
       "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/afs-language",
-      "bytes": 7795520,
-      "sha256": "475b5093815fd88543b30d397e0156f0dd184bc9c8bfd58a9a67d519315ea99b",
+      "bytes": 7796112,
+      "sha256": "e37edef3bfc72bccff982c3fb2503cd201a99e71f37c23eb93cc0023555e1568",
       "executable": true
     },
     {
       "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/afs-movie",
-      "bytes": 915064,
-      "sha256": "36d65610accfcc3f75e9b94c457dc51a20d094295a76b823b1c0adb2e0d0da4f",
+      "bytes": 928416,
+      "sha256": "d24aecf04b5808f5fc845b25e12b9f9222f401ce3b39e537ec245d88e9d8f52d",
       "executable": true
     },
     {
       "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/_CodeSignature/CodeResources",
-      "bytes": 64568,
-      "sha256": "02bcebd4591d8c73d8f87831ec239a27e45107a0685967f84846359c05911e91",
+      "bytes": 62632,
+      "sha256": "e8d8fc859d35a6a1d3d08096e71a9398fabff689c99c198daef44f58fb1a5842",
       "executable": false
     },
     {
@@ -2064,6 +2034,14 @@
         "owner": "shared"
       },
       {
+        "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/CodeResources",
+        "kind": "file",
+        "size": 3480,
+        "mode": 420,
+        "sha256": "2c65de92c2f8d9e77efb5e8e420668ac5a0d7a2ebb84457e1c17f3ea6fd8e5fd",
+        "owner": "shared"
+      },
+      {
         "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Info.plist",
         "kind": "file",
         "size": 658,
@@ -2082,9 +2060,9 @@
       {
         "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/MacOS/afs-language",
         "kind": "file",
-        "size": 52112,
+        "size": 52656,
         "mode": 493,
-        "sha256": "a6c86e70457caed92eda3cab4645c1d066e202117d0209d336bf27b5fe94d4a8",
+        "sha256": "81674ebda1760917251b3ead0476a458883893373bafd2d5c15bba930c9bb295",
         "owner": "shared"
       },
       {
@@ -2122,113 +2100,9 @@
       {
         "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/Python",
         "kind": "file",
-        "size": 5454496,
+        "size": 5454704,
         "mode": 493,
-        "sha256": "3e7b3677542f05450233880695047c2d1e7630bbdd30fc7155dbeaa73191e4ba",
-        "owner": "shared"
-      },
-      {
-        "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/Python.framework",
-        "kind": "dir",
-        "size": 0,
-        "mode": 493,
-        "sha256": null,
-        "owner": "shared"
-      },
-      {
-        "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/Python.framework/Python",
-        "kind": "file",
-        "size": 5454496,
-        "mode": 493,
-        "sha256": "3e7b3677542f05450233880695047c2d1e7630bbdd30fc7155dbeaa73191e4ba",
-        "owner": "shared"
-      },
-      {
-        "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/Python.framework/Resources",
-        "kind": "dir",
-        "size": 0,
-        "mode": 493,
-        "sha256": null,
-        "owner": "shared"
-      },
-      {
-        "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/Python.framework/Resources/Info.plist",
-        "kind": "file",
-        "size": 973,
-        "mode": 420,
-        "sha256": "d9e13a85d0826fcf243e476c02ff2a2871d84642c9f98648c3e9c79b33610676",
-        "owner": "shared"
-      },
-      {
-        "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/Python.framework/Versions",
-        "kind": "dir",
-        "size": 0,
-        "mode": 493,
-        "sha256": null,
-        "owner": "shared"
-      },
-      {
-        "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/Python.framework/Versions/3.14",
-        "kind": "dir",
-        "size": 0,
-        "mode": 493,
-        "sha256": null,
-        "owner": "shared"
-      },
-      {
-        "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/Python.framework/Versions/3.14/Python",
-        "kind": "file",
-        "size": 5454496,
-        "mode": 493,
-        "sha256": "3e7b3677542f05450233880695047c2d1e7630bbdd30fc7155dbeaa73191e4ba",
-        "owner": "shared"
-      },
-      {
-        "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/Python.framework/Versions/3.14/Resources",
-        "kind": "dir",
-        "size": 0,
-        "mode": 493,
-        "sha256": null,
-        "owner": "shared"
-      },
-      {
-        "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/Python.framework/Versions/3.14/Resources/Info.plist",
-        "kind": "file",
-        "size": 973,
-        "mode": 420,
-        "sha256": "d9e13a85d0826fcf243e476c02ff2a2871d84642c9f98648c3e9c79b33610676",
-        "owner": "shared"
-      },
-      {
-        "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/Python.framework/Versions/Current",
-        "kind": "dir",
-        "size": 0,
-        "mode": 493,
-        "sha256": null,
-        "owner": "shared"
-      },
-      {
-        "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/Python.framework/Versions/Current/Python",
-        "kind": "file",
-        "size": 5454496,
-        "mode": 493,
-        "sha256": "3e7b3677542f05450233880695047c2d1e7630bbdd30fc7155dbeaa73191e4ba",
-        "owner": "shared"
-      },
-      {
-        "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/Python.framework/Versions/Current/Resources",
-        "kind": "dir",
-        "size": 0,
-        "mode": 493,
-        "sha256": null,
-        "owner": "shared"
-      },
-      {
-        "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/Python.framework/Versions/Current/Resources/Info.plist",
-        "kind": "file",
-        "size": 973,
-        "mode": 420,
-        "sha256": "d9e13a85d0826fcf243e476c02ff2a2871d84642c9f98648c3e9c79b33610676",
+        "sha256": "7107274ca40ea75006ba7e4d2e711d99954e27802bce603fd5c204a6ea52b357",
         "owner": "shared"
       },
       {
@@ -2274,17 +2148,17 @@
       {
         "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/charset_normalizer/cd.cpython-314-darwin.so",
         "kind": "file",
-        "size": 184624,
+        "size": 184800,
         "mode": 493,
-        "sha256": "003513c67ca52117a43993fe9197bf60898509360f334c3d008dee1a623f5f40",
+        "sha256": "0758d94f67b839d437e812fc758291d9174c3249d8ce49a0cf7efe2126075614",
         "owner": "shared"
       },
       {
         "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/charset_normalizer/md.cpython-314-darwin.so",
         "kind": "file",
-        "size": 267088,
+        "size": 267264,
         "mode": 493,
-        "sha256": "3251f53053c3a8d9f250857c734d994d878b501439e1f2a1b8b8cb5276ee2fef",
+        "sha256": "a5fddf7dc1dbf3cc9c14cff6dbed8fd0702051f78741f3220c9c349a41b63d57",
         "owner": "shared"
       },
       {
@@ -2370,9 +2244,9 @@
       {
         "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/ctranslate2/.dylibs/libctranslate2.4.8.0.dylib",
         "kind": "file",
-        "size": 2953680,
+        "size": 2953888,
         "mode": 493,
-        "sha256": "80836b04ee543119b65c144f4a45b142c1ac2479188f1deae27e9367ef51ff63",
+        "sha256": "18e4156e9590df3507bb1d8bfc9e0557a79b339f04b7152ea9799fd9dd090549",
         "owner": "shared"
       },
       {
@@ -2386,9 +2260,9 @@
       {
         "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/ctranslate2/_ext.cpython-314-darwin.so",
         "kind": "file",
-        "size": 1617040,
+        "size": 1617216,
         "mode": 493,
-        "sha256": "9bd385be904856bf8029176ba2d89541f85e256e1430c03b3c59cf8f43ee7238",
+        "sha256": "4b3ffc9d071fa32f3caa28b5e1dd15382626910a5d8fa36c04495303f88ed95e",
         "owner": "shared"
       },
       {
@@ -2770,9 +2644,9 @@
       {
         "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/google/_upb/_message.abi3.so",
         "kind": "file",
-        "size": 367696,
+        "size": 367872,
         "mode": 493,
-        "sha256": "9a20086a80be3ab3079a1c79305e071453a53266f0cc43648531841390e01889",
+        "sha256": "2198de89ef47d1a043d56321641dadbb894e7124fcbc5d207420003656350c57",
         "owner": "shared"
       },
       {
@@ -2786,65 +2660,65 @@
       {
         "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/hf_xet/hf_xet.abi3.so",
         "kind": "file",
-        "size": 7818800,
+        "size": 7818976,
         "mode": 493,
-        "sha256": "43cda0360f30649b5de97800edf149dee602fba9a7de18eb66757555900b698b",
+        "sha256": "765883cf8b9e9af39364e0d0dcdbd452378fc4fe5ac6424d248d8b34a7650468",
         "owner": "shared"
       },
       {
         "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/libcrypto.3.dylib",
         "kind": "file",
-        "size": 4845712,
+        "size": 4845888,
         "mode": 493,
-        "sha256": "00cec405286530f4c5142db0a2b4337b2841ea3bab2199aa15a630d44bd974b6",
+        "sha256": "d369a437d1020055920eb259b9c865ab213051c88772d71c14cd6e5f529c6cb2",
         "owner": "shared"
       },
       {
         "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/libctranslate2.4.8.0.dylib",
         "kind": "file",
-        "size": 2953680,
+        "size": 2953888,
         "mode": 493,
-        "sha256": "80836b04ee543119b65c144f4a45b142c1ac2479188f1deae27e9367ef51ff63",
+        "sha256": "7512972ecd21374452da50d2e7693b3789cc2d9f2d1d458d157ce4563c1d3d40",
         "owner": "shared"
       },
       {
         "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/liblzma.5.dylib",
         "kind": "file",
-        "size": 184512,
+        "size": 184688,
         "mode": 493,
-        "sha256": "ec4bde365cf42b434b83499ca668abc755576d01e0bf750b54cd2238163fc4eb",
+        "sha256": "c98239f7e82362e54581f337369f71a2a1bb46db44bb8dbcae23f89e11e578ff",
         "owner": "shared"
       },
       {
         "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/libmpdec.4.dylib",
         "kind": "file",
-        "size": 188176,
+        "size": 188352,
         "mode": 493,
-        "sha256": "6767d6c8f1a20e74c0dd42b2ed5abeb2343c3eedd1b3d41ec14b2ef30c2e942d",
+        "sha256": "994df88c8e8534d00a04e8a676f953ae0bf1bb3acb5b9b162c3e0e9b9c516fc6",
         "owner": "shared"
       },
       {
         "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/libsqlite3.dylib",
         "kind": "file",
-        "size": 1270496,
+        "size": 1270704,
         "mode": 493,
-        "sha256": "a9ea01a16da8cff675f3fb184a248e886ac817dda84c80d876e663dc7ebfbec8",
+        "sha256": "fb54f3b8cb71c6e7fde637d3e15f962b292915b17fae6c8b109b484c7a35ea80",
         "owner": "shared"
       },
       {
         "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/libssl.3.dylib",
         "kind": "file",
-        "size": 884560,
+        "size": 884720,
         "mode": 493,
-        "sha256": "7bc4c3a34a7f6b90eb3715de8ccb76bf0262882b9c3fb5dc2bdb13a30b0fe0bf",
+        "sha256": "eeafe90ffcb6d83f00b79e4eaee682cc9411f227b15e905f65e625a2d140932e",
         "owner": "shared"
       },
       {
         "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/libzstd.1.dylib",
         "kind": "file",
-        "size": 649648,
+        "size": 649824,
         "mode": 493,
-        "sha256": "2302cf00b428bd687c9df5fe936afdc6c7e5b0ced871d9f72181c344d1f5c39e",
+        "sha256": "980b8a2f0850518d22f3c10079f47f0784adfce742a265041e15ff4f8dee7658",
         "owner": "shared"
       },
       {
@@ -2922,9 +2796,9 @@
       {
         "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/markupsafe/_speedups.cpython-314-darwin.so",
         "kind": "file",
-        "size": 68464,
+        "size": 68656,
         "mode": 493,
-        "sha256": "ae5880884b4e675e902a21ae9717b8f9d100c3c783cdb42d68070f5be2c740aa",
+        "sha256": "3587acf35a6b0ffc81eb97a86392e2e5da9d3d46c72cba9333971c3d55497bd4",
         "owner": "shared"
       },
       {
@@ -3354,17 +3228,17 @@
       {
         "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/numpy/_core/_multiarray_tests.cpython-314-darwin.so",
         "kind": "file",
-        "size": 138416,
+        "size": 138608,
         "mode": 493,
-        "sha256": "fdff8663dc0da89c95352ea5cf751b48a8c4e59949cd941aa66a52b687cc64ab",
+        "sha256": "a6e0bc8606f903e2d1c67fd5e0dce6c2ec7f84f6bddae66d8744138a40c2820c",
         "owner": "shared"
       },
       {
         "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/numpy/_core/_multiarray_umath.cpython-314-darwin.so",
         "kind": "file",
-        "size": 4008128,
+        "size": 4008320,
         "mode": 493,
-        "sha256": "38458c9cc355631cb5b897fc48f08a77e75e1a6aa0b15045c1b80568b8f040e1",
+        "sha256": "dba9b2d4176cf862dea7c8b09b10fc5f98655cd9408207b8d15d8027bc9816c2",
         "owner": "shared"
       },
       {
@@ -3378,9 +3252,9 @@
       {
         "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/numpy/fft/_pocketfft_umath.cpython-314-darwin.so",
         "kind": "file",
-        "size": 346096,
+        "size": 346288,
         "mode": 493,
-        "sha256": "48da636c0777958376110fb6be700159b8de420d4fb0496831a80f5f35df5df9",
+        "sha256": "1374ed60f2c8fab55f19385410938638f8fbb1220565722473b8f21deb97ad02",
         "owner": "shared"
       },
       {
@@ -3394,9 +3268,9 @@
       {
         "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/numpy/linalg/_umath_linalg.cpython-314-darwin.so",
         "kind": "file",
-        "size": 172096,
+        "size": 172272,
         "mode": 493,
-        "sha256": "70456a157129223752cc068632e94399e946a7729d0f4a6b27b91b6e905c11a3",
+        "sha256": "6f2a5bee5d5a2aa331e04e76c6122cd3a861dbba062fd2f20f35bca940a884b8",
         "owner": "shared"
       },
       {
@@ -3410,73 +3284,73 @@
       {
         "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/numpy/random/_bounded_integers.cpython-314-darwin.so",
         "kind": "file",
-        "size": 330656,
+        "size": 330848,
         "mode": 493,
-        "sha256": "05fdd4cb8e817a2c8b578fe1ef5fd66ef10df0140f2c309e6eeb59ddaad158ca",
+        "sha256": "b8deeeef0b1b40fc687798b6493df0d40fa550e110d2a82e7fc14350b8e44ea4",
         "owner": "shared"
       },
       {
         "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/numpy/random/_common.cpython-314-darwin.so",
         "kind": "file",
-        "size": 267296,
+        "size": 267488,
         "mode": 493,
-        "sha256": "fc388a543014fb572a45ff95a1c504f5184038cce428f1f70c3178e592c52329",
+        "sha256": "03f44c285dd6448d7785d6c63051ec343565b0080fcd4de4f9a8587fbf14932c",
         "owner": "shared"
       },
       {
         "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/numpy/random/_generator.cpython-314-darwin.so",
         "kind": "file",
-        "size": 721744,
+        "size": 721936,
         "mode": 493,
-        "sha256": "de416ac61da7ea936372fd8255a92a17802a87875131f9122cb0c9a7783582f9",
+        "sha256": "b1459d3618b08b02f256bcff91593adc550181430bd02457e560433f64fce1c9",
         "owner": "shared"
       },
       {
         "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/numpy/random/_mt19937.cpython-314-darwin.so",
         "kind": "file",
-        "size": 167344,
+        "size": 167536,
         "mode": 493,
-        "sha256": "b37c7c5d185279081c764e0c9a6f432d44385b655a86da43bbb9eb6849d0f82d",
+        "sha256": "78c5ebf72f4e2fc9d3eebb352b1fabbcf403da5468fd806d3117c37ec594763d",
         "owner": "shared"
       },
       {
         "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/numpy/random/_pcg64.cpython-314-darwin.so",
         "kind": "file",
-        "size": 169776,
+        "size": 169968,
         "mode": 493,
-        "sha256": "165b06f980bfafb0507c89a4f8bd4daaba86eb1dd7dfd00649ca1896afd64aef",
+        "sha256": "cff7aa64ba6b532e07503af53f54680d33490b77359f59929a02f87ec57f17cc",
         "owner": "shared"
       },
       {
         "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/numpy/random/_philox.cpython-314-darwin.so",
         "kind": "file",
-        "size": 151136,
+        "size": 151328,
         "mode": 493,
-        "sha256": "909eb55c4c74d4d3de060d81380917bfb1be30b9104b9d35fbce31a78b78b761",
+        "sha256": "d8f596c3f7c9c175571632e0fb72eb1ac9417f1b73c03c4f82fc91030444920d",
         "owner": "shared"
       },
       {
         "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/numpy/random/_sfc64.cpython-314-darwin.so",
         "kind": "file",
-        "size": 115760,
+        "size": 115952,
         "mode": 493,
-        "sha256": "78c36c6e637c7bc3d3837faaf232eb11197ca64b195efbf0dd5755ff44d14f6f",
+        "sha256": "adc199a57e87e6cc8f2191d616e8602aa78742d07956265917ad2c963bd916ce",
         "owner": "shared"
       },
       {
         "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/numpy/random/bit_generator.cpython-314-darwin.so",
         "kind": "file",
-        "size": 243360,
+        "size": 243536,
         "mode": 493,
-        "sha256": "4a3e6f4fa097fa71d48c9f0ea172d09a9a658e448da0487f19b21c514ec40058",
+        "sha256": "4accc47f9ade963d61ebeadfac51882bc3befa9b2d530d43d6cec08e4f0e263a",
         "owner": "shared"
       },
       {
         "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/numpy/random/mtrand.cpython-314-darwin.so",
         "kind": "file",
-        "size": 612400,
+        "size": 612592,
         "mode": 493,
-        "sha256": "14c56d3d45c3ffe195c1b5c2dd869f9883089b67c42e040ba815e6d03e824513",
+        "sha256": "285891e68a4fb0b9e34e79d4283003f90ec7fde31babb0bf50ef6b6b0b2bb4f8",
         "owner": "shared"
       },
       {
@@ -3498,17 +3372,17 @@
       {
         "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/onnxruntime/capi/libonnxruntime.1.30.0.dylib",
         "kind": "file",
-        "size": 33034608,
+        "size": 33034768,
         "mode": 493,
-        "sha256": "e44f95bebbd31717626f3553e66a79614a14ffe3bf84746d2d6c569332bda571",
+        "sha256": "af5e3157f0faf9250203cf73fd36b12895f3bd90470a5991b40a27cd57899a1d",
         "owner": "shared"
       },
       {
         "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/onnxruntime/capi/onnxruntime_pybind11_state.so",
         "kind": "file",
-        "size": 40603616,
+        "size": 40603840,
         "mode": 493,
-        "sha256": "8136caa3da9045592d680fae949e2c9df7eb2fada592f205e5d8c111fc92f518",
+        "sha256": "471e4316aa7460affa8a76c54dea37cd598c2474f9d03fc74473eae4f94378b0",
         "owner": "shared"
       },
       {
@@ -3538,417 +3412,417 @@
       {
         "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/python3.14/lib-dynload/_asyncio.cpython-314-darwin.so",
         "kind": "file",
-        "size": 119456,
+        "size": 119648,
         "mode": 493,
-        "sha256": "9a14b77d04f2299ad5afcc9412a9816668a61ab39c71d4304fcb16d92fe28335",
+        "sha256": "649f7e98f8947aa15b7edc98397a515984f380a7bff40746f14c8a33a044cd58",
         "owner": "shared"
       },
       {
         "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/python3.14/lib-dynload/_bisect.cpython-314-darwin.so",
         "kind": "file",
-        "size": 70752,
+        "size": 70944,
         "mode": 493,
-        "sha256": "570df2f12cfc50484cc93fed60f19e2dd37782daaca8b7753340ed15140dcd27",
+        "sha256": "e0eadc134c86341a73f8fd716d2837c97de441310116e31672f92f8a0469bc0a",
         "owner": "shared"
       },
       {
         "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/python3.14/lib-dynload/_blake2.cpython-314-darwin.so",
         "kind": "file",
-        "size": 89632,
+        "size": 89824,
         "mode": 493,
-        "sha256": "111cad4afde2eac1102dd765c142098df9aef4f003ce5820c2c86ea537ce71eb",
+        "sha256": "bf623b9d2b1936c9ce3bbd90992ce81755d9099df805685b9c75a383b184126e",
         "owner": "shared"
       },
       {
         "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/python3.14/lib-dynload/_bz2.cpython-314-darwin.so",
         "kind": "file",
-        "size": 72736,
+        "size": 72912,
         "mode": 493,
-        "sha256": "c08a699cd3f75480db139ae8f4e2a91b57bede7c08a5ed4771a64bec03b1d65f",
+        "sha256": "4ba62482341ea85c9c8508024fa1336105ffd5f6c33a81085bc66634fbdfd57a",
         "owner": "shared"
       },
       {
         "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/python3.14/lib-dynload/_codecs_cn.cpython-314-darwin.so",
         "kind": "file",
-        "size": 185248,
+        "size": 185440,
         "mode": 493,
-        "sha256": "3b378a3b606a67ff2dff596dbd3f87a55ebe1286216ddf7bb7081c255928a1ab",
+        "sha256": "1ced9436cdd07ecb880e9001cce7ffd52101b7eb16e1138b6439c1d3257d57ee",
         "owner": "shared"
       },
       {
         "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/python3.14/lib-dynload/_codecs_hk.cpython-314-darwin.so",
         "kind": "file",
-        "size": 201760,
+        "size": 201952,
         "mode": 493,
-        "sha256": "468537ca2ce735f351cb728d6292848a40d72c0368fa898d201a5c51a5a1d124",
+        "sha256": "8a98e71af3647807b6a07462b32fab428197a7deced423586be804eaa580a54e",
         "owner": "shared"
       },
       {
         "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/python3.14/lib-dynload/_codecs_iso2022.cpython-314-darwin.so",
         "kind": "file",
-        "size": 72016,
+        "size": 72208,
         "mode": 493,
-        "sha256": "3e94857a1ada2e2b30a234154e711b4869abe686d3baab5073a1fe47f0336538",
+        "sha256": "fa7dc725ca58a2a293b9da26138fe168ece627b7ab2674d7b706c11ecd2a63c5",
         "owner": "shared"
       },
       {
         "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/python3.14/lib-dynload/_codecs_jp.cpython-314-darwin.so",
         "kind": "file",
-        "size": 301104,
+        "size": 301296,
         "mode": 493,
-        "sha256": "ce92efc86ca251e7ba012a73501e6655ae3cad8f05735080771ab30c0e10cb1b",
+        "sha256": "c186a5fc999f46acad3722742549a11dea5fd1b800e2b7b95cb9a56bb85af28a",
         "owner": "shared"
       },
       {
         "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/python3.14/lib-dynload/_codecs_kr.cpython-314-darwin.so",
         "kind": "file",
-        "size": 168912,
+        "size": 169104,
         "mode": 493,
-        "sha256": "798e5f2874590126ff3a7465ab8c5ef6cc556f50b30c225a39c3a65363854193",
+        "sha256": "c69c5da38be0692ea7ea47d7392a3b7dcea0804b354a72bc3053636a615161bf",
         "owner": "shared"
       },
       {
         "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/python3.14/lib-dynload/_codecs_tw.cpython-314-darwin.so",
         "kind": "file",
-        "size": 168416,
+        "size": 168608,
         "mode": 493,
-        "sha256": "cbbe68dfa036723b33c985bf4533e97527014f341801cc0244cf11f80cfa2afb",
+        "sha256": "2adabaea3e4ee0e22ab8f36a2a3f94f4df9197f7dfff105ec8bd37cbd0e1058b",
         "owner": "shared"
       },
       {
         "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/python3.14/lib-dynload/_csv.cpython-314-darwin.so",
         "kind": "file",
-        "size": 91248,
+        "size": 91424,
         "mode": 493,
-        "sha256": "ebb615f4a9179c192c081654c956087c7474c092b31662635fc3cab5b29cd98b",
+        "sha256": "1871241daac109cd1010df1fb0395ceef613ed2dd69cd6686406441bea70b2f7",
         "owner": "shared"
       },
       {
         "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/python3.14/lib-dynload/_ctypes.cpython-314-darwin.so",
         "kind": "file",
-        "size": 179664,
+        "size": 179856,
         "mode": 493,
-        "sha256": "454ae6bea225a20d159dcaf3546f7c77572130c3e9adb35a55bb9797049e852b",
+        "sha256": "743b9de8fd40d1796c53cebca8321006cc7d48ab706dea2ca759acc943723bf4",
         "owner": "shared"
       },
       {
         "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/python3.14/lib-dynload/_decimal.cpython-314-darwin.so",
         "kind": "file",
-        "size": 211456,
+        "size": 211648,
         "mode": 493,
-        "sha256": "1bc1f7852fc0dd43c6ca71c1cb12abe2ca99e01822b1a5a9d6f74f2c088ff52d",
+        "sha256": "45b8202272f7536dec5327231b1cc65d70cdbaa7ad894334855d37c32154820a",
         "owner": "shared"
       },
       {
         "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/python3.14/lib-dynload/_hashlib.cpython-314-darwin.so",
         "kind": "file",
-        "size": 97968,
+        "size": 98160,
         "mode": 493,
-        "sha256": "73d08a7eea6548f37ca553b12d2ad9061cabc136164d2c94438c4c72a28bd839",
+        "sha256": "6891775145ea3b2ab23fc928ddfea6d49edcb86bcd21a7fffd23872249e316d4",
         "owner": "shared"
       },
       {
         "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/python3.14/lib-dynload/_heapq.cpython-314-darwin.so",
         "kind": "file",
-        "size": 69936,
+        "size": 70128,
         "mode": 493,
-        "sha256": "9b2b9261c8c45a4365d24f985f238a77a52405784e70b7c8815c15279f8fb3fc",
+        "sha256": "49cb97d0856d0fd310d7b6e2578a773004f0fec6a99b3350b731bf97fb0da3fa",
         "owner": "shared"
       },
       {
         "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/python3.14/lib-dynload/_hmac.cpython-314-darwin.so",
         "kind": "file",
-        "size": 146096,
+        "size": 146272,
         "mode": 493,
-        "sha256": "c86383d1eab93c3b53e07fb5b875888e6c5129aaf6a9ff04e6167098306dd455",
+        "sha256": "0c26bdf9794140fb45d2f4d5d221756d4c3fd55b83850f11c8c0dbab69124c08",
         "owner": "shared"
       },
       {
         "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/python3.14/lib-dynload/_interpqueues.cpython-314-darwin.so",
         "kind": "file",
-        "size": 74752,
+        "size": 74928,
         "mode": 493,
-        "sha256": "dc56542c8588fedb9c2d8cf06686969d76b690d31ff8acc6ad1a09db358982df",
+        "sha256": "c3d06343a467b2e145a40888d5afb1c54da3be55c8a05e6200a6de4a03dbdb5f",
         "owner": "shared"
       },
       {
         "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/python3.14/lib-dynload/_interpreters.cpython-314-darwin.so",
         "kind": "file",
-        "size": 95104,
+        "size": 95280,
         "mode": 493,
-        "sha256": "dcdc42954e0ff9e8205e48343f7683f299a2d73e1820932f77fbe8a42ad82a46",
+        "sha256": "5c0861c671e6d6344ad4b28df88368ccce027206e1fc85ec6ae4eb3425a52530",
         "owner": "shared"
       },
       {
         "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/python3.14/lib-dynload/_json.cpython-314-darwin.so",
         "kind": "file",
-        "size": 90496,
+        "size": 90672,
         "mode": 493,
-        "sha256": "df902347d2fe2e7a1d47441cc81655307a99f3edb97067fc5b70e5c60cce74f9",
+        "sha256": "9da169cec129ee88399071b637203cc5d21b37822a37e4e735b9807adcc398c3",
         "owner": "shared"
       },
       {
         "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/python3.14/lib-dynload/_lzma.cpython-314-darwin.so",
         "kind": "file",
-        "size": 92256,
+        "size": 92432,
         "mode": 493,
-        "sha256": "8c132a42aff96667adc6124786fcba45bfa514e85b952b5da75530dbd5856aa7",
+        "sha256": "ff2211e6c908d979c376a12d0882c952a7a808b564603a65aaf6f755e80fc937",
         "owner": "shared"
       },
       {
         "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/python3.14/lib-dynload/_md5.cpython-314-darwin.so",
         "kind": "file",
-        "size": 71536,
+        "size": 71712,
         "mode": 493,
-        "sha256": "1954dac7b0061682d851cc8cf819ffd1a6297ceca5098d85de5d77be1c7d163b",
+        "sha256": "5be6723a6020f88912b33cd9afe81191a44389867ab84538541e8df58db88134",
         "owner": "shared"
       },
       {
         "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/python3.14/lib-dynload/_multibytecodec.cpython-314-darwin.so",
         "kind": "file",
-        "size": 96224,
+        "size": 96416,
         "mode": 493,
-        "sha256": "d3295cbc0258852eb79fef81fe9ac3f74da1462df137db65ac1abd8818fec722",
+        "sha256": "cc2956631710506069b5688d3b6a2dd2cd7132ccbfea3b64819a3140bd2fb638",
         "owner": "shared"
       },
       {
         "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/python3.14/lib-dynload/_multiprocessing.cpython-314-darwin.so",
         "kind": "file",
-        "size": 73600,
+        "size": 73792,
         "mode": 493,
-        "sha256": "50745eb0a14b301c82ff8fb68164df6c7f66b2b5a058431cd2922c826fd885f4",
+        "sha256": "68f12fff5f47b60f146d6f6070f0d649445cba26c67e050efac4edbf228fc987",
         "owner": "shared"
       },
       {
         "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/python3.14/lib-dynload/_pickle.cpython-314-darwin.so",
         "kind": "file",
-        "size": 169152,
+        "size": 169344,
         "mode": 493,
-        "sha256": "b9ca4c1e56d123d5ba95d4173636a2fed15181ab57eb7d7c5135d0603b2c5c73",
+        "sha256": "abe57f5ec7afecb3552fd4a2e46ad702f6b0bf07860bdf43ca39e06c991f99dc",
         "owner": "shared"
       },
       {
         "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/python3.14/lib-dynload/_posixshmem.cpython-314-darwin.so",
         "kind": "file",
-        "size": 69456,
+        "size": 69648,
         "mode": 493,
-        "sha256": "68cffca850476a11c9d5765857e0d17274674382a7a305a0cd8eb06c1f144def",
+        "sha256": "31b0a719508e61be786e6b208be9ddb21fce013a953fc788804d24c816512349",
         "owner": "shared"
       },
       {
         "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/python3.14/lib-dynload/_posixsubprocess.cpython-314-darwin.so",
         "kind": "file",
-        "size": 72464,
+        "size": 72656,
         "mode": 493,
-        "sha256": "ae0b09a2e523fa4c2679420e422c4241a12c09307b09d11901c36420925e13f8",
+        "sha256": "91f4ea13bd654898fc7648496521f594f5137c55ef2abccc1d336f840ab8e339",
         "owner": "shared"
       },
       {
         "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/python3.14/lib-dynload/_queue.cpython-314-darwin.so",
         "kind": "file",
-        "size": 71872,
+        "size": 72064,
         "mode": 493,
-        "sha256": "46850bc5d5bf217f9172295918a67af1f1d51815337d6c24444a052a76a62455",
+        "sha256": "7dcc2c5b4664eb075925044344db8d4dd00cfc8b7ac1588e348fe28a9d84bca5",
         "owner": "shared"
       },
       {
         "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/python3.14/lib-dynload/_random.cpython-314-darwin.so",
         "kind": "file",
-        "size": 71632,
+        "size": 71824,
         "mode": 493,
-        "sha256": "b69f4596a42e15ba5ccc531436532d501f153b27054c4f12813e8ec3c0e40905",
+        "sha256": "60278e61f02f9e76445b80f0efa8adeddd6df8bd270e044722e60ae7737213c9",
         "owner": "shared"
       },
       {
         "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/python3.14/lib-dynload/_scproxy.cpython-314-darwin.so",
         "kind": "file",
-        "size": 71056,
+        "size": 71248,
         "mode": 493,
-        "sha256": "e1ee7b8efd145a1e830e988ae93c16ca7961240c08a4b007286faa47318de97e",
+        "sha256": "f516e118b2f6321ca9303cc42281d7aa51c38548352d9b74847bb209665b2916",
         "owner": "shared"
       },
       {
         "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/python3.14/lib-dynload/_sha1.cpython-314-darwin.so",
         "kind": "file",
-        "size": 71520,
+        "size": 71696,
         "mode": 493,
-        "sha256": "25353cc7d70c66577f5009273a48170a6ce2b557b489ed16fa28fd2419d6dba9",
+        "sha256": "0c6b7354a98370050cfa5247acca52ba8a93183c126876c99b0539c70a0aeff0",
         "owner": "shared"
       },
       {
         "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/python3.14/lib-dynload/_sha2.cpython-314-darwin.so",
         "kind": "file",
-        "size": 89504,
+        "size": 89680,
         "mode": 493,
-        "sha256": "3ea2429ff86399205ec78b49a1567f837dd8f8a9916323235a3fb1486bd69abc",
+        "sha256": "7e3483f75bb0d1d158ba93f251e3aa86daec906d8b018b26722bbb441e1fdae3",
         "owner": "shared"
       },
       {
         "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/python3.14/lib-dynload/_sha3.cpython-314-darwin.so",
         "kind": "file",
-        "size": 73568,
+        "size": 73744,
         "mode": 493,
-        "sha256": "8625d876ad5215e5b146727b904e2fc10fbd30e608ce2b5ebddd26c041788d52",
+        "sha256": "c6e7d004c9555169b5e659708d93bcb6b06f5b65f5eea061d96d5b7e69e5d3af",
         "owner": "shared"
       },
       {
         "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/python3.14/lib-dynload/_socket.cpython-314-darwin.so",
         "kind": "file",
-        "size": 133152,
+        "size": 133344,
         "mode": 493,
-        "sha256": "57c6233d4962a9aa427a5226845f012455d24eb3ae72aa2261e9067986abb3a2",
+        "sha256": "1261df5568bdae29cc300b0422e3ccedee80f997351452db487b72c3e751c33a",
         "owner": "shared"
       },
       {
         "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/python3.14/lib-dynload/_sqlite3.cpython-314-darwin.so",
         "kind": "file",
-        "size": 165840,
+        "size": 166032,
         "mode": 493,
-        "sha256": "0705533bf837dc9e1f63145c6c227b0f24ec16c91978e6fe1380af3fb678e24a",
+        "sha256": "795860dfb87a6fa9d35b8cd3b90b5a6b381f99fc70eb75ecd92f0091b8479a36",
         "owner": "shared"
       },
       {
         "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/python3.14/lib-dynload/_ssl.cpython-314-darwin.so",
         "kind": "file",
-        "size": 222128,
+        "size": 222304,
         "mode": 493,
-        "sha256": "63cf0c27deaa2970378fbe54b025143c01389bf907afac2dc28a6780e057066c",
+        "sha256": "abffd7cd2301b869539bbf09571048b92c320a54214992c6190650d4587b0439",
         "owner": "shared"
       },
       {
         "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/python3.14/lib-dynload/_statistics.cpython-314-darwin.so",
         "kind": "file",
-        "size": 68528,
+        "size": 68720,
         "mode": 493,
-        "sha256": "f07da6f839feaa9fb3492bc55f9107984bb102adf2773f1e37425abbca7e4d79",
+        "sha256": "95d0fecc261e44d1ad33887b529cd369067fc88b3f65d089cff18015683fe5ca",
         "owner": "shared"
       },
       {
         "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/python3.14/lib-dynload/_struct.cpython-314-darwin.so",
         "kind": "file",
-        "size": 95360,
+        "size": 95552,
         "mode": 493,
-        "sha256": "7f5bd3369b09fbd86158b86503464703e1ac6af018ca8aece66b5fc3fc4ea294",
+        "sha256": "4d4b28044f0ecfbb8b1f13f0082bdcbd898d3fe56eff41e603adc08cd6a71273",
         "owner": "shared"
       },
       {
         "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/python3.14/lib-dynload/_uuid.cpython-314-darwin.so",
         "kind": "file",
-        "size": 68352,
+        "size": 68528,
         "mode": 493,
-        "sha256": "7ab16932a0714e583813ec44881db9a223ac34ee36101df5eeb2141be9e13793",
+        "sha256": "062f9002846350cf72e3e23289ba7e37b4dea7aa2fab26d314465724fc322b9d",
         "owner": "shared"
       },
       {
         "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/python3.14/lib-dynload/_zstd.cpython-314-darwin.so",
         "kind": "file",
-        "size": 114176,
+        "size": 114352,
         "mode": 493,
-        "sha256": "19268ad1a16b5b733c0c22f273164ba2078fd6114a7517579de5ab490b5ffa41",
+        "sha256": "3ac76e55d9f0a5b91bc188485e2557b256fcb573646c96b27ee7ce2c4801883f",
         "owner": "shared"
       },
       {
         "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/python3.14/lib-dynload/array.cpython-314-darwin.so",
         "kind": "file",
-        "size": 113888,
+        "size": 114064,
         "mode": 493,
-        "sha256": "cd20648fac6743d066c5c000a69909f9dccd2677e87bb3dff91fa71126f2cd6a",
+        "sha256": "ecd8b14fcaa8c42e38d1c26c0062b5b89e156187445589a2650647a805e3921b",
         "owner": "shared"
       },
       {
         "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/python3.14/lib-dynload/binascii.cpython-314-darwin.so",
         "kind": "file",
-        "size": 72096,
+        "size": 72288,
         "mode": 493,
-        "sha256": "804b8ac1f28bd9973912ff743ef72dac3ddff09681ad61bb332989e3e77c81be",
+        "sha256": "4f75c9b8dbe698285a9e3beac4732029ef9e728a8cf9153988b9f26db0fd3e80",
         "owner": "shared"
       },
       {
         "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/python3.14/lib-dynload/fcntl.cpython-314-darwin.so",
         "kind": "file",
-        "size": 70832,
+        "size": 71008,
         "mode": 493,
-        "sha256": "85a93878e41290d5abdbc6e78c5d30aeb437dbee834fd1ea591a72bcbc6f72be",
+        "sha256": "0f584e1d728de3cb1e4d26e43bc85c433fbb90e9f599d4bda0a210dd0b412ee7",
         "owner": "shared"
       },
       {
         "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/python3.14/lib-dynload/grp.cpython-314-darwin.so",
         "kind": "file",
-        "size": 70928,
+        "size": 71104,
         "mode": 493,
-        "sha256": "63949431579ecc50b20ab28c9b48e593b1edb51badc5dc74af4cfbf9a9c994e8",
+        "sha256": "e3520280b494de69187f2cd38a3d9802d2f64537e10601ba3885b01cd70111c9",
         "owner": "shared"
       },
       {
         "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/python3.14/lib-dynload/math.cpython-314-darwin.so",
         "kind": "file",
-        "size": 110880,
+        "size": 111056,
         "mode": 493,
-        "sha256": "7c5fcb69bcbf45fd441ad1456e3980f17bed777fe7fb52ec571c405ca38a6a1c",
+        "sha256": "93be9627464f7876a0d9b60ca54e9702f464a4686b725e2aa13197fbad033885",
         "owner": "shared"
       },
       {
         "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/python3.14/lib-dynload/mmap.cpython-314-darwin.so",
         "kind": "file",
-        "size": 90848,
+        "size": 91024,
         "mode": 493,
-        "sha256": "09431e964c897e703d167576aeeb22e0f33b2309e2bca65453cad9a9110d3dca",
+        "sha256": "02587bf28816bdc1fa13cb3c4418e45ae5c99382ab1d49de8a900490eee6fdd2",
         "owner": "shared"
       },
       {
         "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/python3.14/lib-dynload/pyexpat.cpython-314-darwin.so",
         "kind": "file",
-        "size": 118960,
+        "size": 119152,
         "mode": 493,
-        "sha256": "04be9ce05aef2effc089a3a6d36978690bf78961b1d704ae856da561f5f781b6",
+        "sha256": "90bcac04e00ffd162202bd3e07206c275c9b31047e843254967a38c1df115cad",
         "owner": "shared"
       },
       {
         "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/python3.14/lib-dynload/readline.cpython-314-darwin.so",
         "kind": "file",
-        "size": 94816,
+        "size": 95008,
         "mode": 493,
-        "sha256": "9a3727a0148fb1750ed9593af0303c3710d50cb16e479cf0e6f95ef731dd9135",
+        "sha256": "ebffef4f1188c6fba7cad4c8f491287ef7024c63311829a32d422c081ff17871",
         "owner": "shared"
       },
       {
         "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/python3.14/lib-dynload/resource.cpython-314-darwin.so",
         "kind": "file",
-        "size": 71024,
+        "size": 71216,
         "mode": 493,
-        "sha256": "fd12617dc836138474385c5446f9445ac14a4ed7517e8e984baa9c7105dc6d30",
+        "sha256": "dd292e638ea797d3932283174cf1d619518abe0fc0d359fe5a1d1717bd3283c7",
         "owner": "shared"
       },
       {
         "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/python3.14/lib-dynload/select.cpython-314-darwin.so",
         "kind": "file",
-        "size": 92544,
+        "size": 92736,
         "mode": 493,
-        "sha256": "6be43b32b36dfe8ecdd942d3fae88887b80b34477dba229e6c233735deee8fad",
+        "sha256": "207da7e61271b0e4c554c8f20b80b676f3189b0c89841bcda7ad81c5b1d87b4e",
         "owner": "shared"
       },
       {
         "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/python3.14/lib-dynload/termios.cpython-314-darwin.so",
         "kind": "file",
-        "size": 71952,
+        "size": 72144,
         "mode": 493,
-        "sha256": "f066925d40349416c20b181c53039dce361d94e7073f04196c127783e8bc6a00",
+        "sha256": "a94c096b26dfa18bf3f2e82befaa324c0163f5fc37a8f19e74b17cdb50231f7e",
         "owner": "shared"
       },
       {
         "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/python3.14/lib-dynload/unicodedata.cpython-314-darwin.so",
         "kind": "file",
-        "size": 797088,
+        "size": 797280,
         "mode": 493,
-        "sha256": "23fdfb5b0f5a162f321720938b319d812fb602e2a76a1fd2dd25e3c00c0af19e",
+        "sha256": "6f45311d5d4247fb86962dd39e43f2c737969cedc574788184c13e7fcde0326f",
         "owner": "shared"
       },
       {
         "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/python3.14/lib-dynload/zlib.cpython-314-darwin.so",
         "kind": "file",
-        "size": 93728,
+        "size": 93904,
         "mode": 493,
-        "sha256": "d3a806ecf18da3b1ae060411d970150dc6ec836baf1f2a3974f65d969879ab12",
+        "sha256": "d8d62d14fec8fd4b23e333c7ea45fbbf45cd85b867fe76ea49ac00803c66ae2d",
         "owner": "shared"
       },
       {
@@ -3962,9 +3836,9 @@
       {
         "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/safetensors/_safetensors_rust.abi3.so",
         "kind": "file",
-        "size": 1103616,
+        "size": 1103792,
         "mode": 493,
-        "sha256": "2c4bc0bb09a95926134e5731e61d63ee762f66b7570290b1ccc7bfa620d66b62",
+        "sha256": "969ab847e9e52f406e4cdc440eaa995671a953d42c5e5226f699eb394ccef38f",
         "owner": "shared"
       },
       {
@@ -4042,9 +3916,9 @@
       {
         "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/sentencepiece/_sentencepiece.cpython-314-darwin.so",
         "kind": "file",
-        "size": 2047376,
+        "size": 2047568,
         "mode": 493,
-        "sha256": "a0399171bf510b04b4a871033657280698a46847a39d9907ed8df36ae5e82485",
+        "sha256": "29cc7a747a3d4610bd533476955b2839ff14a4d8c4e7371fe4822126234574da",
         "owner": "shared"
       },
       {
@@ -4106,9 +3980,9 @@
       {
         "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/tokenizers/tokenizers.abi3.so",
         "kind": "file",
-        "size": 8231120,
+        "size": 8231296,
         "mode": 493,
-        "sha256": "6b74c3e8cbe94b0efa019987aff9e25ff0eb545f04172a35900e2a14f9f61d6e",
+        "sha256": "e4b4b6c20bfc1b151f1f67573f3d49a6d921334a75ff1af5977d008f210fd97e",
         "owner": "shared"
       },
       {
@@ -4194,25 +4068,25 @@
       {
         "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/_internal/yaml/_yaml.cpython-314-darwin.so",
         "kind": "file",
-        "size": 397632,
+        "size": 397808,
         "mode": 493,
-        "sha256": "2410d927de692f1e44ab64cff805f39cf42c8e6881351b1954b7de743bf2bf83",
+        "sha256": "7c9986637398f1e8994a09d9259c6b084abf921e22ee7f5df4c3a272551e2bcd",
         "owner": "shared"
       },
       {
         "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/afs-language",
         "kind": "file",
-        "size": 7795520,
+        "size": 7796112,
         "mode": 493,
-        "sha256": "475b5093815fd88543b30d397e0156f0dd184bc9c8bfd58a9a67d519315ea99b",
+        "sha256": "e37edef3bfc72bccff982c3fb2503cd201a99e71f37c23eb93cc0023555e1568",
         "owner": "shared"
       },
       {
         "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/Resources/runtime/afs-movie",
         "kind": "file",
-        "size": 915064,
+        "size": 928416,
         "mode": 493,
-        "sha256": "36d65610accfcc3f75e9b94c457dc51a20d094295a76b823b1c0adb2e0d0da4f",
+        "sha256": "d24aecf04b5808f5fc845b25e12b9f9222f401ce3b39e537ec245d88e9d8f52d",
         "owner": "shared"
       },
       {
@@ -4226,9 +4100,9 @@
       {
         "path": "afs-language/AetherFlowCaptionRuntime.app/Contents/_CodeSignature/CodeResources",
         "kind": "file",
-        "size": 64568,
+        "size": 62632,
         "mode": 420,
-        "sha256": "02bcebd4591d8c73d8f87831ec239a27e45107a0685967f84846359c05911e91",
+        "sha256": "e8d8fc859d35a6a1d3d08096e71a9398fabff689c99c198daef44f58fb1a5842",
         "owner": "shared"
       },
       {
