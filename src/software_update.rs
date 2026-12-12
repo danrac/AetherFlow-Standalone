@@ -893,7 +893,8 @@ mod tests {
             ..Default::default()
         };
         let write_version = |version: &str| {
-            std::fs::write(&config.ManifestPath, format!("<package><metadata><id>{APP_ID}</id><version>{version}</version></metadata></package>")).unwrap()
+            // The pinned SDK requires mainExe when parsing Windows manifests.
+            std::fs::write(&config.ManifestPath, format!("<package><metadata><id>{APP_ID}</id><version>{version}</version><mainExe>aetherflow-studio.exe</mainExe></metadata></package>")).unwrap()
         };
         write_version("1.2.35");
         let current = config.load_manifest().unwrap().version;
