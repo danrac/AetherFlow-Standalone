@@ -21,6 +21,10 @@ jobs:
     timeout-minutes: 45
     env:
       CARGO_BUILD_JOBS: 4
+      # This disposable SDK mechanism fixture is not a shipping editor build.
+      # Exercise native install/update behavior without expensive optimization.
+      CARGO_PROFILE_RELEASE_OPT_LEVEL: 0
+      CARGO_PROFILE_RELEASE_DEBUG: 0
       DOTNET_CLI_TELEMETRY_OPTOUT: 1
       DOTNET_GENERATE_ASPNET_CERTIFICATE: false
       PYTHONUTF8: 1

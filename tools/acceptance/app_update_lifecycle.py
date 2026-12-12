@@ -91,7 +91,25 @@ def windows_lifecycle(work):
     first=work/"first/Releases";second=work/"second/Releases"
     setup=next(first.glob("*-Setup.exe"));initial=work/"installed-first.json"
     sentinel_args=["--model-sentinel",model,"--preference-sentinel",preferences]
-    pack.run([setup,"--silent","--installto",install,"--","--probe",initial,*sentinel_args],180)
+    # Pinned Setup 1.2.161 declares forwarded arguments as Strings but reads
+    # OsStrings (upstream #1039). Silent setup also deliberately skips launch.
+    # Exercise the native installer, then start its installed executable.
+    setup_log=work/"setup-native.log"
+    with (work/"setup-console.log").open("w",encoding="utf-8") as output:
+        try:
+            subprocess.run(list(map(str,[setup,"--silent","--log",setup_log,
+                "--installto",install])),stdout=output,stderr=subprocess.STDOUT,
+                timeout=180,check=True)
+        except (subprocess.TimeoutExpired,subprocess.CalledProcessError):
+            script=("Get-CimInstance Win32_Process | Where-Object { "
+                    "$_.Name -like '*AetherFlow*' -or $_.Name -eq 'software_update_acceptance.exe' -or $_.Name -eq 'Update.exe' } "
+                    "| Select-Object ProcessId,ParentProcessId,Name,ExecutablePath,CommandLine | ConvertTo-Json -Depth 3")
+            diagnostics=subprocess.run(["powershell","-NoProfile","-NonInteractive","-Command",script],
+                stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,encoding="utf-8",errors="replace",timeout=30)
+            (work/"setup-processes.log").write_text(diagnostics.stdout,encoding="utf-8")
+            raise
+    executable=install/"current"/"software_update_acceptance.exe"
+    pack.run([executable,"--probe",initial,*sentinel_args],180)
     before=wait_json(initial)
     if before["installed_version"]!="1.2.36" or before["marker"]!="1.2.36":raise ValueError("Bootstrap installed wrong payload")
     executable=Path(before["executable"])
