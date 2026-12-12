@@ -1,0 +1,65 @@
+[
+  {
+    "path": "models/whisper-tiny/README.md",
+    "asset": {
+      "name": "Whisper Tiny README.md",
+      "url": "https://huggingface.co/Systran/faster-whisper-tiny/resolve/d90ca5fe260221311c53c58e660288d3deb8d356/README.md",
+      "bytes": 1991,
+      "sha256": "29fb8444a02c1f133ab7e538525aa478ff68845964f21cf42500842b0e4a7b20"
+    }
+  },
+  {
+    "path": "models/whisper-tiny/config.json",
+    "asset": {
+      "name": "Whisper Tiny config.json",
+      "url": "https://huggingface.co/Systran/faster-whisper-tiny/resolve/d90ca5fe260221311c53c58e660288d3deb8d356/config.json",
+      "bytes": 2249,
+      "sha256": "a73a28cdfe1c43ccc7202fa333d1f89c202477271407ae9a7f19afa52039cac8"
+    }
+  },
+  {
+    "path": "models/whisper-tiny/model.bin",
+    "asset": {
+      "name": "Whisper Tiny model.bin",
+      "url": "https://huggingface.co/Systran/faster-whisper-tiny/resolve/d90ca5fe260221311c53c58e660288d3deb8d356/model.bin?download=true",
+      "bytes": 75538270,
+      "sha256": "dcb76c6586fc06cbdac6dd21f14cfd129cc4cdd9dce19bf4ffa62e59cbe6e6d1"
+    }
+  },
+  {
+    "path": "models/whisper-tiny/tokenizer.json",
+    "asset": {
+      "name": "Whisper Tiny tokenizer.json",
+      "url": "https://huggingface.co/Systran/faster-whisper-tiny/resolve/d90ca5fe260221311c53c58e660288d3deb8d356/tokenizer.json",
+      "bytes": 2203239,
+      "sha256": "fb7b63191e9bb045082c79fd742a3106a12c99513ab30df4a0d47fa6cb6fd0ab"
+    }
+  },
+  {
+    "path": "models/whisper-tiny/vocabulary.txt",
+    "asset": {
+      "name": "Whisper Tiny vocabulary.txt",
+      "url": "https://huggingface.co/Systran/faster-whisper-tiny/resolve/d90ca5fe260221311c53c58e660288d3deb8d356/vocabulary.txt",
+      "bytes": 459861,
+      "sha256": "34ce3fe1c5041027b3f8d42912270993f986dbc4bb34cf27f951e34a1e453913"
+    }
+  },
+  {
+    "path": "models/whisper-tiny/silero_vad_v6.onnx",
+    "asset": {
+      "name": "Silero VAD silero_vad_v6.onnx",
+      "url": "https://raw.githubusercontent.com/SYSTRAN/faster-whisper/65882eee9f5cdbeeb2d877f1131d48cf241b327d/faster_whisper/assets/silero_vad_v6.onnx",
+      "bytes": 1245151,
+      "sha256": "4cbf549b8326f60f80f2536d9eefeb450a9abe83365a098031c89719f1be17d2"
+    }
+  },
+  {
+    "path": "models/whisper-tiny/VAD-LICENSE.txt",
+    "asset": {
+      "name": "Silero VAD VAD-LICENSE.txt",
+      "url": "https://raw.githubusercontent.com/SYSTRAN/faster-whisper/65882eee9f5cdbeeb2d877f1131d48cf241b327d/LICENSE",
+      "bytes": 1064,
+      "sha256": "af6798135e729f8aa6c853936d037dfdea449734d26b8ea6a89805fca758c0d5"
+    }
+  }
+]

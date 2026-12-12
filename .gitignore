@@ -1,4 +1,4 @@
-/.tooling/
+/.tooling
 /target/
 /out/
 __pycache__/

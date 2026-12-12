@@ -2,7 +2,9 @@
 
 A native motion-design and compositing application for macOS, built with Rust, egui and a macOS media helper.
 
-**Development source version: 1.02.34 preview.** This update prepares model-free app releases, a CEP-inspired Runtime Manager, a default model library and verified SAM download/binding. See the [release preparation and validation record](docs/RELEASE-PREPARATION-2026-12-11.md), [Runtime Manager guide](docs/RUNTIME-MANAGER.md), and [release process](docs/RELEASING.md). The previous [1.02.33 source audit](docs/REPOSITORY-SYNC-AUDIT-2026-12-09.md) and all older validation/bundle hashes below describe their dated snapshots; they do not establish acceptance of this preview.
+**Version 1.02.35 prerelease.** Runtime Manager provides CEP-inspired model cards, a persistent default library, automatic FLUX and caption runtime/model installation, and verified upgrades of recognized older managed caption packages. Models remain outside the application. See the [1.02.35 release notes](docs/releases/v1.02.35.md), [qualification record](docs/RELEASE-QUALIFICATION-1.02.35.md), [Runtime Manager guide](docs/RUNTIME-MANAGER.md), and [release process](docs/RELEASING.md). Earlier audits and validation hashes below describe their dated snapshots and do not qualify this version.
+
+**[Download AetherFlow 1.02.35 for macOS Apple Silicon](https://github.com/danrac/AetherFlow-Standalone/releases/download/v1.02.35/AetherFlow-1.02.35-macOS-arm64.zip)** · [Release details and checksums](https://github.com/danrac/AetherFlow-Standalone/releases/tag/v1.02.35)
 
 [Browse the 0.21.0 source tag](https://github.com/danrac/AetherFlow-Standalone/tree/v0.21.0) · [User guide](docs/USER-GUIDE.md) · [Build from source](docs/BUILDING.md) · [Current implementation status](docs/LOCAL-IMPLEMENTATION-STATUS-1.02.33.md) · [Implementation audit](docs/IMPLEMENTATION-AUDIT-2026-10-03.md) · [Documentation index](docs/FEATURE-INDEX.md)
 
@@ -34,7 +36,7 @@ See the [current implementation status](docs/LOCAL-IMPLEMENTATION-STATUS-1.02.33
 
 Use [GitHub Releases](https://github.com/danrac/AetherFlow-Standalone/releases) and download the attached app archive. GitHub's **Source code** ZIP/TAR files require a developer build. The repository is public; source and published release assets can be downloaded without repository access. Draft releases remain visible only to maintainers. The existing `v0.21.0` prerelease is a historical alpha; current development source is newer and must not be confused with that binary.
 
-Models are separate from application downloads. Runtime Manager manages model locations and supported install/binding actions; see the [Runtime Manager guide](docs/RUNTIME-MANAGER.md). App replacement preserves models stored in the user's support folder. See [releasing](docs/RELEASING.md) for candidate packaging, checksums, draft prereleases, and remaining signing/acceptance requirements, or [build from source](docs/BUILDING.md) for development.
+Models are separate from application downloads. Runtime Manager manages model locations and supported install/binding actions; see the [Runtime Manager guide](docs/RUNTIME-MANAGER.md). App replacement preserves models stored in the user's support folder. Recognized older managed caption packages upgrade automatically; unknown or modified packages are preserved and require supported removal or a fresh library. See [releasing](docs/RELEASING.md) for candidate packaging, checksums, draft prereleases, and remaining signing/acceptance requirements, or [build from source](docs/BUILDING.md) for development.
 
 The source tree includes sample projects; start with [the effects and camera source sample](examples/effects-camera-playground.json).
 
@@ -49,6 +51,7 @@ The source tree includes sample projects; start with [the effects and camera sou
 | Feature specifications and workflow docs | [Documentation index](docs/FEATURE-INDEX.md) |
 | Toolchains, builds and validation | [Building](docs/BUILDING.md) |
 | 1.02.34 scope, current verification and release status | [Release preparation](docs/RELEASE-PREPARATION-2026-12-11.md) |
+| 1.02.35 automatic installs and remaining release gates | [Release qualification](docs/RELEASE-QUALIFICATION-1.02.35.md) |
 | Candidate packaging, checksums and GitHub draft prereleases | [Releasing](docs/RELEASING.md) |
 | Alpha/beta distribution, opt-in updates, and future plugin catalog | [Distribution and updates](docs/DISTRIBUTION-AND-UPDATES.md) |
 | Ownership, validation and rendering | [Architecture](docs/ARCHITECTURE.md) |

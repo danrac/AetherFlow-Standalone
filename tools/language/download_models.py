@@ -1,18 +1,37 @@
-"""Explicit developer provisioning only; never invoked by project loading."""
-import hashlib,json,urllib.request
+"""Developer provisioning from enrolled upstream sources; artists use Runtime Manager."""
 from pathlib import Path
-root=Path(__file__).resolve().parents[2]/'.tooling/language/models'
-models=[('Systran/faster-whisper-tiny','d90ca5fe260221311c53c58e660288d3deb8d356','whisper-tiny',['README.md','config.json','model.bin','tokenizer.json','vocabulary.txt']),('Helsinki-NLP/opus-mt-en-es','5bc4493d463cf000c1f0b50f8d56886a392ed4ab','opus-source',['README.md','config.json','pytorch_model.bin','source.spm','target.spm','tokenizer_config.json','vocab.json'])]
-manifest=[]
-for repo,revision,name,files in models:
- p=root/name;p.mkdir(parents=True,exist_ok=True)
- record={'source':repo,'revision':revision,'files':{}}
- for filename in files:
-  target=p/filename
-  if not target.exists():
-   print('Download',repo,filename,flush=True)
-   tmp=target.with_suffix(target.suffix+'.part')
-   urllib.request.urlretrieve(f'https://huggingface.co/{repo}/resolve/{revision}/{filename}',tmp);tmp.replace(target)
-  record['files'][filename]={'bytes':target.stat().st_size,'sha256':hashlib.sha256(target.read_bytes()).hexdigest()}
- manifest.append(record)
-(root/'sources.json').write_text(json.dumps(manifest,indent=2)+'\n')
+import argparse
+import hashlib
+import json
+import subprocess
+
+ROOT=Path(__file__).resolve().parents[2]
+
+
+def main():
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--output-root',type=Path,required=True)
+    args=parser.parse_args()
+    output=args.output_root.resolve()
+    output.mkdir(parents=True,exist_ok=True)
+    records=json.loads((ROOT/'native/language/whisper-downloads.json').read_text())
+    for record in records:
+        relative=Path(record['path']).relative_to('models')
+        asset=record['asset']
+        target=output/relative
+        target.parent.mkdir(parents=True,exist_ok=True)
+        if not target.exists():
+            temporary=target.with_suffix(target.suffix+'.part')
+            if temporary.exists(): raise ValueError(f'Preserving previous partial download: {temporary}')
+            subprocess.run(['/usr/bin/curl','--fail','--location','--proto','=https','--proto-redir','=https',
+                '--connect-timeout','30','--max-time','600','--retry','2','--max-filesize',str(asset['bytes']),
+                '--output',str(temporary),asset['url']],check=True)
+            if temporary.stat().st_size!=asset['bytes'] or hashlib.file_digest(temporary.open('rb'),'sha256').hexdigest()!=asset['sha256']:
+                temporary.unlink();raise ValueError(f'Upstream checksum mismatch: {asset["name"]}')
+            temporary.rename(target)
+        assert target.stat().st_size==asset['bytes'] and hashlib.file_digest(target.open('rb'),'sha256').hexdigest()==asset['sha256'],target
+        print('Verified',relative,asset['sha256'],flush=True)
+    (output/'download-evidence.json').write_text(json.dumps(records,indent=2)+'\n')
+
+
+if __name__=='__main__':main()

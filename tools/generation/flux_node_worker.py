@@ -94,7 +94,46 @@ def adapter_identity() -> dict[str, str]:
     }
 
 
+def frozen_package_root() -> Path:
+    for parent in list(Path(sys.executable).resolve().parents)[:8]:
+        if (parent / "runtime-inventory.json").is_file():
+            return parent
+    raise RuntimeError("Frozen FLUX runtime inventory is missing")
+
+
+def frozen_runtime_identity(root: Path) -> dict:
+    if root.resolve(strict=True) != root or frozen_package_root() != root:
+        raise RuntimeError("Frozen FLUX runtime root differs from the bound package")
+    manifest = json.loads((root / "runtime-inventory.json").read_text())
+    if manifest.get("format") != "aetherflow.frozen-mflux-runtime" or manifest.get("version") != 1:
+        raise RuntimeError("Frozen FLUX runtime inventory is unsupported")
+    files = manifest.get("files")
+    if not isinstance(files, list) or not 1 <= len(files) <= 32768:
+        raise RuntimeError("Frozen FLUX runtime inventory exceeds its bound")
+    for item in files:
+        relative = Path(item["path"])
+        if not relative.parts or any(part in ("..", ".") for part in relative.parts) or relative.is_absolute():
+            raise RuntimeError("Unsafe frozen runtime inventory path")
+        path = root / relative
+        if path.resolve(strict=True) != path or not path.is_file() or path.stat().st_size != item["bytes"]:
+            raise RuntimeError("Frozen runtime inventory differs")
+        with path.open("rb") as stream:
+            if hashlib.file_digest(stream, "sha256").hexdigest() != item["sha256"]:
+                raise RuntimeError("Frozen runtime checksum differs")
+    encoded = json.dumps(files, sort_keys=True, separators=(",", ":")).encode()
+    versions = {"mflux": importlib.metadata.version("mflux"), "mlx": importlib.metadata.version("mlx"),
+                "mlx_metal": importlib.metadata.version("mlx-metal"), "python": platform.python_version(), "architecture": platform.machine()}
+    if (versions["mflux"], versions["mlx"], versions["mlx_metal"]) != (MFLUX_VERSION, MLX_VERSION, MLX_VERSION):
+        raise RuntimeError("Frozen FLUX dependency versions differ from enrollment")
+    inventory_path = root / "runtime-inventory.json"
+    receipt_files = files + [{"path": "runtime-inventory.json", "bytes": inventory_path.stat().st_size,
+                             "sha256": hashlib.sha256(inventory_path.read_bytes()).hexdigest()}]
+    return {"versions": versions, "runtime_identity_sha256": hashlib.sha256(encoded).hexdigest(), "files": receipt_files}
+
+
 def runtime_identity(venv_root: Path) -> dict:
+    if getattr(sys, "frozen", False):
+        return frozen_runtime_identity(venv_root)
     if not venv_root.is_absolute() or venv_root.resolve(strict=True) != venv_root:
         raise ValueError("MFLUX runtime must be bound to a canonical virtual-environment directory")
     if Path(sys.prefix).resolve(strict=True) != venv_root:
@@ -228,7 +267,7 @@ def run(model_root: Path, output_dir: Path) -> dict:
     from mflux.utils.image_util import ImageUtil
     from flux_image_output import image_util_gpu_output
 
-    runtime = runtime_identity(Path(sys.prefix).resolve())
+    runtime = runtime_identity(frozen_package_root() if getattr(sys, "frozen", False) else Path(sys.prefix).resolve())
     if not mx.is_available(mx.gpu):
         raise RuntimeError("MLX Metal GPU is unavailable; CPU inference is not supported")
     mx.set_default_device(mx.gpu)

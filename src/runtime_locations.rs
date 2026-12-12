@@ -10,7 +10,7 @@ use std::{
     fs::{self, OpenOptions},
     io::{Read, Write},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Command,
     sync::{Arc, Mutex, OnceLock},
 };
 
@@ -18,7 +18,12 @@ const FORMAT: &str = "aetherflow.runtime-locations";
 const VERSION: u32 = 2;
 const READABLE_VERSIONS: [u32; 2] = [1, VERSION];
 const CONFIG_NAME: &str = "runtime-locations.json";
-const MAX_CONFIG_BYTES: u64 = 1024 * 1024;
+const MAX_CONFIG_BYTES: u64 = 8 * 1024 * 1024;
+/// Jobs need this much currently available memory; installation rejects Macs
+/// whose total physical memory cannot possibly satisfy the same job guard.
+pub const FLUX_MIN_AVAILABLE_MEMORY_BYTES: u64 = 10 * 1024 * 1024 * 1024;
+pub const FLUX_REQUIREMENTS: &str =
+    "Apple silicon · macOS 26.2+ · 10 GiB available memory (16 GB system RAM recommended)";
 const QUALIFIED_FLUX_MODEL_DIGEST: &str =
     "a359788d232a30a242f73bd4573a7a4bc4a31e8aab1a8c8a1478d2f47e318434";
 const QUALIFIED_MFLUX_RUNTIME_DIGEST: &str =
@@ -28,6 +33,9 @@ const QUALIFIED_MFLUX_RUNTIME_DIGEST: &str =
 /// modules so the two-thread validation run cannot cross-route fixtures.
 #[cfg(test)]
 pub(crate) static PROCESS_ENV_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+#[path = "runtime_locations/flux_install.rs"]
+mod flux_install;
 
 /// Source-embedded qualification evidence from actual offline MLX Metal jobs.
 /// These records only qualify the exact model/runtime/adapter inventory above.
@@ -484,6 +492,13 @@ fn component_status(
             "Bound path has an unexpected file type".into(),
         );
     }
+    if id == ComponentId::CaptionPackage && caption_is_explicitly_empty(path) {
+        return (
+            ComponentStatus::Missing,
+            Some(0),
+            "Optional caption components were removed".into(),
+        );
+    }
     let bytes = if metadata.is_file() {
         Some(metadata.len())
     } else {
@@ -565,18 +580,31 @@ fn flux_qualification_is_current(
         && model_receipt.component_digest == QUALIFIED_FLUX_MODEL_DIGEST
         && model_receipt_current
         && runtime_receipt.path == *runtime_path
-        && runtime_receipt.component_digest == QUALIFIED_MFLUX_RUNTIME_DIGEST
+        && qualified_mflux_digest(&runtime_receipt.component_digest)
         && runtime_receipt_current
         && crate::generation::flux_node_sources_match_qualification()
         && FLUX_NODE_QUALIFICATIONS.len() == 2
 }
 
+fn qualified_mflux_digest(digest: &str) -> bool {
+    digest == QUALIFIED_MFLUX_RUNTIME_DIGEST
+        || flux_install::qualified_runtime_digest().is_some_and(|expected| digest == expected)
+}
+
+pub(crate) fn mflux_runtime_launcher(root: &Path) -> PathBuf {
+    let frozen = root.join("AetherFlowFluxRuntime.app/Contents/MacOS/afs-flux-runtime");
+    if frozen.is_file() {
+        frozen
+    } else {
+        root.join("bin/python")
+    }
+}
+
 fn mflux_runtime_shape(path: &Path) -> bool {
     path.join("pyvenv.cfg").is_file()
-        && path
-            .join("bin/python")
+        && mflux_runtime_launcher(path)
             .metadata()
-            .is_ok_and(|metadata| metadata.is_file())
+            .is_ok_and(|m| m.is_file())
 }
 
 fn flux_model_sentinels(path: &Path) -> bool {
@@ -666,15 +694,20 @@ fn stamp_for(path: &Path, relative_path: &str) -> Result<FileStamp, String> {
     })
 }
 
-fn stamps_from_worker(root: &Path, value: &serde_json::Value) -> Result<Vec<FileStamp>, String> {
+fn stamps_from_worker(
+    root: &Path,
+    value: &serde_json::Value,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Result<Vec<FileStamp>, String> {
     let files = value
         .get("files")
         .and_then(serde_json::Value::as_array)
-        .filter(|files| !files.is_empty() && files.len() <= 4096)
+        .filter(|files| !files.is_empty() && files.len() <= 32768)
         .ok_or("Verifier returned an invalid bounded file inventory")?;
     let mut stamps = Vec::with_capacity(files.len() + 16);
     let mut directories = std::collections::BTreeSet::new();
     for row in files {
+        crate::runtime_download::check_cancel(cancel)?;
         let relative = row
             .get("path")
             .and_then(serde_json::Value::as_str)
@@ -706,6 +739,7 @@ fn stamps_from_worker(root: &Path, value: &serde_json::Value) -> Result<Vec<File
         stamps.push(stamp_for(&path, relative)?);
     }
     for relative in directories {
+        crate::runtime_download::check_cancel(cancel)?;
         let path = root.join(&relative);
         let metadata = fs::symlink_metadata(&path).map_err(|error| error.to_string())?;
         if metadata.file_type().is_symlink() || !metadata.is_dir() {
@@ -720,63 +754,41 @@ fn stamps_from_worker(root: &Path, value: &serde_json::Value) -> Result<Vec<File
     Ok(stamps)
 }
 
-fn run_flux_verifier(
+fn run_flux_verifier_with_cancel(
     python: &Path,
     worker: &Path,
     args: &[&str],
+    cancel: &std::sync::atomic::AtomicBool,
 ) -> Result<serde_json::Value, String> {
+    crate::runtime_download::check_cancel(cancel)?;
     if !python.is_file() {
         return Err("The bound MFLUX runtime or verified FLUX worker is unavailable".into());
     }
     crate::generation::verify_flux_node_sources(worker)?;
-    let mut child = Command::new("/usr/bin/sandbox-exec")
-        .arg("-p")
-        .arg("(version 1) (allow default) (deny network*)")
-        .arg(python)
-        .args(["-I", "-B"])
-        .arg(worker)
-        .args(args)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|error| format!("Could not start FLUX verifier: {error}"))?;
-    let stdout = child
-        .stdout
-        .take()
-        .ok_or("FLUX verifier output is unavailable")?;
-    let stderr = child
-        .stderr
-        .take()
-        .ok_or("FLUX verifier diagnostics are unavailable")?;
-    let stdout_thread = std::thread::spawn(move || read_verifier_output(stdout));
-    let stderr_thread = std::thread::spawn(move || read_verifier_output(stderr));
-    let started = std::time::Instant::now();
-    let status = loop {
-        if let Some(status) = child.try_wait().map_err(|error| error.to_string())? {
-            break status;
-        }
-        if started.elapsed() > std::time::Duration::from_secs(30 * 60) {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err("FLUX verification exceeded its 30 minute bound".into());
-        }
-        std::thread::sleep(std::time::Duration::from_millis(50));
-    };
-    let stdout = stdout_thread
-        .join()
-        .map_err(|_| "FLUX verifier output reader stopped")??;
-    let stderr = stderr_thread
-        .join()
-        .map_err(|_| "FLUX verifier diagnostic reader stopped")??;
-    if !status.success() {
-        let detail = String::from_utf8_lossy(&stderr);
+    let output = crate::runtime_download::run_bounded_command(
+        Command::new("/usr/bin/sandbox-exec")
+            .arg("-p")
+            .arg("(version 1) (allow default) (deny network*)")
+            .arg(python)
+            .args(["-I", "-B"])
+            .arg(worker)
+            .args(args),
+        cancel,
+        std::time::Duration::from_secs(30 * 60),
+        8 * 1024 * 1024,
+    )?;
+    if !output.status.success() {
         return Err(format!(
             "FLUX verification failed: {}",
-            detail.trim().chars().take(1024).collect::<String>()
+            String::from_utf8_lossy(&output.stderr)
+                .trim()
+                .chars()
+                .take(1024)
+                .collect::<String>()
         ));
     }
-    let value: serde_json::Value = serde_json::from_slice(&stdout)
-        .map_err(|_| "FLUX verifier returned invalid JSON".to_string())?;
+    let value: serde_json::Value = serde_json::from_slice(&output.stdout)
+        .map_err(|_| "FLUX verifier returned invalid JSON")?;
     value.get("verified").cloned().ok_or_else(|| {
         value
             .get("error")
@@ -786,23 +798,17 @@ fn run_flux_verifier(
     })
 }
 
-fn read_verifier_output(mut reader: impl Read) -> Result<Vec<u8>, String> {
-    const MAX_OUTPUT: u64 = 1024 * 1024;
-    let mut bytes = Vec::new();
-    reader
-        .by_ref()
-        .take(MAX_OUTPUT + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|error| error.to_string())?;
-    if bytes.len() as u64 > MAX_OUTPUT {
-        return Err("FLUX verifier output exceeded 1 MiB".into());
-    }
-    Ok(bytes)
-}
-
 /// Verify one explicitly bound component. Call from a background task: model
 /// hashing and the signed SAM capability check may take several seconds.
 pub fn verify_component(id: ComponentId) -> Result<Snapshot, String> {
+    verify_component_with_cancel(id, &std::sync::atomic::AtomicBool::new(false))
+}
+
+pub fn verify_component_with_cancel(
+    id: ComponentId,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Result<Snapshot, String> {
+    crate::runtime_download::check_cancel(cancel)?;
     let path = config_path()?;
     let mut config = load_at(&path)?;
     let bound = config
@@ -820,25 +826,27 @@ pub fn verify_component(id: ComponentId) -> Result<Snapshot, String> {
             if !mflux_runtime_shape(runtime_root) {
                 return Err("The bound MFLUX virtual environment is incomplete".into());
             }
-            let python = runtime_root.join("bin/python");
+            let python = mflux_runtime_launcher(runtime_root);
             let worker = crate::generation::flux_node_worker_location()?;
             let result = if id == ComponentId::Flux2KleinModel {
-                run_flux_verifier(
+                run_flux_verifier_with_cancel(
                     &python,
                     &worker,
                     &[
                         "--verify-model",
                         bound.to_str().ok_or("Invalid FLUX model path")?,
                     ],
+                    cancel,
                 )?
             } else {
-                run_flux_verifier(
+                run_flux_verifier_with_cancel(
                     &python,
                     &worker,
                     &[
                         "--verify-runtime",
                         runtime_root.to_str().ok_or("Invalid MFLUX path")?,
                     ],
+                    cancel,
                 )?
             };
             let digest_key = if id == ComponentId::Flux2KleinModel {
@@ -878,7 +886,7 @@ pub fn verify_component(id: ComponentId) -> Result<Snapshot, String> {
                     "Bound MFLUX runtime versions differ from the enrolled environment".into(),
                 );
             }
-            (digest, stamps_from_worker(&bound, &result)?)
+            (digest, stamps_from_worker(&bound, &result, cancel)?)
         }
         ComponentId::CaptionPackage => {
             let (bytes, components) = crate::caption_runtime::managed_info(&bound)?;
@@ -897,7 +905,7 @@ pub fn verify_component(id: ComponentId) -> Result<Snapshot, String> {
             const EXPECTED_BYTES: u64 = 184_416_285;
             const EXPECTED_SHA256: &str =
                 "6d1aa6f30de5c92224f8172114de081d104bbd23dd9dc5c58996f0cad5dc4d38";
-            crate::roto_broker::capability_status()
+            crate::roto_broker::capability_status_with_cancel(cancel)
                 .map_err(|error| format!("Signed Roto helper verification failed: {error}"))?;
             let before = stamp_for(&bound, ".")?;
             if before.kind != "file" || before.bytes != EXPECTED_BYTES {
@@ -905,34 +913,8 @@ pub fn verify_component(id: ComponentId) -> Result<Snapshot, String> {
                     "SAM 2.1 small checkpoint size differs from the enrolled manifest".into(),
                 );
             }
-            let mut options = OpenOptions::new();
-            options.read(true);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::OpenOptionsExt;
-                options.custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
-            }
-            let mut file = options.open(&bound).map_err(|error| error.to_string())?;
-            let metadata = file.metadata().map_err(|error| error.to_string())?;
-            if !metadata.is_file()
-                || metadata.len() != EXPECTED_BYTES
-                || metadata_identity(&metadata)
-                    != (before.device, before.inode, before.changed_nanos)
-            {
-                return Err(
-                    "SAM 2.1 small checkpoint size differs from the enrolled manifest".into(),
-                );
-            }
-            let mut bytes = Vec::with_capacity(metadata.len() as usize);
-            Read::by_ref(&mut file)
-                .take(EXPECTED_BYTES + 1)
-                .read_to_end(&mut bytes)
-                .map_err(|error| error.to_string())?;
-            let digest = crate::particle_bake::hex(&crate::particle_bake::sha256(&bytes));
-            if bytes.len() as u64 != EXPECTED_BYTES
-                || digest != EXPECTED_SHA256
-                || stamp_for(&bound, ".")? != before
-            {
+            let digest = crate::runtime_download::hash_file(&bound, cancel)?;
+            if digest != EXPECTED_SHA256 || stamp_for(&bound, ".")? != before {
                 return Err(
                     "SAM 2.1 small checkpoint hash differs from the enrolled manifest".into(),
                 );
@@ -943,6 +925,7 @@ pub fn verify_component(id: ComponentId) -> Result<Snapshot, String> {
             return Err("No pinned Z-Image model verifier is enrolled; the legacy package remains authoritative".into());
         }
     };
+    crate::runtime_download::check_cancel(cancel)?;
     config.verification_receipts.insert(
         id,
         VerificationReceipt {
@@ -1005,6 +988,20 @@ fn metadata_identity(_: &fs::Metadata) -> (Option<u64>, Option<u64>, Option<i128
     (None, None, None)
 }
 
+fn caption_is_explicitly_empty(root: &Path) -> bool {
+    let Ok(entries) = fs::read_dir(root) else {
+        return false;
+    };
+    let entries = entries.take(2).collect::<Result<Vec<_>, _>>();
+    let Ok(entries) = entries else {
+        return false;
+    };
+    entries.len() == 1
+        && entries[0].file_name() == "install-manifest.json"
+        && crate::caption_runtime::managed_state(root)
+            == crate::caption_runtime::ManagedState::Empty
+}
+
 fn caption_component_status(
     config: &Config,
     component: crate::caption_runtime::CaptionComponent,
@@ -1012,7 +1009,7 @@ fn caption_component_status(
     let Some(root) = config.bindings.get(&ComponentId::CaptionPackage) else {
         return ComponentStatus::Missing;
     };
-    if !root.is_dir() {
+    if !root.is_dir() || caption_is_explicitly_empty(root) {
         return ComponentStatus::Missing;
     }
     let Some(receipt) = config
@@ -1029,16 +1026,91 @@ fn caption_component_status(
     }
 }
 
+#[derive(Clone, Debug)]
+pub struct InstallProgress {
+    pub phase: String,
+    pub bytes_done: u64,
+    pub bytes_total: Option<u64>,
+}
+
+/// Maximum first-install transfer; already verified cached files are reused.
+pub fn install_download_bytes(id: ComponentId) -> Option<u64> {
+    match id {
+        ComponentId::RotoSamSmall => Some(184_416_285),
+        ComponentId::CaptionPackage => crate::caption_runtime::automatic_download_bytes(),
+        ComponentId::Flux2KleinModel | ComponentId::MfluxRuntime => {
+            flux_install::download_bytes(id)
+        }
+        _ => None,
+    }
+}
+
 /// Download one enrolled model after an explicit Runtime Manager action. This
 /// installs model bytes only; the matching signed GPU helper must ship with the
 /// app separately. Run on a background thread, never during project loading.
 pub fn install_model(id: ComponentId) -> Result<Snapshot, String> {
+    install_model_with_progress(
+        id,
+        Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        |_| {},
+    )
+}
+
+pub fn install_model_with_progress(
+    id: ComponentId,
+    cancel: Arc<std::sync::atomic::AtomicBool>,
+    progress: impl Fn(InstallProgress),
+) -> Result<Snapshot, String> {
     static INSTALL: Mutex<()> = Mutex::new(());
     let _guard = INSTALL
         .try_lock()
         .map_err(|_| "A model installation is already running")?;
-    if id != ComponentId::RotoSamSmall {
-        return Err("One-click installation is not enrolled for this component; use its supported import or binding workflow".into());
+    crate::runtime_download::check_cancel(&cancel)?;
+    match id {
+        ComponentId::Flux2KleinModel | ComponentId::MfluxRuntime => {
+            return flux_install::install(id, &cancel, &progress)
+        }
+        ComponentId::CaptionPackage => {
+            for component in [
+                crate::caption_runtime::CaptionComponent::Transcribe,
+                crate::caption_runtime::CaptionComponent::Translate,
+            ] {
+                crate::runtime_download::check_cancel(&cancel)?;
+                let state = snapshot()?;
+                let installed = match component {
+                    crate::caption_runtime::CaptionComponent::Transcribe => {
+                        state.caption_transcribe == ComponentStatus::Verified
+                    }
+                    crate::caption_runtime::CaptionComponent::Translate => {
+                        state.caption_translate == ComponentStatus::Verified
+                    }
+                };
+                let current_package = if installed {
+                    cached_config()?
+                        .bindings
+                        .get(&ComponentId::CaptionPackage)
+                        .map(|root| crate::caption_runtime::managed_matches_current_catalog(root))
+                        .transpose()?
+                        .unwrap_or(false)
+                } else {
+                    false
+                };
+                if current_package {
+                    // Rehash the managed payload before trusting a resumable
+                    // group install; stale/unknown components are never skipped.
+                    verify_component_with_cancel(ComponentId::CaptionPackage, &cancel)?;
+                    continue;
+                }
+                crate::language::install_caption_component_with_progress(
+                    component,
+                    Arc::clone(&cancel),
+                    &progress,
+                )?;
+            }
+            return snapshot();
+        }
+        ComponentId::RotoSamSmall => {}
+        _ => return Err("Automatic installation is not enrolled for this component".into()),
     }
     let manifest: serde_json::Value =
         serde_json::from_str(include_str!("../native/roto/model-manifest.json"))
@@ -1057,8 +1129,19 @@ pub fn install_model(id: ComponentId) -> Result<Snapshot, String> {
     }
     let destination = directory.join("sam2.1_hiera_small.pt");
     install_download_at(&destination, 184_416_285, digest, |stage| {
-        download_model(url, stage, 184_416_285)
+        crate::runtime_download::fetch_verified_asset(
+            &crate::runtime_download::AssetSpec {
+                name: "SAM 2.1 small".into(),
+                url: url.into(),
+                bytes: 184_416_285,
+                sha256: digest.into(),
+            },
+            stage,
+            &cancel,
+            &progress,
+        )
     })?;
+    crate::runtime_download::check_cancel(&cancel)?;
     // Reload after the network operation to preserve settings changed meanwhile.
     let settings = config_path()?;
     let mut config = load_at(&settings)?;
@@ -1173,62 +1256,6 @@ fn install_download_at(
     fs::hard_link(&temporary, destination)
         .map_err(|e| format!("Could not publish model without replacing existing data: {e}"))?;
     Ok(())
-}
-
-fn download_model(url: &str, destination: &Path, maximum_bytes: u64) -> Result<(), String> {
-    if !url.starts_with("https://") {
-        return Err("Model downloads require HTTPS".into());
-    }
-    let curl = if cfg!(target_os = "macos") {
-        "/usr/bin/curl"
-    } else {
-        "curl"
-    };
-    let mut child = Command::new(curl)
-        .args([
-            "--fail",
-            "--location",
-            "--silent",
-            "--show-error",
-            "--proto",
-            "=https",
-            "--proto-redir",
-            "=https",
-            "--connect-timeout",
-            "30",
-            "--max-time",
-            "1800",
-            "--retry",
-            "2",
-            "--max-filesize",
-        ])
-        .arg(maximum_bytes.to_string())
-        .arg("--output")
-        .arg(destination)
-        .arg(url)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|e| format!("Could not start model download: {e}"))?;
-    let start = std::time::Instant::now();
-    loop {
-        if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
-            return if status.success() {
-                Ok(())
-            } else {
-                Err("Model download failed. Check your network connection and available disk space, then try Install model again".into())
-            };
-        }
-        if fs::metadata(destination).is_ok_and(|m| m.len() > maximum_bytes)
-            || start.elapsed() > std::time::Duration::from_secs(31 * 60)
-        {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err("Model download exceeded its size or time limit".into());
-        }
-        std::thread::sleep(std::time::Duration::from_millis(100));
-    }
 }
 
 pub fn choose_models_root(path: &Path) -> Result<Snapshot, String> {
@@ -1570,7 +1597,7 @@ fn flux_qualification_receipts_match(
     model_receipt.path == model_path
         && model_receipt.component_digest == QUALIFIED_FLUX_MODEL_DIGEST
         && runtime_receipt.path == runtime_path
-        && runtime_receipt.component_digest == QUALIFIED_MFLUX_RUNTIME_DIGEST
+        && qualified_mflux_digest(&runtime_receipt.component_digest)
         && crate::generation::flux_node_embedded_sources_match_qualification()
 }
 
@@ -1610,7 +1637,7 @@ pub fn resolve_image_provider() -> Result<ResolvedImageProvider, String> {
         }
         ImageProvider::Flux2Klein => {
             let (model_root, venv_root) = ensure_flux_binding_for_selection(&config)?;
-            let python = venv_root.join("bin/python");
+            let python = mflux_runtime_launcher(&venv_root);
             Ok(ResolvedImageProvider::Flux2Klein {
                 model_root,
                 venv_root,
@@ -1739,6 +1766,91 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "downloads all official pinned FLUX model files using the app downloader into a marked isolated profile"]
+    fn official_flux_model_download_and_cancellation() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let _guard = PROCESS_ENV_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        assert!(std::env::var_os("AETHERFLOW_LOCAL_TEST_PROFILE").is_some());
+        let library = ensure_models_root().unwrap();
+        let cache = library.join(".aetherflow/downloads/flux2-klein-4b-v1/model");
+        let files: Vec<crate::runtime_download::AssetSpec> = serde_json::from_str(include_str!(
+            "../native/runtime-distribution/flux-model.json"
+        ))
+        .unwrap();
+        let cancelled = AtomicBool::new(false);
+        let cancel_file = library.join("cancel-fixture.bin");
+        let large = files.iter().find(|f| f.bytes > 2_000_000_000).unwrap();
+        let result = crate::runtime_download::fetch_verified_asset(
+            large,
+            &cancel_file,
+            &cancelled,
+            |progress| {
+                if progress.bytes_done > 64 * 1024 {
+                    cancelled.store(true, Ordering::Release);
+                }
+            },
+        );
+        assert!(result.unwrap_err().contains("cancelled"));
+        assert!(!cancel_file.exists());
+        assert!(!fs::read_dir(&library)
+            .unwrap()
+            .filter_map(Result::ok)
+            .any(|f| f
+                .file_name()
+                .to_string_lossy()
+                .starts_with("cancel-fixture.part")));
+        let active = AtomicBool::new(false);
+        for file in &files {
+            let destination = cache.join(&file.name);
+            fs::create_dir_all(destination.parent().unwrap()).unwrap();
+            eprintln!(
+                "Downloading pinned FLUX file {} ({} bytes)",
+                file.name, file.bytes
+            );
+            crate::runtime_download::fetch_verified_asset(file, &destination, &active, |_| {})
+                .unwrap();
+        }
+        let total: u64 = files.iter().map(|f| f.bytes).sum();
+        println!(
+            "{}",
+            serde_json::json!({"phase":"official_flux_model_download","files":files.len(),"bytes":total,"cancellation_clean":true,"model_cache":cache})
+        );
+    }
+
+    #[test]
+    #[ignore = "downloads the public frozen runtime and pinned 4.3 GiB FLUX model into an explicitly marked isolated profile"]
+    fn official_flux_download_installs_private_runtime_model_and_selects_provider() {
+        let _guard = PROCESS_ENV_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        assert!(std::env::var_os("AETHERFLOW_LOCAL_TEST_PROFILE").is_some());
+        let view = install_model_with_progress(
+            ComponentId::Flux2KleinModel,
+            Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            |p| eprintln!("{} {}/{:?}", p.phase, p.bytes_done, p.bytes_total),
+        )
+        .unwrap();
+        assert_eq!(view.image_provider, ImageProvider::Flux2Klein);
+        assert_eq!(
+            view.components
+                .iter()
+                .find(|c| c.id == ComponentId::Flux2KleinModel)
+                .unwrap()
+                .status,
+            ComponentStatus::Qualified
+        );
+        let ResolvedImageProvider::Flux2Klein { python, .. } = resolve_image_provider().unwrap()
+        else {
+            panic!("private FLUX provider selected")
+        };
+        assert!(python
+            .to_string_lossy()
+            .contains("AetherFlowFluxRuntime.app"));
+    }
+
+    #[test]
     #[ignore = "downloads the official 184 MB checkpoint into an explicitly supplied marked local-test profile"]
     fn official_sam_download_installs_verifies_and_binds() {
         let _env_guard = PROCESS_ENV_TEST_LOCK
@@ -1773,6 +1885,39 @@ mod tests {
                 .len(),
             184_416_285
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn explicit_empty_caption_receipt_is_missing_without_losing_binding() {
+        use std::os::unix::fs::PermissionsExt;
+        let directory = root("removed-caption");
+        fs::set_permissions(&directory, fs::Permissions::from_mode(0o700)).unwrap();
+        let manifest = directory.join("install-manifest.json");
+        fs::write(&manifest,serde_json::to_vec(&serde_json::json!({"format":2,"package":"aetherflow-caption-runtime","target_os":std::env::consts::OS,"target_arch":std::env::consts::ARCH,"components":[],"entries":[]})).unwrap()).unwrap();
+        fs::set_permissions(&manifest, fs::Permissions::from_mode(0o600)).unwrap();
+        let mut config = Config::default();
+        config
+            .bindings
+            .insert(ComponentId::CaptionPackage, directory.clone());
+        let view = snapshot_for(&config).unwrap();
+        assert_eq!(view.caption_transcribe, ComponentStatus::Missing);
+        assert_eq!(view.caption_translate, ComponentStatus::Missing);
+        assert_eq!(
+            view.components
+                .iter()
+                .find(|c| c.id == ComponentId::CaptionPackage)
+                .unwrap()
+                .status,
+            ComponentStatus::Missing
+        );
+        assert_eq!(
+            config.bindings.get(&ComponentId::CaptionPackage),
+            Some(&directory)
+        );
+        fs::write(directory.join("unknown"), b"preserve").unwrap();
+        assert!(!caption_is_explicitly_empty(&directory));
+        fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]

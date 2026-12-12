@@ -45,6 +45,8 @@ report = {'task': 'AFS-001', 'status': 'running', 'commands': commands,
 try:
     run([sys.executable, 'tools/test_source_inventory.py'], 'inventory-tests')
     run([sys.executable, 'tools/test_package_release.py'], 'release-packaging-tests')
+    run([sys.executable, 'tools/test_notarize_release.py'], 'notarization-policy-tests')
+    run([sys.executable, 'tools/language/test_prepare_opus.py'], 'caption-source-preparation-tests')
     run([sys.executable, 'tools/test_distribution_metadata.py'], 'distribution-metadata-tests')
     run([sys.executable, 'tools/test_build_local_test.py'], 'local-app-staging-tests')
     run([sys.executable, 'tools/test_payload_upgrade_rehearsal.py'], 'payload-upgrade-rehearsal')
@@ -55,11 +57,17 @@ try:
     roto_python = ROOT / '.tooling/roto/venv/bin/python'
     if roto_python.is_file():
         run([str(roto_python), 'tools/roto/test_broker_stdio.py'], 'roto-broker-stdio-lifecycle-tests')
+        run([str(roto_python), '-B', 'tools/roto/test_reference_import_boundary.py'], 'roto-production-import-boundary-tests')
     else:
         commands.append({'argv': ['tools/roto/test_broker_stdio.py'], 'status': 'skipped',
                          'reason': 'pinned Roto development environment is not provisioned'})
         print('[validate] SKIP roto-broker-stdio-lifecycle-tests: pinned Roto development environment is not provisioned', flush=True)
+        commands.append({'argv': ['tools/roto/test_reference_import_boundary.py'], 'status': 'skipped',
+                         'reason': 'pinned Roto development environment is not provisioned'})
     run([sys.executable, 'tests/test_particle_worker_appearance.py'], 'particle-worker-appearance-tests')
+    run([sys.executable, 'tools/generation/test_flux_node_worker.py'], 'flux-worker-contract-tests')
+    run([sys.executable, 'tools/generation/test_storyboard_flux.py'], 'flux-storyboard-contract-tests')
+    run([sys.executable, 'tools/generation/test_flux_image_output.py'], 'flux-image-output-tests')
     run([sys.executable, 'tools/generation/test_wan_node_worker.py'], 'wan-worker-contract-tests')
     run([sys.executable, 'tools/generation/test_wan_fastmetal.py'], 'wan-fastmetal-contract-tests')
     run([sys.executable, 'tools/generation/test_one_to_all_worker.py'], 'one-to-all-worker-contract-tests')

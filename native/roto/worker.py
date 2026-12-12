@@ -8,12 +8,9 @@ try:import resource
 except ImportError:resource=None
 from pathlib import Path
 from types import MethodType
-os.environ['NUMBA_CACHE_DIR']=str(Path(tempfile.gettempdir())/'aetherflow-roto-numba-v1')
 import numpy as np
 from PIL import Image,ImageDraw
 import torch
-from scipy.ndimage import binary_erosion,binary_dilation
-from pymatting import estimate_alpha_cf
 from sam2.build_sam import build_sam2_video_predictor
 VERSION=1
 CONFIG='configs/sam2.1/sam2.1_hiera_s.yaml'
@@ -535,6 +532,9 @@ def points_from_strokes(strokes,width,height,require_foreground=True):
 
 def refine_cpu_reference(rgb,mask,strokes,scale,root,band):
  """Closed-form color-line alpha solve, not smoothing segmentation probabilities."""
+ if getattr(sys,'frozen',False):raise ValueError('CPU matting oracle is source-only; the frozen production runtime requires MPS')
+ from scipy.ndimage import binary_erosion,binary_dilation
+ from pymatting import estimate_alpha_cf
  if not mask.any() or mask.all():raise ValueError('Empty/full selection lacks foreground/background constraints')
  band=max(1,min(32,int(round(band*scale))))
  fg=binary_erosion(mask,iterations=band,border_value=0)
@@ -725,6 +725,7 @@ def gpu_retry_prompt(mask,strokes,width,height,scale=1.):
 
 
 def analyze(req):
+ if getattr(sys,'frozen',False) and req.get('device')!='mps':raise ValueError('The frozen production Roto runtime requires MPS; CPU/CUDA reference modes are source-only')
  started=time.perf_counter();metrics={};refine_seconds=0.;write_seconds=0.
  root=Path(req['directory']).resolve()
  job=req['id']
@@ -899,7 +900,7 @@ def analyze(req):
 
 def main():
  torch.set_num_threads(4)
- emit({'version':VERSION,'stage':'ready','model':'sam2.1_hiera_small','mps':torch.backends.mps.is_available(),'mps_fallback':os.environ.get('PYTORCH_ENABLE_MPS_FALLBACK'),'cuda':torch.cuda.is_available(),'cpu':True})
+ emit({'version':VERSION,'stage':'ready','model':'sam2.1_hiera_small','mps':torch.backends.mps.is_available(),'mps_fallback':os.environ.get('PYTORCH_ENABLE_MPS_FALLBACK'),'cuda':False if getattr(sys,'frozen',False) else torch.cuda.is_available(),'cpu':not getattr(sys,'frozen',False)})
  for line in sys.stdin:
   req={}
   try:

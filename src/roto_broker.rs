@@ -855,16 +855,28 @@ fn check_trailing_nonblocking(stream: &mut std::process::ChildStdout) -> io::Res
 /// payloads are crossing a pipe, and every terminal path reaps the process
 /// group before joining pipe workers.
 #[cfg(target_os = "macos")]
-fn verified_roto_helper() -> io::Result<PathBuf> {
-    fn check(command: &mut Command) -> io::Result<std::process::Output> {
-        crate::plugin_api::run_bounded_output(command)
-            .map_err(|_| io::Error::other("Roto sandbox signature verification failed"))
+fn verified_roto_helper_with_cancel(cancel: &AtomicBool) -> io::Result<PathBuf> {
+    fn check(command: &mut Command, cancel: &AtomicBool) -> io::Result<std::process::Output> {
+        crate::runtime_download::run_bounded_command(
+            command,
+            cancel,
+            Duration::from_secs(30),
+            1024 * 1024,
+        )
+        .map_err(|error| {
+            if cancel.load(Ordering::Acquire) {
+                io::Error::new(io::ErrorKind::Interrupted, error)
+            } else {
+                io::Error::other(error)
+            }
+        })
     }
-    fn display_entitlements(path: &Path, expected: &[&str]) -> io::Result<()> {
+    fn display_entitlements(path: &Path, expected: &[&str], cancel: &AtomicBool) -> io::Result<()> {
         let result = check(
             Command::new("/usr/bin/codesign")
                 .args(["--display", "--entitlements", ":-"])
                 .arg(path),
+            cancel,
         )?;
         crate::plugin_api::validate_entitlements_output(&result.stdout, expected)
             .map_err(|_| io::Error::other("Roto sandbox entitlements are invalid"))
@@ -891,6 +903,7 @@ fn verified_roto_helper() -> io::Result<PathBuf> {
         Command::new("/usr/bin/codesign")
             .args(["--verify", "--strict", "--deep"])
             .arg(&app),
+        cancel,
     )?;
     if !verified.status.success() {
         return Err(io::Error::other("Roto sandbox helper signature is invalid"));
@@ -899,6 +912,7 @@ fn verified_roto_helper() -> io::Result<PathBuf> {
         Command::new("/usr/bin/codesign")
             .args(["--display", "--verbose=4"])
             .arg(&app),
+        cancel,
     )?;
     let diagnostic = String::from_utf8_lossy(&identity.stderr);
     if !diagnostic
@@ -907,13 +921,14 @@ fn verified_roto_helper() -> io::Result<PathBuf> {
     {
         return Err(io::Error::other("Roto sandbox helper identity is invalid"));
     }
-    display_entitlements(&helper, &["com.apple.security.app-sandbox"])?;
+    display_entitlements(&helper, &["com.apple.security.app-sandbox"], cancel)?;
     display_entitlements(
         &worker,
         &[
             "com.apple.security.app-sandbox",
             "com.apple.security.inherit",
         ],
+        cancel,
     )?;
     Ok(helper)
 }
@@ -923,25 +938,16 @@ fn verified_roto_helper() -> io::Result<PathBuf> {
 /// and verifies the package manifest against the active model registry.
 #[cfg(target_os = "macos")]
 pub fn capability_status() -> io::Result<HelperCapability> {
-    fn digest(path: &Path) -> io::Result<String> {
-        let output = crate::plugin_api::run_bounded_output(
-            Command::new("/usr/bin/shasum")
-                .args(["-a", "256"])
-                .arg(path),
-        )
-        .map_err(|_| io::Error::other("Roto capability hash timed out"))?;
-        if !output.status.success() {
-            return Err(io::Error::other("Roto capability hash failed"));
-        }
-        let line = String::from_utf8_lossy(&output.stdout);
-        let hash = line.split_whitespace().next().unwrap_or_default();
-        if hash.len() != 64 || !hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-            return Err(io::Error::other("Roto capability hash output is invalid"));
-        }
-        Ok(hash.to_ascii_lowercase())
+    capability_status_with_cancel(&AtomicBool::new(false))
+}
+
+#[cfg(target_os = "macos")]
+pub fn capability_status_with_cancel(cancel: &AtomicBool) -> io::Result<HelperCapability> {
+    fn digest(path: &Path, cancel: &AtomicBool) -> io::Result<String> {
+        crate::runtime_download::hash_file(path, cancel).map_err(io::Error::other)
     }
 
-    let helper = verified_roto_helper()?;
+    let helper = verified_roto_helper_with_cancel(cancel)?;
     let contents = helper
         .parent()
         .and_then(Path::parent)
@@ -982,10 +988,10 @@ pub fn capability_status() -> io::Result<HelperCapability> {
     }
     let expected_model: serde_json::Value = serde_json::from_slice(expected_model_manifest)
         .map_err(|_| io::Error::other("Enrolled Roto model manifest is invalid"))?;
-    let helper_hash = digest(&helper)?;
-    let worker_hash = digest(&worker)?;
+    let helper_hash = digest(&helper, cancel)?;
+    let worker_hash = digest(&worker, cancel)?;
     let model_hash = if model.is_file() {
-        digest(&model)?
+        digest(&model, cancel)?
     } else if manifest
         .get("model_included")
         .and_then(serde_json::Value::as_bool)
@@ -1019,9 +1025,13 @@ pub fn capability_status() -> io::Result<HelperCapability> {
         ));
     }
     validate_enrolled_resources(&manifest, &expected_model, &worker_hash, &model_hash)?;
-    let probe_output =
-        crate::plugin_api::run_bounded_output(Command::new(&helper).arg("--mps-probe"))
-            .map_err(|_| io::Error::other("Roto sandbox MPS probe timed out"))?;
+    let probe_output = crate::runtime_download::run_bounded_command(
+        Command::new(&helper).arg("--mps-probe"),
+        cancel,
+        Duration::from_secs(30),
+        1024 * 1024,
+    )
+    .map_err(io::Error::other)?;
     let probe: GpuProbeResult = serde_json::from_slice(&probe_output.stdout)
         .map_err(|_| io::Error::other("Roto sandbox MPS probe returned invalid data"))?;
     if !probe_output.status.success()
@@ -1090,6 +1100,11 @@ pub fn capability_status() -> io::Result<HelperCapability> {
     ))
 }
 
+#[cfg(not(target_os = "macos"))]
+pub fn capability_status_with_cancel(_cancel: &AtomicBool) -> io::Result<HelperCapability> {
+    capability_status()
+}
+
 #[cfg(target_os = "macos")]
 #[allow(clippy::too_many_arguments)] // These parameters are the complete broker job, with no implicit process state.
 pub(crate) fn run_worker(
@@ -1104,7 +1119,7 @@ pub(crate) fn run_worker(
     cancel: Arc<AtomicBool>,
     seed_gate: Option<SeedGate>,
 ) -> io::Result<ValidatedResponse> {
-    let helper = verified_roto_helper()?;
+    let helper = verified_roto_helper_with_cancel(&cancel)?;
     let mut command = Command::new(helper);
     let model = crate::runtime_locations::component_binding(
         crate::runtime_locations::ComponentId::RotoSamSmall,

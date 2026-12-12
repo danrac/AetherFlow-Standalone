@@ -1070,7 +1070,6 @@ fn verified_helper() -> io::Result<(PathBuf, PathBuf)> {
 
 #[cfg(target_os = "macos")]
 pub fn capability_status() -> io::Result<HelperCapability> {
-    use std::process::Command;
     let (helper_path, host_contents) = verified_helper()?;
     let metadata = std::fs::symlink_metadata(&helper_path)?;
     let modified_unix_nanos = metadata
@@ -1078,23 +1077,8 @@ pub fn capability_status() -> io::Result<HelperCapability> {
         .duration_since(std::time::UNIX_EPOCH)
         .map_err(|_| invalid("camera helper modification time is invalid"))?
         .as_nanos();
-    let output = crate::plugin_api::run_bounded_output(
-        Command::new("/usr/bin/shasum")
-            .args(["-a", "256"])
-            .arg(&helper_path),
-    )
-    .map_err(|_| io::Error::other("Camera capability hash timed out"))?;
-    if !output.status.success() {
-        return Err(io::Error::other("Camera capability hash failed"));
-    }
-    let helper_sha256 = String::from_utf8_lossy(&output.stdout)
-        .split_whitespace()
-        .next()
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    if helper_sha256.len() != 64 || !helper_sha256.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        return Err(invalid("camera helper hash is invalid"));
-    }
+    let helper_sha256 = crate::runtime_download::hash_file(&helper_path, &AtomicBool::new(false))
+        .map_err(io::Error::other)?;
     let enrolled =
         std::fs::read_to_string(host_contents.join("Resources/camera-sandbox-helper.sha256"))
             .map_err(|_| io::Error::other("Camera sandbox helper is not enrolled by this app"))?;
@@ -1113,7 +1097,6 @@ pub fn capability_status() -> io::Result<HelperCapability> {
 
 #[cfg(target_os = "macos")]
 fn validate_runtime_manifest(helper: &std::path::Path) -> io::Result<()> {
-    use std::process::Command;
     let contents = helper
         .parent()
         .and_then(std::path::Path::parent)
@@ -1138,15 +1121,9 @@ fn validate_runtime_manifest(helper: &std::path::Path) -> io::Result<()> {
         if !metadata.file_type().is_file() {
             return Err(invalid("camera runtime resource is not a regular file"));
         }
-        let output = crate::plugin_api::run_bounded_output(
-            Command::new("/usr/bin/shasum")
-                .args(["-a", "256"])
-                .arg(&path),
-        )
-        .map_err(|_| io::Error::other("camera runtime hash timed out"))?;
-        let output_text = String::from_utf8_lossy(&output.stdout).into_owned();
-        let actual = output_text.split_whitespace().next().unwrap_or_default();
-        if !output.status.success() || actual != expected {
+        let actual = crate::runtime_download::hash_file(&path, &AtomicBool::new(false))
+            .map_err(io::Error::other)?;
+        if actual != expected {
             return Err(invalid(
                 "camera runtime resource hash differs from enrollment",
             ));

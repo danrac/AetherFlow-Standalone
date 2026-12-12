@@ -2,7 +2,7 @@
 
 AetherFlow's download home is [GitHub Releases](https://github.com/danrac/AetherFlow-Standalone/releases). The repository is public. Published release assets are available without repository access; draft releases remain visible only to maintainers. The existing `v0.21.0` prerelease is a historical alpha; use its attached app ZIP rather than GitHub's automatically generated source archives if installing that build. Its feature and validation evidence does not apply to later source.
 
-Application releases contain the app, helper runtimes, bundled effects, and third-party notices. Model checkpoints are separate downloads selected in Runtime Manager. Keep user data and models outside the application bundle so replacing an app preserves them. Models are never attached to an app release or committed to Git. The 1.02.34 preview requires Apple Silicon macOS 26.0+ and was validated on Apple M4 / macOS 26.5.2. Staging inspects all Mach-O deployment targets and raises the app minimum to the highest native dependency requirement; it does not reuse a historical template minimum. Windows packaging is not validated.
+Application releases contain the app, helper runtimes, bundled effects, and third-party notices. Model checkpoints are separate downloads selected in Runtime Manager. Keep user data and models outside the application bundle so replacing an app preserves them. Models are never attached to an app release or committed to Git. The 1.02.35 prerelease requires Apple Silicon macOS 26.0+ and was validated on Apple M4 / macOS 26.5.2. Staging inspects all Mach-O deployment targets and raises the app minimum to the highest native dependency requirement; it does not reuse a historical template minimum. Windows packaging is not validated.
 
 ## Prepare the candidate
 
@@ -48,16 +48,16 @@ Record actual results, including `not run` or `failed`; never mark pending accep
 python3 tools/package_release.py \
   --app /path/to/AetherFlow.app \
   --evidence /path/to/acceptance.json \
-  --notes docs/releases/v1.02.34-preview.1.md \
-  --tag v1.02.34-preview.1 --draft
+  --notes docs/releases/v1.02.35.md \
+  --tag v1.02.35 --draft
 ```
 
 The script writes a macOS app ZIP, `BUILD-MANIFEST.json`, `RELEASE-NOTES.md`, and `SHA256SUMS` under a new `out/releases/vVERSION-COMMIT/` directory. It preserves existing output. `--draft` uses authenticated `gh` to create a **draft prerelease** targeting the exact commit and attach those assets; it never publishes. Without `--draft`, it only creates local files. The working commit must already be on GitHub before creating its release.
 
-For an explicitly labeled internal preview, `--allow-ad-hoc --testing-candidate` permits an unnotarized app and incomplete recorded acceptance. The assets and notes state those limits. These flags do not establish installation trust or feature readiness. Normal candidates require all listed acceptance checks, Developer ID, Gatekeeper assessment, and a valid notarization staple.
+For a signed draft awaiting live acceptance, `--testing-candidate` records incomplete checks explicitly while still requiring Developer ID, Gatekeeper assessment and a valid notarization staple. `--allow-ad-hoc` separately permits an unnotarized internal test app; combine both flags only when both trust and acceptance are incomplete. The manifest and notes state those limits. Normal candidates require every listed acceptance check to pass. Neither preview flag publishes a release.
 
 Review the draft's requirements, source commit, assets, checksums, model installation instructions, and limitations before publishing from GitHub. Keep preview releases marked prerelease. The existing stable update checker intentionally uses GitHub's `releases/latest` endpoint; GitHub prereleases do not enter that stable channel. This does not implement an automatic application updater.
 
 ## What remains before a public release
 
-The staged development app relies on local resource/runtime templates. Developer ID Application/Installer credentials and notarization are not established here. A clean-machine install and download-to-inference acceptance must pass for each advertised model workflow. Selecting a project distribution license and reviewing all runtime redistribution notices remains necessary; no open-source license has been selected. The release-tooling CI tests only packaging gates; real GPU, native install, and signing acceptance require their own evidence.
+The staged development app relies on local resource/runtime templates. The current macOS Application package uses Developer ID Application signing, notarization and a stapled ticket; verify these again for each exact replacement artifact. A clean-machine install and download-to-inference acceptance must pass for each advertised model workflow. Selecting a project distribution license and reviewing all runtime redistribution notices remains necessary; no open-source license has been selected. The release-tooling CI tests only packaging gates; real GPU, native install, and signing acceptance require their own evidence.

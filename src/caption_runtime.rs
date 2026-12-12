@@ -1,9 +1,14 @@
-//! Verified, offline installation of the grouped caption runtime.
+//! Verified installation of the grouped caption runtime.
 //!
 //! The app bundle carries an immutable install source. Installation copies that
 //! exact flattened tree to the app-support root and verifies every byte before
-//! atomically making it active. This module never fetches models or follows links.
+//! atomically making it active. Explicit download actions enroll the same receipt.
 use crate::particle_bake::sha256;
+mod download;
+pub use download::{
+    automatic_download_available, automatic_download_bytes, prepare_downloaded_component_source,
+    PreparedSource,
+};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
@@ -333,6 +338,221 @@ fn install_component_with_hook(
     destination: &Path,
     component: CaptionComponent,
     busy: bool,
+    hook: impl FnMut(bool) -> Result<(), String>,
+) -> Result<(u64, Vec<CaptionComponent>), String> {
+    install_component_source_with_hook(
+        payload,
+        manifest_path,
+        destination,
+        component,
+        busy,
+        false,
+        hook,
+    )
+}
+
+// Source-enrolled format-2 predecessor shipped before the notarizable app layout.
+// Hashes cover normalized receipts (including model hashes), for each supported
+// component subset. A self-authored receipt is not upgrade authorization.
+const UPGRADE_PREDECESSORS: &[&str] = &[
+    "5872660dd9f3dfcd3ddc9f9f965ffc249e3de28fad5c5e64a52126aaf642e76f",
+    "f612dd502dbf9460badef9979bcf3d58b4e38238b0745c72afdac52800f67633",
+    "4e99e91e492ad0bb732c760e9bb3c5c8ac47026cdab097fb014417c8f3c89b8b",
+];
+
+fn receipt_fingerprint(manifest: &Manifest) -> Result<String, String> {
+    let bytes = serde_json::to_vec(manifest).map_err(|e| e.to_string())?;
+    Ok(hex(&sha256(&bytes)))
+}
+
+fn verified_existing_receipt(destination: &Path) -> Result<Option<Manifest>, String> {
+    if !lexists(destination) {
+        return Ok(None);
+    }
+    ensure_private_managed_root(destination)?;
+    let manifest = normalize_manifest(read_managed_manifest(destination)?)?;
+    verify_tree(destination, &manifest, true)?;
+    Ok(Some(manifest))
+}
+
+/// True only after verifying the complete installed tree against this build's
+/// source-pinned catalog. Used to resume grouped downloads without redownloading.
+pub fn managed_matches_current_catalog(destination: &Path) -> Result<bool, String> {
+    let Some(installed) = verified_existing_receipt(destination)? else {
+        return Ok(false);
+    };
+    if installed.components.is_empty() {
+        return Ok(false);
+    }
+    let current = download::current_manifest()?;
+    Ok(installed == manifest_for_components(&current, &installed.components)?)
+}
+
+fn automatic_upgrade_components(
+    installed: Option<&Manifest>,
+    offered: &Manifest,
+    requested: CaptionComponent,
+    predecessors: &[&str],
+) -> Result<Option<Vec<CaptionComponent>>, String> {
+    let Some(installed) = installed else {
+        return Ok(None);
+    };
+    if installed.components.is_empty()
+        || *installed == manifest_for_components(offered, &installed.components)?
+    {
+        return Ok(None);
+    }
+    let fingerprint = receipt_fingerprint(installed)?;
+    if !predecessors.contains(&fingerprint.as_str()) {
+        return Err(
+            "This caption package is not an enrolled upgrade predecessor; its files were preserved"
+                .into(),
+        );
+    }
+    let mut components = installed.components.clone();
+    if !components.contains(&requested) {
+        components.push(requested);
+        components.sort();
+    }
+    // Prove every retained component exists in the new source before download.
+    manifest_for_components(offered, &components)?;
+    Ok(Some(components))
+}
+
+/// Install one operation, upgrading an enrolled predecessor's complete selected
+/// component set in one transaction. Downloads never modify the active tree.
+pub fn install_automatic_component_at(
+    destination: &Path,
+    requested: CaptionComponent,
+    cancel: &std::sync::atomic::AtomicBool,
+    progress: impl Fn(crate::runtime_locations::InstallProgress),
+) -> Result<(u64, Vec<CaptionComponent>), String> {
+    crate::runtime_download::check_cancel(cancel)?;
+    let offered = download::current_manifest()?;
+    let before = verified_existing_receipt(destination)?;
+    let union =
+        automatic_upgrade_components(before.as_ref(), &offered, requested, UPGRADE_PREDECESSORS)?;
+    let Some(components) = union else {
+        let source =
+            prepare_downloaded_component_source(requested, destination, cancel, &progress)?;
+        return install_downloaded_component_at(
+            &source.payload,
+            &source.manifest,
+            destination,
+            requested,
+            false,
+            cancel,
+        );
+    };
+    progress(crate::runtime_locations::InstallProgress {
+        phase: "Preparing caption runtime upgrade; keeping installed operations".into(),
+        bytes_done: 0,
+        bytes_total: None,
+    });
+    let source = download::prepare_downloaded_components_source(
+        &components,
+        destination,
+        cancel,
+        &progress,
+    )?;
+    let selected = manifest_for_components(&offered, &components)?;
+    upgrade_components_with_hook(
+        &source.payload,
+        destination,
+        &selected,
+        before.as_ref().expect("upgrade has predecessor"),
+        |_| crate::runtime_download::check_cancel(cancel),
+    )
+}
+
+fn upgrade_components_with_hook(
+    payload: &Path,
+    destination: &Path,
+    selected: &Manifest,
+    predecessor: &Manifest,
+    mut hook: impl FnMut(bool) -> Result<(), String>,
+) -> Result<(u64, Vec<CaptionComponent>), String> {
+    hook(false)?;
+    verify_tree(payload, selected, false)?;
+    if verified_existing_receipt(destination)?.as_ref() != Some(predecessor) {
+        return Err("Installed caption package changed during upgrade; it was preserved".into());
+    }
+    let staging = create_sibling_directory(destination, "upgrade")?;
+    let result = (|| {
+        for entry in &selected.entries {
+            hook(false)?;
+            copy_entry(payload, &staging, entry)?;
+        }
+        let manifest_bytes = serde_json::to_vec(selected).map_err(|e| e.to_string())?;
+        write_new(&staging.join(MANIFEST_NAME), &manifest_bytes, 0o600)?;
+        let bytes = verify_tree(&staging, selected, true)?;
+        hook(false)?;
+        if verified_existing_receipt(destination)?.as_ref() != Some(predecessor) {
+            return Err(
+                "Installed caption package changed during upgrade; it was preserved".into(),
+            );
+        }
+        let container = create_sibling_directory(destination, "upgrade-previous")?;
+        let backup = container.join("package");
+        if rename_directory_noreplace(destination, &backup).is_err() {
+            let _ = fs::remove_dir(&container);
+            return Err("Could not stage the previous caption package; it was preserved".into());
+        }
+        let publish = (|| {
+            if verified_existing_receipt(&backup)?.as_ref() != Some(predecessor) {
+                return Err("Previous caption package changed during upgrade".to_string());
+            }
+            hook(true)?;
+            rename_directory_noreplace(&staging, destination)
+                .map_err(|_| "Could not activate the caption upgrade".to_string())
+        })();
+        if let Err(error) = publish {
+            if rename_directory_noreplace(&backup, destination).is_ok() {
+                let _ = fs::remove_dir(&container);
+            }
+            return Err(format!("{error}; the previous package was preserved"));
+        }
+        // Commit boundary: finish receipt/binding even if cancellation arrives
+        // now. Cleanup refuses changed or unexpected backup entries.
+        let _previous_copy_retained = retire_repair_backup(&backup, &container, predecessor);
+        Ok((bytes, selected.components.clone()))
+    })();
+    if lexists(&staging) {
+        let _ = remove_partial_stage(&staging, selected);
+    }
+    result
+}
+
+/// Install a downloaded component from a selected/shared source while using the
+/// complete enrolled manifest to check compatibility with retained components.
+/// Callers must supply the source-pinned catalog manifest, never remote metadata.
+pub fn install_downloaded_component_at(
+    payload: &Path,
+    manifest_path: &Path,
+    destination: &Path,
+    component: CaptionComponent,
+    busy: bool,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Result<(u64, Vec<CaptionComponent>), String> {
+    install_component_source_with_hook(
+        payload,
+        manifest_path,
+        destination,
+        component,
+        busy,
+        true,
+        |_| crate::runtime_download::check_cancel(cancel),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn install_component_source_with_hook(
+    payload: &Path,
+    manifest_path: &Path,
+    destination: &Path,
+    component: CaptionComponent,
+    busy: bool,
+    selected_source: bool,
     mut hook: impl FnMut(bool) -> Result<(), String>,
 ) -> Result<(u64, Vec<CaptionComponent>), String> {
     if busy {
@@ -340,8 +560,13 @@ fn install_component_with_hook(
     }
     let payload_bytes = read_bounded(manifest_path, MANIFEST_MAX_BYTES)?;
     let parsed_payload_manifest = parse_manifest(&payload_bytes)?;
-    verify_tree(payload, &parsed_payload_manifest, false)?;
     let payload_manifest = normalize_manifest(parsed_payload_manifest)?;
+    if selected_source {
+        let selected = manifest_for_components(&payload_manifest, &[component])?;
+        verify_tree(payload, &selected, false)?;
+    } else {
+        verify_tree(payload, &payload_manifest, false)?;
+    }
     if !payload_manifest.components.contains(&component) {
         return Err("The selected caption component is not available in this package".into());
     }
@@ -2762,5 +2987,386 @@ mod tests {
             .file_type()
             .is_symlink());
         let _ = fs::remove_dir_all(base);
+    }
+    #[test]
+    fn selected_download_sources_add_components_without_fetching_the_other_model() {
+        let base = root("download-selected-components");
+        fs::create_dir_all(&base).unwrap();
+        let (payload, manifest_path) = fixture_package(&base);
+        let manifest = normalize_manifest(read_manifest(&manifest_path).unwrap()).unwrap();
+        let destination = base.join("managed/runtime");
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        for component in [CaptionComponent::Transcribe, CaptionComponent::Translate] {
+            let selected_root = base.join(format!("selected-{component:?}"));
+            fs::create_dir(&selected_root).unwrap();
+            let selected = manifest_for_components(&manifest, &[component]).unwrap();
+            copy_tree(&payload, &selected_root, &selected).unwrap();
+            install_downloaded_component_at(
+                &selected_root,
+                &manifest_path,
+                &destination,
+                component,
+                false,
+                &cancel,
+            )
+            .unwrap();
+        }
+        assert_eq!(
+            managed_components(&destination).unwrap(),
+            vec![CaptionComponent::Transcribe, CaptionComponent::Translate]
+        );
+        assert_eq!(
+            fs::read(destination.join("models/whisper-tiny/model.bin")).unwrap(),
+            fs::read(payload.join("models/whisper-tiny/model.bin")).unwrap()
+        );
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn cancelled_selected_download_install_never_publishes_a_receipt() {
+        let base = root("download-selected-cancel");
+        fs::create_dir_all(&base).unwrap();
+        let (payload, manifest_path) = fixture_package(&base);
+        let manifest = normalize_manifest(read_manifest(&manifest_path).unwrap()).unwrap();
+        let selected_root = base.join("selected");
+        fs::create_dir(&selected_root).unwrap();
+        let selected = manifest_for_components(&manifest, &[CaptionComponent::Transcribe]).unwrap();
+        copy_tree(&payload, &selected_root, &selected).unwrap();
+        let destination = base.join("managed/runtime");
+        let cancelled = std::sync::atomic::AtomicBool::new(true);
+        assert!(install_downloaded_component_at(
+            &selected_root,
+            &manifest_path,
+            &destination,
+            CaptionComponent::Transcribe,
+            false,
+            &cancelled
+        )
+        .is_err());
+        assert!(!destination.exists());
+        fs::write(selected_root.join("unexpected"), b"unowned").unwrap();
+        let active = std::sync::atomic::AtomicBool::new(false);
+        assert!(install_downloaded_component_at(
+            &selected_root,
+            &manifest_path,
+            &destination,
+            CaptionComponent::Transcribe,
+            false,
+            &active
+        )
+        .is_err());
+        assert!(!destination.exists());
+        let _ = fs::remove_dir_all(base);
+    }
+    fn upgrade_fixture(
+        name: &str,
+        components: &[CaptionComponent],
+    ) -> (PathBuf, PathBuf, PathBuf, Manifest, Manifest) {
+        let base = root(name);
+        fs::create_dir_all(&base).unwrap();
+        let (payload, manifest_path) = fixture_package(&base);
+        let destination = base.join("managed/runtime");
+        let original = read_manifest(&manifest_path).unwrap();
+        let predecessor = manifest_for_components(&original, components).unwrap();
+        let selected_payload = base.join("selected-old");
+        fs::create_dir(&selected_payload).unwrap();
+        copy_tree(&payload, &selected_payload, &predecessor).unwrap();
+        write_manifest(&manifest_path, &predecessor);
+        install_at(&selected_payload, &manifest_path, &destination, false).unwrap();
+        // Independent new worker and retained-model values ensure a shared-only
+        // update or accidental old-model retention cannot satisfy the assertions.
+        fs::write(
+            payload.join("afs-language/afs-language"),
+            b"new runtime bytes",
+        )
+        .unwrap();
+        fs::write(
+            payload.join("models/whisper-tiny/model.bin"),
+            b"new speech bytes",
+        )
+        .unwrap();
+        fs::write(
+            payload.join("models/opus-en-es/model.bin"),
+            b"new translation bytes",
+        )
+        .unwrap();
+        let offered = make_manifest(&payload);
+        (base, payload, destination, predecessor, offered)
+    }
+
+    #[test]
+    fn automatic_upgrade_preserves_union_and_updates_shared_and_retained_models() {
+        for (index, installed, requested, expected) in [
+            (
+                0,
+                vec![CaptionComponent::Transcribe, CaptionComponent::Translate],
+                CaptionComponent::Transcribe,
+                vec![CaptionComponent::Transcribe, CaptionComponent::Translate],
+            ),
+            (
+                1,
+                vec![CaptionComponent::Translate],
+                CaptionComponent::Transcribe,
+                vec![CaptionComponent::Transcribe, CaptionComponent::Translate],
+            ),
+            (
+                2,
+                vec![CaptionComponent::Transcribe],
+                CaptionComponent::Transcribe,
+                vec![CaptionComponent::Transcribe],
+            ),
+        ] {
+            let (base, payload, destination, old, offered) =
+                upgrade_fixture(&format!("upgrade-union-{index}"), &installed);
+            let digest = receipt_fingerprint(&old).unwrap();
+            let planned = automatic_upgrade_components(Some(&old), &offered, requested, &[&digest])
+                .unwrap()
+                .unwrap();
+            assert_eq!(planned, expected);
+            let selected = manifest_for_components(&offered, &planned).unwrap();
+            let source = base.join("new-selected");
+            fs::create_dir(&source).unwrap();
+            copy_tree(&payload, &source, &selected).unwrap();
+            let (_, actual) =
+                upgrade_components_with_hook(&source, &destination, &selected, &old, |_| Ok(()))
+                    .unwrap();
+            assert_eq!(actual, expected);
+            assert_eq!(read_managed_manifest(&destination).unwrap(), selected);
+            validate_managed(&destination).unwrap();
+            assert_eq!(
+                fs::read(destination.join("afs-language/afs-language")).unwrap(),
+                b"new runtime bytes"
+            );
+            assert_eq!(
+                fs::read(destination.join("models/whisper-tiny/model.bin")).unwrap(),
+                b"new speech bytes"
+            );
+            if expected.contains(&CaptionComponent::Translate) {
+                assert_eq!(
+                    fs::read(destination.join("models/opus-en-es/model.bin")).unwrap(),
+                    b"new translation bytes"
+                );
+            } else {
+                assert!(!destination.join("models/opus-en-es").exists());
+            }
+            assert_eq!(
+                fs::read_dir(destination.parent().unwrap()).unwrap().count(),
+                1
+            );
+            fs::remove_dir_all(base).unwrap();
+        }
+    }
+
+    #[test]
+    fn automatic_upgrade_refuses_unknown_receipt_and_reuses_compatible_install() {
+        let (base, _, destination, old, offered) = upgrade_fixture(
+            "upgrade-enrollment",
+            &[CaptionComponent::Transcribe, CaptionComponent::Translate],
+        );
+        let before = fs::read(destination.join(MANIFEST_NAME)).unwrap();
+        assert!(automatic_upgrade_components(
+            Some(&old),
+            &offered,
+            CaptionComponent::Transcribe,
+            UPGRADE_PREDECESSORS
+        )
+        .unwrap_err()
+        .contains("not an enrolled"));
+        assert_eq!(fs::read(destination.join(MANIFEST_NAME)).unwrap(), before);
+        let mut forged = old.clone();
+        forged
+            .entries
+            .iter_mut()
+            .find(|entry| entry.path == "models/whisper-tiny/model.bin")
+            .unwrap()
+            .sha256 = Some("ab".repeat(32));
+        assert!(
+            ensure_compatible_retained_entries(&forged, &old, CaptionComponent::Transcribe).is_ok()
+        );
+        assert!(automatic_upgrade_components(
+            Some(&forged),
+            &old,
+            CaptionComponent::Transcribe,
+            UPGRADE_PREDECESSORS
+        )
+        .is_err());
+        assert!(
+            automatic_upgrade_components(Some(&old), &old, CaptionComponent::Transcribe, &[])
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            automatic_upgrade_components(None, &offered, CaptionComponent::Transcribe, &[])
+                .unwrap()
+                .is_none()
+        );
+        let empty = Manifest {
+            components: vec![],
+            entries: vec![],
+            ..old
+        };
+        assert!(automatic_upgrade_components(
+            Some(&empty),
+            &offered,
+            CaptionComponent::Translate,
+            &[]
+        )
+        .unwrap()
+        .is_none());
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn automatic_upgrade_refuses_modified_extra_and_symlink_predecessors_untouched() {
+        for variant in 0..3 {
+            let (base, payload, destination, old, offered) = upgrade_fixture(
+                &format!("upgrade-dirty-{variant}"),
+                &[CaptionComponent::Transcribe, CaptionComponent::Translate],
+            );
+            let model = destination.join("models/opus-en-es/model.bin");
+            match variant {
+                0 => fs::write(&model, b"user modification").unwrap(),
+                1 => fs::write(destination.join("user-notes.txt"), b"keep me").unwrap(),
+                _ => {
+                    fs::remove_file(&model).unwrap();
+                    #[cfg(unix)]
+                    std::os::unix::fs::symlink(payload.join("models/opus-en-es/model.bin"), &model)
+                        .unwrap();
+                }
+            }
+            let before = fs::read(destination.join(MANIFEST_NAME)).unwrap();
+            assert!(verified_existing_receipt(&destination).is_err());
+            assert!(
+                upgrade_components_with_hook(&payload, &destination, &offered, &old, |_| Ok(()))
+                    .is_err()
+            );
+            assert_eq!(fs::read(destination.join(MANIFEST_NAME)).unwrap(), before);
+            if variant == 0 {
+                assert_eq!(fs::read(&model).unwrap(), b"user modification");
+            }
+            if variant == 1 {
+                assert_eq!(
+                    fs::read(destination.join("user-notes.txt")).unwrap(),
+                    b"keep me"
+                );
+            }
+            #[cfg(unix)]
+            if variant == 2 {
+                assert!(fs::symlink_metadata(&model)
+                    .unwrap()
+                    .file_type()
+                    .is_symlink());
+            }
+            fs::remove_dir_all(base).unwrap();
+        }
+    }
+
+    #[test]
+    fn automatic_upgrade_cancellation_and_stage_failure_preserve_complete_old_tree() {
+        for variant in 0..3 {
+            let (base, payload, destination, old, offered) = upgrade_fixture(
+                &format!("upgrade-cancel-{variant}"),
+                &[CaptionComponent::Transcribe, CaptionComponent::Translate],
+            );
+            let receipt = fs::read(destination.join(MANIFEST_NAME)).unwrap();
+            let mut calls = 0;
+            let outcome =
+                upgrade_components_with_hook(&payload, &destination, &offered, &old, |moved| {
+                    calls += 1;
+                    if (variant == 0 && calls == 1)
+                        || (variant == 1 && moved)
+                        || (variant == 2 && calls == 4)
+                    {
+                        Err("injected cancellation or copy failure".into())
+                    } else {
+                        Ok(())
+                    }
+                });
+            assert!(outcome.is_err());
+            assert_eq!(read_managed_manifest(&destination).unwrap(), old);
+            assert_eq!(fs::read(destination.join(MANIFEST_NAME)).unwrap(), receipt);
+            validate_managed(&destination).unwrap();
+            assert_eq!(
+                fs::read(destination.join("afs-language/afs-language")).unwrap(),
+                b"worker bytes"
+            );
+            assert_eq!(
+                fs::read_dir(destination.parent().unwrap()).unwrap().count(),
+                1
+            );
+            fs::remove_dir_all(base).unwrap();
+        }
+    }
+
+    #[test]
+    fn automatic_upgrade_corrupt_new_payload_never_moves_old_tree() {
+        let (base, payload, destination, old, offered) = upgrade_fixture(
+            "upgrade-corrupt-source",
+            &[CaptionComponent::Transcribe, CaptionComponent::Translate],
+        );
+        fs::write(payload.join("models/whisper-tiny/model.bin"), b"corrupt").unwrap();
+        assert!(
+            upgrade_components_with_hook(&payload, &destination, &offered, &old, |_| Ok(()))
+                .is_err()
+        );
+        assert_eq!(read_managed_manifest(&destination).unwrap(), old);
+        validate_managed(&destination).unwrap();
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn automatic_upgrade_publish_collision_preserves_unknown_entry_and_previous_backup() {
+        let (base, payload, destination, old, offered) = upgrade_fixture(
+            "upgrade-publish-collision",
+            &[CaptionComponent::Transcribe, CaptionComponent::Translate],
+        );
+        assert!(
+            upgrade_components_with_hook(&payload, &destination, &offered, &old, |moved| {
+                if moved {
+                    fs::create_dir(&destination).unwrap();
+                    fs::write(destination.join("foreign.txt"), b"foreign content").unwrap();
+                }
+                Ok(())
+            })
+            .is_err()
+        );
+        assert_eq!(
+            fs::read(destination.join("foreign.txt")).unwrap(),
+            b"foreign content"
+        );
+        let previous = fs::read_dir(destination.parent().unwrap())
+            .unwrap()
+            .map(|e| e.unwrap().path().join("package"))
+            .find(|p| p.is_dir())
+            .unwrap();
+        assert_eq!(read_managed_manifest(&previous).unwrap(), old);
+        validate_managed(&previous).unwrap();
+        fs::remove_dir_all(base).unwrap();
+    }
+    #[test]
+    #[ignore = "read-only acceptance against an explicit predecessor clone"]
+    fn enrolled_predecessor_clone_is_verified_and_plans_both_components() {
+        let root = PathBuf::from(
+            std::env::var_os("AETHERFLOW_CAPTION_PREDECESSOR_ROOT")
+                .expect("explicit predecessor clone"),
+        );
+        let installed = verified_existing_receipt(&root).unwrap().unwrap();
+        assert_eq!(installed.entries.len(), 441);
+        assert_eq!(
+            receipt_fingerprint(&installed).unwrap(),
+            UPGRADE_PREDECESSORS[2]
+        );
+        let offered = download::current_manifest().unwrap();
+        assert_eq!(
+            automatic_upgrade_components(
+                Some(&installed),
+                &offered,
+                CaptionComponent::Transcribe,
+                UPGRADE_PREDECESSORS
+            )
+            .unwrap()
+            .unwrap(),
+            vec![CaptionComponent::Transcribe, CaptionComponent::Translate]
+        );
     }
 }

@@ -553,7 +553,7 @@ const FLUX_NODE_SHAPES: [(u32, u32); 2] = [(128, 128), (512, 512)];
 pub(crate) const QUALIFIED_FLUX_NODE_SOURCE_DIGESTS: [(&str, &str); 4] = [
     (
         "flux_node_worker.py",
-        "91d9e7180fc29a8894531e5befacaf579e9d318b11d2259fb241747ff433b489",
+        "c99dbb76aa5a9f579788a3cfd1dda9250daf6e991da8449c07681977abb2a19a",
     ),
     (
         "storyboard_flux.py",
@@ -907,6 +907,7 @@ impl Job {
 
     fn pending_flux(
         python: PathBuf,
+        runtime_root: PathBuf,
         worker: PathBuf,
         model_root: PathBuf,
         directory: PathBuf,
@@ -937,15 +938,12 @@ impl Job {
                 if model_canonical != model_root || !model_root.is_dir() {
                     return Err("The bound FLUX model path changed before launch".into());
                 }
-                let venv_root = python
-                    .parent()
-                    .and_then(Path::parent)
-                    .ok_or("Bound MFLUX environment path is invalid")?;
+                let venv_root = runtime_root.as_path();
                 if venv_root.canonicalize().map_err(|e| e.to_string())? != venv_root
                     || !venv_root.join("pyvenv.cfg").is_file()
                     || !python.metadata().is_ok_and(|metadata| metadata.is_file())
                 {
-                    return Err("The bound MFLUX virtual environment is unavailable".into());
+                    return Err("The bound private MFLUX runtime is unavailable".into());
                 }
                 crate::runtime_locations::validate_flux_job_binding(&model_root, venv_root)?;
                 if !FLUX_NODE_SHAPES.contains(&(
@@ -1493,8 +1491,8 @@ pub fn start(kind: &str, settings: &Settings, directory: &Path) -> R<Job> {
             crate::runtime_locations::ResolvedImageProvider::Flux2Klein {
                 model_root,
                 python,
-                ..
-            } => start_flux_node(settings, directory, model_root, python),
+                venv_root,
+            } => start_flux_node(settings, directory, model_root, python, venv_root),
         };
     }
     let (worker, _) = location()?;
@@ -1689,6 +1687,7 @@ fn start_flux_node(
     directory: &Path,
     model_root: PathBuf,
     python: PathBuf,
+    runtime_root: PathBuf,
 ) -> R<Job> {
     if !settings.valid() || settings.prompt.trim().is_empty() {
         return Err("Enter a prompt and valid image dimensions".into());
@@ -1704,6 +1703,7 @@ fn start_flux_node(
     let worker = flux_node_worker_location()?;
     Ok(Job::pending_flux(
         python,
+        runtime_root,
         worker,
         model_root,
         directory.to_path_buf(),

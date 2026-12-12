@@ -26,38 +26,61 @@
     }
   },
   {
-    "source": "Helsinki-NLP/opus-mt-en-es",
-    "revision": "5bc4493d463cf000c1f0b50f8d56886a392ed4ab",
+    "source": "SYSTRAN/faster-whisper",
+    "revision": "65882eee9f5cdbeeb2d877f1131d48cf241b327d",
+    "purpose": "Silero VAD v6, fetched separately; never included in runtime asset",
     "files": {
-      "README.md": {
-        "bytes": 2401,
-        "sha256": "7831f4fa1eda04c91a5aa7b57006db58355c78337a552c5ff0252d0c049710d8"
+      "silero_vad_v6.onnx": {
+        "bytes": 1245151,
+        "sha256": "4cbf549b8326f60f80f2536d9eefeb450a9abe83365a098031c89719f1be17d2"
       },
-      "config.json": {
-        "bytes": 1473,
-        "sha256": "666ad3c2943674b6a789e311d221e44ec23e27f1bd9727930754bf773ec8e464"
-      },
-      "pytorch_model.bin": {
-        "bytes": 312087523,
-        "sha256": "befce0f620e8e63f83bbb7f0818eb51d541cba28057a7cc14b00466d85c4994c"
-      },
-      "source.spm": {
-        "bytes": 801636,
-        "sha256": "4dd547c24816a335e7b0b2e63376a8f1b3cbfc671eda5ab808dd44fdadaa8791"
-      },
-      "target.spm": {
-        "bytes": 825924,
-        "sha256": "e236ee6d866b635c0142114f8647f39831f9d92534aa2aad75c942f6a78ad0e3"
-      },
-      "tokenizer_config.json": {
-        "bytes": 44,
-        "sha256": "9859e3f8f73e2f50ab3e5cc2de432645347432956df4772d33209a346dd97f3b"
-      },
-      "vocab.json": {
-        "bytes": 1590040,
-        "sha256": "257f346d7a6b2ecceafcca8ba05648ce2fd68dfaf105fb0e913dca7198f3f6d5"
+      "VAD-LICENSE.txt": {
+        "bytes": 1064,
+        "sha256": "af6798135e729f8aa6c853936d037dfdea449734d26b8ea6a89805fca758c0d5"
       }
     }
+  },
+  {
+    "source": "Helsinki-NLP/Tatoeba-Challenge/eng-spa",
+    "revision": "opus-2021-02-19",
+    "license": "CC-BY-4.0",
+    "archive": {
+      "url": "https://object.pouta.csc.fi/Tatoeba-MT-models/eng-spa/opus-2021-02-19.zip",
+      "bytes": 289668492,
+      "sha256": "f76bd91280deb275a36ccee61c1069e7808badd3e19ac73f0def08f18aaf896d",
+      "source_page": "https://github.com/Helsinki-NLP/Tatoeba-Challenge/tree/master/models/eng-spa",
+      "files": {
+        "README.md": {
+          "bytes": 1228,
+          "sha256": "0c2de3b69d0afd7cd6f59cc9910e2dfa4e114bdf9849e60b6e5b5f2fca17d282"
+        },
+        "LICENSE": {
+          "bytes": 18652,
+          "sha256": "945fbcb37deca05bccd7c3ca0e261679f1f5373515504fdbad68f6f3cf6f49b9"
+        },
+        "opus.spm32k-spm32k.transformer.model1.npz.best-perplexity.npz": {
+          "bytes": 309987327,
+          "sha256": "e025852f34c1928989a4e5dceb54bc861aadfe1e64b06b57a9a5fdfcc14a2c56"
+        },
+        "opus.spm32k-spm32k.vocab.yml": {
+          "bytes": 1110869,
+          "sha256": "70a4abeee6024920b9c7490c6c0b4bc8e0ba6f47728a312bf17c6ccd6067e7d3"
+        },
+        "source.spm": {
+          "bytes": 801636,
+          "sha256": "4dd547c24816a335e7b0b2e63376a8f1b3cbfc671eda5ab808dd44fdadaa8791"
+        },
+        "target.spm": {
+          "bytes": 825924,
+          "sha256": "e236ee6d866b635c0142114f8647f39831f9d92534aa2aad75c942f6a78ad0e3"
+        },
+        "decoder.yml": {
+          "bytes": 259,
+          "sha256": "aec96eb0d7bb8fe173121f3e53bc50306bd6233cb008cac9aab4f561fed43057"
+        }
+      }
+    },
+    "conversion": "CTranslate2 4.8.0 OpusMTConverter, int8"
   },
   {
     "package_directory": "whisper-tiny",
@@ -81,19 +104,39 @@
       "vocabulary.txt": {
         "bytes": 459861,
         "sha256": "34ce3fe1c5041027b3f8d42912270993f986dbc4bb34cf27f951e34a1e453913"
+      },
+      "silero_vad_v6.onnx": {
+        "bytes": 1245151,
+        "sha256": "4cbf549b8326f60f80f2536d9eefeb450a9abe83365a098031c89719f1be17d2"
+      },
+      "VAD-LICENSE.txt": {
+        "bytes": 1064,
+        "sha256": "af6798135e729f8aa6c853936d037dfdea449734d26b8ea6a89805fca758c0d5"
       }
     }
   },
   {
     "package_directory": "opus-en-es",
     "files": {
+      "AETHERFLOW-PROVENANCE.json": {
+        "bytes": 325,
+        "sha256": "de0219bac8476c18ada225687047e4e931193c52ca64a6e34b767ff1f0c55e0d"
+      },
+      "LICENSE": {
+        "bytes": 18652,
+        "sha256": "945fbcb37deca05bccd7c3ca0e261679f1f5373515504fdbad68f6f3cf6f49b9"
+      },
+      "README.md": {
+        "bytes": 1228,
+        "sha256": "0c2de3b69d0afd7cd6f59cc9910e2dfa4e114bdf9849e60b6e5b5f2fca17d282"
+      },
       "config.json": {
-        "bytes": 223,
-        "sha256": "8f6496adfc930cbfecbe8281112197705c488fab47d34b4829b06d7f478909af"
+        "bytes": 221,
+        "sha256": "152eb448f1020eb55f90971d7b95f61896abee8415d555ca51ae7897ac0a0e68"
       },
       "model.bin": {
-        "bytes": 79567635,
-        "sha256": "30c5c2de08329c61860777fbe471e2dd413f64adbde543b2848b5ac3b5d6f865"
+        "bytes": 82713357,
+        "sha256": "551cefdb78804acbf62242fcdb58e7ecfd271ea906c561876d7706e41e2348ca"
       },
       "shared_vocabulary.json": {
         "bytes": 1276136,

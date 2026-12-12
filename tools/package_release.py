@@ -137,13 +137,23 @@ def run(*args: str) -> str:
     return subprocess.check_output(args, cwd=ROOT, text=True, stderr=subprocess.STDOUT).strip()
 
 
+def validate_acceptance_evidence(evidence, commit, digest, testing_candidate=False):
+    if evidence.get('source_commit') != commit or evidence.get('app_inventory_sha256') != digest:
+        raise ValueError('Evidence must name current source_commit and exact app_inventory_sha256')
+    required = ('source_validation', 'gpu_validation', 'native_launch', 'install', 'runtime_manager')
+    checks = evidence.get('checks', {})
+    if not testing_candidate and any(checks.get(name) != 'passed' for name in required):
+        raise ValueError('Acceptance evidence must pass: ' + ', '.join(required))
+    return checks
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--app', type=Path, required=True, help='reviewed, signed, model-free release .app')
     parser.add_argument('--evidence', type=Path, required=True, help='JSON acceptance record bound to source commit and app inventory')
     parser.add_argument('--notes', type=Path, required=True, help='reviewed Markdown release notes')
     parser.add_argument('--allow-ad-hoc', action='store_true', help='explicitly permit an unnotarized testing candidate')
-    parser.add_argument('--testing-candidate', action='store_true', help='record incomplete acceptance explicitly; requires --allow-ad-hoc')
+    parser.add_argument('--testing-candidate', action='store_true', help='label incomplete acceptance; signing/notarization are still required unless --allow-ad-hoc is also used')
     parser.add_argument('--tag', help='release tag (defaults to vAPP_VERSION); preview suffix permitted')
     parser.add_argument('--draft', action='store_true', help='create a draft prerelease on GitHub using gh; never publish')
     args = parser.parse_args()
@@ -169,14 +179,7 @@ def main() -> None:
     inventory = app_inventory(app)
     digest = inventory_digest(inventory)
     evidence = json.loads(args.evidence.read_text())
-    if evidence.get('source_commit') != commit or evidence.get('app_inventory_sha256') != digest:
-        raise ValueError('Evidence must name current source_commit and exact app_inventory_sha256')
-    required_checks = ('source_validation', 'gpu_validation', 'native_launch', 'install', 'runtime_manager')
-    checks = evidence.get('checks', {})
-    if args.testing_candidate and not args.allow_ad_hoc:
-        raise ValueError('--testing-candidate requires --allow-ad-hoc')
-    if not args.testing_candidate and any(checks.get(name) != 'passed' for name in required_checks):
-        raise ValueError('Acceptance evidence must pass: ' + ', '.join(required_checks))
+    validate_acceptance_evidence(evidence, commit, digest, args.testing_candidate)
     run('/usr/bin/codesign', '--verify', '--deep', '--strict', str(app))
     if not args.allow_ad_hoc:
         signature = run('/usr/bin/codesign', '-dv', '--verbose=4', str(app))

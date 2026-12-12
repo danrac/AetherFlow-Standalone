@@ -1,5 +1,8 @@
 # Release preparation — 2026-12-11
 
+Historical 1.02.34 record. The repository was subsequently made public; see the
+[current 1.02.35 qualification record](RELEASE-QUALIFICATION-1.02.35.md) for follow-up work.
+
 This batch prepares the **1.02.34 preview** for separate application and model
 delivery. It also synchronizes the local development work since the Dec 9
 source audit. Older documents retain their original dated validation; they do

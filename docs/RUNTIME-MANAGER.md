@@ -1,4 +1,4 @@
-# Runtime Manager — 1.02.34 preview
+# Runtime Manager — 1.02.35 development preview
 
 Open **Window → Runtime Manager**. The manager uses the original CEP reference's
 shared graphite palette, four summary tiles, teal primary actions, uppercase
@@ -49,16 +49,28 @@ Model files, an installed runtime, a verified GPU capability and successful
 inference are separate states. **Verified files** does not mean inference has
 been tested. Runtime absence or disabled components are shown separately.
 
-**FLUX / MFLUX** currently connects existing compatible local folders and uses
-background verification. **Captions** installs only from an optional verified
-local payload; the model-free preview does not include that payload. Their
-complete runtime downloads still need versioned, platform-specific packages
-and acceptance before they can offer the same one-click experience. No disabled
-or placeholder download control is presented as a working installer.
+**FLUX.2 Klein** now has a combined runtime/model installer. It downloads the
+model-free frozen runtime and approximately 4.62 GB of pinned upstream model
+files, verifies both, binds them and selects FLUX automatically. Its enrolled
+runtime requires Apple silicon, macOS 26.2 or later, and at least 10 GiB available
+memory for generation. The MFLUX card also supports runtime-only installation.
 
-The older sections below record historical behavior and validation. In particular,
-claims of no network downloads and a mandatory user-selected library describe
-older builds, not the 1.02.34 preview.
+**Captions** downloads its model-free runtime and the enrolled speech/translation
+models directly from their upstream sources. It converts the translation model
+locally and binds each completed component. A completed speech component remains
+available if translation fails or is cancelled. No development Python setup is
+needed. See [automatic model installation](AUTOMATIC-MODEL-INSTALLATION.md) and
+[caption downloads](CAPTION-DOWNLOADS.md) for the supported versions and limits.
+
+**Caption upgrades:** the same install action upgrades recognized older managed caption packages automatically. It keeps all currently installed speech/translation operations and verifies the replacement runtime and models together before activation. Cancelling before activation or a failed download leaves the older package usable. Unknown packages, modified files, unexpected entries and links are preserved and refused; choose a fresh library or use the supported managed removal controls for those cases. No unrelated library files are removed.
+
+These are development-source features. The runtime catalogs now pin separate
+Developer ID-signed, notarized and stapled runtime archives, verified again after
+archive extraction. Runtime assets are public; complete editor release acceptance
+remains pending. See the current [qualification record](RELEASE-QUALIFICATION-1.02.35.md).
+
+The older sections below record historical behavior and validation. Claims of
+no network downloads and a mandatory user-selected library describe older builds.
 
 ---
 

@@ -6,7 +6,7 @@ import tempfile
 import unittest
 import zipfile
 
-from package_release import app_inventory, inventory_digest, reject_model_path, validate_info
+from package_release import app_inventory, inventory_digest, reject_model_path, validate_info, validate_acceptance_evidence
 
 
 class ReleaseTests(unittest.TestCase):
@@ -49,6 +49,29 @@ class ReleaseTests(unittest.TestCase):
             before = inventory_digest(app_inventory(root))
             os.chmod(root / 'binary', 0o755)
             self.assertNotEqual(before, inventory_digest(app_inventory(root)))
+
+    def test_normal_release_refuses_incomplete_acceptance(self):
+        evidence = {'source_commit': 'source', 'app_inventory_sha256': 'app',
+                    'checks': {'source_validation': 'passed', 'runtime_manager': 'pending'}}
+        with self.assertRaisesRegex(ValueError, 'Acceptance evidence must pass'):
+            validate_acceptance_evidence(evidence, 'source', 'app')
+
+    def test_signed_preview_records_pending_acceptance_without_claiming_pass(self):
+        evidence = {'source_commit': 'source', 'app_inventory_sha256': 'app',
+                    'checks': {'runtime_manager': 'pending'}}
+        checks = validate_acceptance_evidence(evidence, 'source', 'app', testing_candidate=True)
+        self.assertEqual(checks['runtime_manager'], 'pending')
+
+    def test_preview_cannot_bypass_source_or_app_identity(self):
+        evidence = {'source_commit': 'source', 'app_inventory_sha256': 'app', 'checks': {}}
+        for commit, digest in [('other', 'app'), ('source', 'other')]:
+            with self.subTest(commit=commit, digest=digest), self.assertRaisesRegex(ValueError, 'exact app_inventory'):
+                validate_acceptance_evidence(evidence, commit, digest, testing_candidate=True)
+
+    def test_normal_release_accepts_only_all_required_passes(self):
+        checks = {name: 'passed' for name in ('source_validation', 'gpu_validation', 'native_launch', 'install', 'runtime_manager')}
+        evidence = {'source_commit': 'source', 'app_inventory_sha256': 'app', 'checks': checks}
+        self.assertEqual(validate_acceptance_evidence(evidence, 'source', 'app'), checks)
 
     def test_local_test_identity_and_version_are_refused(self):
         with tempfile.TemporaryDirectory() as folder:

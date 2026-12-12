@@ -35,6 +35,9 @@ def run(req,root):
         import onnxruntime
         onnxruntime.disable_telemetry_events()
         from faster_whisper import WhisperModel
+        import faster_whisper.vad as vad
+        # Model weights are downloaded separately from the model-free runtime.
+        vad.get_assets_path=lambda: str(root/'whisper-tiny')
         audio=audio_region(req['path'],req['start_ms'],req['end_ms'])
         emit({'progress':'Loading speech model · CPU int8'})
         model=WhisperModel(str(root/'whisper-tiny'),device='cpu',compute_type='int8',cpu_threads=4,local_files_only=True)
@@ -69,13 +72,16 @@ def run(req,root):
             if not text.strip(): raise ValueError('Empty translation; existing captions unchanged')
             out.append(dict(cue,text=text))
             emit({'progress':f'Translated {len(out)} / {len(cues)} captions'})
-        return {'cues':out,'words':[],'language':'es','model':'Helsinki-NLP/opus-mt-en-es@5bc4493d463cf000c1f0b50f8d56886a392ed4ab'}
+        return {'cues':out,'words':[],'language':'es','model':'Helsinki-NLP/Tatoeba-eng-spa@opus-2021-02-19/int8'}
     raise ValueError('Unsupported language operation')
 
 if __name__=='__main__':
     import multiprocessing
     multiprocessing.freeze_support()
     try:
+        if len(sys.argv)==4 and sys.argv[1]=='--prepare-opus':
+            from prepare_opus import prepare
+            emit({'prepared':prepare(sys.argv[2],sys.argv[3])});sys.exit(0)
         raw=sys.stdin.buffer.readline(1048577)
         if len(raw)>1048576: raise ValueError('Request exceeds 1 MiB')
         root=Path(sys.argv[1]).resolve()
