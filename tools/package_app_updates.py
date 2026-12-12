@@ -106,8 +106,10 @@ def audit_payload(root):
                 if path.suffix.lower() in (".zip", ".whl"):
                     with zipfile.ZipFile(path) as archive:
                         for member in archive.namelist():
-                            safe_member(member)
-                            reject_weight(member)
+                            # Inspect only: bundled CPython includes deliberate
+                            # archive-path test fixtures. These ZIPs are never
+                            # extracted here; outer SDK archives stay strict.
+                            reject_weight(member.replace("\\", "/"))
                 entries[relative] = {"bytes": path.stat().st_size, "sha256": sha256(path)}
     if not entries:
         raise ValueError("Empty input app")

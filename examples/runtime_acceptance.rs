@@ -136,7 +136,7 @@ fn environment() -> R<Value> {
         json!({"executable":executable,"executable_sha256":hash(&executable)?,"app_version":include_str!("../APP_VERSION").trim(),"os":os,"system_only_path":system_path,"architecture":std::env::consts::ARCH,"storage_mode":if std::env::var_os("AETHERFLOW_LOCAL_TEST_PROFILE").is_some(){"marked-test-profile"}else{"normal-per-user-application-support"},"harness_invokes_system_python_or_pip":false,"development_fallback_allowed":false}),
     )
 }
-fn system_environment() -> R<(std::ffi::OsString, String)> {
+fn system_environment() -> R<(std::ffi::OsString, Value)> {
     #[cfg(target_os = "windows")]
     {
         let root =
@@ -152,14 +152,22 @@ fn system_environment() -> R<(std::ffi::OsString, String)> {
         ];
         let path = std::env::join_paths(paths).map_err(|e| e.to_string())?;
         std::env::set_var("PATH", &path);
-        let output = Command::new(root.join("System32/cmd.exe"))
-            .args(["/d", "/c", "ver"])
-            .output()
-            .map_err(|e| e.to_string())?;
-        if !output.status.success() {
-            return Err("Windows OS version query failed".into());
-        }
-        Ok((path, String::from_utf8_lossy(&output.stdout).trim().into()))
+        // OS version text is diagnostic metadata, never a model/runtime
+        // admission gate. Retain the exact shell failure instead of preventing
+        // the actual production download and independent inference checks.
+        let command = root.join("System32").join("cmd.exe");
+        let query = match Command::new(&command).args(["/d", "/c", "ver"]).output() {
+            Ok(output) => json!({"command":command,"arguments":["/d","/c","ver"],
+                "success":output.status.success(),"status":output.status.code(),
+                "stdout":String::from_utf8_lossy(&output.stdout),"stderr":String::from_utf8_lossy(&output.stderr)}),
+            Err(error) => {
+                json!({"command":command,"arguments":["/d","/c","ver"],"success":false,"spawn_error":error.to_string()})
+            }
+        };
+        Ok((
+            path,
+            json!({"name":std::env::consts::OS,"architecture":std::env::consts::ARCH,"version_query":query}),
+        ))
     }
     #[cfg(target_os = "macos")]
     {
@@ -172,7 +180,7 @@ fn system_environment() -> R<(std::ffi::OsString, String)> {
         if !output.status.success() {
             return Err("macOS version query failed".into());
         }
-        Ok((path, String::from_utf8_lossy(&output.stdout).trim().into()))
+        Ok((path, json!(String::from_utf8_lossy(&output.stdout).trim())))
     }
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     Err("Acceptance environment is enrolled only for macOS and Windows".into())

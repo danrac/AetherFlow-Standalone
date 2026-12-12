@@ -63,6 +63,20 @@ class Packaging(unittest.TestCase):
         for path in ("../escape","/absolute","C:/drive","x:stream","a\\b"):
             with self.assertRaises(ValueError):pack.safe_member(path)
 
+    def test_nested_archives_are_inspected_without_extracting_test_paths(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d); nested=root/"stdlib-fixture.zip"
+            with zipfile.ZipFile(nested,"w") as archive:
+                archive.writestr("a\\b\\c", "CPython archive-path fixture")
+                archive.writestr("../example.txt", "never extracted")
+            pack.audit_payload(root)
+            self.assertFalse((root.parent/"example.txt").exists())
+            for name in ("folder\\weights.safetensors", "../weights.gguf"):
+                with zipfile.ZipFile(nested,"w") as archive:
+                    archive.writestr(name,"model fixture")
+                with self.subTest(name=name), self.assertRaises(ValueError):
+                    pack.audit_payload(root)
+
     def test_install_root_is_disjoint_from_models_and_preferences(self):
         base=PureWindowsPath("C:/Users/disposable/AppData/Local")
         install=base/pack.APP_ID
