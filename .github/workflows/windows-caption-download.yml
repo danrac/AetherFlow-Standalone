@@ -55,6 +55,9 @@ jobs:
         run: |
           cargo build --release --locked --example runtime_acceptance
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify managed receipts on native Windows filesystems
+        if: steps.catalog.outputs.enrolled == 'true'
+        run: cargo test --release --locked --lib caption_runtime::tests::managed_receipt_survives_install_and_rejects_changed_content
       - name: Download, bind, infer, restart and verify idempotent reinstall
         if: steps.catalog.outputs.enrolled == 'true'
         shell: pwsh

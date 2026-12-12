@@ -3,7 +3,11 @@ on:
   workflow_dispatch:
   push:
     branches: [agent/windows-runtime-parity]
-    paths: [.github/workflows/windows-update-preview.yml]
+    paths:
+      - .github/workflows/windows-update-preview.yml
+      - src/caption_runtime.rs
+      - native/language/download-catalog-windows.json
+      - APP_VERSION
 permissions:
   contents: read
 jobs:

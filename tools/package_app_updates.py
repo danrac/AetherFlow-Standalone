@@ -217,7 +217,9 @@ def restore_velopack_links(app):
     for placeholder in sorted(app.rglob("*.__symlink")):
         if placeholder.stat().st_size > 4096:
             raise ValueError("Oversized Velopack symlink")
-        target = placeholder.read_text(encoding="utf-8")
+        # Match pinned Velopack bundle.rs extraction: its packer appends '/'
+        # to directory-link records, and the native updater strips it again.
+        target = placeholder.read_text(encoding="utf-8").rstrip("/")
         destination = placeholder.with_name(placeholder.name[:-len(".__symlink")])
         if (not target or "\x00" in target or Path(target).is_absolute()
                 or not (destination.parent / target).resolve().is_relative_to(app.resolve())
@@ -319,7 +321,7 @@ def build(args):
             entitlement_text = run(["codesign", "-d", "--entitlements", ":-", "--xml", args.input])
             start = entitlement_text.find("<?xml")
             entitlements = plistlib.loads(entitlement_text[start:].encode()) if start >= 0 else {}
-            entitlement_file = args.output / "main-entitlements.plist"
+            entitlement_file = args.output / "main.entitlements"
             entitlement_file.write_bytes(plistlib.dumps(entitlements))
             cmd += ["--signEntitlements", str(entitlement_file)]
         elif args.allow_unsigned_test:

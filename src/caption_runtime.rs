@@ -1356,10 +1356,16 @@ fn read_managed_manifest(root: &Path) -> Result<Manifest, String> {
     let metadata =
         fs::symlink_metadata(&path).map_err(|_| "Missing managed manifest".to_string())?;
     if !metadata.file_type().is_file()
+        || is_reparse_point(&metadata)
         || metadata.len() == 0
         || metadata.len() > MANIFEST_MAX_BYTES
-        || mode(&metadata) != 0o600
     {
+        return Err("Invalid managed manifest".into());
+    }
+    // Windows inherits ACLs; the portable mode adapter deliberately returns 0.
+    // Requiring Unix owner-only permission bits there rejects our own receipt.
+    #[cfg(unix)]
+    if mode(&metadata) != 0o600 {
         return Err("Invalid managed manifest".into());
     }
     parse_manifest(&read_bounded(&path, MANIFEST_MAX_BYTES)?)
@@ -2475,6 +2481,50 @@ mod tests {
             vec![CaptionComponent::Translate]
         );
         let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn managed_receipt_survives_install_and_rejects_changed_content() {
+        let base = root("installed-managed-receipt");
+        fs::create_dir_all(&base).unwrap();
+        let (payload, manifest_path) = fixture_package(&base);
+        let destination = base.join("managed/runtime");
+        install_at(&payload, &manifest_path, &destination, false).unwrap();
+        let manifest = read_managed_manifest(&destination).unwrap();
+        let (bytes, components) = managed_info(&destination).unwrap();
+        assert_eq!(
+            bytes,
+            manifest.entries.iter().map(|entry| entry.size).sum::<u64>()
+        );
+        assert_eq!(
+            components,
+            vec![CaptionComponent::Transcribe, CaptionComponent::Translate]
+        );
+        let receipt = destination.join(MANIFEST_NAME);
+        #[cfg(windows)]
+        assert_eq!(mode(&fs::symlink_metadata(&receipt).unwrap()), 0);
+        #[cfg(unix)]
+        {
+            set_mode(&receipt, 0o644).unwrap();
+            assert!(read_managed_manifest(&destination).is_err());
+            set_mode(&receipt, 0o600).unwrap();
+        }
+        assert!(managed_info(&destination).is_ok());
+        // A readable receipt does not authorize changed installed model bytes.
+        fs::write(
+            destination.join("models/whisper-tiny/model.bin"),
+            b"modified",
+        )
+        .unwrap();
+        assert!(managed_info(&destination).is_err());
+        fs::write(&receipt, b"").unwrap();
+        assert!(read_managed_manifest(&destination).is_err());
+        fs::write(&receipt, b"{}").unwrap();
+        assert!(read_managed_manifest(&destination).is_err());
+        fs::remove_file(&receipt).unwrap();
+        fs::create_dir(&receipt).unwrap();
+        assert!(read_managed_manifest(&destination).is_err());
+        fs::remove_dir_all(base).unwrap();
     }
 
     #[test]

@@ -90,9 +90,10 @@ class Packaging(unittest.TestCase):
     def test_symlink_records_restore_only_inside_mac_app(self):
         with tempfile.TemporaryDirectory() as d:
             app=Path(d)/"Fixture.app";app.mkdir();(app/"target").write_text("x",encoding="utf-8")
-            (app/"link.__symlink").write_text("target",encoding="utf-8")
+            (app/"link.__symlink").write_text("target/",encoding="utf-8")
             pack.restore_velopack_links(app)
             self.assertTrue((app/"link").is_symlink())
+            self.assertEqual(os.readlink(app/"link"),"target")
             (app/"escape.__symlink").write_text("../../outside",encoding="utf-8")
             with self.assertRaises(ValueError):pack.restore_velopack_links(app)
 
