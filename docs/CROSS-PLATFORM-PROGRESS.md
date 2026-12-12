@@ -6,7 +6,8 @@ incremental CI/compilation milestone. No Windows compatibility or release claim.
 Canonical checkout: `/Volumes/FrameFusion_C/AetherFlow-Standalone`, branch
 `agent/core/afs-001-headless`, base HEAD
 `8cd4b1075312603d8d9025c3009989eadde15e96`. Existing changes and concurrent native-agent
-work were preserved. No commit, push, dependency upgrade or publication performed.
+work were preserved. The milestone and CI repair are now committed/pushed; no
+dependency upgrade, merge to main or application release was performed.
 The EffectCraft repository is a UI reference, not this application's source.
 
 See the [detailed audit and prioritized roadmap](CROSS-PLATFORM-AUDIT.md) and
@@ -17,7 +18,7 @@ See the [detailed audit and prioritized roadmap](CROSS-PLATFORM-AUDIT.md) and
 | Gate | Status | Evidence and scope |
 | --- | --- | --- |
 | Repository audit / compatibility and model matrices / roadmap | Implemented | CROSS-PLATFORM-AUDIT.md; includes complexity, Mac-only work, Windows hardware requirements and native-agent coordination |
-| Windows and macOS CI configuration | Implemented; GitHub execution not run | `.github/workflows/cross-platform.yml`, `tools/ci_portable.py`; pinned Rust 1.95.0, native ARM64/macOS and x64/MSVC jobs, retained logs and development executables |
+| Windows and macOS CI configuration | Implemented; hosted jobs both passed | `.github/workflows/cross-platform.yml`, `tools/ci_portable.py`; pinned Rust 1.95.0, native ARM64/macOS and x64/MSVC jobs, retained logs and development executables |
 | macOS compilation | Pass locally | Release binaries built; all-target strict Clippy passed with concurrent agent modules; Studio strict Clippy/build rechecked after startup-order change |
 | Windows-target Rust compilation on macOS | Pass locally | Final `cargo clippy --offline --locked --all-targets --target x86_64-pc-windows-msvc -- -D warnings`; includes tests, examples and current agent modules; no MSVC linking or Windows execution |
 | Full macOS source validation | Pass on recorded earlier inventory | `tools/validate.py`: 1,594 Rust tests passed, zero failed, 608 ignored across 95 result groups; prerequisite, format, lint, release and CLI checks passed. Source boundary below applies |
@@ -28,7 +29,7 @@ See the [detailed audit and prioritized roadmap](CROSS-PLATFORM-AUDIT.md) and
 | Native Metal regression | Pass on recorded inventory | `tools/validate_gpu.py`: 164 correctness cases, 60-second soak / 6,372 frames, zero device errors; Apple M4. Not artist/GUI or all-production-feature acceptance |
 | Diagnostics export | Pass locally | Native Metal adapter report and rejected DX12 override; inference/dependency execution and physical memory budgets explicitly unprobed |
 | Software-rendering compatibility | Not run | No production software fallback enabled |
-| Windows MSVC linking / executable artifacts | Not run | CI is configured to build/upload; no GitHub run or resulting Windows binary yet |
+| Windows MSVC linking / executable artifacts | Native MSVC link/build passed | Hosted Windows x64 job built the five release executables; uploads were deliberately disabled pending artifact-storage allowance verification |
 | Native NVIDIA DX12 rendering | Not run | Requires collaborator hardware and the documented hardware acceptance workflow |
 | Native Windows desktop, media and Python acceptance | Not run | Compilation does not qualify UI, helper processes, drivers, colors, timing or dependency installation |
 | Windows CUDA / ONNX / TensorRT inference | Not implemented / not run | Provider/model-specific qualification and resource scheduler remain backlog |
@@ -103,9 +104,9 @@ tests remain ignored, not successful inference.
 
 ## Next acceptance gates
 
-1. Run the committed coherent checkout in GitHub Actions; investigate native
-   MSVC link/test failures using uploaded per-step evidence. Do not describe the
-   macOS cross-check as a Windows executable build.
+1. Preserve the successful hosted CI gate on subsequent coherent commits.
+   Investigate new build/test failures using Actions logs and optional artifacts.
+   This gate qualifies compilation and scoped tests, not native GPU/desktop use.
 2. Collaborator runs diagnostics and native DX12/NVIDIA reference, performance,
    memory and desktop/media checks following WINDOWS-DEVELOPMENT.md. Retain
    adapter/driver/source hashes and numerical image differences.
@@ -147,3 +148,41 @@ Studio unit test referenced removed `SolidDraft.width`/`height` fields. The
 isolated follow-up changes those assertions to the existing `size` array, with
 no application/rendering behavior change. Native Windows execution, GPU and
 provider acceptance remain unverified until their respective gates run.
+
+## Hosted milestone verification — passed
+
+[GitHub Actions run 48909886444](https://github.com/danrac/AetherFlow-Standalone/actions/runs/48909886444)
+passed both jobs for commit `6548a594da584e5c5c66d50092d823707dc4093c` on the
+existing `agent/core/afs-001-headless` branch:
+
+| Gate | macOS ARM64 (`macos-15`) | Windows x64 (`windows-2025`) |
+| --- | --- | --- |
+| Pinned Rust / formatting / locked dependency fetch | Pass | Pass |
+| All-target Rust compilation | Pass | Pass |
+| All-target strict Clippy | Pass | Pass |
+| Scoped portable unit/integration/protocol tests | Pass | Pass |
+| Enrolled WGSL/Naga/ABI admission | Pass | Pass |
+| Native release executable build/link | Pass | Pass (MSVC) |
+| Explicit CPU reference frames and independent PNG comparison | Pass | Pass |
+| Invalid frame and early invalid-backend startup refusal | Pass | Pass |
+| Native GPU / desktop / inference / full test suite | Not run | Not run |
+
+The hosted suite runs the app-profile, backend-policy and GPU-context unit groups;
+correctness, history, timeline, expressions, scripting and shader-admission
+integration tests; and the bridge protocol tests. It does not include the separate
+uncommitted agent task or replace the earlier full macOS/GPU qualification suites.
+Windows built Studio, afs, afs-gpu, afs-bridge and afs-diagnostics. Executable
+artifacts were not retained because artifact uploads were off for this push.
+The first hosted failure and its minimal assertion repair remain in history.
+
+Per-job source inventory SHA-256 (checkout bytes, including platform line endings):
+
+- macOS: `cf0d69d5f169c2a4e53204217b76994dca4acbb71dc0af852172fd87f17372ce`
+- Windows: `1dc066b08f00d321b544ae8d23580da107a1f552e2c3a407e688d43294b3069b`
+
+Local copies of completed job logs, parsed reports and job metadata are under
+`out/cross-platform-20261211/github-*`. The public run link provides the hosted
+result; no published receipt claims that the documentation-only follow-up commit
+was rebuilt. That follow-up uses `[skip ci]` because it changes only this record.
+Native NVIDIA DX12 rendering, Windows GUI/media/provider behavior and distribution
+still require their documented acceptance gates.
