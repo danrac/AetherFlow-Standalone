@@ -3083,6 +3083,8 @@ impl Studio {
         egui::Window::new("AetherFlow Preferences")
             .open(&mut open)
             .default_width(500.)
+            .max_height((ctx.content_rect().height() - 64.).max(80.))
+            .vscroll(true)
             .show(ctx, |ui| {
                 egui::CollapsingHeader::new("Runtime & Models")
                     .default_open(false)
