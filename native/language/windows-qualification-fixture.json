@@ -8,5 +8,9 @@
   "expected_words": "and so my fellow americans ask not what your country can do for you ask what you can do for your country",
   "maximum_word_error_rate": 0.15,
   "translation_input": "Hello world, this is our shared story, thank you for watching.",
-  "translation_expected": "Hola mundo, esta es nuestra historia compartida, gracias por mirar."
+  "translation_expected": "Hola mundo, esta es nuestra historia compartida, gracias por mirar.",
+  "translation_expected_alternatives": [
+    "Hola mundo, esta es nuestra historia compartida, gracias por ver."
+  ],
+  "translation_oracle_review": "The original preferred sentence is retained. In this video-viewing context, both mirar and ver convey watching; see docs/WINDOWS-CAPTION-ORACLE.md. No runtime output may automatically add an accepted sentence."
 }

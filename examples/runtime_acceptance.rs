@@ -21,6 +21,20 @@ const PHRASE: &str = "Hello world. This is our shared story. Thank you for watch
 static PROGRESS_EVENTS: AtomicUsize = AtomicUsize::new(0);
 type R<T> = Result<T, String>;
 
+fn translation_oracle_matches(text: &str, oracle: &Value) -> R<bool> {
+    let preferred = oracle["translation_expected"]
+        .as_str()
+        .ok_or("Missing Spanish oracle")?;
+    Ok(text == preferred
+        || oracle["translation_expected_alternatives"]
+            .as_array()
+            .is_some_and(|alternatives| {
+                alternatives
+                    .iter()
+                    .any(|value| value.as_str() == Some(text))
+            }))
+}
+
 fn emit(value: &Value) -> R<()> {
     let bytes = serde_json::to_vec(value).map_err(|e| e.to_string())?;
     if bytes.len() > MAX_JSON {
@@ -363,11 +377,7 @@ fn captions(audio: &Path, timeout: Duration, fixture: CaptionFixture) -> R<Value
         .collect::<Vec<_>>()
         .join(" ");
     let spanish_oracle = if jfk {
-        target.cues.len() == 1
-            && target.cues[0].text
-                == oracle["translation_expected"]
-                    .as_str()
-                    .ok_or("Missing Spanish oracle")?
+        target.cues.len() == 1 && translation_oracle_matches(&target.cues[0].text, &oracle)?
     } else {
         spanish.contains("historia") && spanish.contains("gracias")
     };
@@ -580,6 +590,28 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn reviewed_translation_equivalence_does_not_allow_arbitrary_changed_words() {
+        let oracle: Value = serde_json::from_str(include_str!(
+            "../native/language/windows-qualification-fixture.json"
+        ))
+        .unwrap();
+        for accepted in [
+            "Hola mundo, esta es nuestra historia compartida, gracias por mirar.",
+            "Hola mundo, esta es nuestra historia compartida, gracias por ver.",
+        ] {
+            assert!(translation_oracle_matches(accepted, &oracle).unwrap());
+        }
+        for refused in [
+            "Hola mundo, esta es nuestra historia compartida, gracias por no mirar.",
+            "Hola mundo, gracias por ver.",
+            "Hola mundo, esta es nuestra historia compartida, gracias por escuchar.",
+            "A different observed translation.",
+        ] {
+            assert!(!translation_oracle_matches(refused, &oracle).unwrap());
+        }
+    }
+
     #[test]
     fn word_error_metric_is_independent_of_punctuation_and_detects_changes() {
         let reference = words(PHRASE);

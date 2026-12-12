@@ -154,6 +154,30 @@ class WindowsRuntimeBoundaries(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'1024 entries / 512 MiB'):
             candidate_manifest(too_big)
 
+    def test_reviewed_translation_equivalence_preserves_exact_content_and_metadata(self):
+        fixture = json.loads((ROOT/'native/language/windows-qualification-fixture.json').read_text())
+        expected = {'id': 'acceptance-cue', 'start_ms': 500, 'end_ms': 4320, 'text': fixture['translation_expected']}
+        alternatives = fixture['translation_expected_alternatives']
+        with tempfile.TemporaryDirectory() as folder:
+            output = Path(folder)
+            for text in (expected['text'], *alternatives):
+                actual = {'language': 'es', 'cues': [dict(expected, text=text)], 'words': []}
+                verify_translation_with_evidence(output, actual, expected, {}, alternatives)
+                for changed in (
+                    {'language': 'en', 'cues': actual['cues']},
+                    {'language': 'es', 'cues': [dict(expected, text=text, start_ms=501)]},
+                    {'language': 'es', 'cues': [dict(expected, text=text, id='different')]},
+                ):
+                    with self.assertRaisesRegex(ValueError, 'Independent translation oracle failed'):
+                        verify_translation_with_evidence(output, changed, expected, {}, alternatives)
+            for text in (
+                'Hola mundo, esta es nuestra historia compartida, gracias por no mirar.',
+                'Hola mundo, gracias por ver.',
+                'Hola mundo, esta es nuestra historia compartida, gracias por escuchar.',
+            ):
+                with self.assertRaisesRegex(ValueError, 'Independent translation oracle failed'):
+                    verify_translation_with_evidence(output, {'language': 'es', 'cues': [dict(expected, text=text)]}, expected, {}, alternatives)
+
     def test_codec_notices_retain_verified_upstream_source_links_and_license_files(self):
         root=ROOT/'native/language/windows-codec-notices'
         info=json.loads((root/'SOURCE-INFO.json').read_bytes())

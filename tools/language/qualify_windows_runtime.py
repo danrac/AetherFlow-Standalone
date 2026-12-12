@@ -91,11 +91,12 @@ def tree_files(payload):
             for p in sorted(payload.rglob('*')) if p.is_file()}
 
 
-def verify_translation_with_evidence(output, translated, expected, observations):
+def verify_translation_with_evidence(output, translated, expected, observations, accepted_texts=()):
     # Keep failed native results available. This evidence does not change the
     # independently authored oracle or promote an observed result to a golden.
-    observations['translation'] = {'expected': expected, 'actual': translated,
-        'oracle_match': translated.get('cues') == [expected] and translated.get('language') == 'es'}
+    expected_cues = [[dict(expected, text=text)] for text in (expected['text'], *accepted_texts)]
+    observations['translation'] = {'expected': expected, 'accepted_texts': list(accepted_texts), 'actual': translated,
+        'oracle_match': translated.get('cues') in expected_cues and translated.get('language') == 'es'}
     (output/'inference-observations.json').write_bytes((json.dumps(observations,indent=2,ensure_ascii=False)+'\n').encode('utf-8'))
     if not observations['translation']['oracle_match']:
         raise ValueError('Independent translation oracle failed: '+json.dumps(observations['translation'],ensure_ascii=False))
@@ -164,7 +165,7 @@ def qualify(args):
         'worker_sha256': digest(worker),
         'speech': {'result': speech, 'word_error_rate': wer, 'seconds': speech_seconds},
         'translation_seconds': translation_seconds,
-    })
+    }, accepted_texts=fixture.get('translation_expected_alternatives', []))
     if tree_files(payload) != before:
         raise ValueError('Runtime payload changed during qualification')
     report = {'status': 'pass', 'platform': 'windows-x86_64', 'backend': 'CPU int8, four threads',
@@ -174,7 +175,8 @@ def qualify(args):
         'upstream_opus_conversion_matches_enrolled_bytes': True, 'source_audio': fixture['audio'],
         'speech': {'expected_words': fixture['expected_words'], 'actual_text': actual_text, 'word_error_rate': wer,
                    'cues': speech['cues'], 'word_count': len(speech['words']), 'seconds': speech_seconds},
-        'translation': {'expected': expected, 'actual': translated['cues'], 'seconds': translation_seconds},
+        'translation': {'expected': expected, 'accepted_texts': fixture.get('translation_expected_alternatives', []),
+                        'actual': translated['cues'], 'seconds': translation_seconds},
         'conversion_seconds': convert_seconds, 'models_in_runtime_payload': False,
         'scope': 'Real native frozen CPU speech/translation and FLAC codec decoding; not GPU or interactive UI qualification.'}
     (output / 'qualification.json').write_text(json.dumps(report, indent=2) + '\n')

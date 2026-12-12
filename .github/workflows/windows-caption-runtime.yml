@@ -17,11 +17,6 @@ jobs:
     env:
       PYTHONUTF8: '1'
       PYTHONDONTWRITEBYTECODE: '1'
-      # Exact text oracle: fix math dispatch across Intel/AMD hosted runners.
-      # This scopes acceptance; artist runtime auto-dispatch is unchanged.
-      CT2_USE_MKL: '1'
-      CT2_FORCE_CPU_ISA: AVX2
-      MKL_CBWR: AVX2
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

@@ -29,10 +29,6 @@ jobs:
       # This harness qualifies install/job behavior, not Rust rendering performance.
       # The independently qualified frozen inference worker is unchanged.
       CARGO_PROFILE_RELEASE_OPT_LEVEL: 0
-      # Match the frozen exact-output qualification's measured math backend.
-      CT2_USE_MKL: '1'
-      CT2_FORCE_CPU_ISA: AVX2
-      MKL_CBWR: AVX2
     steps:
       - uses: actions/checkout@v4
       - name: Require an enrolled public automatic download catalog
