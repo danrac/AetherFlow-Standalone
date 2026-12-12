@@ -140,7 +140,8 @@ def qualify(args):
     expected = dict(cue, text=fixture['translation_expected'])
     # Diagnose CPU dispatch differences without promoting observed text to
     # an oracle or converting the failed qualification into a pass.
-    diagnostics = {'processor': os.environ.get('PROCESSOR_IDENTIFIER'), 'runs': []}
+    numeric_environment = {name: os.environ.get(name) for name in ('CT2_USE_MKL', 'CT2_FORCE_CPU_ISA', 'MKL_CBWR')}
+    diagnostics = {'processor': os.environ.get('PROCESSOR_IDENTIFIER'), 'inherited_environment': numeric_environment, 'runs': []}
     for environment in (
         {},
         {'CT2_FORCE_CPU_ISA': 'AVX2', 'CT2_USE_MKL': '1', 'MKL_CBWR': 'AVX2'},
@@ -167,6 +168,7 @@ def qualify(args):
     if tree_files(payload) != before:
         raise ValueError('Runtime payload changed during qualification')
     report = {'status': 'pass', 'platform': 'windows-x86_64', 'backend': 'CPU int8, four threads',
+        'numeric_environment': numeric_environment,
         'worker_sha256': digest(worker), 'runtime_files': before, 'artist_python_or_pip_required': False,
         'path_without_developer_tools': True, 'official_models_downloaded_and_verified': True,
         'upstream_opus_conversion_matches_enrolled_bytes': True, 'source_audio': fixture['audio'],
