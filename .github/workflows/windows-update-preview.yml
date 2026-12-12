@@ -34,10 +34,32 @@ jobs:
         with:
           toolchain: '1.95.0'
           targets: x86_64-pc-windows-msvc
+      - name: Restore fingerprinted native build cache
+        id: native-cache
+        uses: actions/cache/restore@v4
+        timeout-minutes: 5
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target/x86_64-pc-windows-msvc/release
+          key: win-x64-shipping-rust1.95.0-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('src/**', 'native/**', 'examples/plugins/**', 'vendor/**', 'Cargo.toml', 'build.rs', 'APP_VERSION') }}
+          restore-keys: |
+            win-x64-shipping-rust1.95.0-${{ hashFiles('Cargo.lock') }}-
       - name: Packaging integrity and feed isolation checks
         run: python tools/test_package_app_updates.py
       - name: Build actual shipping binaries with normal release optimization
         run: cargo build --locked --release --bins --target x86_64-pc-windows-msvc
+      - name: Save cache only after successful native compilation
+        if: success() && steps.native-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        timeout-minutes: 5
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target/x86_64-pc-windows-msvc/release
+          key: ${{ steps.native-cache.outputs.cache-primary-key }}
       - name: Stage model-free Windows editor and dependency notices
         shell: python
         run: |
@@ -67,7 +89,8 @@ jobs:
                   shutil.copytree(root / 'examples/plugins' / folder, effects / folder,
                                   ignore=shutil.ignore_patterns('test_worker.py', '__pycache__'))
           metadata = json.loads(subprocess.check_output(
-              ['cargo', 'metadata', '--locked', '--offline', '--format-version', '1'], text=True))
+              ['cargo', 'metadata', '--locked', '--filter-platform', 'x86_64-pc-windows-msvc',
+               '--format-version', '1'], text=True))
           for package in metadata['packages']:
               if package['name'] == 'aetherflow-headless':
                   continue
