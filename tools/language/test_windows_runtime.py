@@ -1,5 +1,5 @@
 """Portable packaging refusal tests and real PyAV sample-value checks."""
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import importlib.util
 import io
 import json
@@ -44,7 +44,7 @@ class WindowsRuntimeBoundaries(unittest.TestCase):
         with patch.object(worker.sys, 'platform', 'darwin'):
             for original, _ in cases:
                 self.assertEqual(worker.native_path(original), original)
-            self.assertEqual(worker.native_path(Path('/Users/name/model.bin')), '/Users/name/model.bin')
+            self.assertEqual(worker.native_path(PurePosixPath('/Users/name/model.bin')), '/Users/name/model.bin')
 
     def test_weight_file_and_weight_hidden_in_code_zip_are_refused(self):
         with tempfile.TemporaryDirectory() as folder:
