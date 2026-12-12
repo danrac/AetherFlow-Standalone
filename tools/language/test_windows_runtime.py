@@ -3,6 +3,8 @@ from pathlib import Path
 import importlib.util
 import io
 import json
+import os
+import subprocess
 import struct
 import sys
 import tempfile
@@ -93,6 +95,15 @@ class WindowsRuntimeBoundaries(unittest.TestCase):
                 self.assertEqual((root / name).read_bytes(), original.replace(b'\r\n', b'\n'))
                 self.assertEqual(json.loads((root / name).read_bytes()), json.loads(original))
             self.assertEqual((root / 'model.bin').read_bytes(), model)
+
+    def test_fresh_worker_overrides_legacy_console_codepage_with_utf8_protocol(self):
+        code = "import sys,runpy; assert sys.stdout.encoding.lower()=='cp1252'; module=runpy.run_path(sys.argv[1],run_name='unicode_protocol_test'); module['emit']({'progress':'Loading speech model · CPU int8','text':'¡Hola! español 日本語'})"
+        process = subprocess.run([sys.executable, '-B', '-c', code, str(ROOT/'native/language/worker.py')],
+            capture_output=True, env=dict(os.environ,PYTHONIOENCODING='cp1252',PYTHONDONTWRITEBYTECODE='1'),timeout=20)
+        self.assertEqual(process.returncode,0,process.stderr)
+        event=json.loads(process.stdout.decode('utf-8',errors='strict'))
+        self.assertEqual(event,{'progress':'Loading speech model · CPU int8','text':'¡Hola! español 日本語'})
+        process.stderr.decode('utf-8',errors='strict')
 
     def test_independent_wer_known_edit_counts(self):
         self.assertEqual(word_error_rate('one two three four', 'one two four'), 0.25)

@@ -47,14 +47,19 @@ def frozen_call(worker, models, request=None, extra=None):
     env['PATH'] = str(Path(os.environ['SystemRoot']) / 'System32')
     command = [str(worker), *(extra or [str(models)])]
     started = time.monotonic()
-    process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+    process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                env=env, creationflags=subprocess.CREATE_NEW_PROCESS_GROUP)
     try:
-        stdout, stderr = process.communicate(json.dumps(request) if request is not None else '', timeout=240)
+        stdout, stderr = process.communicate(json.dumps(request,ensure_ascii=False).encode('utf-8') if request is not None else b'', timeout=240)
     except subprocess.TimeoutExpired:
         subprocess.run(['taskkill.exe', '/PID', str(process.pid), '/T', '/F'], capture_output=True, check=False)
         process.communicate()
         raise ValueError('Frozen caption request exceeded 240 seconds')
+    stderr = stderr.decode('utf-8',errors='backslashreplace')
+    try:
+        stdout = stdout.decode('utf-8',errors='strict')
+    except UnicodeDecodeError as error:
+        raise ValueError(f'Frozen worker protocol stdout is not valid UTF-8: {error}; tail={stdout[-400:]!r}') from error
     if process.returncode:
         raise ValueError(f'Frozen worker failed ({process.returncode}): {stderr[-3000:]} {stdout[-3000:]}')
     events = []

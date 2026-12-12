@@ -4,6 +4,12 @@ os.environ['HF_HUB_OFFLINE']='1'
 os.environ['TRANSFORMERS_OFFLINE']='1'
 os.environ['HF_HUB_DISABLE_TELEMETRY']='1'
 import sys,json,math
+# Frozen Windows console builds otherwise inherit the legacy ANSI code page.
+# The language protocol is UTF-8 on every platform, independent of locale and
+# PYTHONUTF8/PYTHONIOENCODING (which the frozen interpreter may ignore).
+for stream in (sys.stdout,sys.stderr):
+    if hasattr(stream,'reconfigure'):
+        stream.reconfigure(encoding='utf-8',errors='strict',newline='\n')
 from pathlib import Path
 
 def emit(value):

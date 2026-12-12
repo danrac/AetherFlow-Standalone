@@ -1,8 +1,8 @@
 //! AFS-001: bounded CPU correctness slice, not a production editor.
 pub mod app_profile;
-pub mod flux_windows;
 pub mod document;
 pub mod evaluate;
+pub mod flux_windows;
 pub mod model_library;
 pub mod render;
 pub(crate) mod runtime_download;

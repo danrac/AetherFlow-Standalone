@@ -24,9 +24,8 @@ struct Catalog {
     manifest: Manifest,
 }
 fn catalog() -> Result<Catalog, String> {
-    let catalog: Catalog =
-        serde_json::from_str(include_str!("../../native/language/download-catalog.json"))
-            .map_err(|_| "Caption download package is not enrolled for this build")?;
+    let source = catalog_source_for(std::env::consts::OS, std::env::consts::ARCH)?;
+    let catalog = decode_enrolled_catalog(source)?;
     if catalog.format != 1
         || catalog.runtime_files.is_empty()
         || catalog.whisper.is_empty()
@@ -39,8 +38,26 @@ fn catalog() -> Result<Catalog, String> {
     Ok(catalog)
 }
 
+fn decode_enrolled_catalog(source: &str) -> Result<Catalog, String> {
+    serde_json::from_str::<Option<Catalog>>(source)
+        .map_err(|_| "Caption download catalog is invalid".to_string())?
+        .ok_or_else(|| {
+            "A verified caption runtime download is not yet enrolled for this platform".into()
+        })
+}
+
+fn catalog_source_for(os: &str, arch: &str) -> Result<&'static str, String> {
+    match (os, arch) {
+        ("macos", "aarch64") => Ok(include_str!("../../native/language/download-catalog.json")),
+        ("windows", "x86_64") => Ok(include_str!(
+            "../../native/language/download-catalog-windows.json"
+        )),
+        _ => Err("Caption runtime downloads are not enrolled for this OS/architecture".into()),
+    }
+}
+
 pub fn automatic_download_available() -> bool {
-    cfg!(all(target_os = "macos", target_arch = "aarch64")) && catalog().is_ok()
+    catalog().is_ok()
 }
 
 /// Fresh grouped installation size; the shared runtime downloads only once.
@@ -84,9 +101,6 @@ pub(super) fn prepare_downloaded_components_source(
     cancel: &AtomicBool,
     progress: impl Fn(InstallProgress),
 ) -> Result<PreparedSource, String> {
-    if !cfg!(all(target_os = "macos", target_arch = "aarch64")) {
-        return Err("Caption downloads are supported on Apple Silicon macOS".into());
-    }
     runtime_download::check_cancel(cancel)?;
     let catalog = catalog()?;
     let parent = destination.parent().ok_or("Invalid caption destination")?;
@@ -111,18 +125,23 @@ pub(super) fn prepare_downloaded_components_source(
     )?;
     // The archive and every extracted byte are pinned above; additionally
     // validate the final installed signing/notarization envelope before using it.
-    let signed_app = runtime.join("afs-language/AetherFlowCaptionRuntime.app");
-    let signature = runtime_download::run_bounded_command(
-        Command::new("/usr/bin/codesign")
-            .args(["--verify", "--strict", "--deep", "--check-notarization"])
-            .arg(&signed_app),
-        cancel,
-        Duration::from_secs(60),
-        64 * 1024,
-    )?;
-    if !signature.status.success() {
-        return Err("Downloaded caption runtime signature or notarization is invalid".into());
+    #[cfg(target_os = "macos")]
+    {
+        let signed_app = runtime.join("afs-language/AetherFlowCaptionRuntime.app");
+        let signature = runtime_download::run_bounded_command(
+            Command::new("/usr/bin/codesign")
+                .args(["--verify", "--strict", "--deep", "--check-notarization"])
+                .arg(&signed_app),
+            cancel,
+            Duration::from_secs(60),
+            64 * 1024,
+        )?;
+        if !signature.status.success() {
+            return Err("Downloaded caption runtime signature or notarization is invalid".into());
+        }
     }
+    // Windows assets are independently SHA-enrolled; they are not Apple-signed
+    // bundles. Signing qualification must be stated in their release metadata.
     fs::create_dir(&prepared.payload).map_err(|e| e.to_string())?;
     set_mode(&prepared.payload, 0o700)?;
     let selected = manifest_for_components(&catalog.manifest, components)?;
@@ -169,7 +188,11 @@ pub(super) fn prepare_downloaded_components_source(
                 let converted = models.join("models");
                 fs::create_dir(&converted).map_err(|e| e.to_string())?;
                 run_converter(
-                    &runtime.join("afs-language/afs-language"),
+                    &runtime.join(if cfg!(windows) {
+                        "afs-language/afs-language.exe"
+                    } else {
+                        "afs-language/afs-language"
+                    }),
                     &source,
                     &converted.join("opus-en-es"),
                     cancel,
@@ -234,6 +257,21 @@ fn run_converter(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn catalog_selection_never_reuses_mac_runtime_for_windows_or_unknown_targets() {
+        assert_ne!(
+            catalog_source_for("windows", "x86_64").unwrap(),
+            catalog_source_for("macos", "aarch64").unwrap()
+        );
+        assert!(catalog_source_for("windows", "aarch64").is_err());
+        assert!(catalog_source_for("linux", "x86_64").is_err());
+        assert!(decode_enrolled_catalog("null")
+            .err()
+            .unwrap()
+            .contains("not yet enrolled"));
+        assert!(decode_enrolled_catalog("{}").is_err());
+    }
 
     #[test]
     #[ignore = "requires the explicit frozen caption worker and enrolled upstream OPUS archive"]
