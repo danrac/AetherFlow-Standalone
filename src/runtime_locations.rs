@@ -213,6 +213,12 @@ pub enum ResolvedImageProvider {
     },
 }
 
+/// Exact production settings location for diagnostic/acceptance receipts.
+#[doc(hidden)]
+pub fn configuration_path() -> Result<PathBuf, String> {
+    config_path()
+}
+
 fn config_path() -> Result<PathBuf, String> {
     if let Some(profile) = std::env::var_os("AETHERFLOW_LOCAL_TEST_PROFILE") {
         let root = PathBuf::from(profile);

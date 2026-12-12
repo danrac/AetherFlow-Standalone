@@ -1,7 +1,8 @@
 //! Clean-system acceptance through production Runtime Manager/job APIs.
-//! Copy this executable into a test app's Contents/MacOS before signing, next
-//! to the shipping Resources/generation adapters. No source/development roots
-//! or system Python are used. This is a CLI API harness, not live UI acceptance.
+//! On macOS copy into a test app's Contents/MacOS before signing, next to its
+//! shipping Resources/generation adapters. Windows captions use the downloaded
+//! frozen runtime, with only OS directories on PATH. No source/development roots
+//! or artist Python are used. This is a CLI API harness, not live UI acceptance.
 use aetherflow_headless::{app_profile, generation, language, runtime_locations as runtime};
 use serde_json::{json, Value};
 use std::{
@@ -63,11 +64,7 @@ fn hash(path: &Path) -> R<String> {
     Ok(digest(&bounded_bytes(path, 256 * 1024 * 1024)?))
 }
 fn receipt_summary() -> R<Value> {
-    let root = runtime::default_models_root()?;
-    let path = root
-        .parent()
-        .ok_or("Missing application data parent")?
-        .join("runtime-locations.json");
+    let path = runtime::configuration_path()?;
     if !path.exists() {
         return Ok(json!({"path":path,"exists":false}));
     }
@@ -133,16 +130,65 @@ fn environment() -> R<Value> {
         ));
     }
     app_profile::validate_startup()?;
-    std::env::set_var("PATH", "/usr/bin:/bin:/usr/sbin:/sbin");
+    let (system_path, os) = system_environment()?;
     let executable = std::env::current_exe().map_err(|e| e.to_string())?;
-    let os = Command::new("/usr/bin/sw_vers")
-        .args(["-productVersion"])
-        .output()
-        .map_err(|e| e.to_string())?;
     Ok(
-        json!({"executable":executable,"executable_sha256":hash(&executable)?,"app_version":include_str!("../APP_VERSION").trim(),"os":String::from_utf8_lossy(&os.stdout).trim(),"architecture":std::env::consts::ARCH,"storage_mode":if std::env::var_os("AETHERFLOW_LOCAL_TEST_PROFILE").is_some(){"marked-test-profile"}else{"normal-per-user-application-support"},"harness_invokes_system_python_or_pip":false,"development_fallback_allowed":false}),
+        json!({"executable":executable,"executable_sha256":hash(&executable)?,"app_version":include_str!("../APP_VERSION").trim(),"os":os,"system_only_path":system_path,"architecture":std::env::consts::ARCH,"storage_mode":if std::env::var_os("AETHERFLOW_LOCAL_TEST_PROFILE").is_some(){"marked-test-profile"}else{"normal-per-user-application-support"},"harness_invokes_system_python_or_pip":false,"development_fallback_allowed":false}),
     )
 }
+fn system_environment() -> R<(std::ffi::OsString, String)> {
+    #[cfg(target_os = "windows")]
+    {
+        let root =
+            PathBuf::from(std::env::var_os("SystemRoot").ok_or("Windows SystemRoot unavailable")?);
+        if !root.is_absolute() {
+            return Err("Windows SystemRoot must be absolute".into());
+        }
+        let paths = [
+            root.join("System32"),
+            root.clone(),
+            root.join("System32/Wbem"),
+            root.join("System32/WindowsPowerShell/v1.0"),
+        ];
+        let path = std::env::join_paths(paths).map_err(|e| e.to_string())?;
+        std::env::set_var("PATH", &path);
+        let output = Command::new(root.join("System32/cmd.exe"))
+            .args(["/d", "/c", "ver"])
+            .output()
+            .map_err(|e| e.to_string())?;
+        if !output.status.success() {
+            return Err("Windows OS version query failed".into());
+        }
+        Ok((path, String::from_utf8_lossy(&output.stdout).trim().into()))
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let path = std::ffi::OsString::from("/usr/bin:/bin:/usr/sbin:/sbin");
+        std::env::set_var("PATH", &path);
+        let output = Command::new("/usr/bin/sw_vers")
+            .args(["-productVersion"])
+            .output()
+            .map_err(|e| e.to_string())?;
+        if !output.status.success() {
+            return Err("macOS version query failed".into());
+        }
+        Ok((path, String::from_utf8_lossy(&output.stdout).trim().into()))
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    Err("Acceptance environment is enrolled only for macOS and Windows".into())
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CaptionFixture {
+    KnownPhrase,
+    Jfk,
+}
+fn jfk_fixture() -> Value {
+    serde_json::from_str(include_str!(
+        "../native/language/windows-qualification-fixture.json"
+    ))
+    .expect("tracked JFK fixture")
+}
+
 fn install(
     id: runtime::ComponentId,
     timeout: Duration,
@@ -215,12 +261,27 @@ fn edit_distance(a: &[String], b: &[String]) -> usize {
     }
     row[b.len()]
 }
-fn captions(audio: &Path, timeout: Duration) -> R<Value> {
+fn captions(audio: &Path, timeout: Duration, fixture: CaptionFixture) -> R<Value> {
     let audio = audio.canonicalize().map_err(|e| e.to_string())?;
     let metadata = fs::metadata(&audio).map_err(|e| e.to_string())?;
     if !metadata.is_file() || metadata.len() > 64 * 1024 * 1024 {
         return Err("Fixture must be a local audio file <=64 MiB".into());
     }
+    let oracle = jfk_fixture();
+    let jfk = fixture == CaptionFixture::Jfk;
+    let audio_sha256 = hash(&audio)?;
+    if jfk
+        && (oracle["audio"]["bytes"] != metadata.len() || oracle["audio"]["sha256"] != audio_sha256)
+    {
+        return Err("JFK fixture bytes differ from the tracked independent oracle".into());
+    }
+    let duration_ms = if jfk {
+        oracle["speech_duration_ms"]
+            .as_u64()
+            .ok_or("Missing JFK duration")?
+    } else {
+        7000
+    };
     let root = runtime::default_models_root()?
         .canonicalize()
         .map_err(|e| e.to_string())?;
@@ -237,7 +298,7 @@ fn captions(audio: &Path, timeout: Duration) -> R<Value> {
         return Err("Caption job refused a worker/model outside the managed library".into());
     }
     let mut job = language::Job::start(
-        &json!({"version":1,"operation":"transcribe","path":audio,"start_ms":0,"end_ms":7000,"destination_ms":500,"language":"en"}),
+        &json!({"version":1,"operation":"transcribe","path":audio,"start_ms":0,"end_ms":duration_ms,"destination_ms":500,"language":"en"}),
     )?;
     let transcription = wait_language(&mut job, timeout)?;
     drop(job);
@@ -250,24 +311,40 @@ fn captions(audio: &Path, timeout: Duration) -> R<Value> {
         .map(|cue| cue.text.as_str())
         .collect::<Vec<_>>()
         .join(" ");
-    let expected = words(PHRASE);
+    let phrase = if jfk {
+        oracle["expected_words"]
+            .as_str()
+            .ok_or("Missing JFK oracle")?
+    } else {
+        PHRASE
+    };
+    let expected = words(phrase);
     let distance = edit_distance(&expected, &words(&text));
     let wer = distance as f64 / expected.len() as f64;
-    let timings = !parsed.words.is_empty()
+    let timings = parsed.words.len() >= (if jfk { 18 } else { 1 })
         && parsed.words.iter().all(|word| {
-            word.start_ms >= 500 && word.end_ms <= 7500 && word.end_ms >= word.start_ms
+            word.start_ms >= 500 && word.end_ms <= duration_ms + 500 && word.end_ms >= word.start_ms
+        })
+        && parsed.cues.iter().all(|cue| {
+            cue.start_ms >= 500 && cue.end_ms <= duration_ms + 500 && cue.start_ms < cue.end_ms
         });
+    let translation_cues = if jfk {
+        json!([{"id":"acceptance-cue","start_ms":500,"end_ms":4320,"text":oracle["translation_input"]}])
+    } else {
+        serde_json::to_value(&parsed.cues).map_err(|e| e.to_string())?
+    };
     let mut job = language::Job::start(
-        &json!({"version":1,"operation":"translate","language":"en","cues":parsed.cues}),
+        &json!({"version":1,"operation":"translate","language":"en","cues":translation_cues}),
     )?;
     let translated = wait_language(&mut job, timeout)?;
     drop(job);
     let target: language::ResultData =
         serde_json::from_value(translated.clone()).map_err(|e| e.to_string())?;
     target.validate()?;
-    let preserved = parsed.cues.len() == target.cues.len()
-        && parsed
-            .cues
+    let input_cues: Vec<aetherflow_headless::captions::Cue> =
+        serde_json::from_value(translation_cues).map_err(|e| e.to_string())?;
+    let preserved = input_cues.len() == target.cues.len()
+        && input_cues
             .iter()
             .zip(&target.cues)
             .all(|(a, b)| a.id == b.id && a.start_ms == b.start_ms && a.end_ms == b.end_ms);
@@ -277,15 +354,30 @@ fn captions(audio: &Path, timeout: Duration) -> R<Value> {
         .map(|cue| cue.text.to_lowercase())
         .collect::<Vec<_>>()
         .join(" ");
-    let ok = wer <= 0.15
+    let spanish_oracle = if jfk {
+        target.cues.len() == 1
+            && target.cues[0].text
+                == oracle["translation_expected"]
+                    .as_str()
+                    .ok_or("Missing Spanish oracle")?
+    } else {
+        spanish.contains("historia") && spanish.contains("gracias")
+    };
+    let maximum_wer = if jfk {
+        oracle["maximum_word_error_rate"]
+            .as_f64()
+            .ok_or("Missing JFK WER bound")?
+    } else {
+        0.15
+    };
+    let ok = wer <= maximum_wer
         && timings
         && preserved
         && parsed.language == "en"
         && target.language == "es"
-        && spanish.contains("historia")
-        && spanish.contains("gracias");
+        && spanish_oracle;
     Ok(
-        json!({"ok":ok,"fixture":audio,"fixture_sha256":hash(&audio)?,"expected_phrase":PHRASE,"word_error_rate":wer,"word_times_in_requested_range":timings,"cue_identity_and_times_preserved":preserved,"worker":worker,"worker_sha256":hash(&worker)?,"models":models,"configured_backend":"ctranslate2-cpu-int8","backend_observation":"enrolled worker configuration and its reported progress; no GPU caption claim","transcription":transcription,"translation":translated,"after":snapshot()?}),
+        json!({"ok":ok,"fixture":audio,"fixture_sha256":audio_sha256,"expected_phrase":phrase,"translation_source":if jfk {"independent fixed sentence"} else {"transcribed cues"},"independent_spanish_oracle_matches":spanish_oracle,"word_error_rate":wer,"word_times_in_requested_range":timings,"cue_identity_and_times_preserved":preserved,"worker":worker,"worker_sha256":hash(&worker)?,"models":models,"configured_backend":"ctranslate2-cpu-int8","backend_observation":"enrolled worker configuration and its reported progress; no GPU caption claim","transcription":transcription,"translation":translated,"after":snapshot()?}),
     )
 }
 fn bundled_flux_worker() -> R<PathBuf> {
@@ -376,11 +468,19 @@ fn run() -> R<Value> {
     let mut args = std::env::args().skip(1).peekable();
     let mut timeout = Duration::from_secs(1800);
     let mut cancel_after = None;
+    let mut caption_fixture = CaptionFixture::KnownPhrase;
     while args.peek().is_some_and(|arg| arg.starts_with("--")) {
         let flag = args.next().unwrap();
         let value = args.next().ok_or("Flag value is missing")?;
         match flag.as_str() {
             "--profile" => std::env::set_var("AETHERFLOW_LOCAL_TEST_PROFILE", value),
+            "--caption-fixture" => {
+                caption_fixture = match value.as_str() {
+                    "known-phrase" => CaptionFixture::KnownPhrase,
+                    "jfk" => CaptionFixture::Jfk,
+                    _ => return Err("Caption fixture must be known-phrase or jfk".into()),
+                };
+            }
             "--timeout-seconds" => {
                 let n = value.parse::<u64>().map_err(|_| "Invalid timeout")?;
                 if !(1..=3600).contains(&n) {
@@ -417,14 +517,16 @@ fn run() -> R<Value> {
             };
             install(id, timeout, cancel_after)?
         }
-        ("captions", [audio]) => captions(Path::new(audio), timeout)?,
+        ("captions", [audio]) => captions(Path::new(audio), timeout, caption_fixture)?,
         ("flux", [directory]) => flux(Path::new(directory), timeout)?,
         ("captions-only", [audio]) => {
             let steps = vec![
                 step("install-captions", || {
                     install(runtime::ComponentId::CaptionPackage, timeout, cancel_after)
                 }),
-                step("caption-jobs", || captions(Path::new(audio), timeout)),
+                step("caption-jobs", || {
+                    captions(Path::new(audio), timeout, caption_fixture)
+                }),
             ];
             json!({"ok":steps.iter().all(|s|s["ok"]==true),"steps":steps})
         }
@@ -437,7 +539,9 @@ fn run() -> R<Value> {
                 step("install-captions", || {
                     install(runtime::ComponentId::CaptionPackage, timeout, cancel_after)
                 }),
-                step("caption-jobs", || captions(Path::new(audio), timeout)),
+                step("caption-jobs", || {
+                    captions(Path::new(audio), timeout, caption_fixture)
+                }),
                 step("install-flux", || {
                     bundled_flux_worker()?;
                     install(runtime::ComponentId::Flux2KleinModel, timeout, cancel_after)
