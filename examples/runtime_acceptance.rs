@@ -133,7 +133,7 @@ fn environment() -> R<Value> {
     let (system_path, os) = system_environment()?;
     let executable = std::env::current_exe().map_err(|e| e.to_string())?;
     Ok(
-        json!({"executable":executable,"executable_sha256":hash(&executable)?,"app_version":include_str!("../APP_VERSION").trim(),"os":os,"system_only_path":system_path,"architecture":std::env::consts::ARCH,"storage_mode":if std::env::var_os("AETHERFLOW_LOCAL_TEST_PROFILE").is_some(){"marked-test-profile"}else{"normal-per-user-application-support"},"harness_invokes_system_python_or_pip":false,"development_fallback_allowed":false}),
+        json!({"executable":executable,"executable_sha256":hash(&executable)?,"app_version":include_str!("../APP_VERSION").trim(),"os":os,"system_only_path":system_path,"architecture":std::env::consts::ARCH,"storage_mode":if std::env::var_os("AETHERFLOW_LOCAL_TEST_PROFILE").is_some(){"marked-test-profile"}else{"normal-per-user-application-support"},"harness_invokes_system_python_or_pip":false,"development_fallback_allowed":false,"caption_numeric_environment":{"CT2_USE_MKL":std::env::var("CT2_USE_MKL").ok(),"CT2_FORCE_CPU_ISA":std::env::var("CT2_FORCE_CPU_ISA").ok(),"MKL_CBWR":std::env::var("MKL_CBWR").ok()}}),
     )
 }
 fn system_environment() -> R<(std::ffi::OsString, Value)> {
