@@ -1,13 +1,13 @@
 {
   "scope": "Source and notice references for the upstream PyAV Windows wheel codec closure. Actual linked FFmpeg license/configuration is recorded separately in ACTUAL-BUILD.json during freezing; this is not a blanket redistribution clearance.",
-  "pyav_version": "18.1.0",
-  "pyav_source": "https://github.com/PyAV-Org/PyAV/tree/v18.1.0",
-  "pyav_vendor_reference": "https://github.com/PyAV-Org/PyAV/blob/v18.1.0/scripts/ffmpeg-latest.json",
+  "pyav_version": "18.1.1",
+  "pyav_source": "https://github.com/PyAV-Org/PyAV/tree/v18.1.1",
+  "pyav_vendor_reference": "https://github.com/PyAV-Org/PyAV/blob/v18.1.1/scripts/ffmpeg-latest.json",
   "vendor_recipe_reference": {
     "url": "https://raw.githubusercontent.com/PyAV-Org/pyav-ffmpeg/cf545d99347ea17cd00ac72f0a3c3cb137399eca/scripts/pkg.py",
     "commit": "cf545d99347ea17cd00ac72f0a3c3cb137399eca",
     "sha256": "809dfe365c69f8ec9efa24bfb0b4c103b5c884aaf2c78ffbb7448e75f647b648",
-    "note": "Pinned upstream FFmpeg 8.1.2 recipe reference; compare actual wheel build configuration before distribution."
+    "note": "Pinned FFmpeg8.1.2 recipe reference retained for unchanged third-party notice references; PyAV18.1.1 vendor metadata references8.1.3-1. Actual binary build configuration is captured separately; recipe is not exact wheel provenance."
   },
   "sources": [
     {
@@ -56,37 +56,38 @@
     },
     {
       "name": "ffmpeg",
-      "source_url": "https://ffmpeg.org/releases/ffmpeg-8.1.2.tar.xz",
-      "sha256": "464beb5e7bf0c311e68b45ae2f04e9cc2af88851abb4082231742a74d97b524c",
-      "fetch_url": "https://ffmpeg.org/releases/ffmpeg-8.1.2.tar.xz",
+      "source_url": "https://ffmpeg.org/releases/ffmpeg-8.1.3.tar.xz",
+      "sha256": "7138d28c96d9d3e3af4ee3d8cad72741f8ffb40da90c1112235dea3ecd3178a3",
+      "fetch_url": "https://ffmpeg.org/releases/ffmpeg-8.1.3.tar.xz",
       "source_archive_verified": true,
       "notices": [
         {
-          "upstream_path": "ffmpeg-8.1.2/COPYING.LGPLv2.1",
-          "file": "ffmpeg/9b74c174-COPYING.LGPLv2.1.txt",
+          "upstream_path": "ffmpeg-8.1.3/COPYING.LGPLv2.1",
+          "file": "ffmpeg/cc8319d4-COPYING.LGPLv2.1.txt",
           "sha256": "246041b6ecf9bc32d718a62c57877c78b5eb397b6467e74ed7ae2626ab189c30"
         },
         {
-          "upstream_path": "ffmpeg-8.1.2/COPYING.GPLv2",
-          "file": "ffmpeg/256f969a-COPYING.GPLv2.txt",
+          "upstream_path": "ffmpeg-8.1.3/COPYING.GPLv2",
+          "file": "ffmpeg/79d3ed4a-COPYING.GPLv2.txt",
           "sha256": "8177f97513213526df2cf6184d8ff986c675afb514d4e68a404010521b880643"
         },
         {
-          "upstream_path": "ffmpeg-8.1.2/COPYING.LGPLv3",
-          "file": "ffmpeg/157f6eb1-COPYING.LGPLv3.txt",
+          "upstream_path": "ffmpeg-8.1.3/COPYING.LGPLv3",
+          "file": "ffmpeg/8a0cf767-COPYING.LGPLv3.txt",
           "sha256": "da7eabb7bafdf7d3ae5e9f223aa5bdc1eece45ac569dc21b3b037520b4464768"
         },
         {
-          "upstream_path": "ffmpeg-8.1.2/COPYING.GPLv3",
-          "file": "ffmpeg/742cf6d5-COPYING.GPLv3.txt",
+          "upstream_path": "ffmpeg-8.1.3/COPYING.GPLv3",
+          "file": "ffmpeg/729fde89-COPYING.GPLv3.txt",
           "sha256": "8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903"
         },
         {
-          "upstream_path": "ffmpeg-8.1.2/LICENSE.md",
-          "file": "ffmpeg/308541cc-LICENSE.md.txt",
+          "upstream_path": "ffmpeg-8.1.3/LICENSE.md",
+          "file": "ffmpeg/31332cf3-LICENSE.md.txt",
           "sha256": "2e1d16c72fd74e12063776371da757322f8b77589386532f4fd8634bde7de1af"
         }
-      ]
+      ],
+      "provenance_scope": "Official8.1.3 source archive reference matching PyAV18.1.1 vendor metadata version; exact wheel source/build provenance is not asserted."
     },
     {
       "name": "lame",
@@ -353,5 +354,7 @@
         }
       ]
     }
-  ]
+  ],
+  "pyav_vendor_metadata_sha256": "4fc381ff601eaf2afa4afd13da7e593c9167bec0545134daed78f80973d7950d",
+  "pyav_vendor_asset_reference": "https://github.com/PyAV-Org/pyav-ffmpeg/releases/download/8.1.3-1/ffmpeg-{platform}.tar.gz"
 }

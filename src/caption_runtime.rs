@@ -363,6 +363,10 @@ fn install_component_with_hook(
 // Hashes cover normalized receipts (including model hashes), for each supported
 // component subset. A self-authored receipt is not upgrade authorization.
 const UPGRADE_PREDECESSORS: &[&str] = &[
+    // Published Windows 1.0.0; transcribe, translate, and combined receipts.
+    "40af8295d58ff5d61f0b46e0cccf8af74ed2d200c6e0e339ba7f7c73af1bd346",
+    "5b91651f55f7edc1193410f590fe97e16f4bb528ea34685dbcb3339b90bbe91d",
+    "991f04a01f9798b541315a215a388881e94cad3b253432d4f7ed463e3636dcb5",
     "5872660dd9f3dfcd3ddc9f9f965ffc249e3de28fad5c5e64a52126aaf642e76f",
     "f612dd502dbf9460badef9979bcf3d58b4e38238b0745c72afdac52800f67633",
     "4e99e91e492ad0bb732c760e9bb3c5c8ac47026cdab097fb014417c8f3c89b8b",
@@ -2503,6 +2507,63 @@ mod tests {
             vec![CaptionComponent::Translate]
         );
         let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn published_windows_100_receipt_lineage_is_explicit_and_content_bound() {
+        // Keep the immutable published catalog lineage when the active catalog
+        // advances. Deserialize directly so this Windows inventory can also be
+        // checked on Mac without applying Mac's smaller package-size limits.
+        let published: Manifest = serde_json::from_str(include_str!(
+            "../native/language/windows-predecessor-1.0.0.json"
+        ))
+        .unwrap();
+        assert_eq!(published.target_os, "windows");
+        assert_eq!(published.target_arch, "x86_64");
+        for components in [
+            vec![CaptionComponent::Transcribe],
+            vec![CaptionComponent::Translate],
+            vec![CaptionComponent::Transcribe, CaptionComponent::Translate],
+        ] {
+            let mut selected = published.clone();
+            selected.components = components.clone();
+            selected.entries.retain(|entry| match entry.owner.unwrap() {
+                EntryOwner::Shared => true,
+                EntryOwner::Transcribe => components.contains(&CaptionComponent::Transcribe),
+                EntryOwner::Translate => components.contains(&CaptionComponent::Translate),
+            });
+            assert!(
+                UPGRADE_PREDECESSORS.contains(&receipt_fingerprint(&selected).unwrap().as_str())
+            );
+            #[cfg(windows)]
+            {
+                let mut next = published.clone();
+                next.entries
+                    .iter_mut()
+                    .find(|entry| entry.path == TEST_WORKER)
+                    .unwrap()
+                    .sha256 = Some("a".repeat(64));
+                let union = automatic_upgrade_components(
+                    Some(&selected),
+                    &next,
+                    CaptionComponent::Translate,
+                    UPGRADE_PREDECESSORS,
+                )
+                .unwrap()
+                .unwrap();
+                assert!(components.iter().all(|component| union.contains(component)));
+                assert!(union.contains(&CaptionComponent::Translate));
+            }
+            selected
+                .entries
+                .iter_mut()
+                .find(|entry| entry.kind == "file")
+                .unwrap()
+                .sha256 = Some("b".repeat(64));
+            assert!(
+                !UPGRADE_PREDECESSORS.contains(&receipt_fingerprint(&selected).unwrap().as_str())
+            );
+        }
     }
 
     #[test]

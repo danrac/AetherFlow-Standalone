@@ -168,6 +168,18 @@ class WindowsRuntimeBoundaries(unittest.TestCase):
                 import hashlib
                 self.assertEqual(hashlib.sha256((root/notice['file']).read_bytes()).hexdigest(),notice['sha256'])
 
+    def test_windows_runtime_candidate_is_versioned_separately_from_published_catalog(self):
+        from package_windows_runtime import ASSET_NAME
+        self.assertEqual(ASSET_NAME,'AetherFlow-Caption-Runtime-1.0.1-Windows-x64.tar.gz')
+        predecessor=json.loads((ROOT/'native/language/windows-predecessor-1.0.0.json').read_bytes())
+        # The published predecessor is retained independently of future catalog enrollment.
+        self.assertEqual(predecessor['target_os'],'windows')
+        self.assertEqual(predecessor['target_arch'],'x86_64')
+        self.assertEqual(len(predecessor['entries']),680)
+        info=json.loads((ROOT/'native/language/windows-codec-notices/SOURCE-INFO.json').read_bytes())
+        self.assertEqual(info['pyav_version'],'18.1.1')
+        self.assertIn('/8.1.3-1/',info['pyav_vendor_asset_reference'])
+
     def test_runtime_support_notices_preserve_primary_bytes_and_provenance_scope(self):
         import hashlib
         root=ROOT/'native/language/windows-codec-notices'

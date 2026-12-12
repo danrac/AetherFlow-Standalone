@@ -8,8 +8,8 @@ source packages are retained in this directory, alongside PyAV's own notice in
 ../av. The exact linked library versions, configure flags and license statements
 are written to ACTUAL-BUILD.json by the native Windows build.
 
-SOURCE-INFO.json records the pinned upstream FFmpeg 8.1.2 recipe reference and
-source archive URLs/checksums. The listed source archives were fetched and their
+SOURCE-INFO.json records the pinned upstream FFmpeg recipe reference, the
+FFmpeg 8.1.3 source reference, and source archive URLs/checksums. The listed source archives were fetched and their
 SHA-256 digests verified when these notices were prepared. The runtime binaries
 remain identified by the separately enrolled runtime file inventory. A recipe
 reference alone is not a claim that a third-party wheel is reproducibly built.

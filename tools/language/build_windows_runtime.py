@@ -74,6 +74,8 @@ def record_notices(payload):
     if not (codec_notices / 'SOURCE-INFO.json').is_file():
         raise ValueError('Reviewed Windows codec notices/source information is required')
     codec_source_info = json.loads((codec_notices / 'SOURCE-INFO.json').read_text())
+    if codec_source_info['pyav_version'] != metadata.version('av'):
+        raise ValueError('PyAV codec provenance does not match the frozen dependency version')
     for source in codec_source_info['sources']:
         if not source.get('source_archive_verified') or not source.get('notices'):
             raise ValueError('Windows codec source/license inventory is incomplete')
