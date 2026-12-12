@@ -48,6 +48,8 @@ try:
     run([sys.executable, 'tools/test_notarize_release.py'], 'notarization-policy-tests')
     run([sys.executable, 'tools/test_package_app_updates.py'], 'app-update-packaging-tests')
     run([sys.executable, 'tools/language/test_prepare_opus.py'], 'caption-source-preparation-tests')
+    run([sys.executable, 'tools/language/test_windows_runtime.py'], 'windows-caption-contract-tests')
+    run([sys.executable, 'tools/generation/test_flux_cuda_worker.py'], 'flux-cuda-contract-tests')
     run([sys.executable, 'tools/test_distribution_metadata.py'], 'distribution-metadata-tests')
     run([sys.executable, 'tools/test_build_local_test.py'], 'local-app-staging-tests')
     run([sys.executable, 'tools/test_payload_upgrade_rehearsal.py'], 'payload-upgrade-rehearsal')

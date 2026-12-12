@@ -59,6 +59,39 @@ class Contract(unittest.TestCase):
         with self.assertRaises(RuntimeError): worker.choose_placement(8*gib,18*gib,64*gib)
         with self.assertRaises(RuntimeError): worker.choose_placement(14*gib,18*gib,8*gib)
 
+    @unittest.skipUnless(
+        all(importlib.util.find_spec(package) for package in ("accelerate", "diffusers", "torch")),
+        "Pinned FLUX build environment required",
+    )
+    def test_audit_hooks_preserve_offloaded_execution_device(self):
+        import torch
+        from accelerate.hooks import CpuOffload, add_hook_to_module
+        from diffusers.pipelines.pipeline_utils import DiffusionPipeline
+        from diffusers.utils.torch_utils import get_module_execution_device
+
+        class OffloadedPipeline:
+            _execution_device = DiffusionPipeline._execution_device
+            _exclude_from_cpu_offload = []
+            device = torch.device("cpu")
+
+            def __init__(self):
+                self.text_encoder = torch.nn.Linear(1, 1)
+                self.transformer = torch.nn.Linear(1, 1)
+                self.vae = torch.nn.Linear(1, 1)
+                self.components = {"text_encoder": self.text_encoder,
+                                   "transformer": self.transformer, "vae": self.vae}
+
+            def enable_model_cpu_offload(self, gpu_id, device):
+                for module in self.components.values():
+                    add_hook_to_module(module, CpuOffload(torch.device(device, gpu_id)))
+
+        pipe = OffloadedPipeline()
+        worker.install_compute_audit(pipe, torch, "cuda-model-weight-offload")
+        self.assertEqual(pipe._execution_device, torch.device("cuda:0"))
+        for module in pipe.components.values():
+            self.assertEqual(get_module_execution_device(module), torch.device("cuda:0"))
+
+
     def test_paths_and_links_not_allowed_as_model_inventory(self):
         for name in ["../model", "/model", "C:/model", "a\\b", "model:stream", "a//b"]:
             with self.assertRaises(ValueError): worker.relative_path(name)

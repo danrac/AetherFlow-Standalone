@@ -15,6 +15,18 @@ from pathlib import Path
 def emit(value):
     print(json.dumps(value,ensure_ascii=False,allow_nan=False),flush=True)
 
+def native_path(path):
+    name = os.fspath(path)
+    if sys.platform != 'win32':
+        return name
+    # Native libraries can join paths with "/", which Windows disallows under
+    # the verbatim prefix. Studio hands the worker a validated canonical path.
+    if name.startswith('\\\\?\\UNC\\'):
+        return '\\\\' + name[8:]
+    if name.startswith('\\\\?\\') and name[4:5].isalpha() and name[5:7] == ':\\':
+        return name[4:]
+    return name
+
 def windows_audio_region(path,start_ms,end_ms):
     """Decode local media through bundled PyAV; no external executable lookup.
 
@@ -25,7 +37,7 @@ def windows_audio_region(path,start_ms,end_ms):
     count=(end_ms-start_ms)*16
     result=np.zeros(count,dtype=np.float32)
     copied=0
-    with av.open(str(path),mode='r') as container:
+    with av.open(native_path(path),mode='r') as container:
         stream=next(iter(container.streams.audio),None)
         if stream is None: raise ValueError('Media source has no audio stream')
         stream.thread_count=2
@@ -85,10 +97,11 @@ def run(req,root):
         from faster_whisper import WhisperModel
         import faster_whisper.vad as vad
         # Model weights are downloaded separately from the model-free runtime.
-        vad.get_assets_path=lambda: str(root/'whisper-tiny')
+        whisper_root=native_path(root/'whisper-tiny')
+        vad.get_assets_path=lambda: whisper_root
         audio=audio_region(req['path'],req['start_ms'],req['end_ms'])
         emit({'progress':'Loading speech model · CPU int8'})
-        model=WhisperModel(str(root/'whisper-tiny'),device='cpu',compute_type='int8',cpu_threads=4,local_files_only=True)
+        model=WhisperModel(whisper_root,device='cpu',compute_type='int8',cpu_threads=4,local_files_only=True)
         segments,info=model.transcribe(audio,language=req.get('language') or None,task='transcribe',beam_size=5,word_timestamps=True,condition_on_previous_text=False,vad_filter=True,vad_parameters={'speech_pad_ms':80,'min_silence_duration_ms':350})
         cues=[];words=[]
         for segment in segments:
@@ -106,9 +119,10 @@ def run(req,root):
     if mode=='translate':
         import ctranslate2,sentencepiece as sp
         if req.get('language')!='en': raise ValueError('This package translates English to Spanish only')
-        source=sp.SentencePieceProcessor(model_file=str(root/'opus-en-es/source.spm'))
-        target=sp.SentencePieceProcessor(model_file=str(root/'opus-en-es/target.spm'))
-        model=ctranslate2.Translator(str(root/'opus-en-es'),device='cpu',compute_type='int8',inter_threads=1,intra_threads=4)
+        opus_root=root/'opus-en-es'
+        source=sp.SentencePieceProcessor(model_file=native_path(opus_root/'source.spm'))
+        target=sp.SentencePieceProcessor(model_file=native_path(opus_root/'target.spm'))
+        model=ctranslate2.Translator(native_path(opus_root),device='cpu',compute_type='int8',inter_threads=1,intra_threads=4)
         cues=req['cues']
         if not 0<len(cues)<=64: raise ValueError('Expected 1–64 captions')
         out=[]
