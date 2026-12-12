@@ -70,9 +70,25 @@ def record_notices(payload):
         raise ValueError('CPython distribution license is required')
     (notices / 'python').mkdir()
     shutil.copy2(python_license, notices / 'python/LICENSE.txt')
+    codec_notices = ROOT / 'native/language/windows-codec-notices'
+    if not (codec_notices / 'SOURCE-INFO.json').is_file():
+        raise ValueError('Reviewed Windows codec notices/source information is required')
+    codec_source_info = json.loads((codec_notices / 'SOURCE-INFO.json').read_text())
+    for source in codec_source_info['sources']:
+        if not source.get('source_archive_verified') or not source.get('notices'):
+            raise ValueError('Windows codec source/license inventory is incomplete')
+        for notice in source['notices']:
+            if digest(codec_notices / notice['file']) != notice['sha256']:
+                raise ValueError('Windows codec notice differs from its source inventory')
+    shutil.copytree(codec_notices, notices / 'windows-codecs')
     import av
+    from av._core import library_meta
+    codec_details = {name: {key: (value.decode('utf-8') if isinstance(value, bytes) else value)
+                           for key, value in details.items()} for name, details in library_meta.items()}
+    (notices / 'windows-codecs/ACTUAL-BUILD.json').write_bytes((json.dumps(codec_details,indent=2)+'\n').encode('utf-8'))
     dependencies = {'python': sys.version, 'platform': platform.platform(), 'dependencies': records,
                     'codec_libraries': {key: list(value) for key, value in av.library_versions.items()},
+                    'codec_build_details': codec_details,
                     'scope': 'Windows x64 CPU caption inference and bundled PyAV codec I/O. No GPU qualification or Authenticode signature claimed.'}
     (payload / 'dependencies.json').write_text(json.dumps(dependencies, indent=2) + '\n')
 

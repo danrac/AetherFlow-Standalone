@@ -428,8 +428,8 @@ pub fn cache_full_package(
     )));
     download(&staged.0)?;
     verify(&staged.0)?;
-    // Windows rename does not replace a concurrently published destination.
-    // Reuse it only after the same independent verification.
+    // Publish only a fully verified staged package. If a concurrent destination
+    // prevents renaming, reuse it only after the same independent verification.
     if let Err(error) = fs::rename(&staged.0, &target) {
         if verify(&target).is_err() {
             return Err(error.to_string());

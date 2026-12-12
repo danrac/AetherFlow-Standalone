@@ -62,8 +62,8 @@ def candidate_manifest(entries):
         models.append({'path': 'models/opus-en-es/' + name, 'kind': 'file', 'size': record['bytes'],
                        'mode': 0, 'sha256': record['sha256'], 'owner': 'translate'})
     entries = sorted(entries + models, key=lambda e: e['path'])
-    if len(entries) > 512 or sum(e['size'] for e in entries) > 350 * 1024 * 1024:
-        raise ValueError('Actual Windows runtime plus models exceeds enrolled bounds')
+    if len(entries) > 1024 or sum(e['size'] for e in entries) > 512 * 1024 * 1024:
+        raise ValueError(f'Windows caption package exceeds 1024 entries / 512 MiB: {len(entries)} entries, {sum(e["size"] for e in entries)} bytes')
     return {'format': 2, 'package': 'aetherflow-caption-runtime', 'target_os': 'windows', 'target_arch': 'x86_64',
             'components': ['transcribe', 'translate'], 'entries': entries}
 

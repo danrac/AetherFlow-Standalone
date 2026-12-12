@@ -320,6 +320,10 @@ def build(args):
             entitlement_file = args.output / "main-entitlements.plist"
             entitlement_file.write_bytes(plistlib.dumps(entitlements))
             cmd += ["--signEntitlements", str(entitlement_file)]
+        elif args.allow_unsigned_test:
+            # VPK injects UpdateMac and sq.version after staging. Re-seal the
+            # disposable fixture so strict verification covers those additions.
+            cmd += ["--signAppIdentity", "-"]
         if args.notary_profile:
             cmd += ["--notaryProfile", args.notary_profile]
         if args.mac_installer_identity:

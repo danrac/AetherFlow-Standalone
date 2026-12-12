@@ -51,7 +51,11 @@ def prepare(binary, tool, work, rid):
             (payload/"Contents/Info.plist").write_bytes(plistlib.dumps(info))
         else:payload.mkdir();files=payload
         shutil.copy2(binary,files/name)
-        (files/"acceptance-version.txt").write_text(version+"\n",encoding="utf-8")
+        if rid=="osx-arm64":
+            (payload/"Contents/Resources/acceptance-version.txt").write_text(version+"\n",encoding="utf-8")
+            (files/"acceptance-version.txt").symlink_to("../Resources/acceptance-version.txt")
+        else:
+            (files/"acceptance-version.txt").write_text(version+"\n",encoding="utf-8")
         args=types.SimpleNamespace(platform=rid,track="preview",version=version,input=payload,
             output=work/label,tool=tool,main_exe=name,allow_unsigned_test=True,
             allow_unsigned_preview=False,mac_identity=None,notary_profile=None,
