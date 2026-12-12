@@ -1,12 +1,18 @@
 {
   "format": 1,
   "runtime": {
-    "name": "Windows x64 CPU caption runtime 1.0.1",
-    "url": "https://github.com/danrac/AetherFlow-Standalone/releases/download/runtime-captions-windows-x64-1.0.1/AetherFlow-Caption-Runtime-1.0.1-Windows-x64.tar.gz",
-    "bytes": 93359144,
-    "sha256": "0e7e8200bfd8408d09021998193bc203a02d7d649faf1245fb8c247ff18ceabe"
+    "name": "Windows x64 CPU caption runtime 1.0.2",
+    "url": "https://github.com/danrac/AetherFlow-Standalone/releases/download/runtime-captions-windows-x64-1.0.2/AetherFlow-Caption-Runtime-1.0.2-Windows-x64.tar.gz",
+    "bytes": 93363056,
+    "sha256": "1132a39a69b480d9caadb67a5b2ba24431d856b52cac9e514d6961a6a280f4bd"
   },
   "runtime_files": [
+    {
+      "path": "afs-language/_internal/MSVCP140_1.dll",
+      "bytes": 35920,
+      "sha256": "456aebccb449fcba35f1109c259ba0aa10923e660f4de812a490d35f37f54fc9",
+      "executable": false
+    },
     {
       "path": "afs-language/_internal/_asyncio.pyd",
       "bytes": 74096,
@@ -1670,39 +1676,9 @@
       "executable": false
     },
     {
-      "path": "afs-language/_internal/av-18.1.1.dist-info/entry_points.txt",
-      "bytes": 42,
-      "sha256": "dd731d337d2287aef79cb4915730ec1cb066198365b7bc10d71c96f31a070338",
-      "executable": false
-    },
-    {
       "path": "afs-language/_internal/av-18.1.1.dist-info/INSTALLER",
       "bytes": 4,
       "sha256": "ceebae7b8927a3227e5303cf5e0f1f7b34bb542ad7250ac03fbcde36ec2f1508",
-      "executable": false
-    },
-    {
-      "path": "afs-language/_internal/av-18.1.1.dist-info/licenses/__pycache__/AUTHORS.cpython-312.pyc",
-      "bytes": 6753,
-      "sha256": "f2cdd76417c6054329590a0af4bcd5e018955aa665f2fedd4cb3781fe9833767",
-      "executable": false
-    },
-    {
-      "path": "afs-language/_internal/av-18.1.1.dist-info/licenses/AUTHORS.py",
-      "bytes": 5740,
-      "sha256": "c7e6e5e0224b564d3df577fe9057fb86da3e1baf0d96f03cfd0325825e9b12a7",
-      "executable": false
-    },
-    {
-      "path": "afs-language/_internal/av-18.1.1.dist-info/licenses/AUTHORS.rst",
-      "bytes": 6125,
-      "sha256": "72d1011120cc21e6c668e880c187534e84ad775b5b4485f3f3848065e474d83f",
-      "executable": false
-    },
-    {
-      "path": "afs-language/_internal/av-18.1.1.dist-info/licenses/LICENSE.txt",
-      "bytes": 1528,
-      "sha256": "f32ebcb6007dcc05eea369b3820e6391b0a7ef1ed763f30f1aca15dfdbacbe96",
       "executable": false
     },
     {
@@ -1724,15 +1700,45 @@
       "executable": false
     },
     {
-      "path": "afs-language/_internal/av-18.1.1.dist-info/top_level.txt",
-      "bytes": 3,
-      "sha256": "4ee405facb6f14737c8a57ebdfa72da9ceff311e483a152aad1d22ea2e60351f",
-      "executable": false
-    },
-    {
       "path": "afs-language/_internal/av-18.1.1.dist-info/WHEEL",
       "bytes": 100,
       "sha256": "0d1217bd0c48e4d031d6b1982a6f50e6951e44b86daaba83ac0992f762322605",
+      "executable": false
+    },
+    {
+      "path": "afs-language/_internal/av-18.1.1.dist-info/entry_points.txt",
+      "bytes": 42,
+      "sha256": "dd731d337d2287aef79cb4915730ec1cb066198365b7bc10d71c96f31a070338",
+      "executable": false
+    },
+    {
+      "path": "afs-language/_internal/av-18.1.1.dist-info/licenses/AUTHORS.py",
+      "bytes": 5740,
+      "sha256": "c7e6e5e0224b564d3df577fe9057fb86da3e1baf0d96f03cfd0325825e9b12a7",
+      "executable": false
+    },
+    {
+      "path": "afs-language/_internal/av-18.1.1.dist-info/licenses/AUTHORS.rst",
+      "bytes": 6125,
+      "sha256": "72d1011120cc21e6c668e880c187534e84ad775b5b4485f3f3848065e474d83f",
+      "executable": false
+    },
+    {
+      "path": "afs-language/_internal/av-18.1.1.dist-info/licenses/LICENSE.txt",
+      "bytes": 1528,
+      "sha256": "f32ebcb6007dcc05eea369b3820e6391b0a7ef1ed763f30f1aca15dfdbacbe96",
+      "executable": false
+    },
+    {
+      "path": "afs-language/_internal/av-18.1.1.dist-info/licenses/__pycache__/AUTHORS.cpython-312.pyc",
+      "bytes": 6753,
+      "sha256": "f2cdd76417c6054329590a0af4bcd5e018955aa665f2fedd4cb3781fe9833767",
+      "executable": false
+    },
+    {
+      "path": "afs-language/_internal/av-18.1.1.dist-info/top_level.txt",
+      "bytes": 3,
+      "sha256": "4ee405facb6f14737c8a57ebdfa72da9ceff311e483a152aad1d22ea2e60351f",
       "executable": false
     },
     {
@@ -1763,6 +1769,12 @@
       "path": "afs-language/_internal/av.libs/avutil-60-3faf8cf78d977c7108b333624c9d7005.dll",
       "bytes": 1144832,
       "sha256": "3980ac8bb6525f84deedf33eb62bfb86ace098bb0a098e5bfdda8bd53a575039",
+      "executable": false
+    },
+    {
+      "path": "afs-language/_internal/av.libs/libSvtAv1Enc-9bd435a6d6133f682d86ef79e543d018.dll",
+      "bytes": 8163328,
+      "sha256": "9bd435a6d6133f682d86ef79e543d01827dd7f2b22e7194a6a7964417b64de20",
       "executable": false
     },
     {
@@ -1799,12 +1811,6 @@
       "path": "afs-language/_internal/av.libs/libstdc++-6-3bf32521451813567bfc5bf1efa9b679.dll",
       "bytes": 2652672,
       "sha256": "628005d8042c3fe379e65348ccca709f5a5e6a18643bfed83ec8318785709852",
-      "executable": false
-    },
-    {
-      "path": "afs-language/_internal/av.libs/libSvtAv1Enc-9bd435a6d6133f682d86ef79e543d018.dll",
-      "bytes": 8163328,
-      "sha256": "9bd435a6d6133f682d86ef79e543d01827dd7f2b22e7194a6a7964417b64de20",
       "executable": false
     },
     {
@@ -2072,12 +2078,6 @@
       "executable": false
     },
     {
-      "path": "afs-language/_internal/ctranslate2-4.8.0.dist-info/entry_points.txt",
-      "bytes": 466,
-      "sha256": "6479288eeb7f4e65511e5d1b2481a6d9bf70aabf7c18026ac4df6b949b50b21b",
-      "executable": false
-    },
-    {
       "path": "afs-language/_internal/ctranslate2-4.8.0.dist-info/INSTALLER",
       "bytes": 4,
       "sha256": "ceebae7b8927a3227e5303cf5e0f1f7b34bb542ad7250ac03fbcde36ec2f1508",
@@ -2102,15 +2102,21 @@
       "executable": false
     },
     {
-      "path": "afs-language/_internal/ctranslate2-4.8.0.dist-info/top_level.txt",
-      "bytes": 12,
-      "sha256": "d6151a5b370522e4a8d81008507140dceb20b2ee92d608aad32e91a2cbfc1ce4",
-      "executable": false
-    },
-    {
       "path": "afs-language/_internal/ctranslate2-4.8.0.dist-info/WHEEL",
       "bytes": 101,
       "sha256": "ad1e507ec59c665de6adae409920fb15dd1dcd0c59de51c2a43a3bd0891f0cae",
+      "executable": false
+    },
+    {
+      "path": "afs-language/_internal/ctranslate2-4.8.0.dist-info/entry_points.txt",
+      "bytes": 466,
+      "sha256": "6479288eeb7f4e65511e5d1b2481a6d9bf70aabf7c18026ac4df6b949b50b21b",
+      "executable": false
+    },
+    {
+      "path": "afs-language/_internal/ctranslate2-4.8.0.dist-info/top_level.txt",
+      "bytes": 12,
+      "sha256": "d6151a5b370522e4a8d81008507140dceb20b2ee92d608aad32e91a2cbfc1ce4",
       "executable": false
     },
     {
@@ -2198,15 +2204,15 @@
       "executable": false
     },
     {
-      "path": "afs-language/_internal/faster_whisper-1.2.1.dist-info/top_level.txt",
-      "bytes": 15,
-      "sha256": "636865f23cdf2058d3db77b66d6d7f8d4154e9894fcf7700374dfb847b76b188",
-      "executable": false
-    },
-    {
       "path": "afs-language/_internal/faster_whisper-1.2.1.dist-info/WHEEL",
       "bytes": 92,
       "sha256": "b59a1e1a3b56c5645f769944ec4ddde3954f94b3509ef6ca8989f1ee0c00cbc0",
+      "executable": false
+    },
+    {
+      "path": "afs-language/_internal/faster_whisper-1.2.1.dist-info/top_level.txt",
+      "bytes": 15,
+      "sha256": "636865f23cdf2058d3db77b66d6d7f8d4154e9894fcf7700374dfb847b76b188",
       "executable": false
     },
     {
@@ -2243,12 +2249,6 @@
       "path": "afs-language/_internal/msvcp140.dll",
       "bytes": 575056,
       "sha256": "a4c2229bdc2a2a630acdc095b4d86008e5c3e3bc7773174354f3da4f5beb9cde",
-      "executable": false
-    },
-    {
-      "path": "afs-language/_internal/MSVCP140_1.dll",
-      "bytes": 35920,
-      "sha256": "456aebccb449fcba35f1109c259ba0aa10923e660f4de812a490d35f37f54fc9",
       "executable": false
     },
     {
@@ -2336,15 +2336,39 @@
       "executable": false
     },
     {
-      "path": "afs-language/_internal/numpy-2.5.3.dist-info/entry_points.txt",
-      "bytes": 220,
-      "sha256": "ec26fade0c8bdac211a6c1dd003a65eb16885b925395423e93fcaa115af4052c",
-      "executable": false
-    },
-    {
       "path": "afs-language/_internal/numpy-2.5.3.dist-info/INSTALLER",
       "bytes": 4,
       "sha256": "ceebae7b8927a3227e5303cf5e0f1f7b34bb542ad7250ac03fbcde36ec2f1508",
+      "executable": false
+    },
+    {
+      "path": "afs-language/_internal/numpy-2.5.3.dist-info/METADATA",
+      "bytes": 6635,
+      "sha256": "451a9b8028000588e66b0b415587b6aef0bbc51a96d8e8a0cba0dc23acf64f99",
+      "executable": false
+    },
+    {
+      "path": "afs-language/_internal/numpy-2.5.3.dist-info/RECORD",
+      "bytes": 113358,
+      "sha256": "742bc81c4a3065197c0ebd47fbd3dbbd1185c72ea859a50dfa9a76608bf376df",
+      "executable": false
+    },
+    {
+      "path": "afs-language/_internal/numpy-2.5.3.dist-info/REQUESTED",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "executable": false
+    },
+    {
+      "path": "afs-language/_internal/numpy-2.5.3.dist-info/WHEEL",
+      "bytes": 85,
+      "sha256": "e743de01ba6503a3e4234858398a1e69c07d512d51e8482ec9f3a7b1c707d165",
+      "executable": false
+    },
+    {
+      "path": "afs-language/_internal/numpy-2.5.3.dist-info/entry_points.txt",
+      "bytes": 220,
+      "sha256": "ec26fade0c8bdac211a6c1dd003a65eb16885b925395423e93fcaa115af4052c",
       "executable": false
     },
     {
@@ -2447,30 +2471,6 @@
       "path": "afs-language/_internal/numpy-2.5.3.dist-info/licenses/numpy/random/src/splitmix64/LICENSE.md",
       "bytes": 340,
       "sha256": "454ec7350e478e037061850b67395753b425b1cb0a34bbc26290b020bf89d763",
-      "executable": false
-    },
-    {
-      "path": "afs-language/_internal/numpy-2.5.3.dist-info/METADATA",
-      "bytes": 6635,
-      "sha256": "451a9b8028000588e66b0b415587b6aef0bbc51a96d8e8a0cba0dc23acf64f99",
-      "executable": false
-    },
-    {
-      "path": "afs-language/_internal/numpy-2.5.3.dist-info/RECORD",
-      "bytes": 113358,
-      "sha256": "742bc81c4a3065197c0ebd47fbd3dbbd1185c72ea859a50dfa9a76608bf376df",
-      "executable": false
-    },
-    {
-      "path": "afs-language/_internal/numpy-2.5.3.dist-info/REQUESTED",
-      "bytes": 0,
-      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-      "executable": false
-    },
-    {
-      "path": "afs-language/_internal/numpy-2.5.3.dist-info/WHEEL",
-      "bytes": 85,
-      "sha256": "e743de01ba6503a3e4234858398a1e69c07d512d51e8482ec9f3a7b1c707d165",
       "executable": false
     },
     {
@@ -2600,15 +2600,15 @@
       "executable": false
     },
     {
-      "path": "afs-language/_internal/sentencepiece-0.2.1.dist-info/top_level.txt",
-      "bytes": 130,
-      "sha256": "3485d52a6b2afb1759e4a44e3071d5d2090b0377ef6cd4dbd60d4ab6089814e9",
-      "executable": false
-    },
-    {
       "path": "afs-language/_internal/sentencepiece-0.2.1.dist-info/WHEEL",
       "bytes": 101,
       "sha256": "f143fdc7da6e588d0fd55fddecada831306a7de2cd9b6d424f367f3edaf43575",
+      "executable": false
+    },
+    {
+      "path": "afs-language/_internal/sentencepiece-0.2.1.dist-info/top_level.txt",
+      "bytes": 130,
+      "sha256": "3485d52a6b2afb1759e4a44e3071d5d2090b0377ef6cd4dbd60d4ab6089814e9",
       "executable": false
     },
     {
@@ -2624,21 +2624,9 @@
       "executable": false
     },
     {
-      "path": "afs-language/_internal/tqdm-4.70.1.dist-info/entry_points.txt",
-      "bytes": 39,
-      "sha256": "45e2421fb522dd9ca1e8cd7a1383a1b19d6853b5ad31709f6eda3206118edbd6",
-      "executable": false
-    },
-    {
       "path": "afs-language/_internal/tqdm-4.70.1.dist-info/INSTALLER",
       "bytes": 4,
       "sha256": "ceebae7b8927a3227e5303cf5e0f1f7b34bb542ad7250ac03fbcde36ec2f1508",
-      "executable": false
-    },
-    {
-      "path": "afs-language/_internal/tqdm-4.70.1.dist-info/licenses/LICENCE",
-      "bytes": 1985,
-      "sha256": "fcff87c3a47ce8028a8512aa182d4fcf0ad1c90544ee75cf9b343684cac194de",
       "executable": false
     },
     {
@@ -2660,15 +2648,27 @@
       "executable": false
     },
     {
-      "path": "afs-language/_internal/tqdm-4.70.1.dist-info/top_level.txt",
-      "bytes": 5,
-      "sha256": "34b89424d7e673d02dd79b3b254462c2fa8c123522f46e4f30646b98c6333523",
-      "executable": false
-    },
-    {
       "path": "afs-language/_internal/tqdm-4.70.1.dist-info/WHEEL",
       "bytes": 91,
       "sha256": "61532836a2b3111b7ec23519c09df7c41180c27165fb872a6d8913b566b88ad1",
+      "executable": false
+    },
+    {
+      "path": "afs-language/_internal/tqdm-4.70.1.dist-info/entry_points.txt",
+      "bytes": 39,
+      "sha256": "45e2421fb522dd9ca1e8cd7a1383a1b19d6853b5ad31709f6eda3206118edbd6",
+      "executable": false
+    },
+    {
+      "path": "afs-language/_internal/tqdm-4.70.1.dist-info/licenses/LICENCE",
+      "bytes": 1985,
+      "sha256": "fcff87c3a47ce8028a8512aa182d4fcf0ad1c90544ee75cf9b343684cac194de",
+      "executable": false
+    },
+    {
+      "path": "afs-language/_internal/tqdm-4.70.1.dist-info/top_level.txt",
+      "bytes": 5,
+      "sha256": "34b89424d7e673d02dd79b3b254462c2fa8c123522f46e4f30646b98c6333523",
       "executable": false
     },
     {
@@ -2723,6 +2723,12 @@
       "path": "model-sources.json",
       "bytes": 5444,
       "sha256": "e4af758bd115855884aea9ee1142e338014d73ee6d02ebcf814fa5f023de9f5b",
+      "executable": false
+    },
+    {
+      "path": "notices/PyYAML/1f5c9467-LICENSE",
+      "bytes": 1101,
+      "sha256": "8d3928f9dc4490fd635707cb88eb26bd764102a7282954307d3e5167a577e8a4",
       "executable": false
     },
     {
@@ -2972,12 +2978,6 @@
       "executable": false
     },
     {
-      "path": "notices/PyYAML/1f5c9467-LICENSE",
-      "bytes": 1101,
-      "sha256": "8d3928f9dc4490fd635707cb88eb26bd764102a7282954307d3e5167a577e8a4",
-      "executable": false
-    },
-    {
       "path": "notices/requests/bd7b91af-NOTICE",
       "bytes": 38,
       "sha256": "f5110972dedad2b4e9d314518daf3b7d72d6e02e499acd802181de6f74571dcc",
@@ -3035,6 +3035,18 @@
       "path": "notices/windows-codecs/ACTUAL-BUILD.json",
       "bytes": 6170,
       "sha256": "71f37873c264f56e71488a783745793f18847e589a2b9d91fdb82f0bed7896b5",
+      "executable": false
+    },
+    {
+      "path": "notices/windows-codecs/README.txt",
+      "bytes": 1674,
+      "sha256": "5cda18c1a6fbc87dcd162977657812c97d52135b8ea4c50c1d4b73e3ebbb8fdd",
+      "executable": false
+    },
+    {
+      "path": "notices/windows-codecs/SOURCE-INFO.json",
+      "bytes": 17355,
+      "sha256": "b328ea083cbd005f8ecb8089a07bdad6d9680288ae1dc3c72130503b35d4e2d2",
       "executable": false
     },
     {
@@ -3212,15 +3224,9 @@
       "executable": false
     },
     {
-      "path": "notices/windows-codecs/README.txt",
-      "bytes": 1661,
-      "sha256": "7592db661341c64de7b213212ae1275cda47c6b1f6b0a808f3b64e5572e0c4fd",
-      "executable": false
-    },
-    {
-      "path": "notices/windows-codecs/SOURCE-INFO.json",
-      "bytes": 16795,
-      "sha256": "70776f032efe865d00730a9d5c000b36498c62dffcc0091a21c430daf52d0965",
+      "path": "notices/windows-codecs/vmaf/LICENSE.txt",
+      "bytes": 2833,
+      "sha256": "a6fdb51d02b9dfe198e55534bb8047fe6d756eda117f4ff83de98f92c1952710",
       "executable": false
     },
     {
@@ -8324,17 +8330,17 @@
       {
         "path": "notices/windows-codecs/README.txt",
         "kind": "file",
-        "size": 1661,
+        "size": 1674,
         "mode": 0,
-        "sha256": "7592db661341c64de7b213212ae1275cda47c6b1f6b0a808f3b64e5572e0c4fd",
+        "sha256": "5cda18c1a6fbc87dcd162977657812c97d52135b8ea4c50c1d4b73e3ebbb8fdd",
         "owner": "shared"
       },
       {
         "path": "notices/windows-codecs/SOURCE-INFO.json",
         "kind": "file",
-        "size": 16795,
+        "size": 17355,
         "mode": 0,
-        "sha256": "70776f032efe865d00730a9d5c000b36498c62dffcc0091a21c430daf52d0965",
+        "sha256": "b328ea083cbd005f8ecb8089a07bdad6d9680288ae1dc3c72130503b35d4e2d2",
         "owner": "shared"
       },
       {
@@ -8671,6 +8677,22 @@
         "size": 1036,
         "mode": 0,
         "sha256": "508a77d2e7b51d98adeed32648ad124b7b30241a8e70b2e72c99f92d8e5874d1",
+        "owner": "shared"
+      },
+      {
+        "path": "notices/windows-codecs/vmaf",
+        "kind": "dir",
+        "size": 0,
+        "mode": 0,
+        "sha256": null,
+        "owner": "shared"
+      },
+      {
+        "path": "notices/windows-codecs/vmaf/LICENSE.txt",
+        "kind": "file",
+        "size": 2833,
+        "mode": 0,
+        "sha256": "a6fdb51d02b9dfe198e55534bb8047fe6d756eda117f4ff83de98f92c1952710",
         "owner": "shared"
       },
       {
