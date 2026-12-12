@@ -1085,7 +1085,17 @@ pub fn install_model_with_progress(
                         state.caption_translate == ComponentStatus::Verified
                     }
                 };
-                if installed {
+                let current_package = if installed {
+                    cached_config()?
+                        .bindings
+                        .get(&ComponentId::CaptionPackage)
+                        .map(|root| crate::caption_runtime::managed_matches_current_catalog(root))
+                        .transpose()?
+                        .unwrap_or(false)
+                } else {
+                    false
+                };
+                if current_package {
                     // Rehash the managed payload before trusting a resumable
                     // group install; stale/unknown components are never skipped.
                     verify_component_with_cancel(ComponentId::CaptionPackage, &cancel)?;

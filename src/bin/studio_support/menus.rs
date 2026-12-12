@@ -417,36 +417,8 @@ impl Menus {
         self.events.try_iter().collect()
     }
     pub fn update(&self, state: State) {
-        let State {
-            blocked,
-            text,
-            workflow_key_cut,
-            workflow_key_lane_focused,
-            workflow_key_duplicate,
-            workflow_node_editor_focused,
-            undo,
-            redo,
-            layers,
-            inspector,
-            show_layers,
-            panels,
-        } = state;
         for (id, item) in &self.items {
-            let enabled = match id.as_str() {
-                "cut" => text || (!blocked && workflow_key_cut),
-                "copy" | "paste" => text || !blocked,
-                "select_all" => !blocked,
-                "undo" => text || (!blocked && undo),
-                "redo" => text || (!blocked && redo),
-                "export" => !blocked,
-                "delete" => !blocked && !text && layers > 0,
-                "duplicate" if workflow_key_lane_focused => {
-                    !blocked && !text && workflow_key_duplicate
-                }
-                "add" | "adjustment" | "duplicate" | "forward" | "backward" => !blocked && !text,
-                "help" | "diagnostics" => true,
-                _ => !blocked,
-            };
+            let enabled = state.item_enabled(id);
             // Native macOS menu tracking can be dismissed when an NSMenuItem
             // is reconfigured while the pointer scrolls over the app window.
             // Apply changes only when the item state actually differs.
@@ -455,7 +427,8 @@ impl Menus {
                 self.enabled.borrow_mut().insert(id.clone(), enabled);
             }
             let label = if let Some(key) = id.strip_prefix("panel_") {
-                panels
+                state
+                    .panels
                     .iter()
                     .find(|(k, _, _)| k == key)
                     .map(|(_, name, visible)| {
@@ -463,7 +436,7 @@ impl Menus {
                     })
             } else if id == "inspector" {
                 Some(
-                    if inspector {
+                    if state.inspector {
                         "Hide Properties"
                     } else {
                         "Show Properties"
@@ -472,7 +445,7 @@ impl Menus {
                 )
             } else if id == "layers" {
                 Some(
-                    if show_layers {
+                    if state.show_layers {
                         "Hide Project"
                     } else {
                         "Show Project"
@@ -481,9 +454,9 @@ impl Menus {
                 )
             } else if id == "duplicate" {
                 Some(
-                    if workflow_key_lane_focused {
+                    if state.workflow_key_lane_focused {
                         "Duplicate Keys"
-                    } else if workflow_node_editor_focused {
+                    } else if state.workflow_node_editor_focused {
                         "Duplicate Node"
                     } else {
                         "Duplicate Layer"
@@ -516,4 +489,106 @@ pub struct State {
     pub inspector: bool,
     pub show_layers: bool,
     pub panels: Vec<(String, String, bool)>,
+}
+
+impl State {
+    fn item_enabled(&self, id: &str) -> bool {
+        match id {
+            "cut" => self.text || (!self.blocked && self.workflow_key_cut),
+            "copy" | "paste" => self.text || !self.blocked,
+            "select_all" => self.text || !self.blocked,
+            "undo" => self.text || (!self.blocked && self.undo),
+            "redo" => self.text || (!self.blocked && self.redo),
+            "export" => !self.blocked,
+            "delete" => !self.blocked && !self.text && self.layers > 0,
+            "duplicate" if self.workflow_key_lane_focused => {
+                !self.blocked && !self.text && self.workflow_key_duplicate
+            }
+            "add" | "adjustment" | "duplicate" | "forward" | "backward" => {
+                !self.blocked && !self.text
+            }
+            "help" | "diagnostics" => true,
+            _ => !self.blocked,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn focused_modal_text_select_all_replaces_text_without_editing_the_project() {
+        let (tx, _) = mpsc::sync_channel(1);
+        let (_, rx) = mpsc::sync_channel(1);
+        let mut studio = crate::Studio::from_parts(tx, rx, std::env::temp_dir());
+        let ctx = egui::Context::default();
+        studio.dispatch("preferences", &ctx);
+        assert!(studio.dialog_open());
+        let document = studio.session.snapshot().document;
+        let mut draft = "Original preference value".to_owned();
+        let draw = |studio: &mut crate::Studio,
+                    draft: &mut String,
+                    events: Vec<egui::Event>,
+                    select_all: bool| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(400., 100.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    if select_all {
+                        studio.dispatch("select_all", &ctx);
+                    }
+                    ui.add(egui::TextEdit::singleline(draft).id_salt("modal-preference"))
+                        .request_focus();
+                },
+            );
+            output.textures_delta.clear();
+        };
+        draw(&mut studio, &mut draft, vec![], false);
+        let state = State {
+            blocked: studio.dialog_open(),
+            text: ctx.egui_wants_keyboard_input(),
+            workflow_key_cut: false,
+            workflow_key_lane_focused: false,
+            workflow_key_duplicate: false,
+            workflow_node_editor_focused: false,
+            undo: false,
+            redo: false,
+            layers: 1,
+            inspector: true,
+            show_layers: true,
+            panels: vec![],
+        };
+        assert!(state.text, "the actual egui text field must hold focus");
+        for command in ["select_all", "cut", "copy", "paste", "undo", "redo"] {
+            assert!(state.item_enabled(command), "focused text: {command}");
+        }
+        for command in ["add", "duplicate", "delete", "export"] {
+            assert!(!state.item_enabled(command), "modal document: {command}");
+        }
+        draw(&mut studio, &mut draft, vec![], true);
+        draw(
+            &mut studio,
+            &mut draft,
+            vec![egui::Event::Text("Replacement".to_owned())],
+            false,
+        );
+        assert_eq!(draft, "Replacement");
+        assert_eq!(studio.session.snapshot().document, document);
+        assert!(studio.ux.preferences_open);
+
+        let unfocused = State {
+            text: false,
+            ..state
+        };
+        assert!(!unfocused.item_enabled("select_all"));
+        assert!(unfocused.item_enabled("help"));
+        assert!(unfocused.item_enabled("diagnostics"));
+    }
 }

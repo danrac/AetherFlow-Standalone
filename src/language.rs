@@ -666,7 +666,6 @@ pub fn install_caption_component_with_progress(
     let destination = managed_runtime_root_for_write()?;
     crate::runtime_download::check_cancel(&cancel)?;
     let (payload, manifest) = payload_paths()?;
-    let downloaded;
     let bundled = payload.is_dir() && manifest.is_file();
     let result = if bundled {
         progress(crate::runtime_locations::InstallProgress {
@@ -676,25 +675,7 @@ pub fn install_caption_component_with_progress(
         });
         caption_runtime::install_component_at(&payload, &manifest, &destination, component, false)
     } else {
-        downloaded = caption_runtime::prepare_downloaded_component_source(
-            component,
-            &destination,
-            &cancel,
-            &progress,
-        )?;
-        progress(crate::runtime_locations::InstallProgress {
-            phase: "Installing verified caption component".into(),
-            bytes_done: 0,
-            bytes_total: None,
-        });
-        caption_runtime::install_downloaded_component_at(
-            &downloaded.payload,
-            &downloaded.manifest,
-            &destination,
-            component,
-            false,
-            &cancel,
-        )
+        caption_runtime::install_automatic_component_at(&destination, component, &cancel, &progress)
     };
     match result {
         Ok((bytes, installed_components)) => {

@@ -71,6 +71,19 @@ pub fn prepare_downloaded_component_source(
     cancel: &AtomicBool,
     progress: impl Fn(InstallProgress),
 ) -> Result<PreparedSource, String> {
+    prepare_downloaded_components_source(&[component], destination, cancel, progress)
+}
+
+pub(super) fn current_manifest() -> Result<Manifest, String> {
+    normalize_manifest(catalog()?.manifest)
+}
+
+pub(super) fn prepare_downloaded_components_source(
+    components: &[CaptionComponent],
+    destination: &Path,
+    cancel: &AtomicBool,
+    progress: impl Fn(InstallProgress),
+) -> Result<PreparedSource, String> {
     if !cfg!(all(target_os = "macos", target_arch = "aarch64")) {
         return Err("Caption downloads are supported on Apple Silicon macOS".into());
     }
@@ -96,9 +109,23 @@ pub fn prepare_downloaded_component_source(
         cancel,
         &progress,
     )?;
+    // The archive and every extracted byte are pinned above; additionally
+    // validate the final installed signing/notarization envelope before using it.
+    let signed_app = runtime.join("afs-language/AetherFlowCaptionRuntime.app");
+    let signature = runtime_download::run_bounded_command(
+        Command::new("/usr/bin/codesign")
+            .args(["--verify", "--strict", "--deep", "--check-notarization"])
+            .arg(&signed_app),
+        cancel,
+        Duration::from_secs(60),
+        64 * 1024,
+    )?;
+    if !signature.status.success() {
+        return Err("Downloaded caption runtime signature or notarization is invalid".into());
+    }
     fs::create_dir(&prepared.payload).map_err(|e| e.to_string())?;
     set_mode(&prepared.payload, 0o700)?;
-    let selected = manifest_for_components(&catalog.manifest, &[component])?;
+    let selected = manifest_for_components(&catalog.manifest, components)?;
     let runtime_paths: std::collections::BTreeSet<_> = catalog
         .runtime_files
         .iter()
@@ -110,50 +137,50 @@ pub fn prepare_downloaded_component_source(
             copy_entry(&runtime, &prepared.payload, entry)?;
         }
     }
-    match component {
-        CaptionComponent::Transcribe => {
-            for file in &catalog.whisper {
-                validate_relative_path(&file.path)?;
-                if !file.path.starts_with("models/whisper-tiny/") {
-                    return Err("Speech download path is not enrolled".into());
+    for component in components {
+        match component {
+            CaptionComponent::Transcribe => {
+                for file in &catalog.whisper {
+                    validate_relative_path(&file.path)?;
+                    if !file.path.starts_with("models/whisper-tiny/") {
+                        return Err("Speech download path is not enrolled".into());
+                    }
+                    runtime_download::fetch_verified_asset(
+                        &file.asset,
+                        &prepared.payload.join(&file.path),
+                        cancel,
+                        &progress,
+                    )?;
+                    let entry = selected
+                        .entries
+                        .iter()
+                        .find(|entry| entry.path == file.path)
+                        .ok_or("Speech file is missing from the component manifest")?;
+                    set_mode(&prepared.payload.join(&file.path), entry.mode)?;
                 }
-                runtime_download::fetch_verified_asset(
-                    &file.asset,
-                    &prepared.payload.join(&file.path),
+            }
+            CaptionComponent::Translate => {
+                let source = prepared.root.join("opus-source.zip");
+                runtime_download::fetch_verified_asset(&catalog.opus, &source, cancel, &progress)?;
+                // The initial directory pass made the destination's final path;
+                // conversion runs separately so it can require a completely new output.
+                let models = prepared.root.join("converted-models");
+                fs::create_dir(&models).map_err(|e| e.to_string())?;
+                let converted = models.join("models");
+                fs::create_dir(&converted).map_err(|e| e.to_string())?;
+                run_converter(
+                    &runtime.join("afs-language/afs-language"),
+                    &source,
+                    &converted.join("opus-en-es"),
                     cancel,
                     &progress,
                 )?;
-                let entry = selected
-                    .entries
-                    .iter()
-                    .find(|entry| entry.path == file.path)
-                    .ok_or("Speech file is missing from the component manifest")?;
-                set_mode(&prepared.payload.join(&file.path), entry.mode)?;
-            }
-        }
-        CaptionComponent::Translate => {
-            let source = prepared.root.join("opus-source.zip");
-            runtime_download::fetch_verified_asset(&catalog.opus, &source, cancel, &progress)?;
-            // The initial directory pass made the destination's final path;
-            // conversion runs separately so it can require a completely new output.
-            let models = prepared.root.join("converted-models");
-            fs::create_dir(&models).map_err(|e| e.to_string())?;
-            let converted = models.join("models");
-            fs::create_dir(&converted).map_err(|e| e.to_string())?;
-            run_converter(
-                &runtime.join("afs-language/afs-language"),
-                &source,
-                &converted.join("opus-en-es"),
-                cancel,
-                &progress,
-            )?;
-            for entry in selected
-                .entries
-                .iter()
-                .filter(|entry| entry.owner == Some(EntryOwner::Translate) && entry.kind == "file")
-            {
-                runtime_download::check_cancel(cancel)?;
-                copy_entry(&models, &prepared.payload, entry)?;
+                for entry in selected.entries.iter().filter(|entry| {
+                    entry.owner == Some(EntryOwner::Translate) && entry.kind == "file"
+                }) {
+                    runtime_download::check_cancel(cancel)?;
+                    copy_entry(&models, &prepared.payload, entry)?;
+                }
             }
         }
     }

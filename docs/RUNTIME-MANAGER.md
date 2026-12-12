@@ -62,7 +62,7 @@ available if translation fails or is cancelled. No development Python setup is
 needed. See [automatic model installation](AUTOMATIC-MODEL-INSTALLATION.md) and
 [caption downloads](CAPTION-DOWNLOADS.md) for the supported versions and limits.
 
-**Existing caption packages:** automatic in-place upgrades are not supported yet. If the selected library contains an older caption package with different shared runtime or model inventories, installation refuses to replace it and preserves its files. Retrying the same install does not upgrade that package. For a managed installation, explicitly remove the old Transcribe and Translate components using their supported removal controls before installing the new package; alternatively choose a fresh writable model library. Do not delete unrelated library files. A fresh installation and an upgrade of an existing package are separate acceptance cases.
+**Caption upgrades:** the same install action upgrades recognized older managed caption packages automatically. It keeps all currently installed speech/translation operations and verifies the replacement runtime and models together before activation. Cancelling before activation or a failed download leaves the older package usable. Unknown packages, modified files, unexpected entries and links are preserved and refused; choose a fresh library or use the supported managed removal controls for those cases. No unrelated library files are removed.
 
 These are development-source features. The runtime catalogs now pin separate
 Developer ID-signed, notarized and stapled runtime archives, verified again after

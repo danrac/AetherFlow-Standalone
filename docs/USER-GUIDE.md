@@ -1,16 +1,14 @@
 # User guide
 
-Current local test build: **1.02.33** (not a published release). This guide
-contains historical feature walkthroughs alongside current directions. For the
-current local source boundary, verified evidence, and remaining acceptance
-work, see the [2026-10-03 implementation audit](IMPLEMENTATION-AUDIT-2026-10-03.md),
-[Known limits](LIMITATIONS.md), and the [feature index](FEATURE-INDEX.md).
-Sections marked with older version numbers describe historical UI workflows;
-they are not proof that the controls are present in the previously staged app
-or GitHub `main`. GitHub tag `v0.21.0` exists, but no GitHub Release object or
-downloadable binary was verified on 2026-10-03.
+Current source and release candidate: **1.02.35 preview**. For the exact signed
+application, validation evidence, runtime installation requirements, and
+remaining release checks, see the [1.02.35 qualification record](RELEASE-QUALIFICATION-1.02.35.md)
+and [Runtime Manager guide](RUNTIME-MANAGER.md).
 
-Hands-on visual acceptance is still required for the current local build.
+This guide also contains historical feature walkthroughs. Sections marked with
+older version numbers describe those versions and do not establish acceptance
+of the current preview. See [Known limits](LIMITATIONS.md) and the
+[feature index](FEATURE-INDEX.md) for feature-specific details.
 
 Try the [reusable live 3D title workflow](TITLE-WORKFLOW.md) for a connected composition, Viewer and Render example.
 

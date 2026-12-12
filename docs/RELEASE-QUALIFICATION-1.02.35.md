@@ -1,43 +1,113 @@
 # Release qualification — 1.02.35 development preview
 
+The final candidate adds source-enrolled automatic caption upgrades and the
+focused modal-field Select All correction. The source, signed application and
+live results below describe that candidate. Earlier candidate receipts are
+identified separately; they do not qualify replacement application bytes.
+
 The [AetherFlow repository](https://github.com/danrac/AetherFlow-Standalone) is public. Reachable Git history was checked before changing visibility; model weights, credentials and private signing keys remain outside Git. Application and runtime release archives contain no model weights. Runtime Manager downloads pinned model files directly from upstream and keeps them outside the signed application, under per-user Application Support by default. See [automatic installation](AUTOMATIC-MODEL-INSTALLATION.md) and [caption downloads](CAPTION-DOWNLOADS.md).
 
 ## Exact source and application
 
-Final source validation passed **1,575 Rust tests, zero failures and 609 ignored tests across 91 result groups**, strict all-target Clippy, formatting, release build, independent reference pixels, invalid-frame refusal and byte repeatability. The final validation source inventory is:
+Final source validation passed **1,582 Rust tests, zero failures and 610 ignored tests across 91 result groups**, strict all-target Clippy, formatting, release build, independent reference pixels, invalid-frame refusal and byte repeatability. Final GPU validation passed **164 correctness cases and a 60.006-second soak**, completing **6,237 frames with zero device errors**. Both reports identify the same frozen source inventory:
 
-`38a60c872c117b292cd83af2bc57f3e402d3b8741c31c82edd669a3974fdef8d`
+`7a92516843179c2140c1ddbcbd0095c142eb8a68821bd91e6c535e9faf613239`
 
-Final GPU validation also passed **164 correctness cases and a 60.055-second soak**, completing **4,344 frames with zero device errors**. Its source inventory is `39c617b4097a5b5f2c888ae7fda3f776c6ae6369916cd9ae11fc9a1ce7248066`; differences from the CPU inventory were limited to README and this QA document. Subsequent legacy-upgrade guidance is documentation-only; production code remains frozen.
+Evidence is `out/validation-report.json`, `out/gpu/validation-report.json` and
+`out/gpu/soak.json`. Subsequent qualification-document updates do not change
+production code or the staged application.
 
-The corrected model-free application is signed by Developer ID team `PJDAZUMP73`. Apple accepted its notarization submission and its ticket is stapled. Its final application inventory is:
+The final model-free candidate is
+`out/notarization/editor-10235-caption-upgrade/AetherFlow.app`, signed by
+Developer ID team `PJDAZUMP73`. Apple accepted notarization submission
+`597e41ac-de6a-4bf8-9404-ce5c7a8367d6`; its ticket is stapled. The full notarizer
+passed strict/deep signature verification, stapler validation and Gatekeeper
+assessment. Its final application inventory is:
 
-`c608acd1cb790c6f1499ed742db4747c4ea09031e5c4023faee45cf77b895b95`
+`3fbc6ab859cb1380103a6e933669fb14844ad89ac1f4f1ed13ff6060216a46f6`
 
-The corrected candidate is `out/notarization/editor-10235-no-jit/AetherFlow.app`. Its model-free ZIP is **186,859,322 bytes**, SHA-256 `7ab514a16002c201ebde17615488b668a6b98b2db2a1f3e96b8e5b586c58218e`. Fresh extraction preserved all 7,335 inventory entries exactly. ZIP CRC, the model guard, strict/deep signature, notarization verification, stapler validation and host Gatekeeper assessment all passed, with assessments enabled and `source=Notarized Developer ID`. Source and extracted inventories remained unchanged after verification. The archive, checksums and `transport-round-trip.json` are under `out/acceptance/editor-10235-no-jit`. Older signed and notarized candidates remain local failure evidence and do not qualify this corrected application.
+The signing and launch-readiness receipts are
+`out/notarization/editor-10235-caption-upgrade/AetherFlow.signing.json` and
+`launch-readiness.json`. The Studio executable SHA-256 is
+`6d5b4f44f069003a71d48cc92869c8c6c62cd7bc37ea3787179f62440c10f904`.
+The previous `editor-10235-no-jit` ZIP and transport receipts apply only to that
+earlier candidate. Final release-archive transport and public browser-download
+acceptance remain pending for the application inventory above.
 
 ## Runtime and model acceptance
 
-- **Roto, physical Apple M4 / macOS 26.5.2:** the exact Developer ID-signed corrected helper passed the original two-frame 256 × 256 MPS fixture in **4.89 seconds**, producing 131,072 selection bytes. A real inherited descriptor numbered 4096 was closed while the worker remained alive under a soft descriptor limit of 256. The signed-parent production broker test passed in **16.79 seconds**: the first frame appeared, cancellation returned `Interrupted` before the second frame, scratch was removed and the helper process group was reaped. Model, helper and worker hashes matched enrollment; CPU fallback was disabled. This establishes cancellation and cleanup, not immediate GPU-kernel preemption.
-- **Roto packaging correction:** an earlier hardened helper was killed during an optional Numba/LLVM executable-memory allocation at startup. The corrected GPU-only frozen worker excludes those CPU reference dependencies. Its exact signed helper passes startup and the physical model tests above without adding JIT entitlements. Earlier invalid-page crash reports are preserved.
+- **Final Roto, physical Apple M4 / macOS 26.5.2:** the exact final signed helper passed the MPS probe in **0.84 seconds** and the original two-frame 256 × 256 fixture in **3.76 seconds**, producing 131,072 selection bytes with inherited FD 4096 under soft limit 256. The signed-parent production broker test passed in **16.11 seconds**: the first frame appeared, cancellation returned `Interrupted` before the second frame, scratch was removed and the helper process group was reaped. Model, helper and worker hashes matched enrollment; CPU fallback was disabled. Original 120-second probe, 300-second multiframe, 150-second first-output and 10-second cleanup bounds were unchanged. Post-test strict/deep signatures passed and shipped helper hashes remained unchanged. This establishes cancellation and cleanup, not immediate GPU-kernel preemption or artistic alpha quality.
+- **Roto packaging correction:** an earlier hardened helper was killed during an optional Numba/LLVM executable-memory allocation at startup. The corrected GPU-only frozen worker excludes those CPU reference dependencies. The final signed helper passes startup and the physical model tests above without adding JIT entitlements. Earlier invalid-page crash reports are preserved.
 - **FLUX:** the production installer fetched all 12 official files (4,619,700,724 bytes), verified their sizes and hashes, installed and bound the signed private runtime, and selected FLUX. Both 128 × 128 and 512 × 512 image jobs matched enrolled output hashes using native MLX Metal, with CPU image conversion forbidden. Mid-transfer cancellation and transaction cleanup passed.
 - **Captions, host:** the signed production package installed both components, fetched upstream Whisper, VAD and Helsinki sources, converted translation locally, and passed transcription and translation with zero errors on the independent 11-word fixture and preserved cue identity/timing.
 - **Captions, anonymous clean VM:** a newly cloned official Cirrus Tahoe image, pinned to OCI digest `eeec54bfe1f076e27786c5d92b89187a05b1d109b5071eb2dcdf02d596e34640`, ran macOS 26.6.2 arm64 with 4 GiB RAM and two CPUs. It had no AetherFlow library, provisioned Python environment, Homebrew, developer tools, service credentials or host mounts. The production API fetched the final signed runtime anonymously from public GitHub and all models upstream, with **no archive or model preseed**, and installed/bound both components in **159.48 seconds** under normal per-user storage. Actual transcription and translation then passed with zero word errors, valid word times and exact preserved cue IDs/times. Strict/deep signature and notarization verification passed on the installed runtime.
 
+
 The model-free runtime releases are public nonlatest prereleases, so they do not replace the editor in GitHub latest-release discovery. Their finalizers validate signature, stapled ticket and Gatekeeper assessment both before packaging and after extracting the actual release TAR. Model weights are never hosted in these releases.
 
-Physical Roto evidence is under `out/qualification/roto-no-jit-10235`, including `physical-host-multiframe-fd-result.json` and `physical-host-signed-parent-cancellation.log`. Final anonymous caption evidence is `out/clean-machine/final-caption-public-summary.json` and its complete JSONL. Signed host runtime evidence is under `out/flux-distribution` and `out/caption-download`. These local evidence and cache directories are excluded from Git.
+Final physical Roto evidence is
+`out/qualification/roto-caption-upgrade-10235/qualification-summary.json` and
+its fixture logs. The final helper SHA-256 is
+`a5ab57bd747e85b0bbb812f52c12354fd1c51203a07db042eae1715a76a7f96d`;
+the frozen worker SHA-256 is
+`25a0bb31a84c90a68ad1972b6ea6c61a9643bffcafc1990a400357fd007b5eb1`.
+The checkpoint was explicitly reused from the verified official cache and bound
+in a marked instrumentation profile; this is not a fresh model-download claim.
+The same-team signed test parent is instrumentation, not the shipping GUI.
+Final anonymous caption evidence is `out/clean-machine/final-caption-public-summary.json` and its complete JSONL. Signed host runtime evidence is under `out/flux-distribution` and `out/caption-download`. These local evidence and cache directories are excluded from Git.
 
-## Clean-system and live UI limits
+## Final live UI acceptance
 
-The vanilla VM initially had Gatekeeper assessments disabled. After enabling assessments, the notarized app/runtime were rejected because the guest was configured to allow App Store applications only. The cause was confirmed in the guest Settings UI. With user approval, Settings now allows App Store and known developers, and a screenshot confirms that selection. Fresh no-cache Gatekeeper assessments now accept both the exact corrected editor and installed caption runtime as Notarized Developer ID, with assessments enabled. The corrected ZIP hash, strict/deep signature and notarization checks passed. The editor remained alive for 15 seconds in a fresh marked guest profile, then the owned process was stopped. This is CLI launch and trust acceptance, alongside the earlier actual caption jobs; it is not guest GUI or anonymous public editor-download acceptance. Evidence is `out/clean-machine/final-corrected-policy-launch-summary.json`. No private policy database changes, per-app exceptions or assessment bypasses were used.
+The final application was exercised against separate task-owned clones of the
+known 441-entry caption predecessor. The original user library was preserved.
 
-The corrected signed Roto helper passed MPS operator admission in the VM. Full temporal model work returned a controlled `RuntimeError` at both 4 and 8 GiB. At 8 GiB it produced a seed preview but did not complete. Those failures remain recorded independently of the successful physical-host tests. Its disk and failure evidence are preserved; no guest model-completion claim is made.
+- **Upgrade cancellation — PASS:** the actual UI cancel action and normal UI quit left the complete predecessor bytes and metadata identical to the prestate. No download/install staging or owned installer processes remained. A verified content-addressed runtime archive was retained as an allowed cache. Evidence: `out/caption-upgrade-live-20261211-165333/actual-ui-cancel-receipt.json`.
+- **Automatic upgrade — PASS:** the actual UI upgrade completed with both operations retained. Independent verification found the exact current 442-entry receipt, 306,734,032 file bytes, no entry mismatches or unexpected paths, and no changes to the original user library. The installed runtime passed strict/deep signature, notarization, stapler and no-cache Gatekeeper checks as Notarized Developer ID. Evidence: `out/caption-upgrade-live-20261211-165333/actual-ui-upgrade-finish-receipt.json`. The subsequent live inference and render checks are recorded below.
+- **Native modal Select All — PASS:** with a Preferences text field focused, native Edit → Select All allowed replacement of `opacity` with `rotation`. The project title remained visibly clean. The automated regression independently checks whole-field replacement and an unchanged project document while modal document actions stay disabled.
 
-The live foreground Finder launch and welcome dismissal work. Runtime Manager opened from the Window menu, and an actual screenshot shows the two-column model cards. Raising the accessibility window before using raw screenshot coordinates restored interaction after earlier `noWindowsAvailable` tool errors. Live search for “speech” filtered the card; clicking Install speech started downloads and progress; clicking Cancel displayed “Installation cancelled” and restored the enabled install button. The retry in the existing normal profile safely refused an intact older 441-entry caption package because its shared runtime and model inventory differs; no automatic in-place upgrade is implemented. The existing package was preserved. In a fresh marked test profile, accessibility inspection first confirmed the selected empty model library at 0 MiB and 0/3 ready. The completed live installation now shows Speech installed and connected, Transcribe Verified and Translate Verified, 156.2 MiB and 1/3 managed components ready. Both operation rows explicitly report inference unverified; this live result establishes installed-file readiness, not GUI inference. Normal Quit displayed the unsaved-composition prompt; Cancel preserved the project. After saving a task-owned acceptance copy, normal Quit exited with status 0. After restarting the exact same isolated profile, live accessibility inspection confirmed the correct Models path, 156.2 MiB, 1/3 managed components ready, Speech Verified files, and Transcribe/Translate Verified with inference still unverified. **Live caption search, install, cancellation and restart persistence pass**, alongside the two-column layout. This is the bounded Runtime Manager acceptance scope; FLUX installation and generation were verified separately through production APIs, not a full live-button generation workflow. Offscreen Metal widget renders and pointer-driven tests remain separate evidence.
+- **Live caption inference and publication — PASS:** the final signed app transcribed the independent seven-second audio fixture, reviewed and accepted the English result, translated it to Spanish, and switched saved languages. Independent saved-data verification found the expected English and Spanish text in the same `cue-1`, with the exact **500–4,320 ms** cue range preserved. Repeated publication retained one caption layer, unique layer IDs and one published asset; the test composition used an 8 px caption font. Evidence: `out/ui-acceptance-10235-caption-upgrade/actual-gui-caption-data-receipt.json`.
+- **Live PNG render — PASS:** the GUI render queue completed **49 frames, 0–48 at 24 fps, 320 × 180**. Independent decoding verified every PNG's dimensions, CRC and sRGB chunks, the hand-authored frame-zero colors, no caption pixels through frame 11, and the expected caption region from frame 12 (500 ms) onward. Evidence: `out/ui-acceptance-10235-caption-upgrade/actual-gui-png-export-receipt.json`. This two-second export verifies the caption start and rendered region; it does not reach the 4.32-second cue end or establish glyph-by-glyph OCR accuracy.
+- **Save, restart and normal quit — PASS:** the saved task-owned project reopened cleanly in the same isolated profile with one caption layer and the managed model folder intact. The exact signed application quit normally with status 0 before and after restart. After restart the summary caption card displayed **Detected**, while Advanced Captions displayed **READY** with both operations **Available**. Verification display state is session-scoped; persisted files are not a remembered inference qualification.
+- **Bounded menu and dialog inspection — PASS:** all nine native top-level menus were inspected and readable. New Solid → Cancel preserved the clean project, the native Import chooser opened, Quick Guide opened, and Plugin Manager opened with a readable long scrolling list. Runtime Manager's wide two-column layout and the narrow single-column view reached through Preferences were checked. These are the actions actually exercised, not exhaustive acceptance of every menu command or dialog.
+
+The remaining public **Safari download, quarantine and launch check is PENDING**
+until after publication. The bounded prerelease live UI checks above are complete.
+
+Known UI limits remain: Quick Guide contains two older menu-instruction labels;
+Plugin Manager's accessibility surface exposed its container rather than the full
+scrolling item list, so its readability was checked by screenshot. Unperformed
+checks such as applying every effect, all undo paths, other creation dialogs and
+a full live FLUX generation workflow are outside this acceptance scope. Backend
+inference, independent GPU validation and offscreen widget tests remain separate
+evidence from the live actions above.
+
+## Earlier clean-system and live evidence
+
+An earlier signed editor candidate passed guest trust and CLI launch checks after
+the user approved changing the vanilla VM's Settings policy from App Store only
+to App Store and known developers. Assessments stayed enabled; no private policy
+database changes, per-app exceptions or assessment bypasses were used. Evidence:
+`out/clean-machine/final-corrected-policy-launch-summary.json`. That receipt is
+not a fresh guest acceptance of the replacement final application above.
+
+The earlier corrected signed Roto helper passed MPS operator admission in the
+VM, but full temporal model work returned a controlled `RuntimeError` at both
+4 and 8 GiB. At 8 GiB it produced a seed preview but did not complete. Those
+failures and the VM disk remain preserved independently of the successful
+physical-host checks; no guest full-model claim is made.
+
+Earlier live checks established foreground Finder launch, welcome dismissal,
+the two-column Runtime Manager layout, speech search, fresh installation,
+cancellation and restart persistence. The final candidate's caption, render and restart results are recorded separately above. An earlier app refused the intact
+old caption package; the final candidate now supports the enrolled predecessor
+upgrade tested above. Modified or unknown package trees are refused and kept
+intact. FLUX installation and generation were verified through production APIs,
+not a full live-button generation workflow.
 
 ## Preview scope and release handoff
 
-Bundled documentation reflects the staging snapshot and predates these final qualification updates. Current installation limits and acceptance are maintained in the repository documentation; signed app resources were not rewritten afterward. Broader application menus, GUI caption inference and a full live FLUX generation workflow are outside the bounded live acceptance above.
-
-The final editor anonymous public download and quarantine launch path can be checked after a reviewed release is available; the corrected ZIP already passed guest trust and CLI launch checks. Bind the final source commit and publish only assets whose packaging and acceptance receipts agree. This record does not claim a published 1.02.35 editor release or comprehensive GUI acceptance.
+Bundled documentation reflects its staging snapshot. Current qualification is
+maintained here without rewriting signed app resources. Bind the final source
+commit and publish only assets whose packaging and acceptance receipts agree.
+This record does not yet claim a published 1.02.35 editor release, completed
+public Safari download acceptance or comprehensive GUI/artist acceptance.
