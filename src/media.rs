@@ -249,7 +249,9 @@ struct FrameServerQuarantine {
 struct FrameServerStartFailure {
     error: crate::Error,
     lifetime: std::sync::Weak<()>,
-    quarantine: Option<FrameServerQuarantine>,
+    // Windows Child owns larger OS handles. Keep the cold failure payload small
+    // without changing quarantine ownership or releasing its lifetime permit.
+    quarantine: Option<Box<FrameServerQuarantine>>,
 }
 
 struct FrameServer {
@@ -1021,7 +1023,7 @@ impl FrameServer {
             return Err(FrameServerStartFailure {
                 error: fail("Frame server stdin unavailable"),
                 lifetime,
-                quarantine,
+                quarantine: quarantine.map(Box::new),
             });
         };
         let Some(output) = child.stdout.take() else {
@@ -1029,7 +1031,7 @@ impl FrameServer {
             return Err(FrameServerStartFailure {
                 error: fail("Frame server stdout unavailable"),
                 lifetime,
-                quarantine,
+                quarantine: quarantine.map(Box::new),
             });
         };
         let (sender, responses) = mpsc::sync_channel(1);
@@ -1077,7 +1079,7 @@ impl FrameServer {
                 return Err(FrameServerStartFailure {
                     error: fail(failure),
                     lifetime,
-                    quarantine,
+                    quarantine: quarantine.map(Box::new),
                 });
             }
         };
@@ -1585,7 +1587,7 @@ fn run_frame_server_with_helper(
             }
             Err(failure) => {
                 state.lifetime = Some(failure.lifetime);
-                state.quarantine = failure.quarantine;
+                state.quarantine = failure.quarantine.map(|quarantine| *quarantine);
                 return Err(failure.error);
             }
         }
@@ -5569,19 +5571,22 @@ mod native_helper_spool_tests {
 /// commonly inherit a shorter environment than Terminal-launched processes).
 fn media_tool(variable: &str, name: &str) -> Option<PathBuf> {
     let valid = |path: PathBuf| path.is_file().then_some(path);
+    // Explicit paths stay authoritative. PATH entries on Windows contain .exe
+    // files, while callers use the same logical tool names on both platforms.
+    let executable_name = format!("{name}{}", std::env::consts::EXE_SUFFIX);
     if let Some(path) = std::env::var_os(variable).map(PathBuf::from) {
         return valid(path);
     }
     if let Some(paths) = std::env::var_os("PATH") {
         for directory in std::env::split_paths(&paths) {
-            if let Some(path) = valid(directory.join(name)) {
+            if let Some(path) = valid(directory.join(&executable_name)) {
                 return Some(path);
             }
         }
     }
     ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"]
         .into_iter()
-        .find_map(|directory| valid(Path::new(directory).join(name)))
+        .find_map(|directory| valid(Path::new(directory).join(&executable_name)))
 }
 
 fn run_media_tool_bounded(
@@ -8408,6 +8413,7 @@ mod gpu_video_sample_interval_tests {
         std::fs::create_dir_all(&root).unwrap();
         let file = root.join("file");
         let directory = root.join("directory");
+        #[cfg(unix)]
         let broken_symlink = root.join("broken-symlink");
         assert!(!native_interval_output_exists(&file));
         std::fs::write(&file, b"x").unwrap();

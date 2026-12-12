@@ -814,10 +814,11 @@ fn retire_repair_backup_with_hook(
     backup: &Path,
     container: &Path,
     receipt: &Manifest,
-    mut after_open: impl FnMut() -> Result<(), String>,
+    after_open: impl FnMut() -> Result<(), String>,
 ) -> Result<(), String> {
     #[cfg(unix)]
     {
+        let mut after_open = after_open;
         use std::os::fd::AsRawFd;
         let root = open_directory_nofollow(backup)?;
         let container_parent = open_directory_nofollow(

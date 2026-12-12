@@ -3,14 +3,18 @@
 //! This module validates and serializes bounded bytes, verifies the separately
 //! signed helper and launches it as the fixed MPS-only worker.
 use serde::{Deserialize, Serialize};
+#[cfg(any(unix, test))]
+use std::sync::mpsc;
 use std::{
     io::{self, Read, Write},
-    path::{Path, PathBuf},
+    path::PathBuf,
+    sync::{atomic::AtomicBool, Arc},
+};
+#[cfg(unix)]
+use std::{
+    path::Path,
     process::{Command, Stdio},
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        mpsc, Arc,
-    },
+    sync::atomic::Ordering,
     thread,
     time::{Duration, Instant},
 };
@@ -38,6 +42,7 @@ pub struct HelperCapability {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg(target_os = "macos")]
 struct GpuProbeResult {
     protocol: u32,
     status: String,
@@ -720,6 +725,7 @@ pub(crate) type SeedGate = Box<dyn FnMut(&OutputFrame) -> io::Result<bool> + Sen
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg(any(unix, test))]
 struct SeedHeader {
     protocol: u32,
     operation: String,
@@ -735,6 +741,7 @@ struct SeedHeader {
 /// returns true only for the single permitted retry after solver non-convergence.
 /// Raw header bytes are retained so strict serde parsing still refuses duplicate
 /// fields rather than normalizing them through a JSON value.
+#[cfg(any(unix, test))]
 fn read_seed_stream<R: Read>(
     reader: &mut R,
     token: &str,
@@ -809,9 +816,15 @@ fn read_seed_stream<R: Read>(
     }
 }
 
+#[cfg(any(unix, test))]
 enum WriterControl {
-    SeedDecision { attempt: u32, retry: bool },
+    SeedDecision {
+        attempt: u32,
+        retry: bool,
+    },
+    #[cfg(unix)]
     Cancel,
+    #[cfg(unix)]
     Close,
 }
 
@@ -1051,6 +1064,7 @@ pub fn capability_status() -> io::Result<HelperCapability> {
     })
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn validate_enrolled_resources(
     manifest: &serde_json::Value,
     expected_model: &serde_json::Value,
@@ -1430,6 +1444,7 @@ fn run_child_with_checkpoint(
 }
 
 #[cfg(not(target_os = "macos"))]
+#[allow(clippy::too_many_arguments)] // Matches the macOS broker job API; unsupported targets fail closed.
 pub(crate) fn run_worker(
     _token: String,
     _seed_ordinal: u32,
@@ -1444,7 +1459,7 @@ pub(crate) fn run_worker(
 ) -> io::Result<ValidatedResponse> {
     Err(io::Error::new(
         io::ErrorKind::Unsupported,
-        "Roto sandbox helper is currently supported only on Unix",
+        "Roto sandbox helper is currently supported only on macOS",
     ))
 }
 
@@ -2028,6 +2043,7 @@ mod tests {
     }
 
     #[derive(Clone, Debug, Eq, PartialEq)]
+    #[cfg(target_os = "macos")]
     struct ProcessIdentity {
         pid: i32,
         ppid: i32,
@@ -2036,6 +2052,7 @@ mod tests {
         command: String,
     }
 
+    #[cfg(target_os = "macos")]
     impl ProcessIdentity {
         fn parse(line: &str) -> Option<Self> {
             let mut fields = line.split_whitespace();
@@ -2064,6 +2081,7 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "macos")]
     fn command_starts_with_executable(command: &str, executable: &str) -> bool {
         command == executable
             || command
@@ -2072,11 +2090,13 @@ mod tests {
     }
 
     #[derive(Clone, Debug)]
+    #[cfg(target_os = "macos")]
     struct OwnedProcessGroup {
         pgid: i32,
         known_members: Vec<ProcessIdentity>,
     }
 
+    #[cfg(target_os = "macos")]
     impl OwnedProcessGroup {
         fn from_leader(leader: ProcessIdentity) -> Option<Self> {
             (leader.pid == leader.pgid).then_some(Self {
@@ -2117,6 +2137,7 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "macos")]
     fn process_group_snapshot(group: i32) -> io::Result<Vec<ProcessIdentity>> {
         let output = Command::new("/bin/ps")
             .env("LC_ALL", "C")
@@ -2156,6 +2177,7 @@ mod tests {
         Ok(rows)
     }
 
+    #[cfg(target_os = "macos")]
     struct BrokerCancelJoin<T> {
         cancel: Arc<AtomicBool>,
         worker: Option<thread::JoinHandle<T>>,
@@ -2164,6 +2186,7 @@ mod tests {
         armed: bool,
     }
 
+    #[cfg(target_os = "macos")]
     impl<T> BrokerCancelJoin<T> {
         fn new(
             cancel: Arc<AtomicBool>,
@@ -2243,6 +2266,7 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "macos")]
     impl<T> Drop for BrokerCancelJoin<T> {
         fn drop(&mut self) {
             if !self.armed {
@@ -2271,6 +2295,7 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "macos")]
     fn discover_direct_group(expected_executable: &Path) -> Option<OwnedProcessGroup> {
         let output = Command::new("/bin/ps")
             .env("LC_ALL", "C")
@@ -2293,6 +2318,7 @@ mod tests {
             })
     }
 
+    #[cfg(target_os = "macos")]
     fn signal_verified_group(
         group: &mut OwnedProcessGroup,
         signal: libc::c_int,
@@ -2317,6 +2343,7 @@ mod tests {
         Err(error)
     }
 
+    #[cfg(target_os = "macos")]
     fn terminate_owned_group(group: &mut OwnedProcessGroup) -> io::Result<bool> {
         let initial = group.refresh_members()?;
         if initial.is_empty() {
@@ -2356,6 +2383,7 @@ mod tests {
         ))
     }
 
+    #[cfg(target_os = "macos")]
     fn assert_process_group_gone(group: &mut OwnedProcessGroup) {
         let initially_empty = group
             .refresh_members()

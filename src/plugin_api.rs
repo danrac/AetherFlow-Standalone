@@ -9632,6 +9632,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)] // Requires Unix process-group descendant cleanup, not just child termination.
     #[test]
     fn persistent_worker_timeout_terminates_the_child_and_session() {
         let package = std::env::temp_dir().join(format!(

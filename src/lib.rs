@@ -34,6 +34,7 @@ pub(crate) mod fullwide_turbulence;
 pub mod gpu;
 pub mod gpu_analysis;
 pub(crate) mod gpu_axis_rect;
+pub mod gpu_backend;
 pub mod gpu_compositor;
 pub mod gpu_context;
 pub mod gpu_display;

@@ -6,6 +6,7 @@
 //! selections never cross this protocol.
 
 use serde::{Deserialize, Serialize};
+#[cfg(any(target_os = "macos", test))]
 use std::collections::BTreeMap;
 use std::io::{self, Read, Write};
 use std::{
@@ -14,8 +15,10 @@ use std::{
         atomic::{AtomicBool, Ordering},
         Arc,
     },
-    time::Instant,
 };
+
+#[cfg(unix)]
+use std::time::Instant;
 
 pub const PROTOCOL_VERSION: u32 = 1;
 pub const MAX_FRAMES: usize = 48;
@@ -196,6 +199,7 @@ fn append_openmvg_log_diagnostic(base: &str, bytes: &[u8]) -> String {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg(any(target_os = "macos", test))]
 struct RuntimeManifest {
     bundle_identifier: String,
     protocol: u32,
@@ -212,6 +216,7 @@ struct RuntimeManifest {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg(any(target_os = "macos", test))]
 struct RuntimeDependency {
     name: String,
     formula: String,
@@ -221,8 +226,10 @@ struct RuntimeDependency {
     license_review: String,
 }
 
+#[cfg(any(target_os = "macos", test))]
 struct UniqueStringMap(BTreeMap<String, String>);
 
+#[cfg(any(target_os = "macos", test))]
 impl<'de> Deserialize<'de> for UniqueStringMap {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where
@@ -253,6 +260,7 @@ impl<'de> Deserialize<'de> for UniqueStringMap {
     }
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn parse_runtime_manifest(bytes: &[u8]) -> io::Result<RuntimeManifest> {
     if bytes.len() > MAX_HEADER_BYTES {
         return Err(invalid("camera runtime manifest exceeds size limit"));
@@ -317,6 +325,7 @@ fn parse_runtime_manifest(bytes: &[u8]) -> io::Result<RuntimeManifest> {
 /// `/dev/fd` while startup is single-threaded, drop the directory iterator,
 /// then close captured descriptors. This avoids soft-limit gaps and never runs
 /// from `Command::pre_exec`, where it could close Rust's exec-error pipe.
+#[cfg(unix)]
 fn close_inherited_descriptors_at_entry() -> io::Result<()> {
     #[cfg(unix)]
     {
@@ -1320,13 +1329,6 @@ fn terminate_camera_group(
             std::thread::sleep(std::time::Duration::from_millis(25));
         }
     }
-    child.terminate()
-}
-
-#[cfg(not(unix))]
-fn terminate_camera_group(
-    child: &mut crate::plugin_api::WorkerProcess,
-) -> io::Result<std::process::ExitStatus> {
     child.terminate()
 }
 

@@ -6211,6 +6211,15 @@ fn main() -> eframe::Result {
         eprintln!("Could not validate local test profile: {error}");
         std::process::exit(2);
     }
+    // Refuse invalid debug configuration before starting a crash-report session
+    // or touching native window/GPU state.
+    let gpu_backends = match aetherflow_headless::gpu_backend::selected_backends() {
+        Ok(backends) => backends,
+        Err(error) => {
+            eprintln!("GPU backend configuration: {error}");
+            std::process::exit(2);
+        }
+    };
     let args: Vec<_> = std::env::args_os().collect();
     if let Err(error) =
         aetherflow_headless::plugin_api::initialize_plugin_execution_policy_for_process(&args)
@@ -6243,6 +6252,7 @@ fn main() -> eframe::Result {
     if let eframe::egui_wgpu::WgpuSetup::CreateNew(setup) =
         &mut native_options.wgpu_options.wgpu_setup
     {
+        setup.instance_descriptor.backends = gpu_backends;
         let previous_descriptor = setup.device_descriptor.clone();
         setup.device_descriptor = std::sync::Arc::new(move |adapter| {
             let mut descriptor = previous_descriptor(adapter);

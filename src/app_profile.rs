@@ -63,18 +63,13 @@ mod tests {
 
     #[test]
     fn local_profile_paths_are_scoped_and_reject_traversal() {
+        let root = std::env::temp_dir().join("aetherflow-isolated-profile");
         assert_eq!(
-            profile_path(Path::new("/isolated/profile"), "Recovery"),
-            Some(PathBuf::from("/isolated/profile/AetherFlow/Recovery"))
+            profile_path(&root, "Recovery"),
+            Some(root.join("AetherFlow/Recovery"))
         );
-        assert_eq!(
-            profile_path(Path::new("/isolated/profile"), "../outside"),
-            None
-        );
-        assert_eq!(
-            profile_path(Path::new("/isolated/profile"), "/outside"),
-            None
-        );
+        assert_eq!(profile_path(&root, "../outside"), None);
+        assert_eq!(profile_path(&root, "/outside"), None);
         assert_eq!(
             profile_path(Path::new("relative/profile"), "Recovery"),
             None

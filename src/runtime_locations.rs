@@ -1116,6 +1116,7 @@ fn verify_download(path: &Path, bytes: u64, digest: &str) -> Result<(), String> 
 
 /// Open only the enrolled model after verification; callers transmit the open
 /// descriptor bytes so path replacement cannot redirect the sandbox worker.
+#[cfg(any(target_os = "macos", test))]
 pub(crate) fn verified_roto_model_file(path: &Path) -> Result<fs::File, String> {
     let before = stamp_for(path, ".")?;
     verify_download(

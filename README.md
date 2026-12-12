@@ -48,6 +48,7 @@ The source tree includes sample projects; start with [the effects and camera sou
 | Measured workflow preview performance and optimized local test app | [Preview performance profile, 2026-10-06](docs/PREVIEW-PERFORMANCE-2026-10-06.md) |
 | Feature specifications and workflow docs | [Documentation index](docs/FEATURE-INDEX.md) |
 | Toolchains, builds and validation | [Building](docs/BUILDING.md) |
+| Cross-platform development and Windows evidence | [Audit](docs/CROSS-PLATFORM-AUDIT.md) · [Progress](docs/CROSS-PLATFORM-PROGRESS.md) · [Windows handoff](docs/WINDOWS-DEVELOPMENT.md) |
 | 1.02.34 scope, current verification and release status | [Release preparation](docs/RELEASE-PREPARATION-2026-12-11.md) |
 | Candidate packaging, checksums and GitHub draft prereleases | [Releasing](docs/RELEASING.md) |
 | Alpha/beta distribution, opt-in updates, and future plugin catalog | [Distribution and updates](docs/DISTRIBUTION-AND-UPDATES.md) |

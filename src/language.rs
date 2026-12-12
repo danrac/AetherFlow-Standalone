@@ -1412,6 +1412,7 @@ mod runtime_tests {
         }
         drop(job);
         let job = Job::start(&request).unwrap();
+        #[cfg(unix)]
         let pid = job.child.id();
         drop(job);
         #[cfg(unix)]
