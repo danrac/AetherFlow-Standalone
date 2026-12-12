@@ -186,3 +186,46 @@ result; no published receipt claims that the documentation-only follow-up commit
 was rebuilt. That follow-up uses `[skip ci]` because it changes only this record.
 Native NVIDIA DX12 rendering, Windows GUI/media/provider behavior and distribution
 still require their documented acceptance gates.
+
+## Downloadable Windows testing preview — published 2026-12-11
+
+[Windows x64 Testing Preview 1](https://github.com/danrac/AetherFlow-Standalone/releases/tag/v1.02.34-windows-testing.1)
+is a separate published prerelease, excluded from the stable/latest update
+channel. Existing macOS release drafts were not changed. This is an unsigned
+portable testing archive, not an installer or supported Windows production release.
+
+- Application/tag source: `5af4879eda9cd7cc6f19854d9e21b6fd4a97f46d`.
+- Exact-source [artifact CI run 48914383660](https://github.com/danrac/AetherFlow-Standalone/actions/runs/48914383660)
+  passed both native Windows x64/MSVC and macOS ARM64 jobs, including all-target
+  compilation/strict Clippy, scoped portable tests, shader admission, release
+  linking, explicit CPU reference checks and headless startup refusal.
+- Fixed the verifier's packaging dependency on the CI source directory by
+  embedding its exact enrolled Invert manifest/WGSL. The shared renderer/shader
+  algorithm is unchanged. Local Mac build/lint and its 164-case Metal verifier
+  passed; this is not Windows GPU evidence or a repeat of the complete GPU suite.
+- ZIP: `AetherFlow-1.02.34-windows-x86_64-testing.1.zip`, 46,547,427 bytes.
+  SHA-256: `e45027bda7070a9f3f56450ea9ad5b43e0066a59b1cdc97858ef4ec648d53cc3`.
+- Payload: five AMD64 Rust executables, 224 enrolled GPU manifest/shader pairs,
+  sample compositions, a launcher, Windows testing/development instructions,
+  test-report template, CI evidence, dependency/standard-library notices and
+  exact file inventory. No Python worker fallback, model weights, Apple helpers,
+  CUDA/ONNX/TensorRT providers, FFmpeg distribution, installer or updater included.
+- GitHub artifact ZIP digests were checked before extraction. All five executable
+  PE architectures/import tables were independently checked with LLVM. ZIP CRC,
+  file inventories/checksums and all six uploaded release asset digests passed.
+  The release tag was verified to target the exact application commit.
+- Temporary workflow artifacts were enabled for this requested build and expire
+  after one day. The release ZIP permanently contains Windows CI evidence and
+  the macOS job report. Downloadable release assets are distinct from those
+  temporary Actions artifacts.
+
+The release includes [WINDOWS-TESTING.md](WINDOWS-TESTING.md) and
+[WINDOWS-TEST-REPORT.md](WINDOWS-TEST-REPORT.md) for the collaborator's diagnostics,
+DX12 verifier/benchmark/soak, desktop checks and bug reporting. The development
+guide is pinned to the release tag. The documented Microsoft x64 runtime is an
+external prerequisite if not already installed; actual PE imports confirm
+`VCRUNTIME140.dll`. No signing/SmartScreen or clean-machine install acceptance
+is claimed. Native NVIDIA rendering, Windows desktop/media and AI inference
+remain unverified/not implemented as recorded in the build manifest. This
+follow-up only updates documentation; the binary/source receipts remain bound
+to the tagged application commit rather than this later documentation commit.

@@ -4,6 +4,12 @@ Status: development foundation, **not a supported Windows release**. See
 [CROSS-PLATFORM-PROGRESS.md](CROSS-PLATFORM-PROGRESS.md) for observed results and
 [audit/backlog](CROSS-PLATFORM-AUDIT.md) for unavailable subsystems.
 
+The downloadable [Windows testing prerelease](https://github.com/danrac/AetherFlow-Standalone/releases/tag/v1.02.34-windows-testing.1)
+includes the binaries, bundled GPU resources, [testing instructions](WINDOWS-TESTING.md),
+checksums and a test-report template. It is unsigned and has no native NVIDIA
+or Windows desktop acceptance yet. The source commands below select that exact
+release tag before building.
+
 ## Build prerequisites
 
 Use Windows x86-64, Git, Rust via rustup, Python 3.11 for the validation scripts,
@@ -24,6 +30,7 @@ model-specific provider test. Do not copy macOS MLX runtimes to Windows.
 ```powershell
 git clone https://github.com/danrac/AetherFlow-Standalone.git
 cd AetherFlow-Standalone
+git checkout v1.02.34-windows-testing.1
 rustup toolchain install 1.95.0 --profile minimal --component rustfmt --component clippy --target x86_64-pc-windows-msvc
 python --version
 python tools/ci_portable.py --target x86_64-pc-windows-msvc
