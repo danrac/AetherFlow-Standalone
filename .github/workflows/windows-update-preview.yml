@@ -1,0 +1,142 @@
+name: Windows updater-enabled preview candidate
+on:
+  workflow_dispatch:
+  push:
+    branches: [agent/windows-runtime-parity]
+    paths: [.github/workflows/windows-update-preview.yml]
+permissions:
+  contents: read
+jobs:
+  windows-preview:
+    runs-on: windows-2025
+    timeout-minutes: 60
+    env:
+      CARGO_BUILD_JOBS: 3
+      CARGO_PROFILE_RELEASE_OPT_LEVEL: 3
+      CARGO_PROFILE_RELEASE_DEBUG: 0
+      CARGO_TERM_COLOR: never
+      PYTHONUTF8: '1'
+      DOTNET_CLI_TELEMETRY_OPTOUT: 1
+      DOTNET_GENERATE_ASPNET_CERTIFICATE: false
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: '1.95.0'
+          targets: x86_64-pc-windows-msvc
+      - name: Packaging integrity and feed isolation checks
+        run: python tools/test_package_app_updates.py
+      - name: Build actual shipping binaries with normal release optimization
+        run: cargo build --locked --release --bins --target x86_64-pc-windows-msvc
+      - name: Stage model-free Windows editor and dependency notices
+        shell: python
+        run: |
+          import json, pathlib, shutil, subprocess
+          root = pathlib.Path.cwd()
+          version = (root / 'APP_VERSION').read_text().strip()
+          if version != '1.02.36':
+              raise SystemExit('This candidate workflow is pinned to app 1.02.36')
+          payload = root / 'out/windows-update-preview/payload'
+          payload.mkdir(parents=True)
+          binaries = root / 'target/x86_64-pc-windows-msvc/release'
+          names = ('aetherflow-studio', 'afs', 'afs-gpu', 'afs-bridge', 'afs-diagnostics', 'afs-camera-sandbox')
+          for name in names:
+              shutil.copy2(binaries / (name + '.exe'), payload)
+          resources = payload / 'Resources'
+          documentation = resources / 'Documentation'
+          documentation.mkdir(parents=True)
+          for name in ('USER-GUIDE.md', 'RUNTIME-MANAGER.md', 'WINDOWS-MODELS.md',
+                       'DISTRIBUTION-AND-UPDATES.md', 'CAPTION-DOWNLOADS.md', 'LIMITATIONS.md'):
+              shutil.copy2(root / 'docs' / name, documentation / name)
+          shutil.copy2(root / 'DEPENDENCIES.md', resources)
+          effects = resources / 'Effects'
+          effects.mkdir()
+          for line in (root / 'native/gpu/effects.tsv').read_text().splitlines():
+              if line.strip() and not line.lstrip().startswith('#'):
+                  folder = line.split('|')[1]
+                  shutil.copytree(root / 'examples/plugins' / folder, effects / folder,
+                                  ignore=shutil.ignore_patterns('test_worker.py', '__pycache__'))
+          metadata = json.loads(subprocess.check_output(
+              ['cargo', 'metadata', '--locked', '--offline', '--format-version', '1'], text=True))
+          for package in metadata['packages']:
+              if package['name'] == 'aetherflow-headless':
+                  continue
+              source = pathlib.Path(package['manifest_path']).parent
+              for notice in source.iterdir():
+                  if notice.is_file() and notice.name.lower().startswith(('license', 'copying', 'notice')):
+                      destination = resources / 'Licenses' / (package['name'] + '-' + package['version'])
+                      destination.mkdir(parents=True, exist_ok=True)
+                      shutil.copy2(notice, destination / notice.name)
+          notice = resources / 'Notices/egui-wgpu'
+          notice.mkdir(parents=True)
+          for name in ('LICENSE-MIT', 'LICENSE-APACHE', 'AETHERFLOW-PATCH.md'):
+              shutil.copy2(root / 'vendor/egui-wgpu' / name, notice / name)
+          (payload / 'PREVIEW-LIMITS.txt').write_text(
+              'AetherFlow 1.02.36 Windows x64 development preview.\n'
+              'Unsigned: no Authenticode or SmartScreen acceptance claim.\n'
+              'Model-free. Runtime/model downloads remain separate.\n'
+              'Native editor GPU/UI and AI providers are not qualified by this build.\n'
+              'No public update feed has been published for this candidate.\n', encoding='utf-8')
+      - name: Provision exact signature-verified private Velopack CLI
+        run: python tools/package_app_updates.py provision --output out/windows-update-preview/vpk-tool
+      - name: Package real editor with required SDK bootstrap check
+        run: >-
+          python tools/package_app_updates.py pack
+          --input out/windows-update-preview/payload
+          --output out/windows-update-preview/package
+          --tool out/windows-update-preview/vpk-tool
+          --platform win-x64 --track preview --version 1.02.36
+          --main-exe aetherflow-studio.exe --allow-unsigned-preview
+      - name: Bind review metadata and checksum all candidate assets
+        shell: python
+        run: |
+          import hashlib, json, pathlib, subprocess
+          root = pathlib.Path.cwd()
+          releases = root / 'out/windows-update-preview/package/Releases'
+          manifest = json.loads((releases / 'APP-UPDATE-MANIFEST.json').read_text())
+          assert manifest['version'] == '1.2.36' and manifest['unsigned_preview']
+          assert not manifest['models_included'] and not manifest['testing_only']
+          assert not manifest['sdk_bootstrap_check_skipped']
+          assert list(releases.glob('*-Setup.exe')) and list(releases.glob('*-Portable.zip'))
+          metadata = {
+              'format': 'aetherflow.windows-preview-candidate.v1',
+              'source_commit': subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip(),
+              'app_version': '1.02.36', 'sdk_version': '1.2.36',
+              'target': 'x86_64-pc-windows-msvc', 'release_opt_level': 3,
+              'signature': 'unsigned preview; Authenticode not established',
+              'models_included': False, 'sdk_bootstrap_check': 'passed by native vpk',
+              'gpu_ui_ai_qualification': 'not established by this packaging run',
+              'production_update_feed_published': False,
+              'native_installed_shipping_app_update': 'not tested; SDK fixture acceptance is separate',
+              'package': manifest,
+          }
+          (releases / 'CANDIDATE-REVIEW.json').write_text(json.dumps(metadata, indent=2) + '\n', encoding='utf-8')
+          entries = []
+          for path in sorted(releases.iterdir()):
+              if path.is_file() and path.name != 'SHA256SUMS':
+                  digest = hashlib.file_digest(path.open('rb'), 'sha256').hexdigest()
+                  entries.append(digest + '  ' + path.name)
+          (releases / 'SHA256SUMS').write_text('\n'.join(entries) + '\n', encoding='utf-8')
+      - name: Retain actual preview downloads for review (never publish a feed)
+        uses: actions/upload-artifact@v4
+        with:
+          name: AetherFlow-1.02.36-win-x64-updater-preview-unsigned
+          path: out/windows-update-preview/package/Releases/
+          if-no-files-found: error
+          retention-days: 7
+      - name: Retain tooling logs and provenance on failure
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-updater-preview-packaging-evidence
+          path: |
+            out/windows-update-preview/package/*.log
+            out/windows-update-preview/vpk-tool/TOOL-RECEIPT.json
+          if-no-files-found: warn
+          retention-days: 7
