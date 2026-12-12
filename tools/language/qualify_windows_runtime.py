@@ -39,8 +39,9 @@ def fetch(asset, destination):
         raise ValueError('Download differs from enrolled bytes/hash')
 
 
-def frozen_call(worker, models, request=None, extra=None):
+def frozen_call(worker, models, request=None, extra=None, environment=None):
     env = dict(os.environ, HF_HUB_OFFLINE='1', TRANSFORMERS_OFFLINE='1', HF_HUB_DISABLE_TELEMETRY='1')
+    env.update(environment or {})
     for name in ('PYTHONPATH', 'PYTHONHOME', 'VIRTUAL_ENV', 'CONDA_PREFIX'):
         env.pop(name, None)
     # Exercise the frozen runtime without developer Python/venv/ffmpeg on PATH.
@@ -137,6 +138,27 @@ def qualify(args):
     translated, translation_seconds = frozen_call(worker, managed_models, {'version': 1, 'operation': 'translate', 'language': 'en', 'cues': [cue]})
     translated = translated['result']
     expected = dict(cue, text=fixture['translation_expected'])
+    if translated.get('cues') != [expected] or translated.get('language') != 'es':
+        # Diagnose CPU dispatch differences without promoting observed text to
+        # an oracle or converting the failed qualification into a pass.
+        diagnostics = {'processor': os.environ.get('PROCESSOR_IDENTIFIER'), 'runs': []}
+        for environment in (
+            {},
+            {'CT2_FORCE_CPU_ISA': 'AVX2', 'CT2_USE_MKL': '1', 'MKL_CBWR': 'AVX2'},
+            {'CT2_FORCE_CPU_ISA': 'AVX2', 'CT2_USE_MKL': '0',
+             'ONEDNN_MAX_CPU_ISA': 'AVX2', 'DNNL_MAX_CPU_ISA': 'AVX2'},
+            {'CT2_FORCE_CPU_ISA': 'GENERIC', 'CT2_USE_MKL': '0',
+             'ONEDNN_MAX_CPU_ISA': 'SSE41', 'DNNL_MAX_CPU_ISA': 'SSE41'},
+        ):
+            try:
+                observation, seconds = frozen_call(worker, managed_models,
+                    {'version': 1, 'operation': 'translate', 'language': 'en', 'cues': [cue]},
+                    environment=environment)
+                diagnostics['runs'].append({'environment': environment, 'result': observation, 'seconds': seconds})
+            except Exception as error:
+                diagnostics['runs'].append({'environment': environment, 'error': str(error)})
+        (output/'cpu-dispatch-diagnostics.json').write_text(json.dumps(diagnostics,indent=2,ensure_ascii=False)+'\n',encoding='utf-8')
+        print(json.dumps({'cpu_dispatch_diagnostics': diagnostics},ensure_ascii=False),flush=True)
     verify_translation_with_evidence(output, translated, expected, {
         'status': 'observations; qualification requires all independent checks to pass',
         'worker_sha256': digest(worker),
