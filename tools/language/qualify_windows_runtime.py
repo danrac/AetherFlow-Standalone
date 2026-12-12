@@ -103,6 +103,8 @@ def verify_translation_with_evidence(output, translated, expected, observations)
 def qualify(args):
     if sys.platform != 'win32':
         raise ValueError('Native Windows execution is required; cross-compilation is not inference acceptance')
+    from nt import _getfinalpathname
+
     output = new_output(args.output)
     payload = args.payload.resolve()
     worker = payload / 'afs-language/afs-language.exe'
@@ -121,7 +123,8 @@ def qualify(args):
     fixture = json.loads((ROOT / 'native/language/windows-qualification-fixture.json').read_text())
     audio = output / 'jfk.flac'
     fetch(fixture['audio'], audio)
-    speech, speech_seconds = frozen_call(worker, models, {'version': 1, 'operation': 'transcribe', 'path': str(audio),
+    managed_models = Path(_getfinalpathname(models))
+    speech, speech_seconds = frozen_call(worker, managed_models, {'version': 1, 'operation': 'transcribe', 'path': _getfinalpathname(audio),
         'start_ms': 0, 'end_ms': fixture['speech_duration_ms'], 'destination_ms': 500, 'language': 'en'})
     speech = speech['result']
     actual_text = ' '.join(cue['text'] for cue in speech['cues'])
@@ -131,7 +134,7 @@ def qualify(args):
     if not all(500 <= cue['start_ms'] < cue['end_ms'] <= 11500 for cue in speech['cues']):
         raise ValueError('Speech timestamps failed the source/destination bounds')
     cue = {'id': 'acceptance-cue', 'start_ms': 500, 'end_ms': 4320, 'text': fixture['translation_input']}
-    translated, translation_seconds = frozen_call(worker, models, {'version': 1, 'operation': 'translate', 'language': 'en', 'cues': [cue]})
+    translated, translation_seconds = frozen_call(worker, managed_models, {'version': 1, 'operation': 'translate', 'language': 'en', 'cues': [cue]})
     translated = translated['result']
     expected = dict(cue, text=fixture['translation_expected'])
     verify_translation_with_evidence(output, translated, expected, {

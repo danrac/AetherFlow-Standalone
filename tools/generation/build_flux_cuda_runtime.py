@@ -44,6 +44,7 @@ def build(python, output):
             "--paths", str(worker.parent), "--add-data", str(catalog) + ";.",
             "--copy-metadata", "torch", "--copy-metadata", "diffusers",
             "--copy-metadata", "transformers", "--copy-metadata", "accelerate",
+            "--copy-metadata", "kernels", "--collect-data", "kernels",
             "--copy-metadata", "numpy", "--copy-metadata", "pillow",
             "--collect-all", "diffusers", "--collect-all", "transformers",
             "--exclude-module", "tensorflow", "--exclude-module", "jax",
@@ -106,6 +107,7 @@ def build(python, output):
     freeze = subprocess.check_output([str(python), "-I", "-m", "pip", "freeze", "--all"], text=True)
     (output / "build-environment.txt").write_text(freeze)
     shutil.copy2(ROOT / "tools/generation/requirements-flux-cuda-windows.in", output)
+    shutil.copy2(ROOT / "tools/generation/requirements-flux-cuda-windows.lock", output)
     return package_manifest
 
 

@@ -1,5 +1,5 @@
 """Portable packaging refusal tests and real PyAV sample-value checks."""
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import importlib.util
 import io
 import json
@@ -27,6 +27,25 @@ def load_worker():
 
 
 class WindowsRuntimeBoundaries(unittest.TestCase):
+    def test_native_library_paths_convert_only_windows_drive_and_unc_prefixes(self):
+        worker = load_worker()
+        cases = [
+            (r'\\?\C:\Users\Person Name\日本語\model.bin', r'C:\Users\Person Name\日本語\model.bin'),
+            (r'\\?\UNC\server\share\model.bin', r'\\server\share\model.bin'),
+            (r'C:\ordinary\model.bin', r'C:\ordinary\model.bin'),
+            (r'\\server\share\model.bin', r'\\server\share\model.bin'),
+            (r'\\?\Volume{example}\model.bin', r'\\?\Volume{example}\model.bin'),
+            (r'\\.\device', r'\\.\device'),
+        ]
+        with patch.object(worker.sys, 'platform', 'win32'):
+            for original, expected in cases:
+                with self.subTest(path=original):
+                    self.assertEqual(worker.native_path(original), expected)
+        with patch.object(worker.sys, 'platform', 'darwin'):
+            for original, _ in cases:
+                self.assertEqual(worker.native_path(original), original)
+            self.assertEqual(worker.native_path(PurePosixPath('/Users/name/model.bin')), '/Users/name/model.bin')
+
     def test_weight_file_and_weight_hidden_in_code_zip_are_refused(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)

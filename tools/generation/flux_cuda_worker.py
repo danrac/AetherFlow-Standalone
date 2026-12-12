@@ -22,7 +22,7 @@ MODEL = "black-forest-labs/FLUX.2-klein-4B"
 REVISION = "e7b7dc27f91deacad38e78976d1f2b499d76a294"
 VERSIONS = {"torch": "2.10.0+cu128", "diffusers": "0.43.0",
             "transformers": "5.27.1", "accelerate": "1.16.0",
-            "numpy": "2.2.6", "pillow": "11.3.0"}
+            "numpy": "2.2.6", "pillow": "11.3.0", "kernels": "0.19.1"}
 SHAPES = {(128, 128), (512, 512)}
 MAX_REQUEST = 65536
 EVENTS = sys.stdout
@@ -211,7 +211,15 @@ def install_compute_audit(pipe, torch, mode):
         pipe.to("cuda:0")
         require_cuda_modules(pipe)
     for name in ("text_encoder", "transformer", "vae"):
-        add_hook_to_module(getattr(pipe, name), Audit(name), append=True)
+        module = getattr(pipe, name)
+        execution_device = getattr(getattr(module, "_hf_hook", None), "execution_device", None)
+        add_hook_to_module(module, Audit(name), append=True)
+        if execution_device is not None:
+            # Accelerate's combined hook does not forward this attribute.
+            # Diffusers uses it to place latents and inputs for offloaded models.
+            module._hf_hook.execution_device = execution_device
+    if str(pipe._execution_device) != "cuda:0":
+        raise RuntimeError("Pipeline execution device is not CUDA0 after installing audit hooks")
     return seen
 
 
@@ -336,7 +344,10 @@ def main(argv=None):
     try:
         if argv == ["--probe"]:
             import torch
-            emit(probe=probe(torch))
+            from diffusers import Flux2KleinPipeline
+            report = probe(torch)
+            report["pipeline"] = Flux2KleinPipeline.__name__
+            emit(probe=report)
         elif len(argv) == 2 and argv[0] == "--verify-model":
             emit(verified_model=verify_model(Path(argv[1])))
         elif len(argv) == 2:

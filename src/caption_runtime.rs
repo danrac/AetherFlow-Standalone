@@ -2267,6 +2267,28 @@ mod tests {
         fs::remove_dir_all(parent).unwrap();
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn windows_caption_layout_reopens_and_reinstalls_a_managed_package() {
+        let parent = root("windows-managed-receipt");
+        let (payload, manifest_path) = fixture_package(&parent);
+        fs::remove_file(payload.join("afs-movie")).unwrap();
+        write_manifest(&manifest_path, &make_manifest(&payload));
+        let destination = parent.join("installed");
+        let bytes = install_at(&payload, &manifest_path, &destination, false).unwrap();
+        let (managed_bytes, components) = managed_info(&destination).unwrap();
+        assert_eq!(managed_bytes, bytes);
+        assert_eq!(
+            components,
+            [CaptionComponent::Transcribe, CaptionComponent::Translate]
+        );
+        assert_eq!(
+            install_at(&payload, &manifest_path, &destination, false).unwrap(),
+            bytes
+        );
+        fs::remove_dir_all(parent).unwrap();
+    }
+
     fn root(label: &str) -> PathBuf {
         std::env::temp_dir().join(format!(
             "caption-package-{label}-{}-{}",
