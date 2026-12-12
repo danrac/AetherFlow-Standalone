@@ -1,0 +1,68 @@
+name: Windows frozen caption runtime qualification
+on:
+  push:
+    branches: [agent/windows-runtime-parity]
+    paths:
+      - '.gitattributes'
+      - '.github/workflows/windows-caption-runtime.yml'
+      - 'native/language/**'
+      - 'tools/language/**'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  frozen-cpu-captions:
+    runs-on: windows-2025
+    timeout-minutes: 60
+    env:
+      PYTHONUTF8: '1'
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          architecture: x64
+      - name: Provision the pinned build environment (never an artist prerequisite)
+        shell: pwsh
+        run: |
+          python -m venv .tooling/language-windows
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & .tooling/language-windows/Scripts/python.exe -m pip install --only-binary=:all: -r native/language/requirements-windows.lock
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Unit boundaries
+        shell: pwsh
+        run: |
+          & .tooling/language-windows/Scripts/python.exe -B tools/language/test_windows_runtime.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Freeze the model-free CPU runtime
+        shell: pwsh
+        run: |
+          & .tooling/language-windows/Scripts/python.exe -B tools/language/build_windows_runtime.py --output out/caption-windows-build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Real frozen inference and pinned upstream model conversion
+        shell: pwsh
+        run: |
+          & .tooling/language-windows/Scripts/python.exe -B tools/language/qualify_windows_runtime.py --payload out/caption-windows-build/payload --output out/caption-windows-qualification
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Produce a bounded model-free candidate archive and catalog
+        shell: pwsh
+        run: |
+          & .tooling/language-windows/Scripts/python.exe -B tools/language/package_windows_runtime.py --payload out/caption-windows-build/payload --qualification out/caption-windows-qualification/qualification.json --output out/caption-windows-distribution
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Retain candidate runtime and evidence only (never models)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-caption-runtime-candidate
+          retention-days: 3
+          if-no-files-found: warn
+          path: |
+            out/caption-windows-build/build-receipt.json
+            out/caption-windows-build/payload/dependencies.json
+            out/caption-windows-qualification/qualification.json
+            out/caption-windows-qualification/inference-observations.json
+            out/caption-windows-qualification/cpu-dispatch-diagnostics.json
+            out/caption-windows-distribution/*.tar.gz
+            out/caption-windows-distribution/*.json
+            out/caption-windows-distribution/SHA256SUMS

@@ -2,11 +2,13 @@
 pub mod app_profile;
 pub mod document;
 pub mod evaluate;
+pub mod flux_windows;
 pub mod model_library;
 pub mod render;
 pub(crate) mod runtime_download;
 pub mod runtime_locations;
 pub mod session;
+pub mod software_update;
 pub mod storage;
 use serde::Serialize;
 #[derive(Debug, Clone, Serialize)]
@@ -35,6 +37,7 @@ pub(crate) mod fullwide_turbulence;
 pub mod gpu;
 pub mod gpu_analysis;
 pub(crate) mod gpu_axis_rect;
+pub mod gpu_backend;
 pub mod gpu_compositor;
 pub mod gpu_context;
 pub mod gpu_display;

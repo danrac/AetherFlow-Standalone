@@ -1,0 +1,372 @@
+{
+  "scope": "Source and notice references for the upstream PyAV Windows wheel codec closure. Actual linked FFmpeg license/configuration is recorded separately in ACTUAL-BUILD.json during freezing; this is not a blanket redistribution clearance.",
+  "pyav_version": "18.1.1",
+  "pyav_source": "https://github.com/PyAV-Org/PyAV/tree/v18.1.1",
+  "pyav_vendor_reference": "https://github.com/PyAV-Org/PyAV/blob/v18.1.1/scripts/ffmpeg-latest.json",
+  "vendor_recipe_reference": {
+    "url": "https://raw.githubusercontent.com/PyAV-Org/pyav-ffmpeg/cf545d99347ea17cd00ac72f0a3c3cb137399eca/scripts/pkg.py",
+    "commit": "cf545d99347ea17cd00ac72f0a3c3cb137399eca",
+    "sha256": "809dfe365c69f8ec9efa24bfb0b4c103b5c884aaf2c78ffbb7448e75f647b648",
+    "note": "Pinned FFmpeg8.1.2 recipe reference retained for unchanged third-party notice references; PyAV18.1.1 vendor metadata references8.1.3-1. Actual binary build configuration is captured separately; recipe is not exact wheel provenance."
+  },
+  "sources": [
+    {
+      "name": "nv-codec-headers",
+      "source_url": "https://github.com/FFmpeg/nv-codec-headers/archive/refs/tags/n13.0.19.0.tar.gz",
+      "sha256": "86d15d1a7c0ac73a0eafdfc57bebfeba7da8264595bf531cf4d8db1c22940116",
+      "fetch_url": "https://github.com/FFmpeg/nv-codec-headers/archive/refs/tags/n13.0.19.0.tar.gz",
+      "source_archive_verified": true,
+      "notices": [
+        {
+          "upstream_path": "nv-codec-headers-n13.0.19.0/include/ffnvcodec/dynlink_cuda.h",
+          "extracted_scope": "unaltered leading copyright/license comment",
+          "file": "nv-codec-headers/UPSTREAM-HEADER-LICENSE.txt",
+          "sha256": "6f0d5ad2609c6fda3e0fb07fa286e7b46c2ea7b87ab12d926ab7a82c69ffe09d"
+        }
+      ]
+    },
+    {
+      "name": "amf-headers",
+      "source_url": "https://github.com/GPUOpen-LibrariesAndSDKs/AMF/releases/download/v1.5.0/AMF-headers-v1.5.0.tar.gz",
+      "sha256": "d569647fa26f289affe81a206259fa92f819d06db1e80cc334559953e82a3f01",
+      "fetch_url": "https://github.com/GPUOpen-LibrariesAndSDKs/AMF/releases/download/v1.5.0/AMF-headers-v1.5.0.tar.gz",
+      "source_archive_verified": true,
+      "notices": [
+        {
+          "upstream_path": "amf-headers-v1.5.0/AMF/components/PreAnalysis.h",
+          "extracted_scope": "unaltered leading copyright/license comment",
+          "file": "amf-headers/UPSTREAM-HEADER-LICENSE.txt",
+          "sha256": "1e389c7b8f2e251c6b2d3dcd8094ebeadeb228459b4841b898f069389b2a43ba"
+        }
+      ]
+    },
+    {
+      "name": "libvpl",
+      "source_url": "https://github.com/intel/libvpl/archive/refs/tags/v2.16.0.tar.gz",
+      "sha256": "d60931937426130ddad9f1975c010543f0da99e67edb1c6070656b7947f633b6",
+      "fetch_url": "https://github.com/intel/libvpl/archive/refs/tags/v2.16.0.tar.gz",
+      "source_archive_verified": true,
+      "notices": [
+        {
+          "upstream_path": "libvpl-2.16.0/LICENSE",
+          "file": "libvpl/5133b659-LICENSE.txt",
+          "sha256": "bf1cfac2e2792b6e1e995ce103d70796aecaf2ec7e4c5fe5474f7acec7b4a677"
+        }
+      ]
+    },
+    {
+      "name": "ffmpeg",
+      "source_url": "https://ffmpeg.org/releases/ffmpeg-8.1.3.tar.xz",
+      "sha256": "7138d28c96d9d3e3af4ee3d8cad72741f8ffb40da90c1112235dea3ecd3178a3",
+      "fetch_url": "https://ffmpeg.org/releases/ffmpeg-8.1.3.tar.xz",
+      "source_archive_verified": true,
+      "notices": [
+        {
+          "upstream_path": "ffmpeg-8.1.3/COPYING.LGPLv2.1",
+          "file": "ffmpeg/cc8319d4-COPYING.LGPLv2.1.txt",
+          "sha256": "246041b6ecf9bc32d718a62c57877c78b5eb397b6467e74ed7ae2626ab189c30"
+        },
+        {
+          "upstream_path": "ffmpeg-8.1.3/COPYING.GPLv2",
+          "file": "ffmpeg/79d3ed4a-COPYING.GPLv2.txt",
+          "sha256": "8177f97513213526df2cf6184d8ff986c675afb514d4e68a404010521b880643"
+        },
+        {
+          "upstream_path": "ffmpeg-8.1.3/COPYING.LGPLv3",
+          "file": "ffmpeg/8a0cf767-COPYING.LGPLv3.txt",
+          "sha256": "da7eabb7bafdf7d3ae5e9f223aa5bdc1eece45ac569dc21b3b037520b4464768"
+        },
+        {
+          "upstream_path": "ffmpeg-8.1.3/COPYING.GPLv3",
+          "file": "ffmpeg/729fde89-COPYING.GPLv3.txt",
+          "sha256": "8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903"
+        },
+        {
+          "upstream_path": "ffmpeg-8.1.3/LICENSE.md",
+          "file": "ffmpeg/31332cf3-LICENSE.md.txt",
+          "sha256": "2e1d16c72fd74e12063776371da757322f8b77589386532f4fd8634bde7de1af"
+        }
+      ],
+      "provenance_scope": "Official8.1.3 source archive reference matching PyAV18.1.1 vendor metadata version; exact wheel source/build provenance is not asserted."
+    },
+    {
+      "name": "lame",
+      "source_url": "http://deb.debian.org/debian/pool/main/l/lame/lame_3.100.orig.tar.gz",
+      "sha256": "ddfe36cab873794038ae2c1210557ad34857a4b6bdc515785d1da9e175b1da1e",
+      "fetch_url": "https://deb.debian.org/debian/pool/main/l/lame/lame_3.100.orig.tar.gz",
+      "source_archive_verified": true,
+      "notices": [
+        {
+          "upstream_path": "lame-3.100/COPYING",
+          "file": "lame/215260e3-COPYING.txt",
+          "sha256": "bfe4a52dc4645385f356a8e83cc54216a293e3b6f1cb4f79f5fc0277abf937fd"
+        },
+        {
+          "upstream_path": "lame-3.100/LICENSE",
+          "file": "lame/d856f2bc-LICENSE.txt",
+          "sha256": "7a40cbd8818c57e5285e83c772a459a996d1662c824a879836b97b473c07cae4"
+        },
+        {
+          "upstream_path": "lame-3.100/debian/copyright",
+          "file": "lame/baa69dff-copyright.txt",
+          "sha256": "1f27f9f698183275bd615c1140b7bf6e498750e9280597c6eb39790e54ae809b"
+        }
+      ]
+    },
+    {
+      "name": "opus",
+      "source_url": "https://ftp.osuosl.org/pub/xiph/releases/opus/opus-1.6.1.tar.gz",
+      "sha256": "6ffcb593207be92584df15b32466ed64bbec99109f007c82205f0194572411a1",
+      "fetch_url": "https://ftp.osuosl.org/pub/xiph/releases/opus/opus-1.6.1.tar.gz",
+      "source_archive_verified": true,
+      "notices": [
+        {
+          "upstream_path": "opus-1.6.1/COPYING",
+          "file": "opus/914803ed-COPYING.txt",
+          "sha256": "01e1167d54a096d123cf6dfbbeb19587278845c6481d2d66d545669846079551"
+        }
+      ]
+    },
+    {
+      "name": "dav1d",
+      "source_url": "https://code.videolan.org/videolan/dav1d/-/archive/1.5.3/dav1d-1.5.3.tar.bz2",
+      "sha256": "e099f53253f6c247580c554d53a13f1040638f2066edc3c740e4c2f15174ce22",
+      "fetch_url": "https://code.videolan.org/videolan/dav1d/-/archive/1.5.3/dav1d-1.5.3.tar.bz2",
+      "source_archive_verified": true,
+      "notices": [
+        {
+          "upstream_path": "dav1d-1.5.3/COPYING",
+          "file": "dav1d/9df87956-COPYING.txt",
+          "sha256": "dd92c3c2247c5651606fc23a5e2d6a1ebc5ace9a3e49cbde0e12f05ad1cb1ee5"
+        },
+        {
+          "upstream_path": "dav1d-1.5.3/doc/PATENTS",
+          "file": "dav1d/a7301450-PATENTS.txt",
+          "sha256": "335eca574598bf4ca181b12f708d6669e5a5e78c8e1513e5b35fa1f03901484b"
+        }
+      ]
+    },
+    {
+      "name": "libsvtav1",
+      "source_url": "https://gitlab.com/AOMediaCodec/SVT-AV1/-/archive/v4.1.0/SVT-AV1-v4.1.0.tar.bz2",
+      "sha256": "184162d3db3a4448882b17230413b4938ca252eef6b3c5e2f1236b2fcf497881",
+      "fetch_url": "https://gitlab.com/AOMediaCodec/SVT-AV1/-/archive/v4.1.0/SVT-AV1-v4.1.0.tar.bz2",
+      "source_archive_verified": true,
+      "notices": [
+        {
+          "upstream_path": "SVT-AV1-v4.1.0/LICENSE-BSD2.md",
+          "file": "libsvtav1/a82ffd1c-LICENSE-BSD2.md.txt",
+          "sha256": "c582fcbeb9cf972a60d298bfaf41dc5adff2dd14208946edcb9bb56a281e8438"
+        },
+        {
+          "upstream_path": "SVT-AV1-v4.1.0/LICENSE.md",
+          "file": "libsvtav1/61d776cf-LICENSE.md.txt",
+          "sha256": "0acc2fcb27472bdc9aaf8b71f37055bbdac4f54671b7d922f241bd7fcd0dd3e6"
+        },
+        {
+          "upstream_path": "SVT-AV1-v4.1.0/PATENTS.md",
+          "file": "libsvtav1/fedabde0-PATENTS.md.txt",
+          "sha256": "20678ab10402659106dc4c147c97b2a6e94b5c0695415e15a8f195ebc3547922"
+        }
+      ]
+    },
+    {
+      "name": "vpx",
+      "source_url": "https://github.com/webmproject/libvpx/archive/refs/tags/v1.16.0.tar.gz",
+      "sha256": "7a479a3c66b9f5d5542a4c6a1b7d3768a983b1e5c14c60a9396edc9b649e015c",
+      "fetch_url": "https://github.com/webmproject/libvpx/archive/refs/tags/v1.16.0.tar.gz",
+      "source_archive_verified": true,
+      "notices": [
+        {
+          "upstream_path": "libvpx-1.16.0/LICENSE",
+          "file": "vpx/b9d1db1d-LICENSE.txt",
+          "sha256": "8267348d5af1262c11d1a08de2f5afc77457755f1ac658627dd9acf71011d615"
+        },
+        {
+          "upstream_path": "libvpx-1.16.0/PATENTS",
+          "file": "vpx/eb78ab83-PATENTS.txt",
+          "sha256": "cc3273e0694ea5896145e0677699b53471b03ea43021ddc50e7923fbb9f5023c"
+        }
+      ]
+    },
+    {
+      "name": "png",
+      "source_url": "https://downloads.sourceforge.net/project/libpng/libpng16/1.6.58/libpng-1.6.58.tar.xz",
+      "sha256": "28eb403f51f0f7405249132cecfe82ea5c0ef97f1b32c5a65828814ae0d34775",
+      "fetch_url": "https://downloads.sourceforge.net/project/libpng/libpng16/1.6.58/libpng-1.6.58.tar.xz",
+      "source_archive_verified": true,
+      "notices": [
+        {
+          "upstream_path": "libpng-1.6.58/LICENSE",
+          "file": "png/1f1ed72f-LICENSE.txt",
+          "sha256": "bdb0a645ea18c60507d0368379b1ac5474b92255fcc2d115e07486a7672ba526"
+        },
+        {
+          "upstream_path": "libpng-1.6.58/ci/LICENSE_MIT.txt",
+          "file": "png/b14668f7-LICENSE_MIT.txt.txt",
+          "sha256": "508a77d2e7b51d98adeed32648ad124b7b30241a8e70b2e72c99f92d8e5874d1"
+        }
+      ]
+    },
+    {
+      "name": "webp",
+      "source_url": "https://github.com/webmproject/libwebp/archive/refs/tags/v1.6.0.tar.gz",
+      "sha256": "93a852c2b3efafee3723efd4636de855b46f9fe1efddd607e1f42f60fc8f2136",
+      "fetch_url": "https://github.com/webmproject/libwebp/archive/refs/tags/v1.6.0.tar.gz",
+      "source_archive_verified": true,
+      "notices": [
+        {
+          "upstream_path": "libwebp-1.6.0/COPYING",
+          "file": "webp/deff4ccb-COPYING.txt",
+          "sha256": "5aec868f669e384a22372a4e8a1a6cd7d44c64cd451f960ca69cc170d1e13acf"
+        },
+        {
+          "upstream_path": "libwebp-1.6.0/PATENTS",
+          "file": "webp/9291173a-PATENTS.txt",
+          "sha256": "cc3273e0694ea5896145e0677699b53471b03ea43021ddc50e7923fbb9f5023c"
+        }
+      ]
+    },
+    {
+      "name": "opencore-amr",
+      "source_url": "https://downloads.sourceforge.net/project/opencore-amr/opencore-amr/opencore-amr-0.1.6.tar.gz",
+      "sha256": "483eb4061088e2b34b358e47540b5d495a96cd468e361050fae615b1809dc4a1",
+      "fetch_url": "https://downloads.sourceforge.net/project/opencore-amr/opencore-amr/opencore-amr-0.1.6.tar.gz",
+      "source_archive_verified": true,
+      "notices": [
+        {
+          "upstream_path": "opencore-amr-0.1.6/LICENSE",
+          "file": "opencore-amr/87ab45e0-LICENSE.txt",
+          "sha256": "8b3f1762349248d444ab9acbafe73941254e36e1064954da56bb9ddbd5873ddb"
+        },
+        {
+          "upstream_path": "opencore-amr-0.1.6/opencore/NOTICE",
+          "file": "opencore-amr/59fd908f-NOTICE.txt",
+          "sha256": "d106802b5e406073c1d10fbe9f638234c6973ebce37df71773179642085eb489"
+        }
+      ]
+    },
+    {
+      "name": "x264",
+      "source_url": "https://code.videolan.org/videolan/x264/-/archive/b35605ace3ddf7c1a5d67a2eb553f034aef41d55/x264-b35605ace3ddf7c1a5d67a2eb553f034aef41d55.tar.bz2",
+      "sha256": "6eeb82934e69fd51e043bd8c5b0d152839638d1ce7aa4eea65a3fedcf83ff224",
+      "fetch_url": "https://code.videolan.org/videolan/x264/-/archive/b35605ace3ddf7c1a5d67a2eb553f034aef41d55/x264-b35605ace3ddf7c1a5d67a2eb553f034aef41d55.tar.bz2",
+      "source_archive_verified": true,
+      "notices": [
+        {
+          "upstream_path": "x264-b35605ace3ddf7c1a5d67a2eb553f034aef41d55/COPYING",
+          "file": "x264/ad18e28e-COPYING.txt",
+          "sha256": "32b1062f7da84967e7019d01ab805935caa7ab7321a7ced0e30ebe75e5df1670"
+        }
+      ]
+    },
+    {
+      "name": "x265",
+      "source_url": "https://bitbucket.org/multicoreware/x265_git/downloads/x265_4.2.tar.gz",
+      "sha256": "40b1ea0453e0309f0eba934e0ddf533f8f6295966679e8894e8f1c1c8d5e1210",
+      "fetch_url": "https://bitbucket.org/multicoreware/x265_git/downloads/x265_4.2.tar.gz",
+      "source_archive_verified": true,
+      "notices": [
+        {
+          "upstream_path": "x265_4.2/COPYING",
+          "file": "x265/55460533-COPYING.txt",
+          "sha256": "d8afb1bcc7a2cfc603683b168d6987ef0a48e59e0da3693bf55c5d33b67e2b49"
+        }
+      ]
+    }
+  ],
+  "runtime_support_notice_references": [
+    {
+      "name": "gcc-runtime",
+      "provenance_scope": "GCC16.1.0 upstream release reference; libgcc binary embeds GCC16.1.0. Reference notices do not establish exact build provenance of every bundled GCC runtime.",
+      "primary_notice_bytes_verified": true,
+      "notices": [
+        {
+          "url": "https://raw.githubusercontent.com/gcc-mirror/gcc/6afcc4f6da931eb93f3ab001a0dd9650ea71d1ea/COPYING3",
+          "file": "gcc-runtime/COPYING3.txt",
+          "sha256": "8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903"
+        },
+        {
+          "url": "https://raw.githubusercontent.com/gcc-mirror/gcc/6afcc4f6da931eb93f3ab001a0dd9650ea71d1ea/COPYING.RUNTIME",
+          "file": "gcc-runtime/COPYING.RUNTIME.txt",
+          "sha256": "9d6b43ce4d8de0c878bf16b54d8e7a10d9bd42b75178153e3af6a815bdc90f74"
+        },
+        {
+          "url": "https://raw.githubusercontent.com/gcc-mirror/gcc/6afcc4f6da931eb93f3ab001a0dd9650ea71d1ea/libstdc++-v3/src/c++98/compatibility.cc",
+          "file": "gcc-runtime/libstdc++-copyright-source.cc.txt",
+          "sha256": "91871b1ded0f0f53a716efe863085a1b0a262b3eebbabe159b030b554828e9e5"
+        }
+      ]
+    },
+    {
+      "name": "mingw-winpthreads",
+      "provenance_scope": "Primary upstream pinned notice reference for libwinpthread; exact bundled source revision is not proven.",
+      "primary_notice_bytes_verified": true,
+      "notices": [
+        {
+          "url": "https://raw.githubusercontent.com/mingw-w64/mingw-w64/6bbf64ca2c67b4571e8bd46024f6cdfe2f9c4875/mingw-w64-libraries/winpthreads/COPYING",
+          "file": "mingw-winpthreads/COPYING.txt",
+          "sha256": "63263614cdd29f2f93cba85e992f041b31f9fc7b4033692f31269489a8a1b177"
+        },
+        {
+          "url": "https://raw.githubusercontent.com/mingw-w64/mingw-w64/6bbf64ca2c67b4571e8bd46024f6cdfe2f9c4875/COPYING",
+          "file": "mingw-winpthreads/PROJECT-COPYING.txt",
+          "sha256": "99a69660981156c21336fdb5661f89341b013c94e4bf9e1c7467b4745718397f"
+        }
+      ]
+    },
+    {
+      "name": "zlib",
+      "provenance_scope": "Upstream1.3.2 license reference; binary embeds zlib1.3.2 copyright.",
+      "primary_notice_bytes_verified": true,
+      "notices": [
+        {
+          "url": "https://raw.githubusercontent.com/madler/zlib/da607da739fa6047df13e66a2af6b8bec7c2a498/LICENSE",
+          "file": "zlib/LICENSE.txt",
+          "sha256": "e32ff4e00d9d94930537635291da39e7e612703334bf6fde8c7f1686fe8a45a2"
+        }
+      ]
+    },
+    {
+      "name": "libiconv",
+      "source_url": "https://ftp.gnu.org/pub/gnu/libiconv/libiconv-1.18.tar.gz",
+      "source_archive_sha256": "3b08f5f4f9b4eb82f151a7040bfd6fe6c6fb922efe4b1659c66ea933276965e8",
+      "provenance_scope": "GNU1.18 upstream notice reference; exact bundled libiconv source revision is not proven.",
+      "primary_notice_bytes_verified": true,
+      "notices": [
+        {
+          "url": "https://ftp.gnu.org/pub/gnu/libiconv/libiconv-1.18.tar.gz",
+          "upstream_path": "libiconv-1.18/COPYING",
+          "file": "libiconv/libiconv-1.18-COPYING.txt",
+          "sha256": "8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903"
+        },
+        {
+          "url": "https://ftp.gnu.org/pub/gnu/libiconv/libiconv-1.18.tar.gz",
+          "upstream_path": "libiconv-1.18/COPYING.LIB",
+          "file": "libiconv/libiconv-1.18-COPYING.LIB.txt",
+          "sha256": "20e50fe7aae3e56378ebf0417d9de904f55a0e61e4df315333e632a4d3555d95"
+        },
+        {
+          "url": "https://ftp.gnu.org/pub/gnu/libiconv/libiconv-1.18.tar.gz",
+          "upstream_path": "libiconv-1.18/libcharset/COPYING.LIB",
+          "file": "libiconv/libiconv-1.18-libcharset-COPYING.LIB.txt",
+          "sha256": "20e50fe7aae3e56378ebf0417d9de904f55a0e61e4df315333e632a4d3555d95"
+        }
+      ]
+    },
+    {
+      "name": "vmaf",
+      "provenance_scope": "Primary Netflix VMAF pinned BSD-2-Clause-Patent notice reference for the libvmaf library newly bundled by PyAV18.1.1; exact bundled source revision is not proven.",
+      "primary_notice_bytes_verified": true,
+      "notices": [
+        {
+          "url": "https://raw.githubusercontent.com/Netflix/vmaf/2ac25352d871ec082f157382d5d09c23398ffb26/LICENSE",
+          "file": "vmaf/LICENSE.txt",
+          "sha256": "a6fdb51d02b9dfe198e55534bb8047fe6d756eda117f4ff83de98f92c1952710"
+        }
+      ]
+    }
+  ],
+  "pyav_vendor_metadata_sha256": "4fc381ff601eaf2afa4afd13da7e593c9167bec0545134daed78f80973d7950d",
+  "pyav_vendor_asset_reference": "https://github.com/PyAV-Org/pyav-ffmpeg/releases/download/8.1.3-1/ffmpeg-{platform}.tar.gz"
+}

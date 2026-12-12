@@ -1,0 +1,74 @@
+name: Native app update packaging acceptance
+on:
+  workflow_dispatch:
+  push:
+    branches: [agent/windows-runtime-parity]
+    paths:
+      - src/software_update.rs
+      - examples/software_update_acceptance.rs
+      - tools/package_app_updates.py
+      - tools/test_package_app_updates.py
+      - tools/acceptance/app_update_lifecycle.py
+      - tools/acceptance/app_updates_macos.sh
+      - .github/workflows/app-updates.yml
+      - Cargo.toml
+      - Cargo.lock
+permissions:
+  contents: read
+jobs:
+  windows-sdk-lifecycle:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    env:
+      CARGO_BUILD_JOBS: 4
+      # This disposable SDK mechanism fixture is not a shipping editor build.
+      # Exercise native install/update behavior without expensive optimization.
+      CARGO_PROFILE_RELEASE_OPT_LEVEL: 0
+      CARGO_PROFILE_RELEASE_DEBUG: 0
+      DOTNET_CLI_TELEMETRY_OPTOUT: 1
+      DOTNET_GENERATE_ASPNET_CERTIFICATE: false
+      PYTHONUTF8: 1
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: '1.95.0'
+      - name: Packaging safety and feed isolation tests
+        run: python tools/test_package_app_updates.py
+      - name: Build actual native SDK fixture (no GPU)
+        run: cargo build --locked --release --example software_update_acceptance
+      - name: Provision pinned signature-verified private CLI
+        run: python tools/package_app_updates.py provision --output out/vpk-tool
+      - name: Real two-version installer, SDK update/restart and uninstall
+        run: python tools/acceptance/app_update_lifecycle.py --binary target/release/examples/software_update_acceptance.exe --tool out/vpk-tool --platform win-x64 --work "out/Owned App Update Fixture"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-sdk-update-fixture-evidence
+          path: |
+            out/Owned App Update Fixture/**/APP-UPDATE-MANIFEST.json
+            out/Owned App Update Fixture/**/*.log
+            out/Owned App Update Fixture/*.json
+            out/vpk-tool/TOOL-RECEIPT.json
+          if-no-files-found: warn
+  mac-package-typecheck:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: '1.95.0'
+      - run: python tools/test_package_app_updates.py
+      - run: cargo check --locked --example software_update_acceptance
+      # Supported-product lifecycle runs separately in the owned macOS26 VM.
+      # A hosted macOS15 typecheck is not macOS26 install/update acceptance.

@@ -1,0 +1,68 @@
+name: Cross-platform foundation
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      retain_artifacts:
+        description: Upload evidence and Windows executables (uses artifact storage allowance)
+        type: boolean
+        default: false
+permissions:
+  contents: read
+concurrency:
+  group: cross-platform-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  portable-core:
+    name: ${{ matrix.target }} compilation and portable tests
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            target: aarch64-apple-darwin
+          - os: windows-2025
+            target: x86_64-pc-windows-msvc
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    env:
+      CARGO_TERM_COLOR: never
+      CARGO_BUILD_JOBS: 3
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install repository-pinned toolchain
+        shell: pwsh
+        run: |
+          $toolchain = (Select-String -Path rust-toolchain.toml -Pattern '^channel = "(.+)"').Matches.Groups[1].Value
+          rustup toolchain install $toolchain --profile minimal --component rustfmt --component clippy --target ${{ matrix.target }}
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Check, test and build (no GPU or models required)
+        run: python tools/ci_portable.py --target ${{ matrix.target }}
+      - name: Retain build and test logs even on failure
+        if: always() && inputs.retain_artifacts == true
+        uses: actions/upload-artifact@v4
+        with:
+          name: evidence-${{ matrix.target }}
+          path: out/ci-portable/
+          if-no-files-found: warn
+          retention-days: 1
+      - name: Windows development executables (not an installer)
+        if: runner.os == 'Windows' && success() && inputs.retain_artifacts == true
+        uses: actions/upload-artifact@v4
+        with:
+          name: aetherflow-windows-x86_64-development
+          path: |
+            target/x86_64-pc-windows-msvc/release/aetherflow-studio.exe
+            target/x86_64-pc-windows-msvc/release/afs.exe
+            target/x86_64-pc-windows-msvc/release/afs-gpu.exe
+            target/x86_64-pc-windows-msvc/release/afs-bridge.exe
+            target/x86_64-pc-windows-msvc/release/afs-diagnostics.exe
+          if-no-files-found: error
+          retention-days: 1

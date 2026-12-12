@@ -27,7 +27,13 @@ fn execute(
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("test.py");
     std::fs::write(&path, source).unwrap();
-    let result = scripting::run(Path::new("python3"), &path, b"{}".to_vec(), cancel, timeout);
+    let result = scripting::run(
+        Path::new(scripting::default_python_executable()),
+        &path,
+        b"{}".to_vec(),
+        cancel,
+        timeout,
+    );
     std::fs::remove_dir_all(dir).unwrap();
     result
 }

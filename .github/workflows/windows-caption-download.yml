@@ -1,0 +1,114 @@
+name: Windows production caption download acceptance
+on:
+  workflow_dispatch:
+  push:
+    branches: [agent/windows-runtime-parity]
+    paths:
+      - .github/workflows/windows-caption-download.yml
+      - examples/runtime_acceptance.rs
+      - src/caption_runtime.rs
+      - src/runtime_locations.rs
+      - src/runtime_download.rs
+      - src/language.rs
+      - native/language/download-catalog-windows.json
+      - native/language/windows-qualification-fixture.json
+      - Cargo.toml
+      - Cargo.lock
+permissions:
+  contents: read
+concurrency:
+  group: windows-caption-download-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  production-download:
+    runs-on: windows-2025
+    timeout-minutes: 60
+    env:
+      CARGO_BUILD_JOBS: 3
+      CARGO_PROFILE_RELEASE_DEBUG: 0
+      # This harness qualifies install/job behavior, not Rust rendering performance.
+      # The independently qualified frozen inference worker is unchanged.
+      CARGO_PROFILE_RELEASE_OPT_LEVEL: 0
+    steps:
+      - uses: actions/checkout@v4
+      - name: Require an enrolled public automatic download catalog
+        id: catalog
+        shell: pwsh
+        run: |
+          $catalog = Get-Content native/language/download-catalog-windows.json -Raw | ConvertFrom-Json
+          if ($null -eq $catalog) {
+            'enrolled=false' >> $env:GITHUB_OUTPUT
+            'Not run: no Windows automatic-download runtime is enrolled. This run is not installation/inference acceptance.' >> $env:GITHUB_STEP_SUMMARY
+          } else {
+            'enrolled=true' >> $env:GITHUB_OUTPUT
+          }
+      - name: Install repository-pinned Rust toolchain (builder only)
+        if: steps.catalog.outputs.enrolled == 'true'
+        shell: pwsh
+        run: |
+          $toolchain = (Select-String -Path rust-toolchain.toml -Pattern '^channel = "(.+)"').Matches.Groups[1].Value
+          rustup toolchain install $toolchain --profile minimal
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Build the production API acceptance executable
+        if: steps.catalog.outputs.enrolled == 'true'
+        shell: pwsh
+        run: |
+          cargo build --release --locked --example runtime_acceptance
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify managed receipts on native Windows filesystems
+        if: steps.catalog.outputs.enrolled == 'true'
+        run: cargo test --release --locked --lib caption_runtime::tests::managed_receipt_survives_install_and_rejects_changed_content
+      - name: Download, bind, infer, restart and verify idempotent reinstall
+        if: steps.catalog.outputs.enrolled == 'true'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $evidence = Join-Path $env:GITHUB_WORKSPACE 'out/windows-caption-download'
+          New-Item -ItemType Directory -Path $evidence | Out-Null
+          $root = Join-Path $env:RUNNER_TEMP ('aetherflow-caption-download-' + [guid]::NewGuid().ToString('N'))
+          New-Item -ItemType Directory -Path $root | Out-Null
+          [IO.File]::WriteAllText((Join-Path $root '.aetherflow-local-test-profile'), "AetherFlow local test profile v1`n", [Text.UTF8Encoding]::new($false))
+          # Match Rust's Windows canonical path form; validation still rejects
+          # redirected/junction profiles. No normal user library is consulted.
+          $testProfile = '\\?\' + $root
+          $fixture = Get-Content native/language/windows-qualification-fixture.json -Raw | ConvertFrom-Json
+          $audio = Join-Path $evidence 'jfk.flac'
+          Invoke-WebRequest -Uri $fixture.audio.url -OutFile $audio
+          if ((Get-Item $audio).Length -ne $fixture.audio.bytes -or (Get-FileHash $audio -Algorithm SHA256).Hash.ToLowerInvariant() -ne $fixture.audio.sha256) { throw 'Pinned independent audio fixture mismatch' }
+          $exe = (Resolve-Path target/release/examples/runtime_acceptance.exe).Path
+          function Run-Harness([string]$name, [string[]]$arguments) {
+            $lines = & $exe --profile $testProfile --caption-fixture jfk @arguments 2> (Join-Path $evidence "$name.stderr.log")
+            $code = $LASTEXITCODE
+            $lines | Set-Content -Encoding utf8 (Join-Path $evidence "$name.jsonl")
+            if ($code -ne 0) { throw "$name failed with exit $code" }
+            $events = @($lines | ForEach-Object { $_ | ConvertFrom-Json })
+            $complete = @($events | Where-Object event -eq 'complete')
+            if ($complete.Count -ne 1 -or $complete[0].data.ok -ne $true) { throw "$name has no passing completion" }
+            return $complete[0].data
+          }
+          $initial = Run-Harness 'initial-snapshot' @('snapshot')
+          if ($initial.result.library_exists -or $initial.result.receipts.exists -ne $false) { throw 'The acceptance profile was not fresh' }
+          $first = Run-Harness 'first-install-and-jobs' @('captions-only', $audio)
+          $jobs = ($first.result.steps | Where-Object step -eq 'caption-jobs').result
+          $after = $jobs.after
+          if ($after.snapshot.caption_transcribe -ne 'verified' -or $after.snapshot.caption_translate -ne 'verified') { throw 'Automatic install did not verify both bound components' }
+          $restarted = Run-Harness 'restart-snapshot' @('snapshot')
+          if ($restarted.result.snapshot.caption_transcribe -ne 'verified' -or $restarted.result.snapshot.caption_translate -ne 'verified' -or $restarted.result.receipts.sha256 -ne $after.receipts.sha256) { throw 'Restart did not preserve verified bindings/receipt' }
+          $second = Run-Harness 'idempotent-install-and-jobs' @('captions-only', $audio)
+          $jobs2 = ($second.result.steps | Where-Object step -eq 'caption-jobs').result
+          if ($jobs2.after.receipts.sha256 -ne $after.receipts.sha256 -or $jobs2.worker_sha256 -ne $jobs.worker_sha256 -or $jobs2.models -ne $jobs.models) { throw 'Reinstall replaced verified content or changed binding receipt' }
+          $secondEvents = Get-Content (Join-Path $evidence 'idempotent-install-and-jobs.jsonl') | ForEach-Object { $_ | ConvertFrom-Json }
+          if (@($secondEvents | Where-Object { $_.event -eq 'progress' -and $_.data.phase -match '^Downloading' }).Count -ne 0) { throw 'Idempotent reinstall unexpectedly downloaded content' }
+          @{ status='pass'; scope='Windows native production downloader, binding, CPU speech/translation, restart persistence and idempotent install; no GPU or live UI claim'; source=$env:GITHUB_SHA; first=$first; restart=$restarted; second=$second } | ConvertTo-Json -Depth 100 | Set-Content -Encoding utf8 (Join-Path $evidence 'acceptance.json')
+          'PASS: native production automatic caption install, bind, independent EN/ES inference, restart snapshot and idempotent reinstall. No Python/pip on artist PATH; no GPU/live UI qualification.' >> $env:GITHUB_STEP_SUMMARY
+      - name: Retain bounded receipts and logs (never runtime/model files)
+        if: always() && steps.catalog.outputs.enrolled == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-caption-production-download-evidence
+          retention-days: 3
+          if-no-files-found: warn
+          path: |
+            out/windows-caption-download/*.json
+            out/windows-caption-download/*.jsonl
+            out/windows-caption-download/*.log

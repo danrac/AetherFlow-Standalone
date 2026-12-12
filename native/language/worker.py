@@ -4,10 +4,68 @@ os.environ['HF_HUB_OFFLINE']='1'
 os.environ['TRANSFORMERS_OFFLINE']='1'
 os.environ['HF_HUB_DISABLE_TELEMETRY']='1'
 import sys,json,math
+# Frozen Windows console builds otherwise inherit the legacy ANSI code page.
+# The language protocol is UTF-8 on every platform, independent of locale and
+# PYTHONUTF8/PYTHONIOENCODING (which the frozen interpreter may ignore).
+for stream in (sys.stdout,sys.stderr):
+    if hasattr(stream,'reconfigure'):
+        stream.reconfigure(encoding='utf-8',errors='strict',newline='\n')
 from pathlib import Path
 
 def emit(value):
     print(json.dumps(value,ensure_ascii=False,allow_nan=False),flush=True)
+
+def native_path(path):
+    name = os.fspath(path)
+    if sys.platform != 'win32':
+        return name
+    # Native libraries can join paths with "/", which Windows disallows under
+    # the verbatim prefix. Studio hands the worker a validated canonical path.
+    if name.startswith('\\\\?\\UNC\\'):
+        return '\\\\' + name[8:]
+    if name.startswith('\\\\?\\') and name[4:5].isalpha() and name[5:7] == ':\\':
+        return name[4:]
+    return name
+
+def windows_audio_region(path,start_ms,end_ms):
+    """Decode local media through bundled PyAV; no external executable lookup.
+
+    Codec I/O is CPU work. Sample timestamps preserve delayed audio and trim the
+    requested source interval before the existing CPU text-inference boundary.
+    """
+    import av,numpy as np
+    count=(end_ms-start_ms)*16
+    result=np.zeros(count,dtype=np.float32)
+    copied=0
+    with av.open(native_path(path),mode='r') as container:
+        stream=next(iter(container.streams.audio),None)
+        if stream is None: raise ValueError('Media source has no audio stream')
+        stream.thread_count=2
+        origin=(container.start_time or 0)/av.time_base
+        if start_ms:
+            container.seek(round((origin+start_ms/1000)*av.time_base),backward=True)
+        resampler=av.AudioResampler(format='fltp',layout='mono',rate=16000)
+        def append(frame):
+            nonlocal copied
+            if frame.pts is None or frame.time_base is None:
+                raise ValueError('Decoded audio has no usable sample timestamps')
+            at=round((float(frame.pts*frame.time_base)-origin)*16000)-start_ms*16
+            samples=frame.to_ndarray().reshape(-1)
+            left=max(0,at);right=min(count,at+len(samples))
+            if right>left:
+                values=samples[left-at:right-at]
+                if not np.isfinite(values).all(): raise ValueError('Decoded audio contains invalid samples')
+                result[left:right]=values;copied+=right-left
+            return at>=count
+        done=False
+        for decoded in container.decode(stream):
+            for frame in resampler.resample(decoded):
+                if append(frame):done=True;break
+            if done:break
+        if not done:
+            for frame in resampler.resample(None):append(frame)
+    if not copied: raise ValueError('No audio in source range')
+    return result
 
 def audio_region(path,start_ms,end_ms):
     import numpy as np,subprocess,wave
@@ -20,7 +78,9 @@ def audio_region(path,start_ms,end_ms):
         if process.returncode: raise ValueError(process.stderr.decode(errors='replace')[:2048])
         if len(process.stdout)!=(end_ms-start_ms)*16*4: raise ValueError('Invalid native audio response')
         return np.frombuffer(process.stdout,dtype='<f4').copy()
-    # Intentional portable fallback; other Windows codecs need a native decoder.
+    if sys.platform=='win32':
+        return windows_audio_region(path,start_ms,end_ms)
+    # The source-only non-Mac/non-Windows reference path accepts PCM WAV.
     with wave.open(path,'rb') as source:
         if source.getframerate()!=16000 or source.getnchannels()!=1 or source.getsampwidth()!=2:
             raise ValueError('This platform currently requires 16 kHz mono PCM16 WAV')
@@ -37,10 +97,11 @@ def run(req,root):
         from faster_whisper import WhisperModel
         import faster_whisper.vad as vad
         # Model weights are downloaded separately from the model-free runtime.
-        vad.get_assets_path=lambda: str(root/'whisper-tiny')
+        whisper_root=native_path(root/'whisper-tiny')
+        vad.get_assets_path=lambda: whisper_root
         audio=audio_region(req['path'],req['start_ms'],req['end_ms'])
         emit({'progress':'Loading speech model · CPU int8'})
-        model=WhisperModel(str(root/'whisper-tiny'),device='cpu',compute_type='int8',cpu_threads=4,local_files_only=True)
+        model=WhisperModel(whisper_root,device='cpu',compute_type='int8',cpu_threads=4,local_files_only=True)
         segments,info=model.transcribe(audio,language=req.get('language') or None,task='transcribe',beam_size=5,word_timestamps=True,condition_on_previous_text=False,vad_filter=True,vad_parameters={'speech_pad_ms':80,'min_silence_duration_ms':350})
         cues=[];words=[]
         for segment in segments:
@@ -58,9 +119,10 @@ def run(req,root):
     if mode=='translate':
         import ctranslate2,sentencepiece as sp
         if req.get('language')!='en': raise ValueError('This package translates English to Spanish only')
-        source=sp.SentencePieceProcessor(model_file=str(root/'opus-en-es/source.spm'))
-        target=sp.SentencePieceProcessor(model_file=str(root/'opus-en-es/target.spm'))
-        model=ctranslate2.Translator(str(root/'opus-en-es'),device='cpu',compute_type='int8',inter_threads=1,intra_threads=4)
+        opus_root=root/'opus-en-es'
+        source=sp.SentencePieceProcessor(model_file=native_path(opus_root/'source.spm'))
+        target=sp.SentencePieceProcessor(model_file=native_path(opus_root/'target.spm'))
+        model=ctranslate2.Translator(native_path(opus_root),device='cpu',compute_type='int8',inter_threads=1,intra_threads=4)
         cues=req['cues']
         if not 0<len(cues)<=64: raise ValueError('Expected 1–64 captions')
         out=[]

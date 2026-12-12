@@ -119,6 +119,7 @@ impl Drop for Session {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ProcessLiveness {
+    #[cfg(any(unix, test))]
     Alive,
     Dead,
     Unknown,
@@ -255,6 +256,10 @@ struct MarkerIdentity {
     pid: u32,
     started_ms: u128,
     token: Option<u128>,
+    #[cfg_attr(
+        not(target_os = "macos"),
+        expect(dead_code, reason = "Retained for macOS native crash correlation")
+    )]
     version: Option<String>,
 }
 

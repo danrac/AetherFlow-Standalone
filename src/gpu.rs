@@ -50,26 +50,6 @@ fn fail(e: impl std::fmt::Display) -> crate::Error {
     error("GPU_ERROR", "gpu", &e.to_string())
 }
 
-/// Select only the native backend that is meaningful on the current target.
-///
-/// Keeping this platform-specific matters for diagnostics: asking a macOS
-/// instance for DX12 as well as Metal can produce a misleading "no suitable
-/// adapter" message when the host has no Metal device exposed to the process.
-pub(crate) fn native_backends() -> wgpu::Backends {
-    #[cfg(target_os = "macos")]
-    {
-        wgpu::Backends::METAL
-    }
-    #[cfg(target_os = "windows")]
-    {
-        wgpu::Backends::DX12
-    }
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    {
-        wgpu::Backends::METAL | wgpu::Backends::DX12
-    }
-}
-
 pub(crate) fn no_adapter_message(backends: wgpu::Backends, adapters: &[wgpu::Adapter]) -> String {
     let host = if cfg!(target_os = "macos") {
         "macOS/Metal"

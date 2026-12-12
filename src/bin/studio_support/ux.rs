@@ -29,6 +29,7 @@ pub const SHORTCUTS: &[(&str, &str, &str)] = &[
 #[serde(default)]
 pub struct Preferences {
     pub automatic_recovery: bool,
+    pub check_updates_on_launch: bool,
     pub python_executable: String,
     pub openmvg_runtime: String,
     pub workspaces: BTreeMap<String, workspace_presets::Layout>,
@@ -85,13 +86,16 @@ mod tests {
         let old: Preferences = serde_json::from_str("{}").unwrap();
         assert!(old.openmvg_runtime.is_empty());
         assert!(old.skipped_update_version.is_none());
+        assert!(old.check_updates_on_launch);
         assert_eq!(old.smart_viewer_mode, SmartViewerMode::Auto);
         let mut prefs = old;
+        prefs.check_updates_on_launch = false;
         prefs.openmvg_runtime = "/opt/aetherflow/OpenMVG".into();
         prefs.skipped_update_version = Some("1.2.23".into());
         prefs.smart_viewer_mode = SmartViewerMode::NodeEditor;
         let saved = serde_json::to_vec(&prefs).unwrap();
         let reopened: Preferences = serde_json::from_slice(&saved).unwrap();
+        assert!(!reopened.check_updates_on_launch);
         assert_eq!(reopened.openmvg_runtime, "/opt/aetherflow/OpenMVG");
         assert_eq!(reopened.skipped_update_version.as_deref(), Some("1.2.23"));
         assert_eq!(reopened.smart_viewer_mode, SmartViewerMode::NodeEditor);
@@ -1007,7 +1011,8 @@ impl Default for Preferences {
                 .map(|(id, _, key)| (id.to_string(), key.to_string()))
                 .collect(),
             automatic_recovery: true,
-            python_executable: "python3".into(),
+            check_updates_on_launch: true,
+            python_executable: aetherflow_headless::scripting::default_python_executable().into(),
             openmvg_runtime: String::new(),
             render_defaults: None,
             output_presets: BTreeMap::new(),
@@ -3078,6 +3083,8 @@ impl Studio {
         egui::Window::new("AetherFlow Preferences")
             .open(&mut open)
             .default_width(500.)
+            .max_height((ctx.content_rect().height() - 64.).max(80.))
+            .vscroll(true)
             .show(ctx, |ui| {
                 egui::CollapsingHeader::new("Runtime & Models")
                     .default_open(false)
@@ -3095,6 +3102,13 @@ impl Studio {
                         });
                         ui.label("Default: 2048 MiB")
                             .on_hover_text("Preview textures share system memory on Apple Silicon.");
+                    });
+
+                egui::CollapsingHeader::new("Application Updates")
+                    .show(ui, |ui| {
+                        ui.checkbox(&mut self.ux.prefs.check_updates_on_launch, "Check for updates on launch");
+                        ui.small("Uses this build's release channel. Downloads and installation require your choice.");
+                        if ui.button("Check for updates").clicked() { self.check_software_updates(ctx, true); }
                     });
 
                 egui::CollapsingHeader::new("Project & Recovery")

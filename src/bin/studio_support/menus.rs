@@ -379,6 +379,13 @@ impl Menus {
         }
         root.append(&effects)?;
         let help = Submenu::new("Help", true);
+        item(
+            &help,
+            &mut items,
+            "check_updates",
+            "Check for Updates…",
+            None,
+        )?;
         item(&help, &mut items, "help", "AetherFlow Quick Guide", None)?;
         item(
             &help,
@@ -507,7 +514,7 @@ impl State {
             "add" | "adjustment" | "duplicate" | "forward" | "backward" => {
                 !self.blocked && !self.text
             }
-            "help" | "diagnostics" => true,
+            "help" | "diagnostics" | "check_updates" => true,
             _ => !self.blocked,
         }
     }

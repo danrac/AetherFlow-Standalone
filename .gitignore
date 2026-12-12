@@ -1,5 +1,5 @@
 /.tooling
-/target/
+/target
 /out/
 __pycache__/
 

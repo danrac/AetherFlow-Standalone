@@ -37,6 +37,20 @@ pub(crate) static PROCESS_ENV_TEST_LOCK: Mutex<()> = Mutex::new(());
 #[path = "runtime_locations/flux_install.rs"]
 mod flux_install;
 
+/// Whether this build has a platform-compatible source-pinned automatic
+/// installer. This is download availability, not inference qualification.
+pub fn automatic_install_available(id: ComponentId) -> bool {
+    match id {
+        ComponentId::RotoSamSmall => true,
+        ComponentId::CaptionPackage => crate::caption_runtime::automatic_download_available(),
+        ComponentId::ZImageModel => false,
+        ComponentId::Flux2KleinModel | ComponentId::MfluxRuntime => {
+            cfg!(all(target_os = "macos", target_arch = "aarch64"))
+                && flux_install::qualified_runtime_digest().is_some()
+        }
+    }
+}
+
 /// Source-embedded qualification evidence from actual offline MLX Metal jobs.
 /// These records only qualify the exact model/runtime/adapter inventory above.
 pub const FLUX_NODE_QUALIFICATIONS: [FluxNodeQualification; 2] = [
@@ -199,6 +213,12 @@ pub enum ResolvedImageProvider {
     },
 }
 
+/// Exact production settings location for diagnostic/acceptance receipts.
+#[doc(hidden)]
+pub fn configuration_path() -> Result<PathBuf, String> {
+    config_path()
+}
+
 fn config_path() -> Result<PathBuf, String> {
     if let Some(profile) = std::env::var_os("AETHERFLOW_LOCAL_TEST_PROFILE") {
         let root = PathBuf::from(profile);
@@ -348,11 +368,14 @@ fn save_at(path: &Path, config: &Config) -> Result<(), String> {
     let parent = path
         .parent()
         .ok_or("Runtime locations path has no parent")?;
+    reject_settings_redirection(parent)?;
     fs::create_dir_all(parent)
         .map_err(|error| format!("Could not create runtime settings directory: {error}"))?;
-    if parent.canonicalize().map_err(|error| error.to_string())? != parent {
-        return Err("Runtime settings directory must be canonical".into());
-    }
+    let parent = validated_settings_directory(parent)?;
+    let path = parent.join(
+        path.file_name()
+            .ok_or("Runtime settings filename is missing")?,
+    );
     let bytes = serde_json::to_vec(&config).map_err(|error| error.to_string())?;
     if bytes.len() as u64 > MAX_CONFIG_BYTES {
         return Err("Runtime locations file exceeds its size limit".into());
@@ -367,13 +390,54 @@ fn save_at(path: &Path, config: &Config) -> Result<(), String> {
         file.write_all(&bytes).map_err(|error| error.to_string())?;
         file.sync_all().map_err(|error| error.to_string())?;
         drop(file);
-        fs::rename(&temporary, path).map_err(|error| error.to_string())?;
+        fs::rename(&temporary, &path).map_err(|error| error.to_string())?;
         Ok(())
     })();
     if result.is_err() {
         let _ = fs::remove_file(&temporary);
     }
     result
+}
+
+/// Windows canonicalization adds a verbatim prefix to ordinary drive paths.
+/// Validate the directory's actual type and ancestors before accepting that
+/// spelling change, then build both transaction names in the resolved parent.
+fn validated_settings_directory(parent: &Path) -> Result<PathBuf, String> {
+    if !parent.is_absolute()
+        || parent
+            .components()
+            .any(|part| part == std::path::Component::ParentDir)
+    {
+        return Err("Runtime settings directory must be absolute and normalized".into());
+    }
+    reject_settings_redirection(parent)?;
+    let canonical = parent.canonicalize().map_err(|error| error.to_string())?;
+    #[cfg(not(windows))]
+    if canonical != parent {
+        return Err("Runtime settings directory must be canonical".into());
+    }
+    Ok(canonical)
+}
+
+fn reject_settings_redirection(parent: &Path) -> Result<(), String> {
+    for ancestor in parent.ancestors() {
+        let metadata = match fs::symlink_metadata(ancestor) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error.to_string()),
+        };
+        #[cfg(windows)]
+        let redirected = {
+            use std::os::windows::fs::MetadataExt;
+            metadata.file_attributes() & 0x400 != 0
+        };
+        #[cfg(not(windows))]
+        let redirected = metadata.file_type().is_symlink();
+        if !metadata.is_dir() || redirected {
+            return Err("Runtime settings directory cannot contain links or junctions".into());
+        }
+    }
+    Ok(())
 }
 
 fn canonical_existing(path: &Path, want_directory: bool) -> Result<PathBuf, String> {
@@ -905,8 +969,9 @@ pub fn verify_component_with_cancel(
             const EXPECTED_BYTES: u64 = 184_416_285;
             const EXPECTED_SHA256: &str =
                 "6d1aa6f30de5c92224f8172114de081d104bbd23dd9dc5c58996f0cad5dc4d38";
-            crate::roto_broker::capability_status_with_cancel(cancel)
-                .map_err(|error| format!("Signed Roto helper verification failed: {error}"))?;
+            // Model-file verification is independent of platform helper
+            // readiness. The Roto broker probes and revalidates its executable
+            // separately before any inference job can start.
             let before = stamp_for(&bound, ".")?;
             if before.kind != "file" || before.bytes != EXPECTED_BYTES {
                 return Err(
@@ -1199,6 +1264,7 @@ fn verify_download(path: &Path, bytes: u64, digest: &str) -> Result<(), String> 
 
 /// Open only the enrolled model after verification; callers transmit the open
 /// descriptor bytes so path replacement cannot redirect the sandbox worker.
+#[cfg(any(target_os = "macos", test))]
 pub(crate) fn verified_roto_model_file(path: &Path) -> Result<fs::File, String> {
     let before = stamp_for(path, ".")?;
     verify_download(
@@ -1299,6 +1365,23 @@ pub fn backup_root() -> Result<Option<PathBuf>, String> {
 /// Suggested storage is outside the application bundle, survives app updates,
 /// and needs no administrator access. Resolving this path creates no files.
 pub fn default_models_root() -> Result<PathBuf, String> {
+    // Keep configuration and existing explicit bindings in their original
+    // location. Large model files belong in local storage, not a roaming
+    // Windows user profile. Marked test profiles remain entirely isolated.
+    if cfg!(windows) && std::env::var_os("AETHERFLOW_LOCAL_TEST_PROFILE").is_none() {
+        let base = std::env::var_os("LOCALAPPDATA")
+            .map(PathBuf::from)
+            .ok_or("Windows local application data directory unavailable")?;
+        let root = base.join("AetherFlow/Models");
+        if !root.is_absolute()
+            || root
+                .components()
+                .any(|p| p == std::path::Component::ParentDir)
+        {
+            return Err("Local application data directory must be absolute and normalized".into());
+        }
+        return Ok(root);
+    }
     let settings = config_path()?;
     let root = settings
         .parent()
@@ -1652,6 +1735,83 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT: AtomicU64 = AtomicU64::new(1);
+
+    #[test]
+    fn settings_first_run_and_repeated_save_preserve_spaced_library_and_binding() {
+        let dir = root("windows-settings-persistence");
+        #[cfg(windows)]
+        let ordinary = PathBuf::from(
+            dir.to_str()
+                .unwrap()
+                .strip_prefix(r"\\?\")
+                .unwrap_or(dir.to_str().unwrap()),
+        );
+        #[cfg(not(windows))]
+        let ordinary = dir.clone();
+        let settings = ordinary.join("new profile/AetherFlow/runtime-locations.json");
+        let first = dir.join("Models with spaces");
+        let second = dir.join("Another model library");
+        fs::create_dir(&first).unwrap();
+        fs::create_dir(&second).unwrap();
+        let checkpoint = second.join("sam2.1_hiera_small.pt");
+        fs::write(&checkpoint, b"binding fixture; not inference evidence").unwrap();
+        let mut config = Config {
+            models_root: Some(first.canonicalize().unwrap()),
+            ..Config::default()
+        };
+        save_at(&settings, &config).unwrap();
+        assert_eq!(load_at(&settings).unwrap().models_root, config.models_root);
+        config.models_root = Some(second.canonicalize().unwrap());
+        config.bindings.insert(
+            ComponentId::RotoSamSmall,
+            checkpoint.canonicalize().unwrap(),
+        );
+        save_at(&settings, &config).unwrap();
+        let reopened = load_at(&settings).unwrap();
+        assert_eq!(reopened.models_root, config.models_root);
+        assert_eq!(reopened.bindings, config.bindings);
+        assert_eq!(fs::read_dir(settings.parent().unwrap()).unwrap().count(), 1);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn settings_refuse_redirected_owned_directory_without_touching_target() {
+        let dir = root("redirected-settings");
+        let target = dir.join("target");
+        fs::create_dir(&target).unwrap();
+        std::os::unix::fs::symlink(&target, dir.join("AetherFlow")).unwrap();
+        assert!(save_at(
+            &dir.join("AetherFlow/runtime-locations.json"),
+            &Config::default()
+        )
+        .is_err());
+        assert_eq!(fs::read_dir(&target).unwrap().count(), 0);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn settings_refuse_windows_junction_without_writing_its_target() {
+        let dir = root("junction-settings");
+        let target = dir.join("target");
+        let link = dir.join("AetherFlow");
+        fs::create_dir(&target).unwrap();
+        let status = Command::new("cmd.exe")
+            .args(["/D", "/C", "mklink", "/J"])
+            .arg(&link)
+            .arg(&target)
+            .status()
+            .unwrap();
+        assert!(
+            status.success(),
+            "could not create task-owned junction fixture"
+        );
+        assert!(save_at(&link.join("runtime-locations.json"), &Config::default()).is_err());
+        assert_eq!(fs::read_dir(&target).unwrap().count(), 0);
+        fs::remove_dir(&link).unwrap();
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     fn root(label: &str) -> PathBuf {
         let path = std::env::temp_dir().join(format!(

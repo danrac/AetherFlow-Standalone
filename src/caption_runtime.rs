@@ -18,7 +18,15 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
+// The measured Windows PyAV/CPU runtime plus pinned models has 621 entries
+// and 411,720,204 bytes. Keep its bounded envelope separate from the Mac one.
+#[cfg(target_os = "windows")]
+pub const MAX_ENTRIES: usize = 1024;
+#[cfg(not(target_os = "windows"))]
 pub const MAX_ENTRIES: usize = 512;
+#[cfg(target_os = "windows")]
+pub const MAX_BYTES: u64 = 512 * 1024 * 1024;
+#[cfg(not(target_os = "windows"))]
 pub const MAX_BYTES: u64 = 350 * 1024 * 1024;
 const MANIFEST_NAME: &str = "install-manifest.json";
 const MANIFEST_MAX_BYTES: u64 = 1024 * 1024;
@@ -355,6 +363,14 @@ fn install_component_with_hook(
 // Hashes cover normalized receipts (including model hashes), for each supported
 // component subset. A self-authored receipt is not upgrade authorization.
 const UPGRADE_PREDECESSORS: &[&str] = &[
+    // Owner-published Windows 1.0.1; transcribe, translate, and combined receipts.
+    "cf3a1378a7d1700c64ba2fe0b4f3375813c17ff2e85ff86071d2e8ef3f928008",
+    "ed421a10b4e87bcff78b18bc4f6fd44974a0298f50eea98c564ed905f6225d25",
+    "3114264209c5da40654decd1d0cefd3d313cbea75c1a3fd6774889201b850ad7",
+    // Published Windows 1.0.0; transcribe, translate, and combined receipts.
+    "40af8295d58ff5d61f0b46e0cccf8af74ed2d200c6e0e339ba7f7c73af1bd346",
+    "5b91651f55f7edc1193410f590fe97e16f4bb528ea34685dbcb3339b90bbe91d",
+    "991f04a01f9798b541315a215a388881e94cad3b253432d4f7ed463e3636dcb5",
     "5872660dd9f3dfcd3ddc9f9f965ffc249e3de28fad5c5e64a52126aaf642e76f",
     "f612dd502dbf9460badef9979bcf3d58b4e38238b0745c72afdac52800f67633",
     "4e99e91e492ad0bb732c760e9bb3c5c8ac47026cdab097fb014417c8f3c89b8b",
@@ -1039,10 +1055,11 @@ fn retire_repair_backup_with_hook(
     backup: &Path,
     container: &Path,
     receipt: &Manifest,
-    mut after_open: impl FnMut() -> Result<(), String>,
+    after_open: impl FnMut() -> Result<(), String>,
 ) -> Result<(), String> {
     #[cfg(unix)]
     {
+        let mut after_open = after_open;
         use std::os::fd::AsRawFd;
         let root = open_directory_nofollow(backup)?;
         let container_parent = open_directory_nofollow(
@@ -1347,10 +1364,16 @@ fn read_managed_manifest(root: &Path) -> Result<Manifest, String> {
     let metadata =
         fs::symlink_metadata(&path).map_err(|_| "Missing managed manifest".to_string())?;
     if !metadata.file_type().is_file()
+        || is_reparse_point(&metadata)
         || metadata.len() == 0
         || metadata.len() > MANIFEST_MAX_BYTES
-        || mode(&metadata) != 0o600
     {
+        return Err("Invalid managed manifest".into());
+    }
+    // Windows inherits ACLs; the portable mode adapter deliberately returns 0.
+    // Requiring Unix owner-only permission bits there rejects our own receipt.
+    #[cfg(unix)]
+    if mode(&metadata) != 0o600 {
         return Err("Invalid managed manifest".into());
     }
     parse_manifest(&read_bounded(&path, MANIFEST_MAX_BYTES)?)
@@ -1398,7 +1421,10 @@ fn parse_manifest(bytes: &[u8]) -> Result<Manifest, String> {
                     .checked_add(entry.size)
                     .ok_or("Caption package size overflow")?;
                 if total_bytes > MAX_BYTES {
-                    return Err("Caption package exceeds the 350 MiB limit".into());
+                    return Err(format!(
+                        "Caption package exceeds the {} MiB limit",
+                        MAX_BYTES / (1024 * 1024)
+                    ));
                 }
             }
             "dir" if entry.size == 0 && entry.sha256.is_none() => {}
@@ -1596,14 +1622,17 @@ fn scan_tree(
         if installed && text == MANIFEST_NAME {
             let metadata =
                 fs::symlink_metadata(&path).map_err(|_| "Invalid managed manifest".to_string())?;
-            if !metadata.file_type().is_file() || metadata.len() > MANIFEST_MAX_BYTES {
+            if !metadata.file_type().is_file()
+                || is_reparse_point(&metadata)
+                || metadata.len() > MANIFEST_MAX_BYTES
+            {
                 return Err("Invalid managed manifest".into());
             }
             continue;
         }
         let metadata = fs::symlink_metadata(&path)
             .map_err(|_| "Could not inspect caption package entry".to_string())?;
-        if metadata.file_type().is_symlink() {
+        if metadata.file_type().is_symlink() || is_reparse_point(&metadata) {
             return Err("Caption packages cannot contain symbolic links".into());
         }
         let kind = if metadata.file_type().is_dir() {
@@ -1673,7 +1702,8 @@ fn copy_tree(source: &Path, destination: &Path, manifest: &Manifest) -> Result<(
 }
 
 fn validate_required_files(manifest: &Manifest) -> Result<(), String> {
-    let worker = if cfg!(windows) {
+    let windows = manifest.target_os == "windows";
+    let worker = if windows {
         "afs-language/afs-language.exe"
     } else {
         "afs-language/afs-language"
@@ -1688,11 +1718,15 @@ fn validate_required_files(manifest: &Manifest) -> Result<(), String> {
         ("dependencies.json", EntryOwner::Shared),
         ("model-sources.json", EntryOwner::Shared),
         ("requirements.lock", EntryOwner::Shared),
-        ("faster-whisper-lazy-audio.patch", EntryOwner::Shared),
     ];
+    if !windows {
+        required.push(("faster-whisper-lazy-audio.patch", EntryOwner::Shared));
+    }
     if components.contains(&CaptionComponent::Transcribe) {
+        if !windows {
+            required.push(("afs-movie", EntryOwner::Transcribe));
+        }
         required.extend([
-            ("afs-movie", EntryOwner::Transcribe),
             ("models/whisper-tiny/config.json", EntryOwner::Transcribe),
             ("models/whisper-tiny/model.bin", EntryOwner::Transcribe),
             ("models/whisper-tiny/tokenizer.json", EntryOwner::Transcribe),
@@ -1723,7 +1757,7 @@ fn validate_required_files(manifest: &Manifest) -> Result<(), String> {
         if entry.size == 0 {
             return Err("Caption package contains an empty required runtime component".into());
         }
-        if (path == worker || path == "afs-movie") && entry.mode & 0o111 == 0 {
+        if !windows && (path == worker || path == "afs-movie") && entry.mode & 0o111 == 0 {
             return Err("Caption package worker permissions are invalid".into());
         }
     }
@@ -1769,6 +1803,42 @@ fn validate_relative_path(value: &str) -> Result<(), String> {
     let path = Path::new(value);
     if value.is_empty()
         || value.contains('\\')
+        || value.split('/').any(|part| {
+            part.is_empty()
+                || part.ends_with(['.', ' '])
+                || part
+                    .chars()
+                    .any(|c| c.is_control() || "<>:\"|?*".contains(c))
+                || matches!(
+                    part.split('.')
+                        .next()
+                        .unwrap_or("")
+                        .to_ascii_uppercase()
+                        .as_str(),
+                    "CON"
+                        | "PRN"
+                        | "AUX"
+                        | "NUL"
+                        | "COM1"
+                        | "COM2"
+                        | "COM3"
+                        | "COM4"
+                        | "COM5"
+                        | "COM6"
+                        | "COM7"
+                        | "COM8"
+                        | "COM9"
+                        | "LPT1"
+                        | "LPT2"
+                        | "LPT3"
+                        | "LPT4"
+                        | "LPT5"
+                        | "LPT6"
+                        | "LPT7"
+                        | "LPT8"
+                        | "LPT9"
+                )
+        })
         || path.is_absolute()
         || path
             .components()
@@ -1816,14 +1886,20 @@ fn open_regular(path: &Path) -> Result<File, String> {
         use std::os::unix::fs::OpenOptionsExt;
         options.custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
     }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // Inspect reparse points themselves rather than following a junction
+        // or symbolic link into an unrelated user directory.
+        options.custom_flags(0x0020_0000); // FILE_FLAG_OPEN_REPARSE_POINT
+    }
     let file = options
         .open(path)
         .map_err(|_| "Could not open caption package file safely".to_string())?;
-    if !file
+    let metadata = file
         .metadata()
-        .map_err(|_| "Could not inspect caption package file".to_string())?
-        .is_file()
-    {
+        .map_err(|_| "Could not inspect caption package file".to_string())?;
+    if !metadata.is_file() || is_reparse_point(&metadata) {
         return Err("Caption package entries must be regular files".into());
     }
     Ok(file)
@@ -1832,10 +1908,23 @@ fn open_regular(path: &Path) -> Result<File, String> {
 fn ensure_real_directory(path: &Path) -> Result<(), String> {
     let metadata = fs::symlink_metadata(path)
         .map_err(|_| "Caption package directory is unavailable".to_string())?;
-    if !metadata.file_type().is_dir() {
+    if !metadata.file_type().is_dir() || is_reparse_point(&metadata) {
         return Err("Caption package directories cannot be links or special files".into());
     }
     Ok(())
+}
+
+fn is_reparse_point(metadata: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        metadata.file_attributes() & 0x400 != 0
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = metadata;
+        false
+    }
 }
 
 fn ensure_private_managed_root(path: &Path) -> Result<(), String> {
@@ -2058,7 +2147,32 @@ fn rename_directory_noreplace(source: &Path, destination: &Path) -> std::io::Res
             Err(std::io::Error::last_os_error())
         }
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn MoveFileExW(existing: *const u16, new: *const u16, flags: u32) -> i32;
+        }
+        let wide = |path: &Path| -> std::io::Result<Vec<u16>> {
+            let mut value: Vec<u16> = path.as_os_str().encode_wide().collect();
+            if value.contains(&0) {
+                return Err(std::io::ErrorKind::InvalidInput.into());
+            }
+            value.push(0);
+            Ok(value)
+        };
+        let source = wide(source)?;
+        let destination = wide(destination)?;
+        // No REPLACE_EXISTING or COPY_ALLOWED: one same-volume move, refusing
+        // every pre-existing destination, including empty directories.
+        if unsafe { MoveFileExW(source.as_ptr(), destination.as_ptr(), 0) } != 0 {
+            Ok(())
+        } else {
+            Err(std::io::Error::last_os_error())
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = (source, destination);
         Err(std::io::Error::new(
@@ -2110,6 +2224,78 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicU64, Ordering};
     static TEST_ID: AtomicU64 = AtomicU64::new(1);
+    const TEST_WORKER: &str = if cfg!(windows) {
+        "afs-language/afs-language.exe"
+    } else {
+        "afs-language/afs-language"
+    };
+
+    #[test]
+    fn package_paths_refuse_windows_device_stream_and_alias_names_on_every_host() {
+        for path in [
+            "afs-language/NUL.dll",
+            "models/CON",
+            "notices/a:b",
+            "notices/a.",
+            "notices/a ",
+            "notices//file",
+            "notices/LPT1.txt",
+            "notices/a\u{0}b",
+        ] {
+            assert!(validate_relative_path(path).is_err(), "{path:?}");
+        }
+        for path in [
+            "afs-language/afs-language.exe",
+            "afs-language/_internal/a.dll",
+            "models/whisper-tiny/model.bin",
+            "notices/LICENSE.txt",
+        ] {
+            validate_relative_path(path).unwrap();
+        }
+    }
+
+    #[test]
+    fn windows_caption_layout_requires_native_executable_and_no_mac_decoder() {
+        let parent = root("windows-layout-policy");
+        let (payload, _) = fixture_package(&parent);
+        let mut manifest = make_manifest(&payload);
+        manifest.target_os = "windows".into();
+        for entry in &mut manifest.entries {
+            if entry.path == TEST_WORKER {
+                entry.path = "afs-language/afs-language.exe".into();
+            }
+            entry.mode = 0;
+        }
+        manifest.entries.retain(|entry| entry.path != "afs-movie");
+        validate_required_files(&manifest).unwrap();
+        manifest
+            .entries
+            .retain(|entry| entry.path != "afs-language/afs-language.exe");
+        assert!(validate_required_files(&manifest).is_err());
+        fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_caption_layout_reopens_and_reinstalls_a_managed_package() {
+        let parent = root("windows-managed-receipt");
+        let (payload, manifest_path) = fixture_package(&parent);
+        fs::remove_file(payload.join("afs-movie")).unwrap();
+        write_manifest(&manifest_path, &make_manifest(&payload));
+        let destination = parent.join("installed");
+        let bytes = install_at(&payload, &manifest_path, &destination, false).unwrap();
+        let (managed_bytes, components) = managed_info(&destination).unwrap();
+        assert_eq!(managed_bytes, bytes);
+        assert_eq!(
+            components,
+            [CaptionComponent::Transcribe, CaptionComponent::Translate]
+        );
+        assert_eq!(
+            install_at(&payload, &manifest_path, &destination, false).unwrap(),
+            bytes
+        );
+        fs::remove_dir_all(parent).unwrap();
+    }
 
     fn root(label: &str) -> PathBuf {
         std::env::temp_dir().join(format!(
@@ -2123,7 +2309,7 @@ mod tests {
         fs::create_dir_all(payload.join("afs-language")).unwrap();
         fs::create_dir_all(payload.join("notices")).unwrap();
         let files = [
-            "afs-language/afs-language",
+            TEST_WORKER,
             "afs-movie",
             "models/whisper-tiny/config.json",
             "models/whisper-tiny/model.bin",
@@ -2144,7 +2330,7 @@ mod tests {
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             let contents: &[u8] = if name == "afs-movie" {
                 b"helper bytes"
-            } else if name == "afs-language/afs-language" {
+            } else if name == TEST_WORKER {
                 b"worker bytes"
             } else {
                 b"model bytes"
@@ -2153,7 +2339,7 @@ mod tests {
         }
         fs::write(payload.join("notices/runtime.txt"), b"notice").unwrap();
         #[cfg(unix)]
-        for file in ["afs-language/afs-language", "afs-movie"] {
+        for file in [TEST_WORKER, "afs-movie"] {
             use std::os::unix::fs::PermissionsExt;
             fs::set_permissions(payload.join(file), fs::Permissions::from_mode(0o755)).unwrap();
         }
@@ -2243,7 +2429,7 @@ mod tests {
         assert!(destination.join("models/whisper-tiny/model.bin").exists());
         assert!(!destination.join("models/opus-en-es/model.bin").exists());
         let speech_before = fs::read(destination.join("models/whisper-tiny/model.bin")).unwrap();
-        let worker_before = fs::read(destination.join("afs-language/afs-language")).unwrap();
+        let worker_before = fs::read(destination.join(TEST_WORKER)).unwrap();
 
         install_component_at(
             &payload,
@@ -2262,7 +2448,7 @@ mod tests {
             speech_before
         );
         assert_eq!(
-            fs::read(destination.join("afs-language/afs-language")).unwrap(),
+            fs::read(destination.join(TEST_WORKER)).unwrap(),
             worker_before
         );
         let translation_before = fs::read(destination.join("models/opus-en-es/model.bin")).unwrap();
@@ -2301,7 +2487,7 @@ mod tests {
             translation_before
         );
         assert_eq!(
-            fs::read(destination.join("afs-language/afs-language")).unwrap(),
+            fs::read(destination.join(TEST_WORKER)).unwrap(),
             worker_before
         );
 
@@ -2325,6 +2511,116 @@ mod tests {
             vec![CaptionComponent::Translate]
         );
         let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn published_windows_100_receipt_lineage_is_explicit_and_content_bound() {
+        assert_published_windows_receipt_lineage(include_str!(
+            "../native/language/windows-predecessor-1.0.0.json"
+        ));
+    }
+
+    #[test]
+    fn published_windows_101_receipt_lineage_is_explicit_and_content_bound() {
+        assert_published_windows_receipt_lineage(include_str!(
+            "../native/language/windows-predecessor-1.0.1.json"
+        ));
+    }
+
+    fn assert_published_windows_receipt_lineage(source: &str) {
+        // Deserialize directly so Mac also checks the immutable Windows
+        // inventories without applying Mac's smaller package-size limits.
+        let published: Manifest = serde_json::from_str(source).unwrap();
+        assert_eq!(published.target_os, "windows");
+        assert_eq!(published.target_arch, "x86_64");
+        for components in [
+            vec![CaptionComponent::Transcribe],
+            vec![CaptionComponent::Translate],
+            vec![CaptionComponent::Transcribe, CaptionComponent::Translate],
+        ] {
+            let mut selected = published.clone();
+            selected.components = components.clone();
+            selected.entries.retain(|entry| match entry.owner.unwrap() {
+                EntryOwner::Shared => true,
+                EntryOwner::Transcribe => components.contains(&CaptionComponent::Transcribe),
+                EntryOwner::Translate => components.contains(&CaptionComponent::Translate),
+            });
+            assert!(
+                UPGRADE_PREDECESSORS.contains(&receipt_fingerprint(&selected).unwrap().as_str())
+            );
+            #[cfg(windows)]
+            {
+                let mut next = published.clone();
+                next.entries
+                    .iter_mut()
+                    .find(|entry| entry.path == TEST_WORKER)
+                    .unwrap()
+                    .sha256 = Some("a".repeat(64));
+                let union = automatic_upgrade_components(
+                    Some(&selected),
+                    &next,
+                    CaptionComponent::Translate,
+                    UPGRADE_PREDECESSORS,
+                )
+                .unwrap()
+                .unwrap();
+                assert!(components.iter().all(|component| union.contains(component)));
+                assert!(union.contains(&CaptionComponent::Translate));
+            }
+            selected
+                .entries
+                .iter_mut()
+                .find(|entry| entry.kind == "file")
+                .unwrap()
+                .sha256 = Some("b".repeat(64));
+            assert!(
+                !UPGRADE_PREDECESSORS.contains(&receipt_fingerprint(&selected).unwrap().as_str())
+            );
+        }
+    }
+
+    #[test]
+    fn managed_receipt_survives_install_and_rejects_changed_content() {
+        let base = root("installed-managed-receipt");
+        fs::create_dir_all(&base).unwrap();
+        let (payload, manifest_path) = fixture_package(&base);
+        let destination = base.join("managed/runtime");
+        install_at(&payload, &manifest_path, &destination, false).unwrap();
+        let manifest = read_managed_manifest(&destination).unwrap();
+        let (bytes, components) = managed_info(&destination).unwrap();
+        assert_eq!(
+            bytes,
+            manifest.entries.iter().map(|entry| entry.size).sum::<u64>()
+        );
+        assert_eq!(
+            components,
+            vec![CaptionComponent::Transcribe, CaptionComponent::Translate]
+        );
+        let receipt = destination.join(MANIFEST_NAME);
+        #[cfg(windows)]
+        assert_eq!(mode(&fs::symlink_metadata(&receipt).unwrap()), 0);
+        #[cfg(unix)]
+        {
+            set_mode(&receipt, 0o644).unwrap();
+            assert!(read_managed_manifest(&destination).is_err());
+            set_mode(&receipt, 0o600).unwrap();
+        }
+        assert!(managed_info(&destination).is_ok());
+        // A readable receipt does not authorize changed installed model bytes.
+        fs::write(
+            destination.join("models/whisper-tiny/model.bin"),
+            b"modified",
+        )
+        .unwrap();
+        assert!(managed_info(&destination).is_err());
+        fs::write(&receipt, b"").unwrap();
+        assert!(read_managed_manifest(&destination).is_err());
+        fs::write(&receipt, b"{}").unwrap();
+        assert!(read_managed_manifest(&destination).is_err());
+        fs::remove_file(&receipt).unwrap();
+        fs::create_dir(&receipt).unwrap();
+        assert!(read_managed_manifest(&destination).is_err());
+        fs::remove_dir_all(base).unwrap();
     }
 
     #[test]
@@ -3075,11 +3371,7 @@ mod tests {
         install_at(&selected_payload, &manifest_path, &destination, false).unwrap();
         // Independent new worker and retained-model values ensure a shared-only
         // update or accidental old-model retention cannot satisfy the assertions.
-        fs::write(
-            payload.join("afs-language/afs-language"),
-            b"new runtime bytes",
-        )
-        .unwrap();
+        fs::write(payload.join(TEST_WORKER), b"new runtime bytes").unwrap();
         fs::write(
             payload.join("models/whisper-tiny/model.bin"),
             b"new speech bytes",
@@ -3134,7 +3426,7 @@ mod tests {
             assert_eq!(read_managed_manifest(&destination).unwrap(), selected);
             validate_managed(&destination).unwrap();
             assert_eq!(
-                fs::read(destination.join("afs-language/afs-language")).unwrap(),
+                fs::read(destination.join(TEST_WORKER)).unwrap(),
                 b"new runtime bytes"
             );
             assert_eq!(
@@ -3287,7 +3579,7 @@ mod tests {
             assert_eq!(fs::read(destination.join(MANIFEST_NAME)).unwrap(), receipt);
             validate_managed(&destination).unwrap();
             assert_eq!(
-                fs::read(destination.join("afs-language/afs-language")).unwrap(),
+                fs::read(destination.join(TEST_WORKER)).unwrap(),
                 b"worker bytes"
             );
             assert_eq!(

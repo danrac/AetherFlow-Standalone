@@ -2200,6 +2200,14 @@ mod camera_gpu_artifact_capability_tests {
     }
 }
 
+impl State {
+    pub(super) fn is_running(&self) -> bool {
+        self.job
+            .as_ref()
+            .is_some_and(|job| job.preview_ticket.is_none())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -9,6 +9,86 @@ use std::{
 
 const PILOT_ROOT: &str = "/Volumes/FrameFusion_C/AetherFlow-Local-AI";
 const OLLAMA_BIN: &str = "/opt/homebrew/bin/ollama";
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum HostPlatform {
+    MacOs,
+    Windows,
+    Other,
+}
+impl HostPlatform {
+    pub(super) fn current() -> Self {
+        if cfg!(target_os = "windows") {
+            Self::Windows
+        } else if cfg!(target_os = "macos") {
+            Self::MacOs
+        } else {
+            Self::Other
+        }
+    }
+}
+
+fn find_ollama_at(
+    platform: HostPlatform,
+    local: Option<&Path>,
+    programs: Option<&Path>,
+    paths: &[PathBuf],
+) -> PathBuf {
+    let mut candidates = Vec::new();
+    if platform == HostPlatform::Windows {
+        if let Some(local) = local {
+            candidates.push(local.join("Programs/Ollama/ollama.exe"));
+        }
+        if let Some(programs) = programs {
+            candidates.push(programs.join("Ollama/ollama.exe"));
+        }
+    } else if platform == HostPlatform::MacOs {
+        candidates.push(PathBuf::from(OLLAMA_BIN));
+    }
+    let name = if platform == HostPlatform::Windows {
+        "ollama.exe"
+    } else {
+        "ollama"
+    };
+    candidates.extend(paths.iter().map(|root| root.join(name)));
+    candidates
+        .iter()
+        .find(|path| path.is_file())
+        .cloned()
+        .unwrap_or_else(|| PathBuf::from(name))
+}
+fn detected_ollama() -> PathBuf {
+    let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+    let programs = std::env::var_os("ProgramFiles").map(PathBuf::from);
+    let paths = std::env::var_os("PATH")
+        .map(|p| std::env::split_paths(&p).collect::<Vec<_>>())
+        .unwrap_or_default();
+    find_ollama_at(
+        HostPlatform::current(),
+        local.as_deref(),
+        programs.as_deref(),
+        &paths,
+    )
+}
+fn family_root(root: &Path, name: &str) -> PathBuf {
+    let direct = root.join(name);
+    if direct.is_dir() {
+        direct
+    } else {
+        root.join("models").join(name)
+    }
+}
+fn detected_ollama_models(platform: HostPlatform) -> Option<PathBuf> {
+    if platform != HostPlatform::Windows {
+        return None;
+    }
+    std::env::var_os("OLLAMA_MODELS")
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("USERPROFILE").map(|p| PathBuf::from(p).join(".ollama/models"))
+        })
+        .filter(|root| root.is_absolute() && root.is_dir())
+}
+
 const FLUX_FILES: &[&str] = &[
     "README.md",
     "text_encoder/0.safetensors",
@@ -137,6 +217,7 @@ pub(super) struct Catalog {
     pub(super) t5: RuntimeRow,
     pub(super) rife: RuntimeRow,
     pub(super) local_store: LocalStore,
+    pub(super) additional_families: Vec<RuntimeRow>,
     pub(super) storyboard_open_available: bool,
 }
 
@@ -176,12 +257,8 @@ pub(super) fn snapshot(
         let ctx = ctx.clone();
         drop(state);
         std::thread::spawn(move || {
-            let result = discover_with_ollama(
-                &project_root,
-                &pilot_root,
-                &store_root,
-                Path::new(OLLAMA_BIN),
-            );
+            let result =
+                discover_with_ollama(&project_root, &pilot_root, &store_root, &detected_ollama());
             let mut state = cache().lock().unwrap_or_else(|e| e.into_inner());
             if state.loading_root.as_ref() == Some(&store_root) {
                 state.snapshot = Some(result);
@@ -212,12 +289,8 @@ pub(super) fn refresh(
     drop(state);
     let ctx = ctx.clone();
     std::thread::spawn(move || {
-        let result = discover_with_ollama(
-            &project_root,
-            &pilot_root,
-            &store_root,
-            Path::new(OLLAMA_BIN),
-        );
+        let result =
+            discover_with_ollama(&project_root, &pilot_root, &store_root, &detected_ollama());
         let mut state = cache().lock().unwrap_or_else(|e| e.into_inner());
         if state.loading_root.as_ref() == Some(&store_root) {
             state.snapshot = Some(result);
@@ -236,11 +309,13 @@ pub(super) fn loading() -> bool {
 
 #[cfg(test)]
 fn discover_at(project_root: &Path, pilot_root: &Path, store_root: &Path) -> Catalog {
-    discover_with_ollama(
+    discover_for_platform(
         project_root,
         pilot_root,
         store_root,
         &store_root.join("ollama"),
+        HostPlatform::MacOs,
+        None,
     )
 }
 
@@ -250,9 +325,33 @@ fn discover_with_ollama(
     store_root: &Path,
     ollama_bin: &Path,
 ) -> Catalog {
+    let platform = HostPlatform::current();
+    discover_for_platform(
+        project_root,
+        pilot_root,
+        store_root,
+        ollama_bin,
+        platform,
+        detected_ollama_models(platform).as_deref(),
+    )
+}
+
+fn discover_for_platform(
+    project_root: &Path,
+    pilot_root: &Path,
+    store_root: &Path,
+    ollama_bin: &Path,
+    platform: HostPlatform,
+    ollama_models: Option<&Path>,
+) -> Catalog {
     let scripts = project_root.join("tools/generation");
-    let python = project_root.join(".tooling/generation/venv/bin/python");
-    let workflow_available = python.is_file()
+    let python = project_root.join(if platform == HostPlatform::Windows {
+        ".tooling/generation/venv/Scripts/python.exe"
+    } else {
+        ".tooling/generation/venv/bin/python"
+    });
+    let workflow_available = platform == HostPlatform::MacOs
+        && python.is_file()
         && scripts.join("storyboard_workflow.py").is_file()
         && pilot_root.join("pilots/sugi-nawa").is_dir();
     let planner_workflow = RuntimeRow {
@@ -265,7 +364,12 @@ fn discover_with_ollama(
         details: vec![scripts.join("storyboard_workflow.py"), python],
     };
 
-    let qwen_root = pilot_root.join("models/ollama-storyboard");
+    let local_qwen = family_root(pilot_root, "ollama-storyboard");
+    let qwen_root = if local_qwen.is_dir() {
+        local_qwen
+    } else {
+        ollama_models.map(Path::to_path_buf).unwrap_or(local_qwen)
+    };
     let qwen_manifest = qwen_root.join("manifests/registry.ollama.ai/library/qwen2.5-coder/7b");
     let qwen_files_present = ollama_model_files_present(&qwen_root, &qwen_manifest);
     let qwen_adapter = workflow_available
@@ -286,11 +390,15 @@ fn discover_with_ollama(
         details: vec![qwen_root, qwen_manifest, ollama_bin.to_path_buf()],
     };
 
-    let flux_runtime = pilot_root.join("runtime/flux2-klein-4b/bin/python");
+    let flux_runtime = pilot_root.join(if platform == HostPlatform::Windows {
+        "runtime/flux2-klein-4b/Scripts/python.exe"
+    } else {
+        "runtime/flux2-klein-4b/bin/python"
+    });
     let flux_adapter = scripts.join("storyboard_flux.py");
     let flux = model_row(
         "FLUX.2 Klein 4B · Storyboard illustrations",
-        &pilot_root.join("models/flux2-klein-4b-4bit"),
+        &family_root(pilot_root, "flux2-klein-4b-4bit"),
         FLUX_FILES,
         workflow_available && flux_runtime.is_file() && flux_adapter.is_file(),
         &[flux_adapter, flux_runtime],
@@ -299,12 +407,12 @@ fn discover_with_ollama(
     let ltx_adapter = scripts.join("storyboard_ltx.py");
     let ltx = model_row(
         "LTX-Video 2B · Storyboard motion",
-        &pilot_root.join("models/ltx-video-2b-0.9.5"),
+        &family_root(pilot_root, "ltx-video-2b-0.9.5"),
         LTX_FILES,
         workflow_available
             && ltx_adapter.is_file()
             && sentinels_present(
-                &pilot_root.join("models/t5-v1_1-xxl-bf16-from-kontext"),
+                &family_root(pilot_root, "t5-v1_1-xxl-bf16-from-kontext"),
                 T5_FILES,
             ),
         &[ltx_adapter],
@@ -313,7 +421,7 @@ fn discover_with_ollama(
     let t5_adapter = scripts.join("storyboard_ltx.py");
     let t5 = model_row(
         "T5 XXL · LTX prompt encoder",
-        &pilot_root.join("models/t5-v1_1-xxl-bf16-from-kontext"),
+        &family_root(pilot_root, "t5-v1_1-xxl-bf16-from-kontext"),
         T5_FILES,
         workflow_available && t5_adapter.is_file(),
         &[t5_adapter],
@@ -322,7 +430,7 @@ fn discover_with_ollama(
     let rife_adapter = scripts.join("storyboard_rife.py");
     let rife = model_row(
         "RIFE Metal · Frame interpolation",
-        &pilot_root.join("models/rife-metal-0.1.8"),
+        &family_root(pilot_root, "rife-metal-0.1.8"),
         RIFE_FILES,
         workflow_available && rife_adapter.is_file(),
         &[rife_adapter],
@@ -336,8 +444,87 @@ fn discover_with_ollama(
         t5,
         rife,
         local_store: discover_local_store_at(store_root),
-        storyboard_open_available: workflow_available,
+        additional_families: additional_family_rows(pilot_root),
+        storyboard_open_available: platform == HostPlatform::MacOs && workflow_available,
     }
+}
+
+fn additional_family_rows(root: &Path) -> Vec<RuntimeRow> {
+    let specs: &[(&str, &str, &[&str])] = &[
+        (
+            "Z-Image Turbo · image generation",
+            "z-image-turbo",
+            &[
+                "model_index.json",
+                "transformer/config.json",
+                "vae/config.json",
+            ],
+        ),
+        (
+            "Qwen3 · Z-Image text encoder",
+            "z-image-turbo",
+            &[
+                "text_encoder/config.json",
+                "text_encoder/model.safetensors.index.json",
+            ],
+        ),
+        (
+            "HDRI · prompt panorama research model",
+            "hdri",
+            &["model.pt"],
+        ),
+        (
+            "WAN 2.1 VACE 1.3B · video",
+            "wan2.1-vace-1.3b-pilot",
+            &[
+                "vace-fp16/split_files/diffusion_models/wan2.1_vace_1.3B_fp16.safetensors",
+                "umt5/umt5-xxl-encoder-Q4_K_M.gguf",
+                "vae/split_files/vae/wan_2.1_vae.safetensors",
+            ],
+        ),
+        (
+            "WAN FastMetal 5B · video",
+            "fastmetal-5b-qad-pilot",
+            &[
+                "mlx_dit.safetensors",
+                "mlx_dit.json",
+                "vae/config.json",
+                "vae/diffusion_pytorch_model.safetensors",
+            ],
+        ),
+        (
+            "One-to-All 1.3B · video",
+            "one-to-all-1.3b-v1-pilot",
+            &[
+                "model.safetensors.index.json",
+                "model-00001-of-00002.safetensors",
+                "model-00002-of-00002.safetensors",
+            ],
+        ),
+        (
+            "SDXL · inpainting pilot",
+            "sdxl-inpaint-0.1-fp16",
+            &["model_index.json"],
+        ),
+        (
+            "SD 1.5 · line art pilot",
+            "sd15-lineart-pilot",
+            &["model_index.json"],
+        ),
+    ];
+    specs
+        .iter()
+        .map(|(name, directory, files)| {
+            model_row(name, &family_root(root, directory), files, false, &[])
+        })
+        .collect()
+}
+
+pub(super) fn cached_for(root: &Path) -> Option<Catalog> {
+    let state = cache().lock().unwrap_or_else(|error| error.into_inner());
+    (state.snapshot_root.as_deref() == Some(root))
+        .then(|| state.snapshot.clone())
+        .flatten()
 }
 
 fn ollama_model_files_present(model_root: &Path, manifest: &Path) -> bool {
@@ -627,13 +814,105 @@ fn scan_torch_checkpoints(
 }
 
 pub(super) fn pilot_root(configured_root: Option<PathBuf>) -> PathBuf {
-    configured_root.unwrap_or_else(|| PathBuf::from(PILOT_ROOT))
+    configured_root.unwrap_or_else(|| {
+        if cfg!(target_os = "windows") {
+            std::env::var_os("LOCALAPPDATA")
+                .map(|p| PathBuf::from(p).join("AetherFlow/Models"))
+                .unwrap_or_default()
+        } else {
+            PathBuf::from(PILOT_ROOT)
+        }
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicU64, Ordering};
+
+    #[test]
+    fn windows_ollama_discovery_uses_exe_paths_without_launching() {
+        let (project, _, store) = fixture();
+        let local = store.join("Local AppData");
+        let programs = store.join("Program Files");
+        let path = store.join("Tools");
+        put(&path, "ollama.exe");
+        assert_eq!(
+            find_ollama_at(
+                HostPlatform::Windows,
+                Some(&local),
+                Some(&programs),
+                std::slice::from_ref(&path)
+            ),
+            path.join("ollama.exe")
+        );
+        put(&local, "Programs/Ollama/ollama.exe");
+        assert_eq!(
+            find_ollama_at(
+                HostPlatform::Windows,
+                Some(&local),
+                Some(&programs),
+                &[path]
+            ),
+            local.join("Programs/Ollama/ollama.exe")
+        );
+        assert_eq!(
+            find_ollama_at(HostPlatform::Windows, None, None, &[]),
+            PathBuf::from("ollama.exe")
+        );
+        let _ = std::fs::remove_dir_all(project.parent().unwrap());
+    }
+
+    #[test]
+    fn windows_files_never_enable_the_macos_storyboard_consumer() {
+        let (project, pilot, store) = fixture();
+        put(&project, ".tooling/generation/venv/Scripts/python.exe");
+        for name in [
+            "storyboard_workflow.py",
+            "storyboard_prompt.py",
+            "storyboard_flux.py",
+        ] {
+            put(&project, &format!("tools/generation/{name}"));
+        }
+        std::fs::create_dir_all(pilot.join("pilots/sugi-nawa")).unwrap();
+        let ollama = store.join("Programs/Ollama/ollama.exe");
+        put(&store, "Programs/Ollama/ollama.exe");
+        let models = store.join("external-ollama-models");
+        let digest = "a".repeat(64);
+        put(&models, &format!("blobs/sha256-{digest}"));
+        let manifest = models.join("manifests/registry.ollama.ai/library/qwen2.5-coder/7b");
+        std::fs::create_dir_all(manifest.parent().unwrap()).unwrap();
+        std::fs::write(&manifest, serde_json::to_vec(&serde_json::json!({"config":{"digest":format!("sha256:{digest}"),"size":8},"layers":[{"digest":format!("sha256:{digest}"),"size":8}]})).unwrap()).unwrap();
+        for file in FLUX_FILES {
+            put(&family_root(&pilot, "flux2-klein-4b-4bit"), file);
+        }
+        let catalog = discover_for_platform(
+            &project,
+            &pilot,
+            &store,
+            &ollama,
+            HostPlatform::Windows,
+            Some(&models),
+        );
+        assert_eq!(catalog.planner_model.status, ProbeStatus::FilesDetected);
+        assert!(!catalog.storyboard_open_available);
+        assert_eq!(catalog.flux.status, ProbeStatus::FilesDetected);
+        assert!(catalog.planner_model.details.contains(&models));
+        assert!(catalog
+            .planner_workflow
+            .details
+            .iter()
+            .any(|p| p.ends_with("Scripts/python.exe")));
+        assert!(catalog
+            .additional_families
+            .iter()
+            .any(|r| r.name.starts_with("Qwen3")));
+        assert!(catalog
+            .additional_families
+            .iter()
+            .all(|r| r.status != ProbeStatus::AdapterWired));
+        let _ = std::fs::remove_dir_all(project.parent().unwrap());
+    }
 
     fn put(root: &Path, relative: &str) {
         let path = root.join(relative);
@@ -878,7 +1157,11 @@ mod tests {
     fn configured_common_root_takes_precedence_for_pilot_paths() {
         let configured = PathBuf::from("/Volumes/FrameFusion_C/Standalone-Library");
         assert_eq!(pilot_root(Some(configured.clone())), configured);
-        assert_eq!(pilot_root(None), PathBuf::from(PILOT_ROOT));
+        if cfg!(target_os = "windows") {
+            assert_ne!(pilot_root(None), PathBuf::from(PILOT_ROOT));
+        } else {
+            assert_eq!(pilot_root(None), PathBuf::from(PILOT_ROOT));
+        }
     }
 
     #[test]

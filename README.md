@@ -1,10 +1,12 @@
 # AetherFlow Standalone
 
-A native motion-design and compositing application for macOS, built with Rust, egui and a macOS media helper.
+A native motion-design and compositing application for Apple silicon macOS and Windows x64, built with Rust and egui.
 
-**Version 1.02.35 prerelease.** Runtime Manager provides CEP-inspired model cards, a persistent default library, automatic FLUX and caption runtime/model installation, and verified upgrades of recognized older managed caption packages. Models remain outside the application. See the [1.02.35 release notes](docs/releases/v1.02.35.md), [qualification record](docs/RELEASE-QUALIFICATION-1.02.35.md), [Runtime Manager guide](docs/RUNTIME-MANAGER.md), and [release process](docs/RELEASING.md). Earlier audits and validation hashes below describe their dated snapshots and do not qualify this version.
+**Version 1.02.36 prerelease.** Adds Mac/Windows application update checks, explicit download/install/restart controls, Windows model-library persistence fixes, and automatic Windows speech/translation runtime installation. Models remain outside the application. Windows Roto processing and qualified FLUX installation remain unavailable; see the [qualification record](docs/RELEASE-QUALIFICATION-1.02.36.md) and [Windows model guide](docs/WINDOWS-MODELS.md).
 
-**[Download AetherFlow 1.02.35 for macOS Apple Silicon](https://github.com/danrac/AetherFlow-Standalone/releases/download/v1.02.35/AetherFlow-1.02.35-macOS-arm64.zip)** · [Release details and checksums](https://github.com/danrac/AetherFlow-Standalone/releases/tag/v1.02.35)
+**Download 1.02.36:** [Mac Apple silicon](https://github.com/danrac/AetherFlow-Standalone/releases/download/v1.02.36/AetherFlow-1.02.36-macOS-arm64.zip) · [Windows Setup](https://github.com/danrac/AetherFlow-Standalone/releases/download/v1.02.36/AetherFlow-1.02.36-Windows-x64-Setup.exe) · [Windows portable](https://github.com/danrac/AetherFlow-Standalone/releases/download/v1.02.36/AetherFlow-1.02.36-Windows-x64-Portable.zip) · [Release notes and checksums](https://github.com/danrac/AetherFlow-Standalone/releases/tag/v1.02.36)
+
+Mac requires Apple silicon and macOS 26.0+; the app is Developer ID signed and notarized. Windows requires Windows 11 x64; this preview is unsigned. Install this version manually once to enable future update checks. Current update feeds contain no application packages. [Previous Mac release 1.02.35](https://github.com/danrac/AetherFlow-Standalone/releases/tag/v1.02.35).
 
 [Browse the 0.21.0 source tag](https://github.com/danrac/AetherFlow-Standalone/tree/v0.21.0) · [User guide](docs/USER-GUIDE.md) · [Build from source](docs/BUILDING.md) · [Current implementation status](docs/LOCAL-IMPLEMENTATION-STATUS-1.02.33.md) · [Implementation audit](docs/IMPLEMENTATION-AUDIT-2026-10-03.md) · [Documentation index](docs/FEATURE-INDEX.md)
 
@@ -38,6 +40,8 @@ Use [GitHub Releases](https://github.com/danrac/AetherFlow-Standalone/releases) 
 
 Models are separate from application downloads. Runtime Manager manages model locations and supported install/binding actions; see the [Runtime Manager guide](docs/RUNTIME-MANAGER.md). App replacement preserves models stored in the user's support folder. Recognized older managed caption packages upgrade automatically; unknown or modified packages are preserved and require supported removal or a fresh library. See [releasing](docs/RELEASING.md) for candidate packaging, checksums, draft prereleases, and remaining signing/acceptance requirements, or [build from source](docs/BUILDING.md) for development.
 
+Version 1.02.36 adds **Help → Check for updates** on Mac and Windows, background launch checks, and explicit download/install/restart controls. Older published ZIPs require a one-time installation of this update-enabled package. Native SDK fixtures passed on both platforms; installed shipping-app upgrade acceptance remains pending; see [application updates](docs/DISTRIBUTION-AND-UPDATES.md). Windows model availability and setup are documented separately in [Windows models](docs/WINDOWS-MODELS.md).
+
 The source tree includes sample projects; start with [the effects and camera source sample](examples/effects-camera-playground.json).
 
 ## Documentation
@@ -50,10 +54,12 @@ The source tree includes sample projects; start with [the effects and camera sou
 | Measured workflow preview performance and optimized local test app | [Preview performance profile, 2026-10-06](docs/PREVIEW-PERFORMANCE-2026-10-06.md) |
 | Feature specifications and workflow docs | [Documentation index](docs/FEATURE-INDEX.md) |
 | Toolchains, builds and validation | [Building](docs/BUILDING.md) |
+| Cross-platform development and Windows evidence | [Audit](docs/CROSS-PLATFORM-AUDIT.md) · [Progress](docs/CROSS-PLATFORM-PROGRESS.md) · [Windows handoff](docs/WINDOWS-DEVELOPMENT.md) |
 | 1.02.34 scope, current verification and release status | [Release preparation](docs/RELEASE-PREPARATION-2026-12-11.md) |
 | 1.02.35 automatic installs and remaining release gates | [Release qualification](docs/RELEASE-QUALIFICATION-1.02.35.md) |
+| 1.02.36 updater bootstrap and Windows caption evidence | [Candidate qualification](docs/RELEASE-QUALIFICATION-1.02.36.md) |
 | Candidate packaging, checksums and GitHub draft prereleases | [Releasing](docs/RELEASING.md) |
-| Alpha/beta distribution, opt-in updates, and future plugin catalog | [Distribution and updates](docs/DISTRIBUTION-AND-UPDATES.md) |
+| Mac/Windows application updates, release channels, and plugin catalog | [Distribution and updates](docs/DISTRIBUTION-AND-UPDATES.md) |
 | Ownership, validation and rendering | [Architecture](docs/ARCHITECTURE.md) |
 | Alpha scope and missing features | [Known limits](docs/LIMITATIONS.md) |
 | Crash reports and local diagnostics | [Crash reports](docs/CRASH-REPORTS.md) |
