@@ -16,7 +16,7 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from package_windows_runtime import archive_payload, candidate_manifest, runtime_entries
-from qualify_windows_runtime import fetch, word_error_rate
+from qualify_windows_runtime import fetch, word_error_rate, verify_translation_with_evidence
 
 
 def load_worker():
@@ -104,6 +104,21 @@ class WindowsRuntimeBoundaries(unittest.TestCase):
         event=json.loads(process.stdout.decode('utf-8',errors='strict'))
         self.assertEqual(event,{'progress':'Loading speech model · CPU int8','text':'¡Hola! español 日本語'})
         process.stderr.decode('utf-8',errors='strict')
+
+    def test_failed_translation_is_recorded_without_replacing_the_independent_oracle(self):
+        fixture = ROOT/'native/language/windows-qualification-fixture.json'
+        original = fixture.read_bytes()
+        expected = {'id':'acceptance-cue','start_ms':500,'end_ms':4320,'text':json.loads(original)['translation_expected']}
+        actual = {'language':'es','cues':[dict(expected,text='A different observed translation.')],'words':[]}
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder)
+            with self.assertRaisesRegex(ValueError,'Independent translation oracle failed'):
+                verify_translation_with_evidence(root,actual,expected,{'status':'not qualified'})
+            evidence=json.loads((root/'inference-observations.json').read_bytes())
+            self.assertEqual(evidence['translation']['actual'],actual)
+            self.assertEqual(evidence['translation']['expected'],expected)
+            self.assertFalse(evidence['translation']['oracle_match'])
+            self.assertEqual(fixture.read_bytes(),original)
 
     def test_independent_wer_known_edit_counts(self):
         self.assertEqual(word_error_rate('one two three four', 'one two four'), 0.25)

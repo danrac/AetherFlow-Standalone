@@ -1,801 +1,606 @@
-//! Quiet, user-controlled checks for published AetherFlow releases.
-//!
-//! This first slice only opens the official release page. It does not download,
-//! install, verify or restart the application.
+//! SDK-first, explicit application update controls. Model installers are separate.
+use super::*;
+use aetherflow_headless::software_update::{ExitGuards, Snapshot, SoftwareUpdater, UpdateState};
+use std::ffi::OsString;
 
-use std::{
-    cmp::Ordering,
-    io::Read,
-    path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
-    sync::{mpsc, Arc},
-    thread,
-    time::{Duration, Instant},
-};
-
-#[cfg(afs_sparkle)]
-mod sparkle_build_config {
-    include!(concat!(env!("OUT_DIR"), "/sparkle_build_config.rs"));
-}
-
+// Keep the earlier manual/Sparkle contract regressions without starting a second
+// production checker or retaining its release-selection rules in the product.
 #[cfg(test)]
-#[path = "../../../native/updater/config.rs"]
-mod sparkle_config_tests;
+#[allow(dead_code)]
+#[path = "release_updates_legacy.rs"]
+mod legacy;
 
-pub fn should_start_manual_checker(native_started: bool) -> bool {
-    !native_started
+#[derive(Default)]
+pub struct SoftwareUpdateUi {
+    controller: Option<SoftwareUpdater>,
+    pub open: bool,
+    last_notice: Option<String>,
+    message: Option<String>,
+    discard_approval: Option<(u64, u64)>,
 }
-
-/// Starts the configured native Sparkle checker on the main thread. `false`
-/// means the truthful manual release-page checker should be used instead.
-pub fn start_native_updater() -> bool {
-    #[cfg(all(target_os = "macos", afs_sparkle))]
-    {
-        let Some(feed) = sparkle_build_config::FEED_URL else {
-            return false;
-        };
-        let Some(key) = sparkle_build_config::PUBLIC_KEY else {
-            return false;
-        };
-        let (Ok(feed), Ok(key)) = (std::ffi::CString::new(feed), std::ffi::CString::new(key))
-        else {
-            return false;
-        };
-        unsafe { afs_sparkle_start(feed.as_ptr(), key.as_ptr()) != 0 }
-    }
-    #[cfg(not(all(target_os = "macos", afs_sparkle)))]
-    {
-        false
-    }
-}
-
-#[cfg(all(target_os = "macos", afs_sparkle))]
-extern "C" {
-    fn afs_sparkle_start(
-        expected_feed: *const std::ffi::c_char,
-        expected_key: *const std::ffi::c_char,
-    ) -> i32;
-}
-
-const RELEASES_API: &str =
-    "https://api.github.com/repos/danrac/AetherFlow-Standalone/releases/latest";
-const RELEASE_PAGE_PREFIX: &str = "https://github.com/danrac/AetherFlow-Standalone/releases/tag/";
-const MAX_RESPONSE_BYTES: u64 = 64 * 1024;
-const MAX_BUNDLE_VERSION_BYTES: u64 = 128;
-const PLIST_BUDDY_TIMEOUT: Duration = Duration::from_millis(250);
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Release {
-    pub version: String,
-    pub page_url: String,
-    pub notes: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct Version {
-    major: u64,
-    minor: u64,
-    patch: u64,
-    prerelease: Option<String>,
-}
-
-impl Version {
-    fn parse(raw: &str) -> Option<Self> {
-        let value = raw.trim().strip_prefix('v').unwrap_or(raw.trim());
-        let (without_build, build) = value
-            .split_once('+')
-            .map_or((value, None), |(main, build)| (main, Some(build)));
-        if build.is_some_and(|build| {
-            build.is_empty()
-                || !build
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
-        }) {
-            return None;
+impl SoftwareUpdateUi {
+    fn ensure(&mut self, ctx: &egui::Context) {
+        if self.controller.is_none() {
+            let context = ctx.clone();
+            self.controller = Some(SoftwareUpdater::new(Arc::new(move || {
+                context.request_repaint()
+            })));
         }
-        let (main, prerelease) = without_build
-            .split_once('-')
-            .map_or((without_build, None), |(main, pre)| (main, Some(pre)));
-        let mut parts = main.split('.');
-        let major = parts.next()?;
-        let minor = parts.next()?;
-        let patch = parts.next();
-        let number = |part: &str| {
-            if part.bytes().all(|byte| byte.is_ascii_digit()) {
-                part.parse().ok()
-            } else {
-                None
-            }
-        };
-        let version = Self {
-            major: number(major)?,
-            // The app's existing packaged version is `1.02.22`; accept leading
-            // zeroes here so it can still be compared numerically.
-            minor: number(minor)?,
-            patch: patch.map_or(Some(0), number)?,
-            prerelease: prerelease.map(str::to_owned),
-        };
-        if parts.next().is_some()
-            || version.prerelease.as_deref().is_some_and(|pre| {
-                pre.split('.').any(|identifier| {
-                    identifier.is_empty()
-                        || !identifier
-                            .bytes()
-                            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
-                })
-            })
-        {
-            return None;
-        }
-        Some(version)
     }
-}
-
-impl Ord for Version {
-    fn cmp(&self, other: &Self) -> Ordering {
-        (self.major, self.minor, self.patch)
-            .cmp(&(other.major, other.minor, other.patch))
-            .then_with(|| match (&self.prerelease, &other.prerelease) {
-                (None, None) => Ordering::Equal,
-                (None, Some(_)) => Ordering::Greater,
-                (Some(_), None) => Ordering::Less,
-                (Some(left), Some(right)) => compare_prerelease(left, right),
+    fn snapshot(&self) -> Snapshot {
+        self.controller
+            .as_ref()
+            .map(SoftwareUpdater::snapshot)
+            .unwrap_or_else(|| Snapshot {
+                state: UpdateState::Idle,
+                current_version: APP_VERSION.into(),
+                available_version: None,
+                progress_percent: 0,
+                detail: String::new(),
+                release_url: aetherflow_headless::software_update::RELEASE_URL.into(),
+                requires_bootstrap: false,
             })
     }
-}
-
-fn compare_prerelease(left: &str, right: &str) -> Ordering {
-    for (left, right) in left.split('.').zip(right.split('.')) {
-        let left_number = left.parse::<u64>();
-        let right_number = right.parse::<u64>();
-        let ordering = match (left_number, right_number) {
-            (Ok(left), Ok(right)) => left.cmp(&right),
-            (Ok(_), Err(_)) => Ordering::Less,
-            (Err(_), Ok(_)) => Ordering::Greater,
-            (Err(_), Err(_)) => left.cmp(right),
-        };
-        if ordering != Ordering::Equal {
-            return ordering;
-        }
+    fn approve_discard(&mut self, session: u64, revision: u64) {
+        self.discard_approval = Some((session, revision));
     }
-    left.split('.').count().cmp(&right.split('.').count())
-}
-
-impl PartialOrd for Version {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-pub trait ReleaseTransport: Send + Sync {
-    fn fetch_latest(&self) -> Result<Vec<u8>, String>;
-}
-
-fn filter_skipped(release: Option<Release>, skipped: Option<&str>) -> Option<Release> {
-    release.filter(|release| skipped != Some(release.version.as_str()))
-}
-
-/// Uses the system curl executable so this slice adds no HTTP dependency.
-/// The child is killed if it writes beyond the response cap.
-pub struct CurlTransport;
-
-fn read_bounded_child(child: &mut Child, limit: u64) -> Result<Vec<u8>, String> {
-    let body = (|| {
-        let stdout = child
-            .stdout
-            .take()
-            .ok_or_else(|| "child stdout unavailable".to_owned())?;
-        let mut body = Vec::new();
-        let mut capped = stdout.take(limit + 1);
-        capped
-            .read_to_end(&mut body)
-            .map_err(|error| error.to_string())?;
-        if body.len() as u64 > limit {
-            return Err("child output exceeded limit".to_owned());
-        }
-        Ok(body)
-    })();
-    let body = match body {
-        Ok(body) => body,
-        Err(error) => {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(error);
-        }
-    };
-    let status = match child.wait() {
-        Ok(status) => status,
-        Err(error) => {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(error.to_string());
-        }
-    };
-    if !status.success() {
-        return Err("child process failed".into());
-    }
-    Ok(body)
-}
-
-fn app_bundle_info_plist(executable: &Path) -> Option<PathBuf> {
-    let app_bundle = executable
-        .ancestors()
-        .find(|path| path.extension().is_some_and(|extension| extension == "app"))?;
-    Some(app_bundle.join("Contents/Info.plist"))
-}
-
-fn bundle_version_from_output(output: &[u8]) -> Option<String> {
-    if output.len() as u64 > MAX_BUNDLE_VERSION_BYTES {
-        return None;
-    }
-    let version = String::from_utf8(output.to_vec()).ok()?.trim().to_owned();
-    Version::parse(&version)?;
-    Some(version)
-}
-
-fn read_plist_version(info_plist: &Path) -> Option<Vec<u8>> {
-    let mut child = Command::new("/usr/libexec/PlistBuddy")
-        .arg("-c")
-        .arg("Print :CFBundleShortVersionString")
-        .arg(info_plist)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
-    let deadline = Instant::now() + PLIST_BUDDY_TIMEOUT;
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                if !status.success() {
-                    return None;
-                }
-                let stdout = child.stdout.take()?;
-                let mut output = Vec::new();
-                stdout
-                    .take(MAX_BUNDLE_VERSION_BYTES + 1)
-                    .read_to_end(&mut output)
-                    .ok()?;
-                return Some(output);
-            }
-            Ok(None) if Instant::now() < deadline => {
-                thread::sleep(Duration::from_millis(5));
-            }
-            Ok(None) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return None;
-            }
-            Err(_) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return None;
-            }
-        }
-    }
-}
-
-pub fn packaged_app_version() -> Option<String> {
-    let executable = std::env::current_exe().ok()?;
-    let info_plist = app_bundle_info_plist(&executable)?;
-    let output = read_plist_version(&info_plist)?;
-    bundle_version_from_output(&output)
-}
-
-impl ReleaseTransport for CurlTransport {
-    fn fetch_latest(&self) -> Result<Vec<u8>, String> {
-        let mut child = Command::new("/usr/bin/curl")
-            .args([
-                "--disable",
-                "--fail",
-                "--silent",
-                "--show-error",
-                "--proto",
-                "=https",
-                "--max-redirs",
-                "0",
-                "--connect-timeout",
-                "2",
-                "--max-time",
-                "5",
-                "--max-filesize",
-                "65536",
-                "--user-agent",
-                "AetherFlow-UpdateCheck/1",
-                "--header",
-                "Accept: application/vnd.github+json",
-                RELEASES_API,
-            ])
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|error| error.to_string())?;
-        read_bounded_child(&mut child, MAX_RESPONSE_BYTES)
+    fn take_discard(&mut self, session: u64, revision: u64) -> bool {
+        self.discard_approval.take() == Some((session, revision))
     }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum NoticeChoice {
+enum UpdateChoice {
+    Check,
+    Download,
+    Install,
     ViewRelease,
     Later,
-    SkipVersion,
+    Skip,
 }
 
-/// Record only the user's explicit notice choice. Opening a release page and
-/// choosing Later are session-local; Skip returns a preference value to Studio.
-fn record_notice_choice(
-    state: &mut State,
-    release: &Release,
-    choice: NoticeChoice,
-) -> Option<String> {
-    state.dismiss();
-    match choice {
-        NoticeChoice::ViewRelease | NoticeChoice::Later => None,
-        NoticeChoice::SkipVersion => Some(release.version.clone()),
+fn update_controls(
+    ui: &mut egui::Ui,
+    snapshot: &Snapshot,
+    install_block: Option<&str>,
+) -> Option<UpdateChoice> {
+    ui.heading("AetherFlow updates");
+    ui.label(format!("Installed version: {}", snapshot.current_version));
+    if let Some(version) = &snapshot.available_version {
+        ui.strong(format!("Available version: {version}"));
     }
-}
-
-pub fn persist_skip_choice(
-    preferences: &mut super::ux::Preferences,
-    selected_version: Option<String>,
-) -> bool {
-    let Some(version) = selected_version else {
-        return false;
-    };
-    preferences.skipped_update_version = Some(version);
-    true
-}
-
-fn parse_release(body: &[u8], current_version: &str) -> Option<Release> {
-    let value: serde_json::Value = serde_json::from_slice(body).ok()?;
-    if value.get("draft")?.as_bool()? || value.get("prerelease")?.as_bool()? {
-        return None;
+    if !snapshot.detail.is_empty() {
+        ui.label(&snapshot.detail);
     }
-    let tag = value.get("tag_name")?.as_str()?;
-    let candidate = Version::parse(tag)?;
-    if candidate.prerelease.is_some() {
-        return None;
-    }
-    let installed = Version::parse(current_version)?;
-    if candidate <= installed {
-        return None;
-    }
-
-    let page_url = value.get("html_url")?.as_str()?;
-    let expected_page = format!("{RELEASE_PAGE_PREFIX}{tag}");
-    if page_url != expected_page {
-        return None;
-    }
-    let assets = value.get("assets")?.as_array()?;
-    if !assets.iter().any(|asset| {
-        asset
-            .get("browser_download_url")
-            .and_then(serde_json::Value::as_str)
-            .is_some_and(|url| {
-                url.starts_with(
-                    "https://github.com/danrac/AetherFlow-Standalone/releases/download/",
-                ) && !url.contains(['\r', '\n', '"', '<', '>'])
-            })
-    }) {
-        return None;
-    }
-    let notes = value.get("body")?.as_str()?.to_owned();
-    Some(Release {
-        version: tag.strip_prefix('v').unwrap_or(tag).to_owned(),
-        page_url: page_url.to_owned(),
-        notes,
-    })
-}
-
-pub fn check_with(transport: &dyn ReleaseTransport, current_version: &str) -> Option<Release> {
-    let body = transport.fetch_latest().ok()?;
-    parse_release(&body, current_version)
-}
-
-pub struct State {
-    result: mpsc::Receiver<Option<Release>>,
-    packaged_version: mpsc::Receiver<Option<String>>,
-    pub release: Option<Release>,
-    pub dismissed: bool,
-    complete: bool,
-}
-
-impl State {
-    pub fn start(
-        ctx: eframe::egui::Context,
-        current_version: String,
-        skipped_version: Option<String>,
-    ) -> Self {
-        Self::start_with_transport(
-            ctx,
-            current_version,
-            skipped_version,
-            Arc::new(CurlTransport),
-            true,
-        )
-    }
-
-    fn start_with_transport(
-        ctx: eframe::egui::Context,
-        current_version: String,
-        skipped_version: Option<String>,
-        transport: Arc<dyn ReleaseTransport>,
-        read_bundle_version: bool,
-    ) -> Self {
-        let (send, result) = mpsc::channel();
-        let (version_send, packaged_version) = mpsc::channel();
-        let _ = thread::Builder::new()
-            .name("aetherflow-release-check".into())
-            .spawn(move || {
-                let installed_version = read_bundle_version.then(packaged_app_version).flatten();
-                let _ = version_send.send(installed_version.clone());
-                ctx.request_repaint();
-                let installed_version = installed_version.unwrap_or(current_version);
-                let release = check_with(transport.as_ref(), &installed_version);
-                let release = filter_skipped(release, skipped_version.as_deref());
-                let _ = send.send(release);
-                ctx.request_repaint();
+    let mut choice = None;
+    match snapshot.state {
+        UpdateState::Checking => {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label("Checking for updates…");
             });
-        Self {
-            result,
-            packaged_version,
-            release: None,
-            dismissed: false,
-            complete: false,
+        }
+        UpdateState::Downloading => {
+            ui.add(
+                egui::ProgressBar::new(f32::from(snapshot.progress_percent) / 100.)
+                    .show_percentage(),
+            );
+            ui.small("Downloading and verifying. Installation starts only after you choose Install and restart.");
+        }
+        UpdateState::Available
+            if !snapshot.requires_bootstrap && ui.button("Download update").clicked() =>
+        {
+            choice = Some(UpdateChoice::Download);
+        }
+        UpdateState::ReadyToRestart if !snapshot.requires_bootstrap => {
+            ui.small("Models and preferences stay in their existing folders. Unsaved project changes are handled before closing.");
+            if ui
+                .add_enabled(
+                    install_block.is_none(),
+                    egui::Button::new("Install and restart"),
+                )
+                .clicked()
+            {
+                choice = Some(UpdateChoice::Install);
+            }
+            if let Some(reason) = install_block {
+                ui.weak(reason);
+            }
+        }
+        UpdateState::WaitingForExit => {
+            ui.label("Closing AetherFlow to install and reopen…");
+        }
+        _ => {}
+    }
+    if snapshot.requires_bootstrap {
+        ui.label("This copy needs a one-time installation of the update-enabled package from GitHub Releases. Existing portable ZIP copies keep the manual download workflow.");
+    }
+    if !matches!(
+        snapshot.state,
+        UpdateState::Checking
+            | UpdateState::Downloading
+            | UpdateState::WaitingForExit
+            | UpdateState::ReadyToRestart
+    ) && ui.button("Check for updates").clicked()
+    {
+        choice = Some(UpdateChoice::Check);
+    }
+    if snapshot.state != UpdateState::WaitingForExit {
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("View releases").clicked() {
+                choice = Some(UpdateChoice::ViewRelease);
+            }
+            if ui.button("Later").clicked() {
+                choice = Some(UpdateChoice::Later);
+            }
+            if snapshot.state == UpdateState::Available && ui.button("Skip this version").clicked()
+            {
+                choice = Some(UpdateChoice::Skip);
+            }
+        });
+    }
+    choice
+}
+
+impl Studio {
+    pub(super) fn initialize_software_updates(&mut self, ctx: &egui::Context) {
+        self.software_updates.ensure(ctx);
+        if self.ux.prefs.check_updates_on_launch {
+            self.check_software_updates(ctx, false);
         }
     }
-
-    pub fn poll(&mut self) {
-        if !self.complete {
-            match self.result.try_recv() {
-                Ok(release) => {
-                    self.release = release;
-                    self.complete = true;
+    pub(super) fn check_software_updates(&mut self, ctx: &egui::Context, show: bool) {
+        self.software_updates.ensure(ctx);
+        self.software_updates.open |= show;
+        let state = self.software_updates.snapshot().state;
+        if matches!(
+            state,
+            UpdateState::Checking
+                | UpdateState::Downloading
+                | UpdateState::ReadyToRestart
+                | UpdateState::WaitingForExit
+        ) {
+            return;
+        }
+        self.software_updates.message = self
+            .software_updates
+            .controller
+            .as_mut()
+            .and_then(|controller| controller.check_async().err());
+    }
+    fn update_project_jobs_active(&self) -> bool {
+        let active = self.export_job.is_some()
+            || self.alpha.queue_running
+            || self.particle_bake_job.is_some()
+            || self.roto.is_running()
+            || self.scripts.is_running()
+            || self.tracking.is_running()
+            || self.authoring.nodes.workflows.generation.is_running()
+            || aetherflow_headless::language::caption_jobs_active();
+        #[cfg(target_os = "macos")]
+        let active = active || self.storyboard.is_running();
+        active
+    }
+    fn update_install_block(&self) -> Option<&'static str> {
+        if self.update_project_jobs_active() {
+            Some("Finish or cancel active project/model jobs before installing.")
+        } else if self.dialog_open() {
+            Some("Close other dialogs before installing.")
+        } else {
+            None
+        }
+    }
+    pub(super) fn software_updates_window(&mut self, ctx: &egui::Context) {
+        let snapshot = self.software_updates.snapshot();
+        if snapshot.state == UpdateState::Available
+            && !self.dialog_open()
+            && snapshot.available_version != self.software_updates.last_notice
+            && snapshot.available_version != self.ux.prefs.skipped_update_version
+        {
+            self.software_updates.open = true;
+            self.software_updates.last_notice = snapshot.available_version.clone();
+        }
+        if !self.software_updates.open {
+            return;
+        }
+        let mut open = true;
+        let block = self.update_install_block();
+        let mut choice = None;
+        egui::Window::new("AetherFlow updates")
+            .open(&mut open)
+            .default_width(460.)
+            .resizable(true)
+            .show(ctx, |ui| {
+                choice = update_controls(ui, &snapshot, block);
+                if let Some(message) = &self.software_updates.message {
+                    ui.colored_label(theme::WARNING, message);
                 }
-                Err(mpsc::TryRecvError::Disconnected) => self.complete = true,
-                Err(mpsc::TryRecvError::Empty) => {}
+            });
+        self.software_updates.open = open;
+        match choice {
+            Some(UpdateChoice::Check) => self.check_software_updates(ctx, true),
+            Some(UpdateChoice::Download) => {
+                self.software_updates.message = self
+                    .software_updates
+                    .controller
+                    .as_mut()
+                    .and_then(|controller| controller.download_async().err());
+            }
+            Some(UpdateChoice::Install) if self.update_install_block().is_none() => {
+                self.action(Action::InstallUpdate, ctx);
+            }
+            Some(UpdateChoice::Install) => {}
+            Some(UpdateChoice::ViewRelease) => {
+                ctx.open_url(egui::OpenUrl::new_tab(&snapshot.release_url))
+            }
+            Some(UpdateChoice::Later) => self.software_updates.open = false,
+            Some(UpdateChoice::Skip) => {
+                self.ux.prefs.skipped_update_version = snapshot.available_version;
+                self.software_updates.open = false;
+                self.save_preferences();
+            }
+            None => {}
+        }
+    }
+    pub(super) fn perform_install_update(&mut self, ctx: &egui::Context) {
+        let mut controller = self.software_updates.controller.take();
+        self.perform_install_update_with(ctx, |guards, args| {
+            controller
+                .as_mut()
+                .ok_or_else(|| "Update checker unavailable".to_string())?
+                .arm_install_after_exit(guards, args)
+        });
+        self.software_updates.controller = controller;
+    }
+    fn perform_install_update_with(
+        &mut self,
+        ctx: &egui::Context,
+        mut arm: impl FnMut(ExitGuards, Vec<OsString>) -> Result<(), String>,
+    ) {
+        let discard = self
+            .software_updates
+            .take_discard(self.session.session_id(), self.session.revision());
+        let guards = ExitGuards {
+            unsaved_changes: self.session.dirty() && !discard,
+            active_jobs: self.update_project_jobs_active(),
+        };
+        if guards.unsaved_changes || guards.active_jobs || self.dialog_open() {
+            self.software_updates.message = Some(
+                if guards.unsaved_changes {
+                    "Save or explicitly discard project changes before installing."
+                } else if guards.active_jobs {
+                    "Finish active project/model jobs before installing."
+                } else {
+                    "Close other dialogs before installing."
+                }
+                .into(),
+            );
+            return;
+        }
+        let path = PathBuf::from(&self.path);
+        let args = if path.is_file() {
+            vec![path.into_os_string()]
+        } else {
+            vec![]
+        };
+        match arm(guards, args) {
+            Ok(()) => {
+                self.allow_close = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            Err(error) => {
+                self.software_updates.message = Some(error);
+                self.software_updates.open = true;
             }
         }
     }
-
-    pub fn take_packaged_version(&mut self) -> Option<String> {
-        self.packaged_version.try_recv().ok().flatten()
+    pub(super) fn pending_action_ui(&mut self, ctx: &egui::Context) {
+        self.pending_action_ui_with(ctx, Self::perform);
     }
-
-    pub fn dismiss(&mut self) {
-        self.dismissed = true;
-    }
-}
-
-pub fn notice(ctx: &eframe::egui::Context, state: &mut State) -> Option<String> {
-    use eframe::egui;
-
-    state.poll();
-    if state.dismissed {
-        return None;
-    }
-    let release = state.release.clone()?;
-    let mut choice = None;
-    egui::Window::new("AetherFlow update available")
-        .id(egui::Id::new("aetherflow-release-update"))
-        .collapsible(false)
-        .resizable(false)
-        .show(ctx, |ui| {
-            choice = draw_notice_contents(ui, &release);
-        });
-    match choice {
-        Some(NoticeChoice::ViewRelease) => {
-            ctx.open_url(egui::OpenUrl::new_tab(&release.page_url));
-            record_notice_choice(state, &release, NoticeChoice::ViewRelease)
+    fn pending_action_ui_with(
+        &mut self,
+        ctx: &egui::Context,
+        mut perform: impl FnMut(&mut Self, Action, &egui::Context),
+    ) {
+        if let Some(action) = self.pending.clone() {
+            egui::Modal::new(egui::Id::new("Unsaved changes")).show(ctx, |ui| {
+                ui.heading("Unsaved changes");
+                ui.label("Save this composition before continuing?");
+                ui.horizontal(|ui| {
+                    if ui.button("Save and continue").clicked() && self.save(false) {
+                        self.pending = None;
+                        perform(self, action.clone(), ctx);
+                    }
+                    if ui.button("Discard changes").clicked() {
+                        self.pending = None;
+                        if matches!(action, Action::InstallUpdate) {
+                            self.software_updates.approve_discard(
+                                self.session.session_id(),
+                                self.session.revision(),
+                            );
+                        }
+                        perform(self, action.clone(), ctx);
+                    }
+                    if ui.button("Cancel").clicked() {
+                        self.pending = None;
+                        self.software_updates.discard_approval = None;
+                    }
+                });
+            });
         }
-        Some(choice) => record_notice_choice(state, &release, choice),
-        None => None,
     }
-}
-
-fn draw_notice_contents(ui: &mut eframe::egui::Ui, release: &Release) -> Option<NoticeChoice> {
-    ui.label(format!("Version {} is available.", release.version));
-    ui.label("Check the system requirements on the official release page before downloading.");
-    ui.label("Download and install the update manually from that page.");
-    if !release.notes.trim().is_empty() {
-        ui.collapsing("Release notes", |ui| {
-            ui.label(&release.notes);
-        });
-    }
-    let mut choice = None;
-    ui.horizontal(|ui| {
-        if ui.button("View release").clicked() {
-            choice = Some(NoticeChoice::ViewRelease);
-        }
-        if ui.button("Later").clicked() {
-            choice = Some(NoticeChoice::Later);
-        }
-        if ui.button("Skip this version").clicked() {
-            choice = Some(NoticeChoice::SkipVersion);
-        }
-    });
-    choice
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Mutex;
-
-    #[test]
-    fn exactly_one_update_checker_backend_is_selected() {
-        assert!(!should_start_manual_checker(true));
-        assert!(should_start_manual_checker(false));
-    }
-
-    struct FixedResponse(Result<Vec<u8>, String>);
-    impl ReleaseTransport for FixedResponse {
-        fn fetch_latest(&self) -> Result<Vec<u8>, String> {
-            self.0.clone()
+    fn snapshot(state: UpdateState) -> Snapshot {
+        Snapshot {
+            state,
+            current_version: "1.02.36".into(),
+            available_version: Some("1.02.37".into()),
+            progress_percent: 42,
+            detail: String::new(),
+            release_url: "https://github.com/danrac/AetherFlow-Standalone/releases".into(),
+            requires_bootstrap: false,
         }
     }
-
-    struct WaitingResponse(Mutex<mpsc::Receiver<Result<Vec<u8>, String>>>);
-    impl ReleaseTransport for WaitingResponse {
-        fn fetch_latest(&self) -> Result<Vec<u8>, String> {
-            self.0.lock().unwrap().recv().unwrap()
-        }
-    }
-
-    fn empty_state() -> State {
-        let (_result_send, result) = mpsc::channel();
-        let (_version_send, packaged_version) = mpsc::channel();
-        State {
-            result,
-            packaged_version,
-            release: None,
-            dismissed: false,
-            // This fixture has no producer; mark it settled so poll() does not
-            // treat the intentionally dropped test sender as an empty result.
-            complete: true,
-        }
-    }
-
-    fn response(tag: &str) -> Vec<u8> {
-        serde_json::json!({
-            "draft": false,
-            "prerelease": false,
-            "tag_name": tag,
-            "html_url": format!("{RELEASE_PAGE_PREFIX}{tag}"),
-            "body": "Release notes",
-            "assets": [{
-                "browser_download_url": format!("https://github.com/danrac/AetherFlow-Standalone/releases/download/{tag}/AetherFlow.zip")
-            }]
-        })
-        .to_string()
-        .into_bytes()
-    }
-
-    #[test]
-    fn only_newer_stable_release_with_a_download_asset_is_reported() {
-        let transport = FixedResponse(Ok(response("v1.2.23")));
-        let found = check_with(&transport, "1.02.22").unwrap();
-        assert_eq!(found.version, "1.2.23");
-        assert!(check_with(&transport, "1.2.23").is_none());
-        assert!(check_with(&FixedResponse(Ok(response("v1.2.22"))), "1.02.22").is_none());
-        assert!(check_with(&FixedResponse(Ok(response("v0.21.0"))), "1.02.22").is_none());
-        assert!(check_with(&FixedResponse(Ok(response("v1.3.0-beta.1"))), "1.02.22").is_none());
-    }
-
-    #[test]
-    fn malformed_offline_incompatible_and_unofficial_responses_are_quiet() {
-        assert!(check_with(&FixedResponse(Err("offline".into())), "1.0.0").is_none());
-        assert!(check_with(&FixedResponse(Ok(b"not json".to_vec())), "1.0.0").is_none());
-        let mut release = response("v2.0.0");
-        let mut value: serde_json::Value = serde_json::from_slice(&release).unwrap();
-        value["html_url"] = "https://example.com/release".into();
-        release = serde_json::to_vec(&value).unwrap();
-        assert!(check_with(&FixedResponse(Ok(release)), "1.0.0").is_none());
-        let no_assets = FixedResponse(Ok(serde_json::json!({
-            "draft": false, "prerelease": false, "tag_name": "v2.0.0",
-            "html_url": format!("{RELEASE_PAGE_PREFIX}v2.0.0"), "body": "Release notes", "assets": []
-        }).to_string().into_bytes()));
-        assert!(check_with(&no_assets, "1.0.0").is_none());
-    }
-
-    #[test]
-    fn semantic_comparison_handles_prereleases_and_packaged_zero_padding() {
-        assert_eq!(Version::parse("1.02.22"), Version::parse("1.2.22"));
-        assert!(Version::parse("1.2.3-beta.2").unwrap() < Version::parse("1.2.3").unwrap());
-        assert!(Version::parse("1.2.3-beta.2").unwrap() < Version::parse("1.2.3-beta.11").unwrap());
-        assert_eq!(
-            Version::parse("1.2.3+build.5"),
-            Version::parse("1.2.3+build.8")
+    fn frame(
+        ctx: &egui::Context,
+        snapshot: &Snapshot,
+        block: Option<&str>,
+        events: Vec<egui::Event>,
+    ) -> (Option<UpdateChoice>, Vec<(String, egui::Pos2)>) {
+        let mut choice = None;
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(640., 500.),
+                )),
+                events,
+                ..Default::default()
+            },
+            |root| {
+                egui::CentralPanel::default()
+                    .show(root, |ui| choice = update_controls(ui, snapshot, block));
+            },
         );
+        let labels = output
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) => Some((
+                    text.galley.text().into(),
+                    text.pos + text.galley.rect.center().to_vec2(),
+                )),
+                _ => None,
+            })
+            .collect();
+        output.textures_delta.clear();
+        (choice, labels)
     }
-
-    #[test]
-    fn packaged_version_uses_bundle_info_and_rejects_missing_or_invalid_metadata() {
-        let executable = Path::new("/Applications/AetherFlow.app/Contents/MacOS/aetherflow-studio");
-        assert_eq!(
-            app_bundle_info_plist(executable),
-            Some(PathBuf::from(
-                "/Applications/AetherFlow.app/Contents/Info.plist"
-            ))
+    fn click(
+        ctx: &egui::Context,
+        snapshot: &Snapshot,
+        block: Option<&str>,
+        label: &str,
+    ) -> Option<UpdateChoice> {
+        let (_, labels) = frame(ctx, snapshot, block, vec![]);
+        let pos = labels
+            .iter()
+            .find(|(text, _)| text == label)
+            .unwrap_or_else(|| panic!("missing button {label}"))
+            .1;
+        frame(
+            ctx,
+            snapshot,
+            block,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Default::default(),
+                },
+            ],
         );
-        assert_eq!(
-            bundle_version_from_output(b"1.02.23\n").as_deref(),
-            Some("1.02.23")
-        );
-        assert!(bundle_version_from_output(b"").is_none());
-        assert!(bundle_version_from_output(b"1.02.invalid").is_none());
-        assert!(bundle_version_from_output(&[b'1'; 129]).is_none());
+        frame(
+            ctx,
+            snapshot,
+            block,
+            vec![egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: Default::default(),
+            }],
+        )
+        .0
     }
-
     #[test]
-    fn skip_suppresses_only_the_selected_release_version() {
-        let release = check_with(&FixedResponse(Ok(response("v1.2.23"))), "1.02.22").unwrap();
-        assert!(filter_skipped(Some(release.clone()), Some("1.2.23")).is_none());
+    fn update_buttons_require_explicit_click_and_respect_install_guards() {
+        let ctx = egui::Context::default();
+        let available = snapshot(UpdateState::Available);
+        assert_eq!(frame(&ctx, &available, None, vec![]).0, None);
         assert_eq!(
-            filter_skipped(Some(release.clone()), Some("1.2.22")),
-            Some(release)
+            click(&ctx, &available, None, "Download update"),
+            Some(UpdateChoice::Download)
         );
-    }
-
-    #[test]
-    fn startup_check_is_async_and_offline_completion_is_silent() {
-        let (response_send, response_receive) = mpsc::channel();
-        let transport = Arc::new(WaitingResponse(Mutex::new(response_receive)));
-        let (started_send, started_receive) = mpsc::channel();
-        thread::spawn(move || {
-            let state = State::start_with_transport(
-                eframe::egui::Context::default(),
-                "1.02.22".into(),
-                None,
-                transport,
-                false,
-            );
-            let _ = started_send.send(state);
-        });
-        let mut state = started_receive
-            .recv_timeout(Duration::from_secs(5))
-            .expect("startup state must return while the injected network request is blocked");
-        state.poll();
-        assert!(
-            !state.complete,
-            "the blocked network response must not block startup"
-        );
-        response_send.send(Err("offline".into())).unwrap();
-
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while !state.complete && Instant::now() < deadline {
-            state.poll();
-            thread::sleep(Duration::from_millis(2));
-        }
-        assert!(state.complete, "offline check should finish promptly");
-        assert!(state.release.is_none());
-        assert!(!state.dismissed);
-    }
-
-    #[test]
-    fn later_is_ephemeral_while_skip_returns_a_persistable_version_only() {
-        let release = check_with(&FixedResponse(Ok(response("v1.2.23"))), "1.02.22").unwrap();
-        let mut later_state = empty_state();
-        later_state.release = Some(release.clone());
+        let ready = snapshot(UpdateState::ReadyToRestart);
         assert_eq!(
-            record_notice_choice(&mut later_state, &release, NoticeChoice::Later),
+            click(
+                &ctx,
+                &ready,
+                Some("Active project job"),
+                "Install and restart"
+            ),
             None
         );
-        assert!(later_state.dismissed);
-        assert_eq!(later_state.release, Some(release.clone()));
-
-        let mut later_preferences = super::super::ux::Preferences::default();
-        let reopened_later = serde_json::from_slice::<super::super::ux::Preferences>(
-            &serde_json::to_vec(&later_preferences).unwrap(),
-        )
-        .unwrap();
-        assert!(reopened_later.skipped_update_version.is_none());
-
-        let mut skip_state = empty_state();
-        skip_state.release = Some(release.clone());
-        let version = record_notice_choice(&mut skip_state, &release, NoticeChoice::SkipVersion);
-        assert_eq!(version.as_deref(), Some("1.2.23"));
-        later_preferences.skipped_update_version = version;
-        let reopened_skip = serde_json::from_slice::<super::super::ux::Preferences>(
-            &serde_json::to_vec(&later_preferences).unwrap(),
-        )
-        .unwrap();
         assert_eq!(
-            reopened_skip.skipped_update_version.as_deref(),
-            Some("1.2.23")
+            click(&ctx, &ready, None, "Install and restart"),
+            Some(UpdateChoice::Install)
         );
+        let mut legacy = available;
+        legacy.requires_bootstrap = true;
+        let (_, labels) = frame(&ctx, &legacy, None, vec![]);
+        assert!(!labels
+            .iter()
+            .any(|(label, _)| label == "Download update" || label == "Install and restart"));
+        assert_eq!(
+            click(&ctx, &legacy, None, "View releases"),
+            Some(UpdateChoice::ViewRelease)
+        );
+        let (_, downloading) = frame(&ctx, &snapshot(UpdateState::Downloading), None, vec![]);
+        assert!(!downloading
+            .iter()
+            .any(|(label, _)| label == "Install and restart" || label == "Cancel download"));
     }
-
+    fn studio() -> Studio {
+        let (tx, _) = mpsc::sync_channel(1);
+        let (_, rx) = mpsc::sync_channel(1);
+        Studio::from_parts(tx, rx, std::env::temp_dir())
+    }
     #[test]
-    fn actual_notice_buttons_keep_later_ephemeral_and_persist_skip_choice() {
-        fn draw(
-            ctx: &eframe::egui::Context,
-            state: &mut State,
-            events: Vec<eframe::egui::Event>,
-        ) -> (Option<NoticeChoice>, Vec<(String, eframe::egui::Pos2)>) {
-            let mut choice = None;
-            let mut output = ctx.run_ui(
-                eframe::egui::RawInput {
-                    screen_rect: Some(eframe::egui::Rect::from_min_size(
-                        eframe::egui::Pos2::ZERO,
-                        eframe::egui::vec2(800.0, 600.0),
-                    )),
-                    events,
-                    ..Default::default()
-                },
-                |ui| {
-                    eframe::egui::CentralPanel::default().show(ui, |ui| {
-                        choice = draw_notice_contents(ui, state.release.as_ref().unwrap());
-                    });
-                },
-            );
-            let positions = output
-                .shapes
-                .iter()
-                .filter_map(|shape| match &shape.shape {
-                    eframe::egui::Shape::Text(text) => Some((
-                        text.galley.text().to_owned(),
-                        text.pos + eframe::egui::vec2(4.0, 5.0),
-                    )),
+    fn install_rechecks_dirty_jobs_and_dialogs_before_arming() {
+        let ctx = egui::Context::default();
+        let mut studio = studio();
+        assert!(studio.session.dirty());
+        let mut calls = 0;
+        studio.perform_install_update_with(&ctx, |_, _| {
+            calls += 1;
+            Ok(())
+        });
+        assert_eq!(calls, 0);
+        assert!(!studio.allow_close);
+        studio
+            .software_updates
+            .approve_discard(studio.session.session_id(), studio.session.revision());
+        studio.perform_install_update_with(&ctx, |guards, _| {
+            assert!(!guards.unsaved_changes);
+            calls += 1;
+            Err("test refusal".into())
+        });
+        assert_eq!(calls, 1);
+        assert!(studio.session.dirty());
+        assert!(!studio.allow_close);
+        // Explicit discard cannot be replayed after an unsuccessful arm.
+        studio.perform_install_update_with(&ctx, |_, _| {
+            calls += 1;
+            Ok(())
+        });
+        assert_eq!(calls, 1);
+        studio.session.saved(&studio.session.snapshot());
+        studio.alpha.queue_running = true;
+        studio.perform_install_update_with(&ctx, |_, _| {
+            calls += 1;
+            Ok(())
+        });
+        assert_eq!(calls, 1);
+        studio.alpha.queue_running = false;
+        studio.show_splash = true;
+        studio.perform_install_update_with(&ctx, |_, _| {
+            calls += 1;
+            Ok(())
+        });
+        assert_eq!(calls, 1);
+        studio.show_splash = false;
+        studio.perform_install_update_with(&ctx, |guards, args| {
+            assert!(!guards.unsaved_changes && !guards.active_jobs);
+            assert!(args.is_empty());
+            calls += 1;
+            Ok(())
+        });
+        assert_eq!(calls, 2);
+        assert!(studio.allow_close);
+    }
+    #[test]
+    fn discard_approval_is_bound_to_one_session_revision() {
+        let mut ui = SoftwareUpdateUi::default();
+        ui.approve_discard(7, 3);
+        assert!(!ui.take_discard(7, 4));
+        ui.approve_discard(7, 3);
+        assert!(!ui.take_discard(8, 3));
+        ui.approve_discard(7, 3);
+        assert!(ui.take_discard(7, 3));
+        assert!(!ui.take_discard(7, 3));
+    }
+    #[test]
+    fn actual_unsaved_prompt_cancel_and_discard_gate_update_arming() {
+        for button in ["Cancel", "Discard changes", "Save and continue"] {
+            let ctx = egui::Context::default();
+            let mut studio = studio();
+            let directory = std::env::temp_dir().join(format!(
+                "aetherflow-update-prompt-{}-{}",
+                std::process::id(),
+                button.replace(' ', "-")
+            ));
+            if button == "Save and continue" {
+                std::fs::create_dir_all(&directory).unwrap();
+                let path = directory.join("saved.afp");
+                studio.path = path.display().to_string();
+                studio.target =
+                    Some((studio.path.clone(), storage::SaveTarget::new(path).unwrap()));
+            }
+            studio.action(Action::InstallUpdate, &ctx);
+            assert!(matches!(studio.pending, Some(Action::InstallUpdate)));
+            let mut armed = 0;
+            let mut draw = |events| {
+                let mut output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(800., 600.),
+                        )),
+                        events,
+                        ..Default::default()
+                    },
+                    |_root| {
+                        studio.pending_action_ui_with(&ctx, |studio, action, ctx| {
+                            assert!(matches!(action, Action::InstallUpdate));
+                            studio.perform_install_update_with(ctx, |guards, _| {
+                                assert!(!guards.unsaved_changes && !guards.active_jobs);
+                                armed += 1;
+                                Ok(())
+                            });
+                        })
+                    },
+                );
+                output.textures_delta.clear();
+                output.shapes.iter().find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) if text.galley.text() == button => {
+                        Some(text.pos + text.galley.rect.center().to_vec2())
+                    }
                     _ => None,
                 })
-                .collect();
-            output.textures_delta.clear();
-            (choice, positions)
-        }
-
-        fn click_notice_button(
-            ctx: &eframe::egui::Context,
-            state: &mut State,
-            label: &str,
-        ) -> Option<NoticeChoice> {
-            let (_, positions) = draw(ctx, state, Vec::new());
-            let position = positions
-                .iter()
-                .find(|(text, _)| text == label)
-                .unwrap_or_else(|| panic!("missing notice button {label:?}: {positions:?}"))
-                .1;
-            let mut action = None;
-            for pressed in [true, false] {
-                let events = vec![
-                    eframe::egui::Event::PointerMoved(position),
-                    eframe::egui::Event::PointerButton {
-                        pos: position,
-                        button: eframe::egui::PointerButton::Primary,
-                        pressed,
-                        modifiers: Default::default(),
-                    },
-                ];
-                if let Some(selected) = draw(ctx, state, events).0 {
-                    action = Some(selected);
-                }
+            };
+            draw(vec![]);
+            let pos = draw(vec![]).expect("actual unsaved prompt button");
+            draw(vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Default::default(),
+                },
+            ]);
+            draw(vec![egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: Default::default(),
+            }]);
+            assert!(studio.pending.is_none());
+            assert_eq!(armed, usize::from(button != "Cancel"));
+            assert_eq!(studio.allow_close, button != "Cancel");
+            assert_eq!(studio.session.dirty(), button != "Save and continue");
+            if button == "Save and continue" {
+                assert!(PathBuf::from(&studio.path).is_file());
+                drop(studio);
+                std::fs::remove_dir_all(directory).unwrap();
             }
-            action
         }
-
-        let release = check_with(&FixedResponse(Ok(response("v1.2.23"))), "1.02.22").unwrap();
-        let ctx = eframe::egui::Context::default();
-        let mut later_state = empty_state();
-        later_state.release = Some(release.clone());
-        let mut preferences = super::super::ux::Preferences::default();
-        let before_later = serde_json::to_vec(&preferences).unwrap();
-        let later_action = click_notice_button(&ctx, &mut later_state, "Later");
-        assert_eq!(later_action, Some(NoticeChoice::Later));
-        let later_version = record_notice_choice(&mut later_state, &release, later_action.unwrap());
-        assert!(later_state.dismissed);
-        assert!(!persist_skip_choice(&mut preferences, later_version));
-        assert_eq!(serde_json::to_vec(&preferences).unwrap(), before_later);
-
-        let ctx = eframe::egui::Context::default();
-        let mut skip_state = empty_state();
-        skip_state.release = Some(release.clone());
-        let skip_action = click_notice_button(&ctx, &mut skip_state, "Skip this version");
-        let skip_version = record_notice_choice(&mut skip_state, &release, skip_action.unwrap());
-        assert!(skip_state.dismissed);
-        assert!(persist_skip_choice(&mut preferences, skip_version));
-        let reopened = serde_json::from_slice::<super::super::ux::Preferences>(
-            &serde_json::to_vec(&preferences).unwrap(),
-        )
-        .unwrap();
-        assert_eq!(reopened.skipped_update_version.as_deref(), Some("1.2.23"));
     }
 }

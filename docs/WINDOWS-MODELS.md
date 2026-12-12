@@ -1,5 +1,9 @@
 # Models and runtimes on Windows
 
+This guide describes the **1.02.36 integration candidate**, not a newly qualified
+Windows binary. The published Windows preview and its exact historical checks
+are identified below; current native UI/inference gates remain separate.
+
 Open **Window → Runtime Manager**. The Windows build uses the same card layout,
 search, progress and cancellation controls as macOS. Installation buttons are
 available only when this build has an enrolled install source for that platform.

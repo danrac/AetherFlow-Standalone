@@ -186,6 +186,12 @@ fn run_process(
     }
 }
 
+impl State {
+    pub(super) fn is_running(&self) -> bool {
+        self.job.is_some()
+    }
+}
+
 impl Studio {
     fn storyboard_paths() -> Result<(PathBuf, PathBuf, PathBuf, Option<PathBuf>), String> {
         let project = PathBuf::from(env!("CARGO_MANIFEST_DIR"));

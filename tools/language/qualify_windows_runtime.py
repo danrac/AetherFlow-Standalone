@@ -90,6 +90,16 @@ def tree_files(payload):
             for p in sorted(payload.rglob('*')) if p.is_file()}
 
 
+def verify_translation_with_evidence(output, translated, expected, observations):
+    # Keep failed native results available. This evidence does not change the
+    # independently authored oracle or promote an observed result to a golden.
+    observations['translation'] = {'expected': expected, 'actual': translated,
+        'oracle_match': translated.get('cues') == [expected] and translated.get('language') == 'es'}
+    (output/'inference-observations.json').write_bytes((json.dumps(observations,indent=2,ensure_ascii=False)+'\n').encode('utf-8'))
+    if not observations['translation']['oracle_match']:
+        raise ValueError('Independent translation oracle failed: '+json.dumps(observations['translation'],ensure_ascii=False))
+
+
 def qualify(args):
     if sys.platform != 'win32':
         raise ValueError('Native Windows execution is required; cross-compilation is not inference acceptance')
@@ -124,8 +134,12 @@ def qualify(args):
     translated, translation_seconds = frozen_call(worker, models, {'version': 1, 'operation': 'translate', 'language': 'en', 'cues': [cue]})
     translated = translated['result']
     expected = dict(cue, text=fixture['translation_expected'])
-    if translated['cues'] != [expected] or translated['language'] != 'es':
-        raise ValueError('Independent translation oracle failed')
+    verify_translation_with_evidence(output, translated, expected, {
+        'status': 'observations; qualification requires all independent checks to pass',
+        'worker_sha256': digest(worker),
+        'speech': {'result': speech, 'word_error_rate': wer, 'seconds': speech_seconds},
+        'translation_seconds': translation_seconds,
+    })
     if tree_files(payload) != before:
         raise ValueError('Runtime payload changed during qualification')
     report = {'status': 'pass', 'platform': 'windows-x86_64', 'backend': 'CPU int8, four threads',

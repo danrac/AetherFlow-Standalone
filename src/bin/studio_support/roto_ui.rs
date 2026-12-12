@@ -3906,6 +3906,16 @@ impl Drop for State {
     }
 }
 
+impl State {
+    pub(super) fn is_running(&self) -> bool {
+        self.job.is_some()
+            || self.runtime_locations_task.is_some()
+            || self.caption_operation_task.is_some()
+            || self.library_busy.is_some()
+            || self.backup_job.is_some()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

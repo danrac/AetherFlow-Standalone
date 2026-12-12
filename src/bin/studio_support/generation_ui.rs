@@ -10,7 +10,6 @@ pub struct State {
     long_video: bool,
 }
 impl State {
-    #[cfg(test)]
     pub(super) fn is_running(&self) -> bool {
         self.job.is_some()
     }

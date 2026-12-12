@@ -170,6 +170,12 @@ impl Studio {
     }
 }
 
+impl State {
+    pub(super) fn is_running(&self) -> bool {
+        self.job.is_some()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

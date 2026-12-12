@@ -71,8 +71,11 @@ def main():
                       'caption_runtime::tests::windows_caption_layout',
                       'caption_runtime::tests::package_paths_refuse',
                       'runtime_download::tests::exact_pinned_archive',
-                      'runtime_download::tests::archive_inventory_corruption']:
+                      'runtime_download::tests::archive_inventory_corruption',
+                      'software_update::tests']:
             run(group.replace('::', '-'), ['cargo', 'test', *locked, '--lib', group])
+        run('software-update-ui', ['cargo', 'test', *locked, '--bin',
+                                    'aetherflow-studio', 'release_updates::tests'])
         for test in ['correctness', 'history', 'timeline', 'expressions', 'scripting',
                      'gpu_shader_admission']:
             run(test, ['cargo', 'test', *locked, '--test', test])

@@ -389,6 +389,7 @@ enum Action {
     Recovered(Box<Document>),
     Open(PathBuf),
     Close,
+    InstallUpdate,
 }
 struct KeyDrag {
     layer: String,
@@ -529,7 +530,7 @@ struct Studio {
     show_layers: bool,
     show_help: bool,
     show_splash: bool,
-    update_check: Option<release_updates::State>,
+    software_updates: release_updates::SoftwareUpdateUi,
     app_version: String,
     splash_texture: Option<NativePreviewTexture>,
     splash_logo: Option<NativePreviewTexture>,
@@ -1424,14 +1425,7 @@ impl Studio {
         studio.load_preferences();
         studio.authoring.nodes.open = !studio.ux.prefs.hidden_panels.contains("Node Editor");
         studio.alpha.queue_open = !studio.ux.prefs.hidden_panels.contains("Render Queue");
-        let native_updater_started = release_updates::start_native_updater();
-        if release_updates::should_start_manual_checker(native_updater_started) {
-            studio.update_check = Some(release_updates::State::start(
-                cc.egui_ctx.clone(),
-                studio.app_version.clone(),
-                studio.ux.prefs.skipped_update_version.clone(),
-            ));
-        }
+        studio.initialize_software_updates(&cc.egui_ctx);
         studio.recovery.enabled = true;
         cc.egui_ctx
             .set_zoom_factor(studio.ux.prefs.ui_scale.clamp(0.8, 1.5));
@@ -1483,7 +1477,7 @@ impl Studio {
             show_layers: true,
             show_help: false,
             show_splash: false,
-            update_check: None,
+            software_updates: Default::default(),
             app_version: APP_VERSION.trim().to_owned(),
             splash_texture: None,
             splash_logo: None,
@@ -1746,7 +1740,7 @@ impl Studio {
             self.toggle_authoring_panel(panel);
             return;
         }
-        if self.dialog_open() && !matches!(id, "help" | "diagnostics") {
+        if self.dialog_open() && !matches!(id, "help" | "diagnostics" | "check_updates") {
             return;
         }
         if id == "effect_picker" {
@@ -1981,6 +1975,7 @@ impl Studio {
                 self.workspace_generation += 1;
             }
             "help" => self.show_help = true,
+            "check_updates" => self.check_software_updates(ctx, true),
             "diagnostics" => self.show_diagnostics = true,
             _ => (),
         }
@@ -4181,6 +4176,7 @@ impl Studio {
     }
     fn perform(&mut self, a: Action, ctx: &egui::Context) {
         match a {
+            Action::InstallUpdate => self.perform_install_update(ctx),
             Action::Close => {
                 self.allow_close = true;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -5750,6 +5746,10 @@ impl eframe::App for Studio {
                         }
                     });
                     ui.menu_button("Help", |ui| {
+                        if ui.button("Check for Updates…").clicked() {
+                            ui.close();
+                            self.check_software_updates(&ctx, true);
+                        }
                         if ui.button("AetherFlow Quick Guide").clicked() {
                             ui.close();
                             self.show_help = true;
@@ -5816,40 +5816,10 @@ impl eframe::App for Studio {
         self.storyboard_ui(&ctx);
         self.captions_ui(&ctx);
         self.runtime_manager_window(&ctx);
-        if let Some(a) = self.pending.clone() {
-            egui::Modal::new(egui::Id::new("Unsaved changes")).show(&ctx, |ui| {
-                ui.heading("Unsaved changes");
-                ui.label("Save this composition before continuing?");
-                ui.horizontal(|ui| {
-                    if ui.button("Save and continue").clicked() && self.save(false) {
-                        self.pending = None;
-                        self.perform(a.clone(), &ctx);
-                    }
-                    if ui.button("Discard changes").clicked() {
-                        self.pending = None;
-                        self.perform(a.clone(), &ctx);
-                    }
-                    if ui.button("Cancel").clicked() {
-                        self.pending = None;
-                    }
-                });
-            });
-        }
+        self.software_updates_window(&ctx);
+        self.pending_action_ui(&ctx);
         self.crash_report_notice(&ctx);
         self.splash_ui(&ctx);
-        let (packaged_version, skipped_version) =
-            self.update_check.as_mut().map_or((None, None), |state| {
-                (
-                    state.take_packaged_version(),
-                    release_updates::notice(&ctx, state),
-                )
-            });
-        if let Some(version) = packaged_version {
-            self.app_version = version;
-        }
-        if release_updates::persist_skip_choice(&mut self.ux.prefs, skipped_version) {
-            self.save_preferences();
-        }
         self.color_adjustments
             .cancel_idle_handles(ctx.input(|input| input.pointer.primary_down()));
     }
@@ -6134,6 +6104,7 @@ fn copy_studio_test_package(
 }
 
 fn main() -> eframe::Result {
+    aetherflow_headless::software_update::bootstrap();
     if let Err(error) = aetherflow_headless::app_profile::validate_startup() {
         eprintln!("Could not validate local test profile: {error}");
         std::process::exit(2);
@@ -8464,14 +8435,8 @@ mod tests {
 
         studio.dispatch("add", &ctx);
         let draft = studio.solid_draft.take().expect("solid draft");
-        assert_eq!(
-            draft.width,
-            f64::from(original.document.composition().width)
-        );
-        assert_eq!(
-            draft.height,
-            f64::from(original.document.composition().height)
-        );
+        assert_eq!(draft.width, original.document.composition().width);
+        assert_eq!(draft.height, original.document.composition().height);
         assert_eq!(studio.session.revision(), original.revision);
 
         studio.dispatch("new_comp", &ctx);

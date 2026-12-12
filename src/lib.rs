@@ -8,6 +8,7 @@ pub mod render;
 pub(crate) mod runtime_download;
 pub mod runtime_locations;
 pub mod session;
+pub mod software_update;
 pub mod storage;
 use serde::Serialize;
 #[derive(Debug, Clone, Serialize)]

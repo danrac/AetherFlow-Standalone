@@ -60,6 +60,7 @@ jobs:
             out/caption-windows-build/build-receipt.json
             out/caption-windows-build/payload/dependencies.json
             out/caption-windows-qualification/qualification.json
+            out/caption-windows-qualification/inference-observations.json
             out/caption-windows-distribution/*.tar.gz
             out/caption-windows-distribution/*.json
             out/caption-windows-distribution/SHA256SUMS
