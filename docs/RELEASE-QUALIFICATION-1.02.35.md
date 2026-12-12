@@ -1,112 +1,43 @@
 # Release qualification — 1.02.35 development preview
 
-This source follows the [1.02.34 preparation record](RELEASE-PREPARATION-2026-12-11.md).
-Its old app hashes and validation inventory do not qualify the new source.
-The repository is now public: [AetherFlow Standalone](https://github.com/danrac/AetherFlow-Standalone).
-Full reachable Git history was checked before the visibility change; model
-weights, private signing keys and credentials remain outside Git.
+The [AetherFlow repository](https://github.com/danrac/AetherFlow-Standalone) is public. Reachable Git history was checked before changing visibility; model weights, credentials and private signing keys remain outside Git. Application and runtime release archives contain no model weights. Runtime Manager downloads pinned model files directly from upstream and keeps them outside the signed application, under per-user Application Support by default. See [automatic installation](AUTOMATIC-MODEL-INSTALLATION.md) and [caption downloads](CAPTION-DOWNLOADS.md).
 
-## Automatic installation
+## Exact source and application
 
-Runtime Manager now installs SAM, combined FLUX runtime/models, a runtime-only
-MFLUX package, and speech/translation components. Models default to per-user
-Application Support and remain outside the signed app. Runtime archives contain
-code; weights come directly from pinned upstream sources. See
-[model installation](AUTOMATIC-MODEL-INSTALLATION.md) and
-[caption downloads](CAPTION-DOWNLOADS.md).
+Final source validation passed **1,575 Rust tests, zero failures and 609 ignored tests across 91 result groups**, strict all-target Clippy, formatting, release build, independent reference pixels, invalid-frame refusal and byte repeatability. The final validation source inventory is:
 
-The current catalogs pin the final Developer ID-signed, notarized and stapled
-runtime archives. Original ad-hoc and failed signing attempts are preserved
-locally and are excluded from the final release packages.
-Runtime releases must be prereleases with `make_latest=false` so they do not
-replace the editor in GitHub's latest-release discovery.
+`38a60c872c117b292cd83af2bc57f3e402d3b8741c31c82edd669a3974fdef8d`
 
-## Evidence collected
+Final GPU validation also passed **164 correctness cases and a 60.055-second soak**, completing **4,344 frames with zero device errors**. Its source inventory is `39c617b4097a5b5f2c888ae7fda3f776c6ae6369916cd9ae11fc9a1ce7248066`; differences from the CPU inventory were limited to README and this QA document. Subsequent legacy-upgrade guidance is documentation-only; production code remains frozen.
 
-- FLUX: downloaded all 12 official files (4,619,700,724 bytes) into a fresh cache,
-  with exact size/hash checks and mid-transfer cancellation. A production install
-  transaction extracted, enrolled and bound the frozen runtime and those models,
-  then selected FLUX. Both 128 × 128 and 512 × 512 jobs using the installed private runtime and freshly
-  downloaded models matched their enrolled SHA-256 outputs (18.69s and 20.26s).
-  Both reported native MLX Metal, with CPU image conversion forbidden. No
-  development runtime or CPU image fallback was used.
-- Captions on the host: actual production install downloaded upstream Whisper,
-  VAD and Helsinki translation sources, converted locally, installed and bound
-  both components, and completed the independent phrase workflow with zero word
-  errors and preserved cue IDs/timing.
-- Fresh macOS VM: official Cirrus vanilla Tahoe image, OCI digest
-  `eeec54bfe1f076e27786c5d92b89187a05b1d109b5071eb2dcdf02d596e34640`,
-  macOS 26.6.2 / arm64, 4 GiB RAM, no developer tools, Homebrew or model cache.
-  The acceptance harness used normal per-user storage with no profile override,
-  mounted source, development runtime or injected GPU capabilities. Only the exact
-  model-free caption archive was preseeded because it is not published yet;
-  model sources were downloaded upstream. Installation/binding passed in 114.51s.
-  A 120-second SSH transport timeout interrupted observation after installation;
-  a separate caption-job run then passed: zero errors on the 11-word phrase,
-  in-range word times, Spanish translation and exact preserved cue ID/time range.
-- The VM's native Metal probe completed 1,024 independent integer checks with
-  zero mismatches. Its Apple Paravirtual device lacks Metal 3/4 family admission;
-  the probe does not establish MLX/MPS model compatibility. FLUX refused the
-  VM's insufficient physical memory in 0.017s before downloading model files.
-- UI evidence: actual production widgets rendered through Metal at 1000px and
-  360px, including installation states, plus pointer-driven action/cancellation
-  tests. This remains separate from live desktop acceptance.
+The corrected model-free application is signed by Developer ID team `PJDAZUMP73`. Apple accepted its notarization submission and its ticket is stapled. Its final application inventory is:
 
-Local evidence is under `out/flux-distribution`, `out/caption-download` and
-`out/clean-machine`; these logs and model caches are not Git content. The
-instrumented harness SHA-256 for the VM run was
-`5ad87ef5d27a70ac380a4f6dcb5d2b00f736491799e2fb6b91eaa0c5aa6d03f4`.
+`c608acd1cb790c6f1499ed742db4747c4ea09031e5c4023faee45cf77b895b95`
 
-## Source validation and signing setup
+The corrected candidate is `out/notarization/editor-10235-no-jit/AetherFlow.app`. Its model-free ZIP is **186,859,322 bytes**, SHA-256 `7ab514a16002c201ebde17615488b668a6b98b2db2a1f3e96b8e5b586c58218e`. Fresh extraction preserved all 7,335 inventory entries exactly. ZIP CRC, the model guard, strict/deep signature, notarization verification, stapler validation and host Gatekeeper assessment all passed, with assessments enabled and `source=Notarized Developer ID`. Source and extracted inventories remained unchanged after verification. The archive, checksums and `transport-round-trip.json` are under `out/acceptance/editor-10235-no-jit`. Older signed and notarized candidates remain local failure evidence and do not qualify this corrected application.
 
-Full source validation passed: **1,575 Rust tests, zero failures, 609 ignored
-across 91 result groups**, strict all-target Clippy, formatting, release build,
-independent reference pixels, invalid-frame refusal and byte repeatability.
-The validation source inventory is
-`835feaf82d9af6535093a17e5550e9787d884e549090c00d4402b28a06c577d8`.
-A regular feature-admission test initially referenced an ignored local recovery
-project; it now uses the existing tracked fixture with all assertions retained.
-The failed attempt is retained locally alongside the successful rerun.
+## Runtime and model acceptance
 
-Installer shutdown ownership is complete. Twenty-five UI tests and seven shared
-backend regressions passed, including real process-group cancellation/reaping,
-output limits and timeouts. Finalizers require notarization by default and
-revalidate app signatures/tickets after extracting the actual runtime TAR.
+- **Roto, physical Apple M4 / macOS 26.5.2:** the exact Developer ID-signed corrected helper passed the original two-frame 256 × 256 MPS fixture in **4.89 seconds**, producing 131,072 selection bytes. A real inherited descriptor numbered 4096 was closed while the worker remained alive under a soft descriptor limit of 256. The signed-parent production broker test passed in **16.79 seconds**: the first frame appeared, cancellation returned `Interrupted` before the second frame, scratch was removed and the helper process group was reaped. Model, helper and worker hashes matched enrollment; CPU fallback was disabled. This establishes cancellation and cleanup, not immediate GPU-kernel preemption.
+- **Roto packaging correction:** an earlier hardened helper was killed during an optional Numba/LLVM executable-memory allocation at startup. The corrected GPU-only frozen worker excludes those CPU reference dependencies. Its exact signed helper passes startup and the physical model tests above without adding JIT entitlements. Earlier invalid-page crash reports are preserved.
+- **FLUX:** the production installer fetched all 12 official files (4,619,700,724 bytes), verified their sizes and hashes, installed and bound the signed private runtime, and selected FLUX. Both 128 × 128 and 512 × 512 image jobs matched enrolled output hashes using native MLX Metal, with CPU image conversion forbidden. Mid-transfer cancellation and transaction cleanup passed.
+- **Captions, host:** the signed production package installed both components, fetched upstream Whisper, VAD and Helsinki sources, converted translation locally, and passed transcription and translation with zero errors on the independent 11-word fixture and preserved cue identity/timing.
+- **Captions, anonymous clean VM:** a newly cloned official Cirrus Tahoe image, pinned to OCI digest `eeec54bfe1f076e27786c5d92b89187a05b1d109b5071eb2dcdf02d596e34640`, ran macOS 26.6.2 arm64 with 4 GiB RAM and two CPUs. It had no AetherFlow library, provisioned Python environment, Homebrew, developer tools, service credentials or host mounts. The production API fetched the final signed runtime anonymously from public GitHub and all models upstream, with **no archive or model preseed**, and installed/bound both components in **159.48 seconds** under normal per-user storage. Actual transcription and translation then passed with zero word errors, valid word times and exact preserved cue IDs/times. Strict/deep signature and notarization verification passed on the installed runtime.
 
-A matching Developer ID Application certificate/private key is installed and the
-notarization Keychain profile authenticates successfully. Initial signing attempts
-timed out waiting for local private-key authorization; they are preserved locally.
-The key is now authorized. Apple accepted both final runtime apps with no issues
-in their notarization logs. Both apps have stapled, validated tickets and pass
-Gatekeeper assessment. Finalizers repeated those checks after extracting the
-actual release archives. The caption builder also removes redundant flattened
-Python framework aliases while retaining its private standalone Python library;
-actual conversion, transcription and translation passed after this change.
+The model-free runtime releases are public nonlatest prereleases, so they do not replace the editor in GitHub latest-release discovery. Their finalizers validate signature, stapled ticket and Gatekeeper assessment both before packaging and after extracting the actual release TAR. Model weights are never hosted in these releases.
 
-Native GPU validation passed 164 correctness cases and a 60.005-second soak:
-6,638 completed frames, zero device errors. Its source inventory is
-`5bd0345bb0e61358d6575d4e7ab4929b9e8a2cb85f97a1a70854b16803fe4933`.
-Rust, shader, native-helper and test sources matched the CPU inventory; their
-only differences were CI metadata, this qualification document and ignored
-Finder metadata. Final runtime catalog pins were updated afterward; final source
-validation is being rerun against those pins before editor staging.
+Physical Roto evidence is under `out/qualification/roto-no-jit-10235`, including `physical-host-multiframe-fd-result.json` and `physical-host-signed-parent-cancellation.log`. Final anonymous caption evidence is `out/clean-machine/final-caption-public-summary.json` and its complete JSONL. Signed host runtime evidence is under `out/flux-distribution` and `out/caption-download`. These local evidence and cache directories are excluded from Git.
 
-Both final signed runtimes passed production host installation and jobs in new
-marked profiles. Only their exact unpublished code archives were preseeded.
-FLUX reused the previously real-downloaded model cache and reverified it; both
-Metal image sizes matched their expected hashes with CPU conversion forbidden.
-Caption model sources were downloaded upstream again; installation took 230.707s,
-and transcription had zero phrase word errors with translated cue timing retained.
-These cache-backed code-delivery checks do not claim anonymous public downloads.
+## Clean-system and live UI limits
 
-## Remaining release gates
+The vanilla VM initially had Gatekeeper assessments disabled. After enabling assessments, the notarized app/runtime were rejected because the guest was configured to allow App Store applications only. The cause was confirmed in the guest Settings UI. With user approval, Settings now allows App Store and known developers, and a screenshot confirms that selection. Fresh no-cache Gatekeeper assessments now accept both the exact corrected editor and installed caption runtime as Notarized Developer ID, with assessments enabled. The corrected ZIP hash, strict/deep signature and notarization checks passed. The editor remained alive for 15 seconds in a fresh marked guest profile, then the owned process was stopped. This is CLI launch and trust acceptance, alongside the earlier actual caption jobs; it is not guest GUI or anonymous public editor-download acceptance. Evidence is `out/clean-machine/final-corrected-policy-launch-summary.json`. No private policy database changes, per-app exceptions or assessment bypasses were used.
 
-1. Publish only the final code archives and verify anonymous public downloads.
-2. Build and qualify the exact model-free editor candidate, including live menus,
-   default-folder install/cancel/restart behavior and actual model jobs. Notarize
-   that exact app and validate its packaged/extracted ticket.
-3. Exercise the final public download path on a clean system. Current VM API tests
-   are preliminary dependency evidence, not physical-clean-Mac acceptance or
-   proof of the main GUI executable's Gatekeeper behavior.
+The corrected signed Roto helper passed MPS operator admission in the VM. Full temporal model work returned a controlled `RuntimeError` at both 4 and 8 GiB. At 8 GiB it produced a seed preview but did not complete. Those failures remain recorded independently of the successful physical-host tests. Its disk and failure evidence are preserved; no guest model-completion claim is made.
 
-No final 1.02.35 app release or notarization success is claimed by this record.
+The live foreground Finder launch and welcome dismissal work. Runtime Manager opened from the Window menu, and an actual screenshot shows the two-column model cards. Raising the accessibility window before using raw screenshot coordinates restored interaction after earlier `noWindowsAvailable` tool errors. Live search for “speech” filtered the card; clicking Install speech started downloads and progress; clicking Cancel displayed “Installation cancelled” and restored the enabled install button. The retry in the existing normal profile safely refused an intact older 441-entry caption package because its shared runtime and model inventory differs; no automatic in-place upgrade is implemented. The existing package was preserved. In a fresh marked test profile, accessibility inspection first confirmed the selected empty model library at 0 MiB and 0/3 ready. The completed live installation now shows Speech installed and connected, Transcribe Verified and Translate Verified, 156.2 MiB and 1/3 managed components ready. Both operation rows explicitly report inference unverified; this live result establishes installed-file readiness, not GUI inference. Normal Quit displayed the unsaved-composition prompt; Cancel preserved the project. After saving a task-owned acceptance copy, normal Quit exited with status 0. After restarting the exact same isolated profile, live accessibility inspection confirmed the correct Models path, 156.2 MiB, 1/3 managed components ready, Speech Verified files, and Transcribe/Translate Verified with inference still unverified. **Live caption search, install, cancellation and restart persistence pass**, alongside the two-column layout. This is the bounded Runtime Manager acceptance scope; FLUX installation and generation were verified separately through production APIs, not a full live-button generation workflow. Offscreen Metal widget renders and pointer-driven tests remain separate evidence.
+
+## Preview scope and release handoff
+
+Bundled documentation reflects the staging snapshot and predates these final qualification updates. Current installation limits and acceptance are maintained in the repository documentation; signed app resources were not rewritten afterward. Broader application menus, GUI caption inference and a full live FLUX generation workflow are outside the bounded live acceptance above.
+
+The final editor anonymous public download and quarantine launch path can be checked after a reviewed release is available; the corrected ZIP already passed guest trust and CLI launch checks. Bind the final source commit and publish only assets whose packaging and acceptance receipts agree. This record does not claim a published 1.02.35 editor release or comprehensive GUI acceptance.

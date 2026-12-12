@@ -561,6 +561,7 @@ pub struct State {
     capability_check_started: bool,
     capability_check:
         Option<mpsc::Receiver<Result<aetherflow_headless::roto_broker::HelperCapability, String>>>,
+    capability_task: Option<OwnedRuntimeTask>,
     capability: Option<Result<aetherflow_headless::roto_broker::HelperCapability, String>>,
     caption_package: Option<aetherflow_headless::caption_runtime::PackageStatus>,
     caption_package_check:
@@ -1514,22 +1515,52 @@ impl Studio {
         self.roto.native_texture = None;
     }
 
-    fn ensure_roto_capability_check(&mut self, ctx: &egui::Context) {
-        if !self.roto.capability_check_started {
-            self.roto.capability_check_started = true;
-            let (tx, rx) = mpsc::sync_channel(1);
-            self.roto.capability_check = Some(rx);
-            let ctx = ctx.clone();
-            std::thread::Builder::new()
-                .name("roto-capability-check".into())
-                .spawn(move || {
-                    let result = aetherflow_headless::roto_broker::capability_status()
-                        .map_err(|error| error.to_string());
-                    let _ = tx.send(result);
-                    ctx.request_repaint();
-                })
-                .ok();
+    fn start_roto_capability_check_with(
+        &mut self,
+        ctx: &egui::Context,
+        operation: impl FnOnce(
+                Arc<AtomicBool>,
+            )
+                -> Result<aetherflow_headless::roto_broker::HelperCapability, String>
+            + Send
+            + 'static,
+    ) {
+        if self.roto.capability_check_started {
+            return;
         }
+        self.roto.capability_check_started = true;
+        let (tx, rx) = mpsc::sync_channel(1);
+        self.roto.capability_check = Some(rx);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let worker_cancel = cancel.clone();
+        let ctx = ctx.clone();
+        match std::thread::Builder::new()
+            .name("roto-capability-check".into())
+            .spawn(move || {
+                let result = operation(worker_cancel);
+                ctx.request_repaint();
+                let _ = tx.send(result);
+            }) {
+            Ok(thread) => {
+                self.roto.capability_task = Some(OwnedRuntimeTask {
+                    cancel,
+                    thread: Some(thread),
+                })
+            }
+            Err(error) => {
+                self.roto.capability_check = None;
+                self.roto.capability = Some(Err(format!(
+                    "Could not start the signed MPS helper check: {error}"
+                )));
+            }
+        }
+    }
+
+    fn ensure_roto_capability_check(&mut self, ctx: &egui::Context) {
+        self.start_roto_capability_check_with(ctx, |cancel| {
+            aetherflow_headless::roto_broker::capability_status_with_cancel(&cancel)
+                .map_err(|error| error.to_string())
+        });
         if self.roto.capability.is_none() {
             let received = self
                 .roto
@@ -1539,6 +1570,9 @@ impl Studio {
             if let Some(received) = received {
                 match received {
                     Ok(result) => {
+                        if let Some(task) = self.roto.capability_task.take() {
+                            task.finish();
+                        }
                         self.roto.capability = Some(result);
                         self.roto.capability_check = None;
                     }
@@ -1546,6 +1580,9 @@ impl Studio {
                         ctx.request_repaint_after(Duration::from_millis(200));
                     }
                     Err(mpsc::TryRecvError::Disconnected) => {
+                        if let Some(task) = self.roto.capability_task.take() {
+                            task.finish();
+                        }
                         self.roto.capability =
                             Some(Err("The signed MPS helper check did not complete".into()));
                         self.roto.capability_check = None;
@@ -3668,17 +3705,22 @@ impl Studio {
 }
 impl Drop for State {
     fn drop(&mut self) {
-        for task in [&self.runtime_locations_task, &self.caption_operation_task]
-            .into_iter()
-            .flatten()
+        for task in [
+            &self.runtime_locations_task,
+            &self.caption_operation_task,
+            &self.capability_task,
+        ]
+        .into_iter()
+        .flatten()
         {
             task.cancel();
         }
-        drop(self.runtime_locations_task.take());
-        drop(self.caption_operation_task.take());
         if let Some(job) = &self.job {
             job.cancel.store(true, Ordering::Release);
         }
+        drop(self.runtime_locations_task.take());
+        drop(self.caption_operation_task.take());
+        drop(self.capability_task.take());
         roto_runtime::shutdown();
     }
 }
@@ -4106,7 +4148,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn installer_manual_cancel_and_studio_drop_wait_for_real_child_cleanup() {
+    fn runtime_background_tasks_manual_cancel_and_studio_drop_wait_for_real_child_cleanup() {
         use aetherflow_headless::runtime_locations::{
             ComponentId, ComponentStatus, ImageProvider, Snapshot,
         };
@@ -4181,7 +4223,12 @@ mod tests {
             output.textures_delta.clear();
             position.expect("active install cancellation button")
         }
-        for mode in ["manual", "studio-drop", "caption-slot-drop"] {
+        for mode in [
+            "manual",
+            "studio-drop",
+            "caption-slot-drop",
+            "startup-capability-drop",
+        ] {
             let (tx, _) = mpsc::sync_channel(1);
             let (_, rx) = mpsc::sync_channel(1);
             let mut studio = Studio::from_parts(tx, rx, std::env::temp_dir());
@@ -4207,6 +4254,13 @@ mod tests {
                 studio.roto.caption_operation_task = Some(OwnedRuntimeTask {
                     cancel,
                     thread: Some(thread),
+                });
+            } else if mode == "startup-capability-drop" {
+                let observed = observed.clone();
+                let cleaned = cleaned.clone();
+                studio.start_roto_capability_check_with(&context, move |cancel| {
+                    child_operation(cancel, ready_tx, observed, cleaned)?;
+                    Err("Fixture capability check cancelled".into())
                 });
             } else {
                 let observed = observed.clone();

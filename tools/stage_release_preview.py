@@ -49,7 +49,9 @@ def main():
     documentation = resources / 'Documentation'
     documentation.mkdir(exist_ok=True)
     for name in ('USER-GUIDE.md', 'RUNTIME-MANAGER.md', 'AUTOMATIC-MODEL-INSTALLATION.md',
-                 'CAPTION-DOWNLOADS.md', 'RELEASING.md', 'LIMITATIONS.md'):
+                 'CAPTION-DOWNLOADS.md', 'RELEASE-QUALIFICATION-1.02.35.md',
+                 'RELEASE-PREPARATION-2026-12-11.md', 'NOTARIZATION.md',
+                 'RELEASING.md', 'LIMITATIONS.md'):
         shutil.copy2(staging.ROOT / 'docs' / name, documentation / name)
     metadata = json.loads(subprocess.check_output(
         ['sh', 'tools/cargo.sh', 'metadata', '--offline', '--locked', '--format-version', '1'],

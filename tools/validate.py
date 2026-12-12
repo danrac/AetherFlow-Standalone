@@ -57,10 +57,13 @@ try:
     roto_python = ROOT / '.tooling/roto/venv/bin/python'
     if roto_python.is_file():
         run([str(roto_python), 'tools/roto/test_broker_stdio.py'], 'roto-broker-stdio-lifecycle-tests')
+        run([str(roto_python), '-B', 'tools/roto/test_reference_import_boundary.py'], 'roto-production-import-boundary-tests')
     else:
         commands.append({'argv': ['tools/roto/test_broker_stdio.py'], 'status': 'skipped',
                          'reason': 'pinned Roto development environment is not provisioned'})
         print('[validate] SKIP roto-broker-stdio-lifecycle-tests: pinned Roto development environment is not provisioned', flush=True)
+        commands.append({'argv': ['tools/roto/test_reference_import_boundary.py'], 'status': 'skipped',
+                         'reason': 'pinned Roto development environment is not provisioned'})
     run([sys.executable, 'tests/test_particle_worker_appearance.py'], 'particle-worker-appearance-tests')
     run([sys.executable, 'tools/generation/test_flux_node_worker.py'], 'flux-worker-contract-tests')
     run([sys.executable, 'tools/generation/test_storyboard_flux.py'], 'flux-storyboard-contract-tests')
