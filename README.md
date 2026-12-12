@@ -55,6 +55,7 @@ The source tree includes sample projects; start with [the effects and camera sou
 | Cross-platform development and Windows evidence | [Audit](docs/CROSS-PLATFORM-AUDIT.md) · [Progress](docs/CROSS-PLATFORM-PROGRESS.md) · [Windows handoff](docs/WINDOWS-DEVELOPMENT.md) |
 | 1.02.34 scope, current verification and release status | [Release preparation](docs/RELEASE-PREPARATION-2026-12-11.md) |
 | 1.02.35 automatic installs and remaining release gates | [Release qualification](docs/RELEASE-QUALIFICATION-1.02.35.md) |
+| 1.02.36 updater bootstrap and Windows caption evidence | [Candidate qualification](docs/RELEASE-QUALIFICATION-1.02.36.md) |
 | Candidate packaging, checksums and GitHub draft prereleases | [Releasing](docs/RELEASING.md) |
 | Mac/Windows application updates, release channels, and plugin catalog | [Distribution and updates](docs/DISTRIBUTION-AND-UPDATES.md) |
 | Ownership, validation and rendering | [Architecture](docs/ARCHITECTURE.md) |

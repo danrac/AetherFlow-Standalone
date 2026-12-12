@@ -2,9 +2,11 @@
 
 The Windows 1.02.36 integration candidate has a separate frozen CPU worker,
 media decoder and download catalog. Its native build, pinned upstream conversion,
-English/Spanish inference and model-free archive checks pass. Public catalog
-enrollment and production automatic download/binding acceptance are tracked
-separately; the published older Windows preview does not acquire these features.
+English/Spanish inference and model-free archive checks pass. The notice-complete runtime is published as
+[Windows caption runtime 1.0.2](https://github.com/danrac/AetherFlow-Standalone/releases/tag/runtime-captions-windows-x64-1.0.2)
+and its exact catalog is enrolled. Production automatic download/binding, real EN/ES jobs, restart persistence
+and idempotent reinstall passed in native hosted Windows acceptance; see
+[1.02.36 qualification](RELEASE-QUALIFICATION-1.02.36.md). The published older Windows preview does not acquire these features.
 See [Windows models](WINDOWS-MODELS.md). Mac Developer ID/notarization evidence
 below applies to the Mac runtime.
 

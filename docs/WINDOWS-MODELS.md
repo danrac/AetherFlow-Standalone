@@ -24,7 +24,7 @@ package. Configuration may remain in Roaming AppData while model bytes stay loca
 | --- | --- | --- |
 | SAM 2.1 Small / Roto | **Install model** downloads the pinned checkpoint into `roto-model` and connects it. Processing separately requires a verified Windows GPU runtime. | Verified checkpoint bytes are not Roto inference readiness. A Mac MPS helper cannot supply the Windows runtime. |
 | FLUX.2 Klein 4B | Windows uses the distinct **FLUX CUDA runtime** and CUDA model package. **Install image generator** and existing-folder connection are enabled only when the Windows package is enrolled. | Apple MLX 4-bit files and Mac virtual environments do not qualify a CUDA package. GPU/model-memory requirements must come from the measured Windows release, not the Mac recipe. |
-| Whisper Tiny / OPUS English to Spanish | **Install speech & translation** becomes available when the build includes an enrolled Windows frozen runtime and model manifest. It installs both operations without artist Python or pip. | Installed/verified files remain separate from a successful Transcribe or Translate job. Supported removal/repair follows the package receipt. |
+| Whisper Tiny / OPUS English to Spanish | **Install speech & translation** uses the enrolled Windows 1.0.2 frozen runtime and pinned model manifest in this integration candidate. It installs both operations without artist Python or pip. | Installed/verified files remain separate from a successful Transcribe or Translate job. Supported removal/repair follows the package receipt. |
 | Qwen2.5-Coder 7B / Ollama | Read-only discovery of an existing Ollama model store and executable. The Storyboard consumer is currently compiled for macOS; Windows discovery does not enable an Open or generation action. | Full manifest/blob presence is detection, not model loading, GPU execution or Storyboard acceptance. |
 | Qwen3 text encoder / Z-Image Turbo | A separate image-generation recipe and dependency; it is not the Qwen2.5 planner. Listed under **Additional model families**. | Detected files do not install or qualify a Windows image runtime. |
 | HDRI prompt panorama | Separate from the selected image provider. A compatible generation package must explicitly accept the HDRI operation on Windows. No automatic HDRI download is advertised by this catalog. | A model path alone does not enable HDRI generation. The existing Metal research recipe is not a Windows CUDA qualification. |
@@ -84,6 +84,24 @@ needed in that preview. The current persistence correction must be tested
 without hand editing: first and repeated saves of a folder with spaces, SAM
 install/retry, refresh and app restart, plus junction/reparse refusal cases.
 Those historical DX12 results do not qualify this integration's new code, nor
-SAM, FLUX, caption, Qwen or video inference. Windows GPU hardware is not
-currently available for a new native UI/inference run; do not report those gates
-as passed from cross-compilation, file discovery or the earlier binary's results.
+SAM, FLUX, caption, Qwen or video inference. A Windows NVIDIA PC is not directly available to this agent. Contributor hardware results below apply to their stated source/patches and artifacts; they do not qualify every newer installer or model family.
+
+## Additional contributor hardware evidence
+
+Mordenarts reported further RTX 5080 results for `6fb7417` plus the stated local
+patches: 164 DX12 cases, 6,893 soak frames in 60.007 seconds without device
+errors, and the four production sample frames. Runtime Manager selected a
+Documents folder containing spaces, downloaded SAM, verified it and saved the
+binding without a configuration edit. This is reported evidence for that build,
+not a new run of the final updater-enabled installer.
+[Hardware and Runtime Manager report](https://github.com/danrac/AetherFlow-Standalone/pull/6#issuecomment-7644377671).
+
+The later report verified corrected canonical-path captions against an installed
+package. Its separate frozen FLUX CUDA candidate generated two 128×128 and two
+512×512 PNGs with repeated-byte agreement, CUDA-only active-computation audits
+and 7,990.8 MiB peak allocation. The worker SHA-256 was
+`d559817bd48bbc12ff1f27f7f830bc71af73cc7d58f9c8556f57a8d9a061d7f4`.
+Formal FLUX enrollment still needs an independently reviewed image baseline,
+a distribution artifact and a Studio Image Generator job. The Windows Roto
+worker remains absent.
+[Installed-package and FLUX report](https://github.com/danrac/AetherFlow-Standalone/pull/6#issuecomment-7644480973).
