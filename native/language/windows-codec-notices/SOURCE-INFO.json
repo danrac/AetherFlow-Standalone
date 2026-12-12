@@ -353,6 +353,18 @@
           "sha256": "20e50fe7aae3e56378ebf0417d9de904f55a0e61e4df315333e632a4d3555d95"
         }
       ]
+    },
+    {
+      "name": "vmaf",
+      "provenance_scope": "Primary Netflix VMAF pinned BSD-2-Clause-Patent notice reference for the libvmaf library newly bundled by PyAV18.1.1; exact bundled source revision is not proven.",
+      "primary_notice_bytes_verified": true,
+      "notices": [
+        {
+          "url": "https://raw.githubusercontent.com/Netflix/vmaf/2ac25352d871ec082f157382d5d09c23398ffb26/LICENSE",
+          "file": "vmaf/LICENSE.txt",
+          "sha256": "a6fdb51d02b9dfe198e55534bb8047fe6d756eda117f4ff83de98f92c1952710"
+        }
+      ]
     }
   ],
   "pyav_vendor_metadata_sha256": "4fc381ff601eaf2afa4afd13da7e593c9167bec0545134daed78f80973d7950d",

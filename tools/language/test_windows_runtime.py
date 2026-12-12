@@ -170,21 +170,39 @@ class WindowsRuntimeBoundaries(unittest.TestCase):
 
     def test_windows_runtime_candidate_is_versioned_separately_from_published_catalog(self):
         from package_windows_runtime import ASSET_NAME
-        self.assertEqual(ASSET_NAME,'AetherFlow-Caption-Runtime-1.0.1-Windows-x64.tar.gz')
+        self.assertEqual(ASSET_NAME,'AetherFlow-Caption-Runtime-1.0.2-Windows-x64.tar.gz')
         predecessor=json.loads((ROOT/'native/language/windows-predecessor-1.0.0.json').read_bytes())
         # The published predecessor is retained independently of future catalog enrollment.
         self.assertEqual(predecessor['target_os'],'windows')
         self.assertEqual(predecessor['target_arch'],'x86_64')
         self.assertEqual(len(predecessor['entries']),680)
+        successor=json.loads((ROOT/'native/language/windows-predecessor-1.0.1.json').read_bytes())
+        self.assertEqual(len(successor['entries']),678)
+        self.assertEqual(successor['target_os'],'windows')
         info=json.loads((ROOT/'native/language/windows-codec-notices/SOURCE-INFO.json').read_bytes())
         self.assertEqual(info['pyav_version'],'18.1.1')
         self.assertIn('/8.1.3-1/',info['pyav_vendor_asset_reference'])
+
+    def test_codec_notice_closure_refuses_new_or_unenrolled_libraries(self):
+        from build_windows_runtime import validate_codec_notice_closure
+        info=json.loads((ROOT/'native/language/windows-codec-notices/SOURCE-INFO.json').read_bytes())
+        with tempfile.TemporaryDirectory() as folder:
+            directory=Path(folder)
+            (directory/'libvmaf-example.dll').write_bytes(b'binary')
+            validate_codec_notice_closure(directory,info)
+            incomplete=json.loads(json.dumps(info))
+            incomplete['runtime_support_notice_references']=[r for r in incomplete['runtime_support_notice_references'] if r['name']!='vmaf']
+            with self.assertRaisesRegex(ValueError,'no enrolled upstream notice'):
+                validate_codec_notice_closure(directory,incomplete)
+            (directory/'unknown-new-codec.dll').write_bytes(b'binary')
+            with self.assertRaisesRegex(ValueError,'unknown-new-codec'):
+                validate_codec_notice_closure(directory,info)
 
     def test_runtime_support_notices_preserve_primary_bytes_and_provenance_scope(self):
         import hashlib
         root=ROOT/'native/language/windows-codec-notices'
         records=json.loads((root/'SOURCE-INFO.json').read_bytes())['runtime_support_notice_references']
-        self.assertEqual({r['name'] for r in records},{'gcc-runtime','mingw-winpthreads','libiconv','zlib'})
+        self.assertEqual({r['name'] for r in records},{'gcc-runtime','mingw-winpthreads','libiconv','zlib','vmaf'})
         for record in records:
             self.assertTrue(record['primary_notice_bytes_verified'])
             self.assertTrue(record['provenance_scope'])

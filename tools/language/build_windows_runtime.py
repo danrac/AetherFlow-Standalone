@@ -48,6 +48,28 @@ def strip_upstream_weights(runtime):
             path.unlink()
 
 
+def validate_codec_notice_closure(directory, source_info):
+    aliases = {
+        'avcodec': 'ffmpeg', 'avdevice': 'ffmpeg', 'avfilter': 'ffmpeg',
+        'avformat': 'ffmpeg', 'avutil': 'ffmpeg', 'swresample': 'ffmpeg', 'swscale': 'ffmpeg',
+        'libdav1d': 'dav1d', 'libgcc_s_seh': 'gcc-runtime', 'libstdc++': 'gcc-runtime',
+        'libiconv': 'libiconv', 'libmp3lame': 'lame', 'libopencore-amrnb': 'opencore-amr',
+        'libopencore-amrwb': 'opencore-amr', 'libopus': 'opus', 'libsharpyuv': 'webp',
+        'libsvtav1enc': 'libsvtav1', 'libvpl': 'libvpl', 'libvpx': 'vpx',
+        'libwebp': 'webp', 'libwebpmux': 'webp', 'libwinpthread': 'mingw-winpthreads',
+        'libx264': 'x264', 'libx265': 'x265', 'zlib1': 'zlib', 'libvmaf': 'vmaf',
+    }
+    references = {record['name'] for record in source_info['sources'] +
+                  source_info['runtime_support_notice_references'] if record.get('notices')}
+    if not directory.is_dir():
+        raise ValueError('Bundled PyAV codec directory is missing')
+    for binary in directory.glob('*.dll'):
+        matching = [component for alias, component in aliases.items()
+                    if binary.name.lower().startswith(alias + '-')]
+        if not matching or not set(matching).issubset(references):
+            raise ValueError('Bundled codec has no enrolled upstream notice reference: ' + binary.name)
+
+
 def record_notices(payload):
     notices = payload / 'notices'
     shutil.copytree(ROOT / 'native/language/notices/upstream', notices / 'upstream')
@@ -88,6 +110,7 @@ def record_notices(payload):
         for notice in source['notices']:
             if digest(codec_notices / notice['file']) != notice['sha256']:
                 raise ValueError('Windows runtime support notice differs from its primary source')
+    validate_codec_notice_closure(payload / 'afs-language/_internal/av.libs', codec_source_info)
     shutil.copytree(codec_notices, notices / 'windows-codecs')
     import av
     from av._core import library_meta

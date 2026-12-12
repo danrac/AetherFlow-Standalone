@@ -22,7 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from build_windows_runtime import new_output
 from qualify_windows_runtime import tree_files
 
-ASSET_NAME = 'AetherFlow-Caption-Runtime-1.0.1-Windows-x64.tar.gz'
+ASSET_NAME = 'AetherFlow-Caption-Runtime-1.0.2-Windows-x64.tar.gz'
 
 
 def runtime_entries(payload):
@@ -111,7 +111,7 @@ def package(args):
     archive = output / ASSET_NAME
     archive_payload(payload, archive, entries)
     opus = json.loads((ROOT / 'native/language/opus-source.json').read_text())
-    catalog = {'format': 1, 'runtime': {'name': 'Windows x64 CPU caption runtime 1.0.1', 'url': args.base_url.rstrip('/') + '/' + ASSET_NAME,
+    catalog = {'format': 1, 'runtime': {'name': 'Windows x64 CPU caption runtime 1.0.2', 'url': args.base_url.rstrip('/') + '/' + ASSET_NAME,
                 'bytes': archive.stat().st_size, 'sha256': sha256(archive)},
                'runtime_files': [{'path': e['path'], 'bytes': e['size'], 'sha256': e['sha256'], 'executable': False}
                                  for e in entries if e['kind'] == 'file'],
@@ -134,5 +134,5 @@ if __name__ == '__main__':
     parser.add_argument('--payload', type=Path, required=True)
     parser.add_argument('--qualification', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
-    parser.add_argument('--base-url', default='https://github.com/danrac/AetherFlow-Standalone/releases/download/runtime-captions-windows-x64-1.0.1')
+    parser.add_argument('--base-url', default='https://github.com/danrac/AetherFlow-Standalone/releases/download/runtime-captions-windows-x64-1.0.2')
     package(parser.parse_args())

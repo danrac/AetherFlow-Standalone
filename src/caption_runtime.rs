@@ -363,6 +363,10 @@ fn install_component_with_hook(
 // Hashes cover normalized receipts (including model hashes), for each supported
 // component subset. A self-authored receipt is not upgrade authorization.
 const UPGRADE_PREDECESSORS: &[&str] = &[
+    // Owner-published Windows 1.0.1; transcribe, translate, and combined receipts.
+    "cf3a1378a7d1700c64ba2fe0b4f3375813c17ff2e85ff86071d2e8ef3f928008",
+    "ed421a10b4e87bcff78b18bc4f6fd44974a0298f50eea98c564ed905f6225d25",
+    "3114264209c5da40654decd1d0cefd3d313cbea75c1a3fd6774889201b850ad7",
     // Published Windows 1.0.0; transcribe, translate, and combined receipts.
     "40af8295d58ff5d61f0b46e0cccf8af74ed2d200c6e0e339ba7f7c73af1bd346",
     "5b91651f55f7edc1193410f590fe97e16f4bb528ea34685dbcb3339b90bbe91d",
@@ -2511,13 +2515,22 @@ mod tests {
 
     #[test]
     fn published_windows_100_receipt_lineage_is_explicit_and_content_bound() {
-        // Keep the immutable published catalog lineage when the active catalog
-        // advances. Deserialize directly so this Windows inventory can also be
-        // checked on Mac without applying Mac's smaller package-size limits.
-        let published: Manifest = serde_json::from_str(include_str!(
+        assert_published_windows_receipt_lineage(include_str!(
             "../native/language/windows-predecessor-1.0.0.json"
-        ))
-        .unwrap();
+        ));
+    }
+
+    #[test]
+    fn published_windows_101_receipt_lineage_is_explicit_and_content_bound() {
+        assert_published_windows_receipt_lineage(include_str!(
+            "../native/language/windows-predecessor-1.0.1.json"
+        ));
+    }
+
+    fn assert_published_windows_receipt_lineage(source: &str) {
+        // Deserialize directly so Mac also checks the immutable Windows
+        // inventories without applying Mac's smaller package-size limits.
+        let published: Manifest = serde_json::from_str(source).unwrap();
         assert_eq!(published.target_os, "windows");
         assert_eq!(published.target_arch, "x86_64");
         for components in [
