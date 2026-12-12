@@ -46,6 +46,7 @@ try:
     run([sys.executable, 'tools/test_source_inventory.py'], 'inventory-tests')
     run([sys.executable, 'tools/test_package_release.py'], 'release-packaging-tests')
     run([sys.executable, 'tools/test_notarize_release.py'], 'notarization-policy-tests')
+    run([sys.executable, 'tools/test_package_app_updates.py'], 'app-update-packaging-tests')
     run([sys.executable, 'tools/language/test_prepare_opus.py'], 'caption-source-preparation-tests')
     run([sys.executable, 'tools/test_distribution_metadata.py'], 'distribution-metadata-tests')
     run([sys.executable, 'tools/test_build_local_test.py'], 'local-app-staging-tests')

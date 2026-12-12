@@ -18,7 +18,15 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
+// The measured Windows PyAV/CPU runtime plus pinned models has 621 entries
+// and 411,720,204 bytes. Keep its bounded envelope separate from the Mac one.
+#[cfg(target_os = "windows")]
+pub const MAX_ENTRIES: usize = 1024;
+#[cfg(not(target_os = "windows"))]
 pub const MAX_ENTRIES: usize = 512;
+#[cfg(target_os = "windows")]
+pub const MAX_BYTES: u64 = 512 * 1024 * 1024;
+#[cfg(not(target_os = "windows"))]
 pub const MAX_BYTES: u64 = 350 * 1024 * 1024;
 const MANIFEST_NAME: &str = "install-manifest.json";
 const MANIFEST_MAX_BYTES: u64 = 1024 * 1024;
@@ -1399,7 +1407,10 @@ fn parse_manifest(bytes: &[u8]) -> Result<Manifest, String> {
                     .checked_add(entry.size)
                     .ok_or("Caption package size overflow")?;
                 if total_bytes > MAX_BYTES {
-                    return Err("Caption package exceeds the 350 MiB limit".into());
+                    return Err(format!(
+                        "Caption package exceeds the {} MiB limit",
+                        MAX_BYTES / (1024 * 1024)
+                    ));
                 }
             }
             "dir" if entry.size == 0 && entry.sha256.is_none() => {}

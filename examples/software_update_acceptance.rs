@@ -85,7 +85,7 @@ fn run() -> Result<(), String> {
             PathBuf::from(arg("--receipt").ok_or("--receipt is required for fixture update")?);
         let restart_receipt = arg("--restart-receipt").ok_or("--restart-receipt is required")?;
         let source = FileSource::new(PathBuf::from(feed));
-        let updater = UpdateManager::new(source, None, None).map_err(|e| e.to_string())?;
+        let updater = UpdateManager::new(source.clone(), None, None).map_err(|e| e.to_string())?;
         let info = match updater.check_for_updates().map_err(|e| e.to_string())? {
             UpdateCheck::UpdateAvailable(info) => info,
             _ => return Err("Fixture has no newer available version".into()),
@@ -99,13 +99,25 @@ fn run() -> Result<(), String> {
         {
             return Err("Fixture update identity/version/hash refused".into());
         }
-        updater
-            .download_updates(&info, None)
-            .map_err(|e| e.to_string())?;
         let locator = velopack::locator::auto_locate_app_manifest(
             velopack::locator::LocationContext::FromCurrentExe,
         )
         .map_err(|e| e.to_string())?;
+        #[cfg(target_os = "windows")]
+        {
+            use velopack::sources::UpdateSource;
+            // Exercise the exact production cache transaction, including its
+            // refusal to rewrite the installed Update.exe during a download.
+            software_update::cache_full_package(&locator.get_packages_dir(), asset, |path| {
+                source
+                    .download_release_entry(asset, path, None)
+                    .map_err(|e| e.to_string())
+            })?;
+        }
+        #[cfg(not(target_os = "windows"))]
+        updater
+            .download_updates(&info, None)
+            .map_err(|e| e.to_string())?;
         let cached = locator.get_packages_dir().join(&asset.FileName);
         let (bytes, hash) = file_digest(&cached)?;
         if bytes != asset.Size || !hash.eq_ignore_ascii_case(&asset.SHA256) {

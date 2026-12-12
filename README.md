@@ -38,6 +38,8 @@ Use [GitHub Releases](https://github.com/danrac/AetherFlow-Standalone/releases) 
 
 Models are separate from application downloads. Runtime Manager manages model locations and supported install/binding actions; see the [Runtime Manager guide](docs/RUNTIME-MANAGER.md). App replacement preserves models stored in the user's support folder. Recognized older managed caption packages upgrade automatically; unknown or modified packages are preserved and require supported removal or a fresh library. See [releasing](docs/RELEASING.md) for candidate packaging, checksums, draft prereleases, and remaining signing/acceptance requirements, or [build from source](docs/BUILDING.md) for development.
 
+The next development candidate adds **Help → Check for updates** on Mac and Windows, background launch checks, and explicit download/install/restart controls. Existing published ZIPs require a one-time installation of an update-enabled package. Native updater acceptance and publication are still pending; see [application updates](docs/DISTRIBUTION-AND-UPDATES.md). Windows model availability and setup are documented separately in [Windows models](docs/WINDOWS-MODELS.md).
+
 The source tree includes sample projects; start with [the effects and camera source sample](examples/effects-camera-playground.json).
 
 ## Documentation
@@ -54,7 +56,7 @@ The source tree includes sample projects; start with [the effects and camera sou
 | 1.02.34 scope, current verification and release status | [Release preparation](docs/RELEASE-PREPARATION-2026-12-11.md) |
 | 1.02.35 automatic installs and remaining release gates | [Release qualification](docs/RELEASE-QUALIFICATION-1.02.35.md) |
 | Candidate packaging, checksums and GitHub draft prereleases | [Releasing](docs/RELEASING.md) |
-| Alpha/beta distribution, opt-in updates, and future plugin catalog | [Distribution and updates](docs/DISTRIBUTION-AND-UPDATES.md) |
+| Mac/Windows application updates, release channels, and plugin catalog | [Distribution and updates](docs/DISTRIBUTION-AND-UPDATES.md) |
 | Ownership, validation and rendering | [Architecture](docs/ARCHITECTURE.md) |
 | Alpha scope and missing features | [Known limits](docs/LIMITATIONS.md) |
 | Crash reports and local diagnostics | [Crash reports](docs/CRASH-REPORTS.md) |

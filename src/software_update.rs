@@ -360,6 +360,84 @@ fn validate_asset<T: FromStr + PartialOrd>(
     Ok(())
 }
 
+/// Cache a full package without touching the installed updater executable.
+/// Velopack 1.2.161 download_updates rewrites Update.exe non-atomically on
+/// Windows. Its public source API avoids that side effect, so ordinary process
+/// shutdown can interrupt network work safely. The installed SDK helper remains
+/// the pinned package bootstrap version until the explicit apply operation.
+#[doc(hidden)]
+#[cfg(any(target_os = "windows", test))]
+pub fn cache_full_package(
+    directory: &std::path::Path,
+    asset: &velopack::VelopackAsset,
+    download: impl FnOnce(&std::path::Path) -> Result<(), String>,
+) -> Result<(), String> {
+    use std::{fs, sync::atomic::AtomicBool};
+    // The public acceptance fixture shares this primitive, but it must never
+    // turn a malformed package name into a write outside the SDK cache.
+    if asset.PackageId != APP_ID
+        || asset.Type != "Full"
+        || !asset.FileName.ends_with("-full.nupkg")
+        || asset
+            .FileName
+            .bytes()
+            .any(|b| !b.is_ascii_alphanumeric() && !b"-_.+".contains(&b))
+        || asset.SHA256.len() != 64
+        || !asset.SHA256.bytes().all(|b| b.is_ascii_hexdigit())
+        || asset.Size == 0
+        || asset.Size > MAX_PACKAGE_BYTES
+    {
+        return Err(
+            "Update cache requires a bounded full package identity, name and SHA-256".into(),
+        );
+    }
+    fs::create_dir_all(directory).map_err(|e| e.to_string())?;
+    let target = directory.join(&asset.FileName);
+    let verify = |path: &std::path::Path| {
+        crate::runtime_download::verify_file(
+            path,
+            asset.Size,
+            &asset.SHA256.to_ascii_lowercase(),
+            &AtomicBool::new(false),
+        )
+    };
+    match fs::symlink_metadata(&target) {
+        Ok(metadata) => {
+            if !metadata.is_file() || metadata.file_type().is_symlink() {
+                return Err("Update cache target is not a regular package file".into());
+            }
+            if verify(&target).is_ok() {
+                return Ok(());
+            }
+            // This exact checked cache name belongs to this update. A corrupt
+            // prior package is replaceable; it must not poison all later retries.
+            fs::remove_file(&target).map_err(|e| e.to_string())?;
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.to_string()),
+    }
+    struct Staged(std::path::PathBuf);
+    impl Drop for Staged {
+        fn drop(&mut self) {
+            let _ = fs::remove_file(&self.0);
+        }
+    }
+    let staged = Staged(directory.join(format!(
+        ".aetherflow-update-{}.partial",
+        uuid::Uuid::new_v4()
+    )));
+    download(&staged.0)?;
+    verify(&staged.0)?;
+    // Windows rename does not replace a concurrently published destination.
+    // Reuse it only after the same independent verification.
+    if let Err(error) = fs::rename(&staged.0, &target) {
+        if verify(&target).is_err() {
+            return Err(error.to_string());
+        }
+    }
+    Ok(())
+}
+
 #[derive(Default)]
 struct SdkBackend {
     check_manager: Option<UpdateManager>,
@@ -495,7 +573,32 @@ impl Backend for SdkBackend {
         // SDK checksum/size verification completes before ReadyToRestart. The
         // progress receiver is owned and joined before returning to the UI.
         thread::scope(|scope| {
-            let download = scope.spawn(|| manager.download_updates(pending, Some(sender)));
+            let download = scope.spawn(|| -> Result<(), String> {
+                #[cfg(target_os = "windows")]
+                {
+                    use velopack::sources::UpdateSource;
+                    let source = HttpSource::new_with_options(
+                        self.target.expect("initialized target").feed,
+                        HttpOptions {
+                            TimeoutMilliseconds: DOWNLOAD_TIMEOUT_MS,
+                            ..Default::default()
+                        },
+                    );
+                    let directory = self
+                        .packages_dir
+                        .as_ref()
+                        .ok_or("Update cache unavailable")?;
+                    cache_full_package(directory, &pending.TargetFullRelease, |path| {
+                        source
+                            .download_release_entry(&pending.TargetFullRelease, path, Some(sender))
+                            .map_err(|e| e.to_string())
+                    })
+                }
+                #[cfg(not(target_os = "windows"))]
+                manager
+                    .download_updates(pending, Some(sender))
+                    .map_err(|e| e.to_string())
+            });
             for value in receiver {
                 progress(value.clamp(0, 100) as u8);
             }
@@ -862,6 +965,63 @@ mod tests {
         backend.verify_cached_package().unwrap();
         std::fs::write(&path, b"bad").unwrap();
         assert!(backend.verify_cached_package().is_err());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn windows_cache_download_interruption_preserves_helper_and_retry_repairs_cache() {
+        use velopack::sources::{FileSource, UpdateSource};
+        let root =
+            std::env::temp_dir().join(format!("afs-update-safe-cache-{}", uuid::Uuid::new_v4()));
+        let packages = root.join("packages");
+        let feed = root.join("feed");
+        std::fs::create_dir_all(&feed).unwrap();
+        let helper = root.join("Update.exe");
+        std::fs::write(&helper, b"installed pinned SDK helper").unwrap();
+        let mut asset = asset();
+        asset.Size = 3;
+        asset.SHA256 = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad".into();
+        let target = packages.join(&asset.FileName);
+        // Ordinary quit can stop here: only an unpublished unique cache file
+        // has been written. No SDK helper extraction occurs in this path.
+        assert!(cache_full_package(&packages, &asset, |path| {
+            std::fs::write(path, b"a").unwrap();
+            assert!(!target.exists());
+            assert_eq!(
+                std::fs::read(&helper).unwrap(),
+                b"installed pinned SDK helper"
+            );
+            Err("interrupted download".into())
+        })
+        .is_err());
+        assert!(!target.exists());
+        assert_eq!(std::fs::read_dir(&packages).unwrap().count(), 0);
+        assert!(cache_full_package(&packages, &asset, |path| {
+            std::fs::write(path, b"bad").unwrap();
+            Ok(())
+        })
+        .is_err());
+        assert!(!target.exists(), "bad digest must never publish a package");
+        // A damaged finalized cache from an earlier run must not prevent a
+        // fresh source download, unlike SDK download_updates's exists shortcut.
+        std::fs::write(&target, b"bad").unwrap();
+        std::fs::write(feed.join(&asset.FileName), b"abc").unwrap();
+        let source = FileSource::new(feed);
+        cache_full_package(&packages, &asset, |path| {
+            source
+                .download_release_entry(&asset, path, None)
+                .map_err(|e| e.to_string())
+        })
+        .unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"abc");
+        assert_eq!(
+            std::fs::read(&helper).unwrap(),
+            b"installed pinned SDK helper"
+        );
+        cache_full_package(&packages, &asset, |_| {
+            panic!("verified cache should be reused")
+        })
+        .unwrap();
+        assert_eq!(std::fs::read_dir(&packages).unwrap().count(), 1);
         std::fs::remove_dir_all(root).unwrap();
     }
 }
