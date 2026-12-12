@@ -425,9 +425,9 @@ pub(crate) fn extract_verified_tar(
         .map(|f| (f.path.clone(), f))
         .collect::<BTreeMap<_, _>>();
     if expected.len() != files.len()
-        || files
-            .iter()
-            .any(|f| !safe_relative(&f.path) || !digest_valid(&f.sha256))
+        || files.iter().any(|f| {
+            !safe_relative(&f.path) || !digest_valid(&f.sha256) || (f.executable && f.bytes == 0)
+        })
     {
         return Err("Runtime archive inventory is invalid".into());
     }

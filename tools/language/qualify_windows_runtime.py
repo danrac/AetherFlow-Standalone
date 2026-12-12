@@ -121,7 +121,7 @@ def qualify(args):
     if not all(500 <= cue['start_ms'] < cue['end_ms'] <= 11500 for cue in speech['cues']):
         raise ValueError('Speech timestamps failed the source/destination bounds')
     cue = {'id': 'acceptance-cue', 'start_ms': 500, 'end_ms': 4320, 'text': fixture['translation_input']}
-    translated, translation_seconds = frozen_call(worker, models, {'version': 1, 'operation': 'translate', 'cues': [cue]})
+    translated, translation_seconds = frozen_call(worker, models, {'version': 1, 'operation': 'translate', 'language': 'en', 'cues': [cue]})
     translated = translated['result']
     expected = dict(cue, text=fixture['translation_expected'])
     if translated['cues'] != [expected] or translated['language'] != 'es':
