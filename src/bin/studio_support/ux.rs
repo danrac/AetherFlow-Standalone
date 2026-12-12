@@ -1007,7 +1007,7 @@ impl Default for Preferences {
                 .map(|(id, _, key)| (id.to_string(), key.to_string()))
                 .collect(),
             automatic_recovery: true,
-            python_executable: "python3".into(),
+            python_executable: aetherflow_headless::scripting::default_python_executable().into(),
             openmvg_runtime: String::new(),
             render_defaults: None,
             output_presets: BTreeMap::new(),

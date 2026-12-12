@@ -1039,10 +1039,11 @@ fn retire_repair_backup_with_hook(
     backup: &Path,
     container: &Path,
     receipt: &Manifest,
-    mut after_open: impl FnMut() -> Result<(), String>,
+    after_open: impl FnMut() -> Result<(), String>,
 ) -> Result<(), String> {
     #[cfg(unix)]
     {
+        let mut after_open = after_open;
         use std::os::fd::AsRawFd;
         let root = open_directory_nofollow(backup)?;
         let container_parent = open_directory_nofollow(
@@ -1596,14 +1597,17 @@ fn scan_tree(
         if installed && text == MANIFEST_NAME {
             let metadata =
                 fs::symlink_metadata(&path).map_err(|_| "Invalid managed manifest".to_string())?;
-            if !metadata.file_type().is_file() || metadata.len() > MANIFEST_MAX_BYTES {
+            if !metadata.file_type().is_file()
+                || is_reparse_point(&metadata)
+                || metadata.len() > MANIFEST_MAX_BYTES
+            {
                 return Err("Invalid managed manifest".into());
             }
             continue;
         }
         let metadata = fs::symlink_metadata(&path)
             .map_err(|_| "Could not inspect caption package entry".to_string())?;
-        if metadata.file_type().is_symlink() {
+        if metadata.file_type().is_symlink() || is_reparse_point(&metadata) {
             return Err("Caption packages cannot contain symbolic links".into());
         }
         let kind = if metadata.file_type().is_dir() {
@@ -1673,7 +1677,8 @@ fn copy_tree(source: &Path, destination: &Path, manifest: &Manifest) -> Result<(
 }
 
 fn validate_required_files(manifest: &Manifest) -> Result<(), String> {
-    let worker = if cfg!(windows) {
+    let windows = manifest.target_os == "windows";
+    let worker = if windows {
         "afs-language/afs-language.exe"
     } else {
         "afs-language/afs-language"
@@ -1688,11 +1693,15 @@ fn validate_required_files(manifest: &Manifest) -> Result<(), String> {
         ("dependencies.json", EntryOwner::Shared),
         ("model-sources.json", EntryOwner::Shared),
         ("requirements.lock", EntryOwner::Shared),
-        ("faster-whisper-lazy-audio.patch", EntryOwner::Shared),
     ];
+    if !windows {
+        required.push(("faster-whisper-lazy-audio.patch", EntryOwner::Shared));
+    }
     if components.contains(&CaptionComponent::Transcribe) {
+        if !windows {
+            required.push(("afs-movie", EntryOwner::Transcribe));
+        }
         required.extend([
-            ("afs-movie", EntryOwner::Transcribe),
             ("models/whisper-tiny/config.json", EntryOwner::Transcribe),
             ("models/whisper-tiny/model.bin", EntryOwner::Transcribe),
             ("models/whisper-tiny/tokenizer.json", EntryOwner::Transcribe),
@@ -1723,7 +1732,7 @@ fn validate_required_files(manifest: &Manifest) -> Result<(), String> {
         if entry.size == 0 {
             return Err("Caption package contains an empty required runtime component".into());
         }
-        if (path == worker || path == "afs-movie") && entry.mode & 0o111 == 0 {
+        if !windows && (path == worker || path == "afs-movie") && entry.mode & 0o111 == 0 {
             return Err("Caption package worker permissions are invalid".into());
         }
     }
@@ -1769,6 +1778,42 @@ fn validate_relative_path(value: &str) -> Result<(), String> {
     let path = Path::new(value);
     if value.is_empty()
         || value.contains('\\')
+        || value.split('/').any(|part| {
+            part.is_empty()
+                || part.ends_with(['.', ' '])
+                || part
+                    .chars()
+                    .any(|c| c.is_control() || "<>:\"|?*".contains(c))
+                || matches!(
+                    part.split('.')
+                        .next()
+                        .unwrap_or("")
+                        .to_ascii_uppercase()
+                        .as_str(),
+                    "CON"
+                        | "PRN"
+                        | "AUX"
+                        | "NUL"
+                        | "COM1"
+                        | "COM2"
+                        | "COM3"
+                        | "COM4"
+                        | "COM5"
+                        | "COM6"
+                        | "COM7"
+                        | "COM8"
+                        | "COM9"
+                        | "LPT1"
+                        | "LPT2"
+                        | "LPT3"
+                        | "LPT4"
+                        | "LPT5"
+                        | "LPT6"
+                        | "LPT7"
+                        | "LPT8"
+                        | "LPT9"
+                )
+        })
         || path.is_absolute()
         || path
             .components()
@@ -1816,14 +1861,20 @@ fn open_regular(path: &Path) -> Result<File, String> {
         use std::os::unix::fs::OpenOptionsExt;
         options.custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
     }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // Inspect reparse points themselves rather than following a junction
+        // or symbolic link into an unrelated user directory.
+        options.custom_flags(0x0020_0000); // FILE_FLAG_OPEN_REPARSE_POINT
+    }
     let file = options
         .open(path)
         .map_err(|_| "Could not open caption package file safely".to_string())?;
-    if !file
+    let metadata = file
         .metadata()
-        .map_err(|_| "Could not inspect caption package file".to_string())?
-        .is_file()
-    {
+        .map_err(|_| "Could not inspect caption package file".to_string())?;
+    if !metadata.is_file() || is_reparse_point(&metadata) {
         return Err("Caption package entries must be regular files".into());
     }
     Ok(file)
@@ -1832,10 +1883,23 @@ fn open_regular(path: &Path) -> Result<File, String> {
 fn ensure_real_directory(path: &Path) -> Result<(), String> {
     let metadata = fs::symlink_metadata(path)
         .map_err(|_| "Caption package directory is unavailable".to_string())?;
-    if !metadata.file_type().is_dir() {
+    if !metadata.file_type().is_dir() || is_reparse_point(&metadata) {
         return Err("Caption package directories cannot be links or special files".into());
     }
     Ok(())
+}
+
+fn is_reparse_point(metadata: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        metadata.file_attributes() & 0x400 != 0
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = metadata;
+        false
+    }
 }
 
 fn ensure_private_managed_root(path: &Path) -> Result<(), String> {
@@ -2058,7 +2122,32 @@ fn rename_directory_noreplace(source: &Path, destination: &Path) -> std::io::Res
             Err(std::io::Error::last_os_error())
         }
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn MoveFileExW(existing: *const u16, new: *const u16, flags: u32) -> i32;
+        }
+        let wide = |path: &Path| -> std::io::Result<Vec<u16>> {
+            let mut value: Vec<u16> = path.as_os_str().encode_wide().collect();
+            if value.contains(&0) {
+                return Err(std::io::ErrorKind::InvalidInput.into());
+            }
+            value.push(0);
+            Ok(value)
+        };
+        let source = wide(source)?;
+        let destination = wide(destination)?;
+        // No REPLACE_EXISTING or COPY_ALLOWED: one same-volume move, refusing
+        // every pre-existing destination, including empty directories.
+        if unsafe { MoveFileExW(source.as_ptr(), destination.as_ptr(), 0) } != 0 {
+            Ok(())
+        } else {
+            Err(std::io::Error::last_os_error())
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = (source, destination);
         Err(std::io::Error::new(
@@ -2110,6 +2199,56 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicU64, Ordering};
     static TEST_ID: AtomicU64 = AtomicU64::new(1);
+    const TEST_WORKER: &str = if cfg!(windows) {
+        "afs-language/afs-language.exe"
+    } else {
+        "afs-language/afs-language"
+    };
+
+    #[test]
+    fn package_paths_refuse_windows_device_stream_and_alias_names_on_every_host() {
+        for path in [
+            "afs-language/NUL.dll",
+            "models/CON",
+            "notices/a:b",
+            "notices/a.",
+            "notices/a ",
+            "notices//file",
+            "notices/LPT1.txt",
+            "notices/a\u{0}b",
+        ] {
+            assert!(validate_relative_path(path).is_err(), "{path:?}");
+        }
+        for path in [
+            "afs-language/afs-language.exe",
+            "afs-language/_internal/a.dll",
+            "models/whisper-tiny/model.bin",
+            "notices/LICENSE.txt",
+        ] {
+            validate_relative_path(path).unwrap();
+        }
+    }
+
+    #[test]
+    fn windows_caption_layout_requires_native_executable_and_no_mac_decoder() {
+        let parent = root("windows-layout-policy");
+        let (payload, _) = fixture_package(&parent);
+        let mut manifest = make_manifest(&payload);
+        manifest.target_os = "windows".into();
+        for entry in &mut manifest.entries {
+            if entry.path == TEST_WORKER {
+                entry.path = "afs-language/afs-language.exe".into();
+            }
+            entry.mode = 0;
+        }
+        manifest.entries.retain(|entry| entry.path != "afs-movie");
+        validate_required_files(&manifest).unwrap();
+        manifest
+            .entries
+            .retain(|entry| entry.path != "afs-language/afs-language.exe");
+        assert!(validate_required_files(&manifest).is_err());
+        fs::remove_dir_all(parent).unwrap();
+    }
 
     fn root(label: &str) -> PathBuf {
         std::env::temp_dir().join(format!(
@@ -2123,7 +2262,7 @@ mod tests {
         fs::create_dir_all(payload.join("afs-language")).unwrap();
         fs::create_dir_all(payload.join("notices")).unwrap();
         let files = [
-            "afs-language/afs-language",
+            TEST_WORKER,
             "afs-movie",
             "models/whisper-tiny/config.json",
             "models/whisper-tiny/model.bin",
@@ -2144,7 +2283,7 @@ mod tests {
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             let contents: &[u8] = if name == "afs-movie" {
                 b"helper bytes"
-            } else if name == "afs-language/afs-language" {
+            } else if name == TEST_WORKER {
                 b"worker bytes"
             } else {
                 b"model bytes"
@@ -2153,7 +2292,7 @@ mod tests {
         }
         fs::write(payload.join("notices/runtime.txt"), b"notice").unwrap();
         #[cfg(unix)]
-        for file in ["afs-language/afs-language", "afs-movie"] {
+        for file in [TEST_WORKER, "afs-movie"] {
             use std::os::unix::fs::PermissionsExt;
             fs::set_permissions(payload.join(file), fs::Permissions::from_mode(0o755)).unwrap();
         }
@@ -2243,7 +2382,7 @@ mod tests {
         assert!(destination.join("models/whisper-tiny/model.bin").exists());
         assert!(!destination.join("models/opus-en-es/model.bin").exists());
         let speech_before = fs::read(destination.join("models/whisper-tiny/model.bin")).unwrap();
-        let worker_before = fs::read(destination.join("afs-language/afs-language")).unwrap();
+        let worker_before = fs::read(destination.join(TEST_WORKER)).unwrap();
 
         install_component_at(
             &payload,
@@ -2262,7 +2401,7 @@ mod tests {
             speech_before
         );
         assert_eq!(
-            fs::read(destination.join("afs-language/afs-language")).unwrap(),
+            fs::read(destination.join(TEST_WORKER)).unwrap(),
             worker_before
         );
         let translation_before = fs::read(destination.join("models/opus-en-es/model.bin")).unwrap();
@@ -2301,7 +2440,7 @@ mod tests {
             translation_before
         );
         assert_eq!(
-            fs::read(destination.join("afs-language/afs-language")).unwrap(),
+            fs::read(destination.join(TEST_WORKER)).unwrap(),
             worker_before
         );
 
@@ -3075,11 +3214,7 @@ mod tests {
         install_at(&selected_payload, &manifest_path, &destination, false).unwrap();
         // Independent new worker and retained-model values ensure a shared-only
         // update or accidental old-model retention cannot satisfy the assertions.
-        fs::write(
-            payload.join("afs-language/afs-language"),
-            b"new runtime bytes",
-        )
-        .unwrap();
+        fs::write(payload.join(TEST_WORKER), b"new runtime bytes").unwrap();
         fs::write(
             payload.join("models/whisper-tiny/model.bin"),
             b"new speech bytes",
@@ -3134,7 +3269,7 @@ mod tests {
             assert_eq!(read_managed_manifest(&destination).unwrap(), selected);
             validate_managed(&destination).unwrap();
             assert_eq!(
-                fs::read(destination.join("afs-language/afs-language")).unwrap(),
+                fs::read(destination.join(TEST_WORKER)).unwrap(),
                 b"new runtime bytes"
             );
             assert_eq!(
@@ -3287,7 +3422,7 @@ mod tests {
             assert_eq!(fs::read(destination.join(MANIFEST_NAME)).unwrap(), receipt);
             validate_managed(&destination).unwrap();
             assert_eq!(
-                fs::read(destination.join("afs-language/afs-language")).unwrap(),
+                fs::read(destination.join(TEST_WORKER)).unwrap(),
                 b"worker bytes"
             );
             assert_eq!(

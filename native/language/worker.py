@@ -9,6 +9,46 @@ from pathlib import Path
 def emit(value):
     print(json.dumps(value,ensure_ascii=False,allow_nan=False),flush=True)
 
+def windows_audio_region(path,start_ms,end_ms):
+    """Decode local media through bundled PyAV; no external executable lookup.
+
+    Codec I/O is CPU work. Sample timestamps preserve delayed audio and trim the
+    requested source interval before the existing CPU text-inference boundary.
+    """
+    import av,numpy as np
+    count=(end_ms-start_ms)*16
+    result=np.zeros(count,dtype=np.float32)
+    copied=0
+    with av.open(str(path),mode='r') as container:
+        stream=next(iter(container.streams.audio),None)
+        if stream is None: raise ValueError('Media source has no audio stream')
+        stream.thread_count=2
+        origin=(container.start_time or 0)/av.time_base
+        if start_ms:
+            container.seek(round((origin+start_ms/1000)*av.time_base),backward=True)
+        resampler=av.AudioResampler(format='fltp',layout='mono',rate=16000)
+        def append(frame):
+            nonlocal copied
+            if frame.pts is None or frame.time_base is None:
+                raise ValueError('Decoded audio has no usable sample timestamps')
+            at=round((float(frame.pts*frame.time_base)-origin)*16000)-start_ms*16
+            samples=frame.to_ndarray().reshape(-1)
+            left=max(0,at);right=min(count,at+len(samples))
+            if right>left:
+                values=samples[left-at:right-at]
+                if not np.isfinite(values).all(): raise ValueError('Decoded audio contains invalid samples')
+                result[left:right]=values;copied+=right-left
+            return at>=count
+        done=False
+        for decoded in container.decode(stream):
+            for frame in resampler.resample(decoded):
+                if append(frame):done=True;break
+            if done:break
+        if not done:
+            for frame in resampler.resample(None):append(frame)
+    if not copied: raise ValueError('No audio in source range')
+    return result
+
 def audio_region(path,start_ms,end_ms):
     import numpy as np,subprocess,wave
     if not Path(path).is_file(): raise ValueError('Local audio/video file missing')
@@ -20,7 +60,9 @@ def audio_region(path,start_ms,end_ms):
         if process.returncode: raise ValueError(process.stderr.decode(errors='replace')[:2048])
         if len(process.stdout)!=(end_ms-start_ms)*16*4: raise ValueError('Invalid native audio response')
         return np.frombuffer(process.stdout,dtype='<f4').copy()
-    # Intentional portable fallback; other Windows codecs need a native decoder.
+    if sys.platform=='win32':
+        return windows_audio_region(path,start_ms,end_ms)
+    # The source-only non-Mac/non-Windows reference path accepts PCM WAV.
     with wave.open(path,'rb') as source:
         if source.getframerate()!=16000 or source.getnchannels()!=1 or source.getsampwidth()!=2:
             raise ValueError('This platform currently requires 16 kHz mono PCM16 WAV')

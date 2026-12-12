@@ -19,6 +19,18 @@ def digest(path):
         return hashlib.file_digest(source, 'sha256').hexdigest()
 
 
+def canonicalize_generated_json(output):
+    # CTranslate2 writes these UTF-8 JSON files in platform text mode. Preserve
+    # the existing pinned LF byte format on Windows without changing values.
+    for name in ('config.json', 'shared_vocabulary.json'):
+        path = output / name
+        raw = path.read_bytes()
+        json.loads(raw.decode('utf-8'))
+        normalized = raw.replace(b'\r\n', b'\n')
+        if normalized != raw:
+            path.write_bytes(normalized)
+
+
 def prepare(archive_path, output_path):
     archive_path = Path(archive_path)
     output = Path(output_path)
@@ -57,13 +69,14 @@ def prepare(archive_path, output_path):
         from ctranslate2.converters import OpusMTConverter
         try:
             OpusMTConverter(str(source)).convert(str(output), quantization='int8')
+            canonicalize_generated_json(output)
             for name in ('source.spm', 'target.spm', 'LICENSE', 'README.md'):
                 shutil.copy2(source / name, output / name)
-            (output / 'AETHERFLOW-PROVENANCE.json').write_text(json.dumps({
+            (output / 'AETHERFLOW-PROVENANCE.json').write_bytes((json.dumps({
                 'source': manifest['url'], 'source_sha256': manifest['sha256'],
                 'conversion': 'CTranslate2 4.8.0 OpusMTConverter, int8',
                 'notice': 'Format conversion and quantization; upstream model attribution and license are retained.'
-            }, sort_keys=True, separators=(',', ':')) + '\n')
+            }, sort_keys=True, separators=(',', ':')) + '\n').encode('utf-8'))
             for path in output.iterdir():
                 if not path.is_file() or path.is_symlink():
                     raise ValueError('Unexpected translation conversion output')

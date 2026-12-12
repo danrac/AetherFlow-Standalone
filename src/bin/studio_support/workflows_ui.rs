@@ -1414,6 +1414,7 @@ fn port_color(port: &str) -> Color32 {
     }
 }
 impl Studio {
+    #[cfg(any(target_os = "macos", test))]
     pub(super) fn workflow_effect_key_duplicate_state(
         &self,
         session_id: u64,
@@ -1434,6 +1435,7 @@ impl Studio {
         (focused, focused && !state.key_selection.is_empty())
     }
 
+    #[cfg(any(target_os = "macos", test))]
     pub(super) fn workflow_effect_key_cut_enabled(&self, session_id: u64, revision: u64) -> bool {
         let state = &self.authoring.nodes.workflows;
         state.key_drag.is_none()

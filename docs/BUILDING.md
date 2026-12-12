@@ -60,3 +60,12 @@ rebuild and stage it again to validate the current code.
 ## Repository hygiene
 
 Keep build products, toolchains, private working projects, credentials and generated evidence out of Git. Store downloadable binaries and evidence as release attachments. Use small reproducible fixtures for tests. See [Contributing](../CONTRIBUTING.md).
+
+## Cross-platform foundation
+
+The [source audit](CROSS-PLATFORM-AUDIT.md), [progress record](CROSS-PLATFORM-PROGRESS.md)
+and [Windows handoff](WINDOWS-DEVELOPMENT.md) track Windows development separately
+from native acceptance. `rust-toolchain.toml` pins the existing Rust 1.95.0 requirement.
+`python tools/ci_portable.py --target x86_64-pc-windows-msvc` runs the scoped Windows
+CI gates on Windows; use `aarch64-apple-darwin` on an ARM Mac. The existing
+`validate.py` and `validate_gpu.py` remain the full macOS qualification entry points.

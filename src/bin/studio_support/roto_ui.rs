@@ -32,6 +32,80 @@ impl Drop for OwnedRuntimeTask {
     }
 }
 
+fn runtime_component_copy(
+    platform: runtime_catalog::HostPlatform,
+    id: aetherflow_headless::runtime_locations::ComponentId,
+) -> (&'static str, &'static str) {
+    use aetherflow_headless::runtime_locations::{ComponentId, FLUX_REQUIREMENTS};
+    let windows = platform == runtime_catalog::HostPlatform::Windows;
+    match id {
+        ComponentId::RotoSamSmall => (
+            "SAM 2.1 Small",
+            "Roto Brush · segmentation checkpoint · Apache 2.0",
+        ),
+        ComponentId::Flux2KleinModel if windows => (
+            "FLUX.2 Klein 4B (CUDA)",
+            "NVIDIA CUDA · enrolled Windows runtime and model required",
+        ),
+        ComponentId::MfluxRuntime if windows => (
+            "FLUX CUDA runtime",
+            "Private Windows CUDA runtime · separate from Apple MLX packages",
+        ),
+        ComponentId::Flux2KleinModel => ("FLUX.2 Klein 4B", FLUX_REQUIREMENTS),
+        ComponentId::MfluxRuntime => (
+            "MFLUX runtime",
+            "Apple silicon · macOS 26.2+ · portable FLUX runtime",
+        ),
+        ComponentId::CaptionPackage => (
+            "Speech & translation",
+            "Captions · Whisper Tiny · OPUS English to Spanish",
+        ),
+        ComponentId::ZImageModel => (
+            "Z-Image Turbo",
+            "Separate image runtime and Qwen3 text encoder required",
+        ),
+    }
+}
+fn runtime_install_unavailable(
+    platform: runtime_catalog::HostPlatform,
+    id: aetherflow_headless::runtime_locations::ComponentId,
+) -> &'static str {
+    use aetherflow_headless::runtime_locations::ComponentId;
+    match (platform, id) {
+        (runtime_catalog::HostPlatform::Windows, ComponentId::Flux2KleinModel | ComponentId::MfluxRuntime) => "No enrolled Windows CUDA install is available in this build. Apple MLX packages cannot run on Windows.",
+        (_, ComponentId::CaptionPackage) => "No verified caption install source is available for this platform in this build.",
+        _ => "Automatic installation is not available for this platform in this build.",
+    }
+}
+fn runtime_connect_available(
+    platform: runtime_catalog::HostPlatform,
+    automatic_available: bool,
+) -> bool {
+    platform == runtime_catalog::HostPlatform::MacOs || automatic_available
+}
+fn runtime_family_matches(query: &str, name: &str) -> bool {
+    let query = query.trim().to_lowercase();
+    query.is_empty() || name.to_lowercase().contains(&query)
+}
+fn additional_family_names() -> &'static [&'static str] {
+    &[
+        "Qwen2.5-Coder 7B · Storyboard planning",
+        "Local storyboard workflow",
+        "FLUX.2 Klein 4B · Storyboard illustrations",
+        "LTX-Video 2B · Storyboard motion",
+        "T5 XXL · LTX prompt encoder",
+        "RIFE Metal · Frame interpolation",
+        "Z-Image Turbo · image generation",
+        "Qwen3 · Z-Image text encoder",
+        "HDRI · prompt panorama research model",
+        "WAN 2.1 VACE 1.3B · video",
+        "WAN FastMetal 5B · video",
+        "One-to-All 1.3B · video",
+        "SDXL · inpainting pilot",
+        "SD 1.5 · line art pilot",
+    ]
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum RuntimeAvailability {
     Ready,
@@ -151,6 +225,7 @@ fn runtime_install_name(id: aetherflow_headless::runtime_locations::ComponentId)
     match id {
         ComponentId::RotoSamSmall => "SAM 2.1 Small",
         ComponentId::Flux2KleinModel => "FLUX image generator",
+        ComponentId::MfluxRuntime if cfg!(target_os = "windows") => "FLUX CUDA runtime",
         ComponentId::MfluxRuntime => "MFLUX runtime",
         ComponentId::CaptionPackage => "Speech & translation",
         ComponentId::ZImageModel => "Legacy image model",
@@ -473,11 +548,9 @@ fn capability_ready(
     result: Option<&Result<aetherflow_headless::roto_broker::HelperCapability, String>>,
 ) -> bool {
     result.is_some_and(|result| {
-        result.as_ref().is_ok_and(|capability| {
-            capability.gpu_device == "mps:0"
-                && capability.torch_version == "2.5.1"
-                && capability.fallback_disabled
-        })
+        result
+            .as_ref()
+            .is_ok_and(aetherflow_headless::roto_broker::capability_is_qualified)
     })
 }
 
@@ -514,6 +587,25 @@ fn roto_runtime_availability(
         RuntimeAvailability::Partial
     } else {
         RuntimeAvailability::Missing
+    }
+}
+fn platform_roto_availability(
+    platform: runtime_catalog::HostPlatform,
+    policy: aetherflow_headless::plugin_api::PluginExecutionPolicy,
+    helper_ready: bool,
+    runtime_present: bool,
+    model_valid: bool,
+) -> RuntimeAvailability {
+    if platform == runtime_catalog::HostPlatform::Windows {
+        if helper_ready && model_valid {
+            RuntimeAvailability::Ready
+        } else if model_valid || runtime_present {
+            RuntimeAvailability::Partial
+        } else {
+            RuntimeAvailability::Missing
+        }
+    } else {
+        roto_runtime_availability(policy, helper_ready, runtime_present, model_valid)
     }
 }
 enum Outcome {
@@ -1307,11 +1399,13 @@ impl Studio {
                         ),
                         (
                             ComponentId::MfluxRuntime,
-                            "MFLUX runtime · Python environment",
+                            if cfg!(target_os = "windows") { "FLUX CUDA runtime" } else { "MFLUX runtime · Python environment" },
                         ),
                         (ComponentId::CaptionPackage, "Caption package"),
                         (ComponentId::RotoSamSmall, "SAM 2.1 Small · Roto Brush"),
                     ] {
+                        let consumer_available = !matches!(id, ComponentId::Flux2KleinModel | ComponentId::MfluxRuntime)
+                            || runtime_connect_available(runtime_catalog::HostPlatform::current(), aetherflow_headless::runtime_locations::automatic_install_available(id));
                         let resolution = snapshot
                             .components
                             .iter()
@@ -1342,7 +1436,7 @@ impl Studio {
                             if model_write_button(
                                 ui,
                                 bind_label,
-                                library_available && snapshot.models_root.is_some(),
+                                library_available && snapshot.models_root.is_some() && consumer_available,
                                 busy,
                             )
                             .clicked()
@@ -1387,7 +1481,7 @@ impl Studio {
                             if id != ComponentId::ZImageModel
                                 && ui
                                     .add_enabled(
-                                        !busy && bound_path.is_some(),
+                                        !busy && bound_path.is_some() && consumer_available,
                                         egui::Button::new("Verify"),
                                     )
                                     .clicked()
@@ -1404,7 +1498,7 @@ impl Studio {
                                 if let Some(component) = library_component {
                                     let mut enabled = component.enabled;
                                     let response =
-                                        component_enabled_checkbox(ui, id, &mut enabled, busy);
+                                        component_enabled_checkbox(ui, id, &mut enabled, busy || !consumer_available);
                                     if response.changed() {
                                         self.start_model_library_operation(
                                             ctx,
@@ -1550,7 +1644,7 @@ impl Studio {
             Err(error) => {
                 self.roto.capability_check = None;
                 self.roto.capability = Some(Err(format!(
-                    "Could not start the signed MPS helper check: {error}"
+                    "Could not start the Roto GPU runtime check: {error}"
                 )));
             }
         }
@@ -1584,7 +1678,7 @@ impl Studio {
                             task.finish();
                         }
                         self.roto.capability =
-                            Some(Err("The signed MPS helper check did not complete".into()));
+                            Some(Err("The Roto GPU runtime check did not complete".into()));
                         self.roto.capability_check = None;
                     }
                 }
@@ -1598,18 +1692,22 @@ impl Studio {
 
     fn gpu_roto_status(&self) -> String {
         match &self.roto.capability {
+            None if cfg!(target_os = "windows") => "Checking the Windows Roto GPU runtime…".into(),
             None => "Checking the signed MPS Roto helper…".into(),
             Some(Ok(capability)) if capability_ready(self.roto.capability.as_ref()) => {
                 format!(
-                    "MPS inference · GPU source prep and matte refinement · {} · {}",
+                    "{} inference · GPU source prep and matte refinement · {} · {}",
+                    if cfg!(target_os = "windows") { capability.gpu_device.as_str() } else { "MPS" },
                     capability.bundle_identifier,
                     &capability.helper_sha256[..12]
                 )
             }
+            Some(Ok(_)) if cfg!(target_os = "windows") => "The Roto runtime has no accepted Windows GPU inference qualification.".into(),
             Some(Ok(_)) => {
                 "GPU Roto unavailable: requires the signed MPS helper, MPS mps:0, Torch 2.5.1, and operator fallback disabled."
                     .into()
             }
+            Some(Err(reason)) if cfg!(target_os = "windows") => format!("GPU Roto unavailable: {reason}. Check the Windows GPU runtime; CPU analysis is not available."),
             Some(Err(reason)) => {
                 format!("GPU Roto unavailable: {reason}. Install or update the signed MPS Roto helper; CPU analysis is not available.")
             }
@@ -1647,18 +1745,21 @@ impl Studio {
         self.ensure_roto_capability_check(ctx);
         self.poll_caption_package(ctx);
         let project_root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        let pilot_root = runtime_catalog::pilot_root(
-            self.roto
-                .library_snapshot
-                .as_ref()
-                .and_then(|snapshot| snapshot.library_root.clone()),
-        );
         let local_store_root = self
             .roto
-            .library_snapshot
+            .runtime_locations
             .as_ref()
-            .and_then(|snapshot| snapshot.library_root.clone())
+            .and_then(|s| s.models_root.clone())
+            .or_else(|| {
+                self.roto
+                    .library_snapshot
+                    .as_ref()
+                    .and_then(|s| s.library_root.clone())
+            })
             .unwrap_or_default();
+        let pilot_root = runtime_catalog::pilot_root(
+            (!local_store_root.as_os_str().is_empty()).then(|| local_store_root.clone()),
+        );
         let catalog = runtime_catalog::snapshot(
             ctx,
             project_root.clone(),
@@ -1756,11 +1857,12 @@ impl Studio {
             .as_ref()
             .is_ok_and(|copies| copies.iter().any(|copy| copy.bytes == 184_416_285));
         let roto_status = enabled_availability(
-            roto_runtime_availability(
+            platform_roto_availability(
+                runtime_catalog::HostPlatform::current(),
                 aetherflow_headless::plugin_api::plugin_execution_policy(),
                 helper_ready,
                 location.is_ok(),
-                if aetherflow_headless::plugin_api::plugin_execution_policy()
+                if cfg!(target_os = "windows") || aetherflow_headless::plugin_api::plugin_execution_policy()
                     == aetherflow_headless::plugin_api::PluginExecutionPolicy::MacOsSandboxRequired
                 {
                     matches!(
@@ -1882,7 +1984,7 @@ impl Studio {
                             );
                             runtime_component_status_row(
                                 ui,
-                                "MFLUX runtime",
+                                runtime_component_copy(runtime_catalog::HostPlatform::current(), aetherflow_headless::runtime_locations::ComponentId::MfluxRuntime).0,
                                 component_status(aetherflow_headless::runtime_locations::ComponentId::MfluxRuntime),
                                 locations.as_ref().is_some_and(|snapshot| snapshot.components.iter().any(|component| component.id == aetherflow_headless::runtime_locations::ComponentId::MfluxRuntime && component.path.is_some())),
                                 enabled_status(aetherflow_headless::runtime_locations::ComponentId::MfluxRuntime),
@@ -1907,8 +2009,8 @@ impl Studio {
                         "Separate from the selected image provider.",
                     );
                     if ui
-                        .button("Select Legacy Package…")
-                        .on_hover_text("Choose a verified package already on this Mac.")
+                        .add_enabled(runtime_catalog::HostPlatform::current() == runtime_catalog::HostPlatform::MacOs, egui::Button::new("Select Legacy Package…"))
+                        .on_hover_text("Choose a verified package for this computer.")
                         .clicked()
                     {
                         if let Some(path) = rfd::FileDialog::new().pick_folder() {
@@ -1924,7 +2026,7 @@ impl Studio {
                 ui.strong("Storyboard image model");
                 if let Some(catalog) = &catalog {
                     runtime_catalog_row(ui, &catalog.flux);
-                    ui.add_enabled_ui(catalog.storyboard_open_available, |ui| {
+                    ui.add_enabled_ui(cfg!(target_os = "macos") && catalog.storyboard_open_available, |ui| {
                         if ui.button("Open Storyboard…").clicked() {
                             #[cfg(target_os = "macos")]
                             {
@@ -2144,6 +2246,27 @@ impl Studio {
         &mut self,
         ui: &mut egui::Ui,
         ctx: &egui::Context,
+        launch: impl FnMut(
+            &mut Self,
+            &egui::Context,
+            aetherflow_headless::runtime_locations::ComponentId,
+        ),
+    ) {
+        self.runtime_install_cards_with_support(
+            ui,
+            ctx,
+            runtime_catalog::HostPlatform::current(),
+            aetherflow_headless::runtime_locations::automatic_install_available,
+            launch,
+        );
+    }
+
+    fn runtime_install_cards_with_support(
+        &mut self,
+        ui: &mut egui::Ui,
+        ctx: &egui::Context,
+        platform: runtime_catalog::HostPlatform,
+        available: impl Fn(aetherflow_headless::runtime_locations::ComponentId) -> bool,
         mut launch: impl FnMut(
             &mut Self,
             &egui::Context,
@@ -2230,27 +2353,15 @@ impl Studio {
         ui.add_space(6.);
         let query = self.roto.runtime_search.trim().to_lowercase();
         let cards = [
-            (
-                ComponentId::RotoSamSmall,
-                "SAM 2.1 Small",
-                "Roto Brush · segmentation · Apache 2.0",
-            ),
-            (
-                ComponentId::Flux2KleinModel,
-                "FLUX.2 Klein 4B",
-                aetherflow_headless::runtime_locations::FLUX_REQUIREMENTS,
-            ),
-            (
-                ComponentId::CaptionPackage,
-                "Speech & translation",
-                "Whisper Tiny · OPUS English to Spanish",
-            ),
-            (
-                ComponentId::MfluxRuntime,
-                "MFLUX runtime",
-                "Apple silicon · macOS 26.2+ · portable FLUX runtime",
-            ),
-        ];
+            ComponentId::RotoSamSmall,
+            ComponentId::Flux2KleinModel,
+            ComponentId::CaptionPackage,
+            ComponentId::MfluxRuntime,
+        ]
+        .map(|id| {
+            let (title, detail) = runtime_component_copy(platform, id);
+            (id, title, detail)
+        });
         let visible = cards
             .into_iter()
             .filter(|(id, name, detail)| {
@@ -2259,7 +2370,11 @@ impl Studio {
                     || format!("{name} {detail}").to_lowercase().contains(&query)
             })
             .collect::<Vec<_>>();
-        if visible.is_empty() {
+        if visible.is_empty()
+            && !additional_family_names()
+                .iter()
+                .any(|name| runtime_family_matches(&query, name))
+        {
             ui.weak("No matching components.");
         }
         let column_count = if ui.available_width() >= 620. { 2 } else { 1 };
@@ -2291,7 +2406,8 @@ impl Studio {
                     runtime_labeled_card(column, title, availability, label, |ui| {
                         ui.set_min_height(72.);
                         ui.label(egui::RichText::new(detail).small().weak());
-                        if let Some(bytes) = runtime_locations::install_download_bytes(id) {
+                        let install_available = available(id);
+                        if let Some(bytes) = runtime_locations::install_download_bytes(id).filter(|_| install_available) {
                             let size = if bytes >= 1_073_741_824 { format!("{:.1} GiB", bytes as f64 / 1_073_741_824.) } else { format!("{:.0} MiB", bytes as f64 / 1_048_576.) };
                             ui.small(format!("Download up to {size}"));
                         }
@@ -2320,13 +2436,14 @@ impl Studio {
                             && aetherflow_headless::language::caption_jobs_active();
                         if self.roto.runtime_install_component == Some(id) {
                             self.runtime_install_feedback(ui);
-                        } else if runtime_install_button(ui, install_label, !busy && !caption_in_use).clicked() {
+                        } else if runtime_install_button(ui, install_label, install_available && !busy && !caption_in_use).clicked() {
                             launch(self, ctx, id);
                         }
+                        if !install_available { ui.small(runtime_install_unavailable(platform, id)); }
                         match id {
                             ComponentId::RotoSamSmall => {
                                 ui.small("Downloads, verifies and connects the model automatically.");
-                                ui.small("Roto processing also requires the signed Roto helper.");
+                                ui.small(if platform == runtime_catalog::HostPlatform::Windows { "Checkpoint verification does not establish Roto readiness. Processing requires a verified Windows GPU runtime." } else { "Roto processing also requires the signed Roto helper." });
                             }
                             ComponentId::Flux2KleinModel => {
                                 ui.small("Downloads and connects the runtime and model together.");
@@ -2342,7 +2459,7 @@ impl Studio {
                             ComponentId::ZImageModel => {}
                         }
                         if matches!(id, ComponentId::Flux2KleinModel | ComponentId::MfluxRuntime)
-                            && ui.horizontal(|ui| ui.add_enabled(!busy, egui::Button::new("Connect existing folder…").small())).inner.clicked() {
+                            && ui.horizontal(|ui| ui.add_enabled(!busy && runtime_connect_available(platform, install_available), egui::Button::new("Connect existing folder…").small())).inner.clicked() {
                             if let Some(path) = rfd::FileDialog::new().set_title(format!("Connect {title}")).pick_folder() {
                                 self.start_runtime_locations_operation(ctx, format!("Connecting {title}…"), move || {
                                     runtime_locations::ensure_models_root()?;
@@ -2355,6 +2472,7 @@ impl Studio {
             });
             ui.add_space(8.);
         }
+        self.additional_runtime_families(ui, &query, platform);
         if runtime_catalog::loading() {
             ui.small("Checking local model catalog…");
         }
@@ -2372,6 +2490,69 @@ impl Studio {
         if let Some(error) = &self.roto.runtime_locations_error {
             ui.colored_label(Color32::from_rgb(240, 178, 93), error);
         }
+    }
+
+    fn additional_runtime_families(
+        &self,
+        ui: &mut egui::Ui,
+        query: &str,
+        platform: runtime_catalog::HostPlatform,
+    ) {
+        let names = additional_family_names()
+            .iter()
+            .filter(|name| runtime_family_matches(query, name))
+            .collect::<Vec<_>>();
+        if names.is_empty() {
+            return;
+        }
+        let catalog = self
+            .roto
+            .runtime_locations
+            .as_ref()
+            .and_then(|s| s.models_root.as_deref())
+            .and_then(runtime_catalog::cached_for);
+        let rows = catalog
+            .as_ref()
+            .map(|c| {
+                let mut rows = vec![
+                    &c.planner_model,
+                    &c.planner_workflow,
+                    &c.flux,
+                    &c.ltx,
+                    &c.t5,
+                    &c.rife,
+                ];
+                rows.extend(c.additional_families.iter());
+                rows
+            })
+            .unwrap_or_default();
+        egui::CollapsingHeader::new("Additional model families")
+            .open((!query.is_empty()).then_some(true))
+            .show(ui, |ui| {
+                ui.small("Discovery only. Files and adapters are not GPU inference qualification.");
+                for name in names {
+                    let row = rows.iter().find(|row| row.name == *name);
+                    let label = row.map_or("Checking known paths", |row| row.status.label());
+                    egui::Frame::new().fill(theme::CARD).stroke(egui::Stroke::new(1., theme::BORDER)).corner_radius(6).inner_margin(8).show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal_wrapped(|ui| { ui.strong(*name); ui.weak(label); });
+                        if name.starts_with("Qwen3") {
+                            ui.small("This is the Z-Image text encoder, not the Qwen2.5 Storyboard planner.");
+                        }
+                        if platform == runtime_catalog::HostPlatform::Windows && (name.contains("Storyboard") || *name == "Local storyboard workflow") {
+                            ui.small("No Windows Storyboard consumer is connected in this build. Ollama discovery does not enable it.");
+                        } else {
+                            ui.small("No automatic install action for this recipe. Operation availability comes from its compatible generation runtime.");
+                        }
+                        if let Some(row) = row {
+                            egui::CollapsingHeader::new("Locations").id_salt(("family-paths", *name)).show(ui, |ui| {
+                                for path in &row.details { ui.add(egui::Label::new(egui::RichText::new(path.display().to_string()).small().weak()).wrap()); }
+                            });
+                        }
+                    });
+                    ui.add_space(5.);
+                }
+            });
     }
 
     fn runtime_install_feedback(&self, ui: &mut egui::Ui) {
@@ -3302,7 +3483,7 @@ impl Studio {
         let mut analyze = None;
         let mut freeze = false;
         egui::CollapsingHeader::new("Analysis and span").show(ui,|ui|{
-   ui.horizontal(|ui|{ui.text_edit_singleline(&mut o.name);ui.label("MPS inference · GPU source prep and matte refinement").on_hover_text("Roto analysis requires the signed MPS helper. Source preparation and matte refinement run through GPU processing; CPU and CUDA analysis routes are unavailable.");});
+   ui.horizontal(|ui|{ui.text_edit_singleline(&mut o.name);ui.label(if cfg!(target_os = "windows") { "Roto GPU runtime qualification required" } else { "MPS inference · GPU source prep and matte refinement" }).on_hover_text(if cfg!(target_os = "windows") { "Checkpoint verification is separate from Windows GPU runtime qualification. CPU pixel inference is not a fallback." } else { "Roto analysis requires the signed MPS helper. Source preparation and matte refinement run through GPU processing; CPU and CUDA analysis routes are unavailable." });});
    let analysis_enabled = self.roto.job.is_none() && self.gpu_roto_available();
     icons::property_row(ui,"Span start",|ui|ui.add(icons::Number::new(&mut o.first).range(0..=frame.max(o.last))));
     icons::property_row(ui,"Span end",|ui|ui.add(icons::Number::new(&mut o.last).range(o.first..=o.first+47)));
@@ -3730,6 +3911,146 @@ mod tests {
     use super::*;
 
     #[test]
+    fn windows_runtime_actions_follow_the_enrolled_catalog_and_search_all_families() {
+        use aetherflow_headless::runtime_locations::ComponentId;
+        let (tx, _) = mpsc::sync_channel(1);
+        let (_, rx) = mpsc::sync_channel(1);
+        let mut studio = Studio::from_parts(tx, rx, std::env::temp_dir());
+        let context = egui::Context::default();
+        context.all_styles_mut(|style| style.animation_time = 0.);
+        let dispatched = std::cell::RefCell::new(Vec::new());
+        let draw = |studio: &mut Studio, events: Vec<egui::Event>, captions: bool, width: f32| {
+            let mut output = context.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(width, 1800.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |root| {
+                    egui::CentralPanel::default().show(root, |ui| {
+                        studio.runtime_install_cards_with_support(
+                            ui,
+                            &context,
+                            runtime_catalog::HostPlatform::Windows,
+                            |id| {
+                                id == ComponentId::RotoSamSmall
+                                    || (captions && id == ComponentId::CaptionPackage)
+                            },
+                            |_, _, id| dispatched.borrow_mut().push(id),
+                        );
+                    });
+                },
+            );
+            let labels = output
+                .shapes
+                .iter()
+                .filter_map(|s| {
+                    if let egui::Shape::Text(t) = &s.shape {
+                        Some((
+                            t.galley.text().to_string(),
+                            t.pos + t.galley.rect.center().to_vec2(),
+                        ))
+                    } else {
+                        None
+                    }
+                })
+                .collect::<Vec<_>>();
+            output.textures_delta.clear();
+            labels
+        };
+        let click = |position, pressed| {
+            vec![
+                egui::Event::PointerMoved(position),
+                egui::Event::PointerButton {
+                    pos: position,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Default::default(),
+                },
+            ]
+        };
+        let labels = draw(&mut studio, vec![], false, 1000.);
+        assert!(labels.iter().any(|(s, _)| s == "FLUX CUDA runtime"));
+        assert!(!labels
+            .iter()
+            .any(|(s, _)| s.contains("Apple silicon") || s == "MFLUX runtime"));
+        for label in [
+            "Install image generator",
+            "Install speech & translation",
+            "Install model",
+        ] {
+            let position = labels.iter().find(|(s, _)| s == label).unwrap().1;
+            draw(&mut studio, click(position, true), false, 1000.);
+            draw(&mut studio, click(position, false), false, 1000.);
+        }
+        assert_eq!(*dispatched.borrow(), vec![ComponentId::RotoSamSmall]);
+        let labels = draw(&mut studio, vec![], true, 1000.);
+        let position = labels
+            .iter()
+            .find(|(s, _)| s == "Install speech & translation")
+            .unwrap()
+            .1;
+        draw(&mut studio, click(position, true), true, 1000.);
+        draw(&mut studio, click(position, false), true, 1000.);
+        assert_eq!(
+            *dispatched.borrow(),
+            vec![ComponentId::RotoSamSmall, ComponentId::CaptionPackage]
+        );
+        for width in [360., 1000.] {
+            studio.roto.runtime_search = "qwen".into();
+            let labels = draw(&mut studio, vec![], false, width);
+            assert!(labels.iter().any(|(s, _)| s.starts_with("Qwen2.5-Coder")));
+            assert!(labels.iter().any(|(s, _)| s.starts_with("Qwen3")));
+            assert!(!labels.iter().any(|(s, _)| s == "No matching components."));
+        }
+        assert_eq!(
+            dispatched.borrow().len(),
+            2,
+            "search/discovery must never launch a worker"
+        );
+    }
+
+    #[test]
+    fn windows_checkpoint_and_executable_presence_do_not_qualify_roto() {
+        use aetherflow_headless::plugin_api::PluginExecutionPolicy;
+        assert_eq!(
+            platform_roto_availability(
+                runtime_catalog::HostPlatform::Windows,
+                PluginExecutionPolicy::LegacyUnrestricted,
+                false,
+                true,
+                true
+            ),
+            RuntimeAvailability::Partial
+        );
+        assert_eq!(
+            platform_roto_availability(
+                runtime_catalog::HostPlatform::Windows,
+                PluginExecutionPolicy::LegacyUnrestricted,
+                false,
+                false,
+                false
+            ),
+            RuntimeAvailability::Missing
+        );
+        assert!(!runtime_connect_available(
+            runtime_catalog::HostPlatform::Windows,
+            false
+        ));
+        assert!(runtime_connect_available(
+            runtime_catalog::HostPlatform::Windows,
+            true
+        ));
+        assert!(runtime_connect_available(
+            runtime_catalog::HostPlatform::MacOs,
+            false
+        ));
+    }
+
+    #[test]
     fn gpu_analysis_gate_fails_closed_until_verified_helper_is_available() {
         assert!(!capability_ready(None));
         assert!(!capability_ready(Some(&Err("missing helper".into()))));
@@ -3742,7 +4063,10 @@ mod tests {
             torch_version: "2.5.1".into(),
             fallback_disabled: true,
         });
-        assert!(capability_ready(Some(&capability)));
+        assert_eq!(
+            capability_ready(Some(&capability)),
+            cfg!(target_os = "macos")
+        );
         let mut wrong_device = capability.clone();
         wrong_device.as_mut().unwrap().gpu_device = "cpu".into();
         assert!(!capability_ready(Some(&wrong_device)));
@@ -4352,7 +4676,13 @@ mod tests {
                 },
                 |root| {
                     egui::CentralPanel::default().show(root, |ui| {
-                        studio.runtime_install_cards_with_launcher(ui, context, &mut *launch);
+                        studio.runtime_install_cards_with_support(
+                            ui,
+                            context,
+                            runtime_catalog::HostPlatform::MacOs,
+                            |_| true,
+                            &mut *launch,
+                        );
                     });
                 },
             );

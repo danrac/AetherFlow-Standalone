@@ -1,0 +1,127 @@
+"""Portable packaging refusal tests and real PyAV sample-value checks."""
+from pathlib import Path
+import importlib.util
+import io
+import json
+import struct
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+import wave
+import zipfile
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from package_windows_runtime import archive_payload, candidate_manifest, runtime_entries
+from qualify_windows_runtime import fetch, word_error_rate
+
+
+def load_worker():
+    spec = importlib.util.spec_from_file_location('caption_windows_worker_test', ROOT / 'native/language/worker.py')
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class WindowsRuntimeBoundaries(unittest.TestCase):
+    def test_weight_file_and_weight_hidden_in_code_zip_are_refused(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / 'model.bin').write_bytes(b'checkpoint')
+            with self.assertRaisesRegex(ValueError, 'Model weights'):
+                runtime_entries(root)
+            (root / 'model.bin').unlink()
+            with zipfile.ZipFile(root / 'library.zip', 'w') as archive:
+                archive.writestr('hidden/model.safetensors', b'checkpoint')
+            with self.assertRaisesRegex(ValueError, 'Model weights'):
+                runtime_entries(root)
+
+    def test_symlinks_are_refused_without_reading_target(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            try:
+                (root / 'link').symlink_to(root / 'absent')
+            except OSError:
+                self.skipTest('Creating Windows symlinks requires additional OS privileges')
+            with self.assertRaises(ValueError):
+                runtime_entries(root)
+
+    def test_roundtrip_windows_manifest_has_no_posix_mode_claim_or_bundled_models(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            payload = root / 'payload'
+            (payload / 'afs-language').mkdir(parents=True)
+            (payload / 'afs-language/afs-language.exe').write_bytes(b'MZ synthetic packaging fixture')
+            entries = runtime_entries(payload)
+            self.assertTrue(all(entry['mode'] == 0 for entry in entries))
+            archive = root / 'runtime.tar.gz'
+            archive_payload(payload, archive, entries)
+            manifest = candidate_manifest(entries)
+            self.assertEqual((manifest['target_os'], manifest['target_arch']), ('windows', 'x86_64'))
+            self.assertTrue(all(entry['mode'] == 0 for entry in manifest['entries']))
+            self.assertFalse(any(entry['path'].startswith('models/') for entry in entries))
+            self.assertTrue(any(entry['path'] == 'models/opus-en-es/model.bin' for entry in manifest['entries']))
+            self.assertFalse(any(entry['path'] == 'afs-movie' for entry in manifest['entries']))
+
+    def test_upstream_download_rejects_bad_hash_size_and_http_redirect(self):
+        class Response(io.BytesIO):
+            url = 'https://official.example/model'
+        for variant in ('hash', 'size', 'redirect'):
+            with tempfile.TemporaryDirectory() as folder:
+                response = Response(b'abcd')
+                if variant == 'redirect':
+                    response.url = 'http://insecure.example/model'
+                asset = {'url': 'https://official.example/model', 'bytes': 3 if variant == 'size' else 4, 'sha256': '0' * 64}
+                with patch('urllib.request.urlopen', return_value=response):
+                    with self.assertRaises(ValueError):
+                        fetch(asset, Path(folder) / 'private-file')
+
+    def test_windows_json_newline_normalization_preserves_values_and_model_bytes(self):
+        spec = importlib.util.spec_from_file_location('caption_prepare_opus_test', ROOT / 'native/language/prepare_opus.py')
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            original = b'{\r\n  "value": "escaped \\r\\n"\r\n}\r\n'
+            for name in ('config.json', 'shared_vocabulary.json'):
+                (root / name).write_bytes(original)
+            model = b'binary model\r\nunchanged'
+            (root / 'model.bin').write_bytes(model)
+            module.canonicalize_generated_json(root)
+            for name in ('config.json', 'shared_vocabulary.json'):
+                self.assertEqual((root / name).read_bytes(), original.replace(b'\r\n', b'\n'))
+                self.assertEqual(json.loads((root / name).read_bytes()), json.loads(original))
+            self.assertEqual((root / 'model.bin').read_bytes(), model)
+
+    def test_independent_wer_known_edit_counts(self):
+        self.assertEqual(word_error_rate('one two three four', 'one two four'), 0.25)
+        self.assertEqual(word_error_rate('one two', 'ONE, two!'), 0)
+        self.assertEqual(word_error_rate('one two', 'one six seven'), 1)
+
+
+@unittest.skipUnless(importlib.util.find_spec('av') and importlib.util.find_spec('numpy'), 'Real PyAV/NumPy build environment required')
+class WindowsAudioValues(unittest.TestCase):
+    def test_pcm_trim_has_exact_independent_sample_values(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'source.wav'
+            samples = [(i % 20000) - 10000 for i in range(16000)]
+            with wave.open(str(path), 'wb') as target:
+                target.setparams((1, 2, 16000, 16000, 'NONE', 'not compressed'))
+                target.writeframes(struct.pack('<' + 'h' * len(samples), *samples))
+            result = load_worker().windows_audio_region(path, 250, 750)
+            self.assertEqual(result.tolist(), [value / 32768 for value in samples[4000:12000]])
+
+    def test_resample_preserves_constant_signal_and_requested_length(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'source-48khz.wav'
+            with wave.open(str(path), 'wb') as target:
+                target.setparams((1, 2, 48000, 48000, 'NONE', 'not compressed'))
+                target.writeframes(struct.pack('<' + 'h' * 48000, *([8192] * 48000)))
+            result = load_worker().windows_audio_region(path, 200, 400)
+            self.assertEqual(len(result), 3200)
+            self.assertLess(max(abs(float(value) - 0.25) for value in result[128:-128]), 1e-6)
+
+
+if __name__ == '__main__':
+    unittest.main()

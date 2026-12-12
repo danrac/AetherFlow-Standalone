@@ -24,6 +24,16 @@ pub struct Proposal {
     pub label: String,
     pub commands: Vec<Command>,
 }
+/// Command name only; callers can still choose an explicit interpreter path.
+/// Python launcher/store aliases and dependency environments require native validation.
+pub fn default_python_executable() -> &'static str {
+    if cfg!(windows) {
+        "python"
+    } else {
+        "python3"
+    }
+}
+
 pub fn prepare(
     session: &Session,
     origin: &Snapshot,

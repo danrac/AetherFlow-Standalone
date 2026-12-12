@@ -38,12 +38,84 @@ pub(crate) fn check_cancel(cancel: &AtomicBool) -> Result<(), String> {
 }
 fn safe_relative(path: &str) -> bool {
     !path.is_empty()
+        && !path.contains('\\')
+        && path.split('/').all(|part| {
+            !part.is_empty()
+                && !part.ends_with(['.', ' '])
+                && !part
+                    .chars()
+                    .any(|c| c.is_control() || "<>:\"|?*".contains(c))
+                && !matches!(
+                    part.split('.')
+                        .next()
+                        .unwrap_or("")
+                        .to_ascii_uppercase()
+                        .as_str(),
+                    "CON"
+                        | "PRN"
+                        | "AUX"
+                        | "NUL"
+                        | "COM1"
+                        | "COM2"
+                        | "COM3"
+                        | "COM4"
+                        | "COM5"
+                        | "COM6"
+                        | "COM7"
+                        | "COM8"
+                        | "COM9"
+                        | "LPT1"
+                        | "LPT2"
+                        | "LPT3"
+                        | "LPT4"
+                        | "LPT5"
+                        | "LPT6"
+                        | "LPT7"
+                        | "LPT8"
+                        | "LPT9"
+                )
+        })
         && Path::new(path)
             .components()
             .all(|p| matches!(p, std::path::Component::Normal(_)))
 }
+
+fn reparse_point(metadata: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        metadata.file_attributes() & 0x400 != 0
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = metadata;
+        false
+    }
+}
 fn digest_valid(digest: &str) -> bool {
     digest.len() == 64 && digest.bytes().all(|c| c.is_ascii_hexdigit())
+}
+
+fn system_tool(name: &str) -> Result<PathBuf, String> {
+    if !matches!(name, "curl" | "tar") {
+        return Err("Unsupported runtime system tool".into());
+    }
+    #[cfg(windows)]
+    {
+        let root = std::env::var_os("SystemRoot")
+            .map(PathBuf::from)
+            .filter(|root| root.is_absolute())
+            .ok_or("Windows system directory is unavailable")?;
+        let path = root.join("System32").join(format!("{name}.exe"));
+        if !path.is_file() {
+            return Err(format!("Windows built-in {name}.exe is unavailable"));
+        }
+        Ok(path)
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(PathBuf::from("/usr/bin").join(name))
+    }
 }
 
 /// Every installer child has a dedicated process group and an RAII owner.
@@ -157,8 +229,14 @@ pub(crate) fn hash_file(path: &Path, cancel: &AtomicBool) -> Result<String, Stri
         use std::os::unix::fs::OpenOptionsExt;
         options.custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
     }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.custom_flags(0x0020_0000); // FILE_FLAG_OPEN_REPARSE_POINT
+    }
     let mut file = options.open(path).map_err(|e| e.to_string())?;
-    if !file.metadata().map_err(|e| e.to_string())?.is_file() {
+    let metadata = file.metadata().map_err(|e| e.to_string())?;
+    if !metadata.is_file() || reparse_point(&metadata) {
         return Err("Runtime checksum source must be a regular file".into());
     }
     let mut hash = crate::model_library::Sha256::new();
@@ -233,7 +311,7 @@ pub(crate) fn fetch_verified_asset(
     let started = Instant::now();
     for attempt in 0..3 {
         check_cancel(cancel)?;
-        let mut command = Command::new("/usr/bin/curl");
+        let mut command = Command::new(system_tool("curl")?);
         command
             .args([
                 "--http1.1",
@@ -357,7 +435,7 @@ pub(crate) fn extract_verified_tar(
     // Preflight rejects all links and non-normal paths before tar touches disk.
     for verbose in [false, true] {
         let output = run_bounded_command(
-            Command::new("/usr/bin/tar")
+            Command::new(system_tool("tar")?)
                 .arg(if verbose { "-tvf" } else { "-tf" })
                 .arg(archive),
             cancel,
@@ -384,7 +462,7 @@ pub(crate) fn extract_verified_tar(
     }
     fs::create_dir(destination).map_err(|e| e.to_string())?;
     let output = run_bounded_command(
-        Command::new("/usr/bin/tar")
+        Command::new(system_tool("tar")?)
             .arg("-xf")
             .arg(archive)
             .arg("-C")
@@ -400,6 +478,9 @@ pub(crate) fn extract_verified_tar(
         for entry in fs::read_dir(path).map_err(|e| e.to_string())? {
             let entry = entry.map_err(|e| e.to_string())?;
             let meta = fs::symlink_metadata(entry.path()).map_err(|e| e.to_string())?;
+            if reparse_point(&meta) {
+                return Err("Runtime archive contains a reparse point".into());
+            }
             if meta.file_type().is_dir() {
                 walk(root, &entry.path(), out)?;
             } else if meta.file_type().is_file() {
@@ -410,7 +491,7 @@ pub(crate) fn extract_verified_tar(
                         .map_err(|e| e.to_string())?
                         .to_str()
                         .ok_or("Invalid runtime file name")?
-                        .to_owned(),
+                        .replace(std::path::MAIN_SEPARATOR, "/"),
                     meta.len(),
                 );
             } else {
@@ -478,7 +559,7 @@ mod tests {
     }
     fn tar(root: &Path, names: &[&str]) -> PathBuf {
         let archive = root.join("payload.tar");
-        let status = Command::new("/usr/bin/tar")
+        let status = Command::new(system_tool("tar").unwrap())
             .arg("-cf")
             .arg(&archive)
             .arg("-C")

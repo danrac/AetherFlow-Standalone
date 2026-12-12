@@ -1,0 +1,12 @@
+{
+  "audio": {
+    "url": "https://raw.githubusercontent.com/SYSTRAN/faster-whisper/v1.2.1/tests/data/jfk.flac",
+    "bytes": 1152693,
+    "sha256": "63a4b1e4c1dc655ac70961ffbf518acd249df237e5a0152faae9a4a836949715"
+  },
+  "speech_duration_ms": 11000,
+  "expected_words": "and so my fellow americans ask not what your country can do for you ask what you can do for your country",
+  "maximum_word_error_rate": 0.15,
+  "translation_input": "Hello world, this is our shared story, thank you for watching.",
+  "translation_expected": "Hola mundo, esta es nuestra historia compartida, gracias por mirar."
+}

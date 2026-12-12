@@ -814,7 +814,10 @@ impl GpuContext {
         let adapter_features = state.adapter.features();
         let required = bounded_requested_features(adapter_features);
         if !device_features.contains(required) {
-            return Err("eframe device is missing requested RGBA32F blending support".into());
+            return Err(format!(
+                "eframe device is missing requested GPU features: {:?}",
+                required - device_features
+            ));
         }
         let failures = Arc::new(Mutex::new(Vec::new()));
         let device_lost = Arc::new(Mutex::new(None));
@@ -839,7 +842,7 @@ impl GpuContext {
     }
 
     fn create() -> std::result::Result<Self, String> {
-        let backends = crate::gpu::native_backends();
+        let backends = crate::gpu_backend::selected_backends()?;
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
             backends,
             ..wgpu::InstanceDescriptor::new_without_display_handle()

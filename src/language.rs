@@ -368,7 +368,11 @@ fn payload_paths() -> Result<(PathBuf, PathBuf), String> {
     let dir = exe
         .parent()
         .ok_or("Caption install source is unavailable")?;
-    let resources = dir.join("../Resources");
+    let resources = if cfg!(windows) {
+        dir.to_path_buf()
+    } else {
+        dir.join("../Resources")
+    };
     Ok((
         resources.join("language-install-payload"),
         resources.join("language-install-manifest.json"),
@@ -533,8 +537,8 @@ pub fn caption_package_status() -> caption_runtime::PackageStatus {
 /// verified package. This is an explicit operation and never affects a worker
 /// resolution until the replacement verifies successfully.
 pub fn repair_caption_package() -> Result<caption_runtime::RepairOutcome, String> {
-    if !cfg!(target_os = "macos") {
-        return Err("Caption package repair is supported only on macOS".into());
+    if !cfg!(any(target_os = "macos", windows)) {
+        return Err("Caption package repair is unavailable on this platform".into());
     }
     let _guard = runtime_operation_lock()
         .write()
@@ -571,8 +575,8 @@ pub fn caption_jobs_active() -> bool {
 }
 
 pub fn install_caption_package() -> Result<u64, String> {
-    if !cfg!(target_os = "macos") {
-        return Err("Caption package installation is supported only on macOS".into());
+    if !cfg!(any(target_os = "macos", windows)) {
+        return Err("Caption package installation is unavailable on this platform".into());
     }
     let _guard = runtime_operation_lock()
         .write()
@@ -605,8 +609,8 @@ pub fn install_caption_package() -> Result<u64, String> {
 }
 
 pub fn remove_caption_package() -> Result<(), String> {
-    if !cfg!(target_os = "macos") {
-        return Err("Caption package removal is supported only on macOS".into());
+    if !cfg!(any(target_os = "macos", windows)) {
+        return Err("Caption package removal is unavailable on this platform".into());
     }
     let _guard = runtime_operation_lock()
         .write()
@@ -654,8 +658,8 @@ pub fn install_caption_component_with_progress(
     cancel: Arc<AtomicBool>,
     progress: impl Fn(crate::runtime_locations::InstallProgress),
 ) -> Result<u64, String> {
-    if !cfg!(target_os = "macos") {
-        return Err("Caption package installation is supported only on macOS".into());
+    if !cfg!(any(target_os = "macos", windows)) {
+        return Err("Caption package installation is unavailable on this platform".into());
     }
     let _guard = runtime_operation_lock()
         .write()
@@ -712,8 +716,8 @@ pub fn install_caption_component_with_progress(
 pub fn remove_caption_component(
     component: caption_runtime::CaptionComponent,
 ) -> Result<(), String> {
-    if !cfg!(target_os = "macos") {
-        return Err("Caption package removal is supported only on macOS".into());
+    if !cfg!(any(target_os = "macos", windows)) {
+        return Err("Caption package removal is unavailable on this platform".into());
     }
     let _guard = runtime_operation_lock()
         .write()
@@ -1456,6 +1460,7 @@ mod runtime_tests {
         }
         drop(job);
         let job = Job::start(&request).unwrap();
+        #[cfg(unix)]
         let pid = job.child.id();
         drop(job);
         #[cfg(unix)]
