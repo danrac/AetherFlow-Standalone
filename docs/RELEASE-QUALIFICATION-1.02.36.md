@@ -1,7 +1,7 @@
-# 1.02.36 updater bootstrap candidate
+# 1.02.36 updater bootstrap prerelease
 
 The published 1.02.35 Mac release remains unchanged. This record covers the
-1.02.36 integration and review candidates; it does not establish full Windows
+1.02.36 bootstrap prerelease packages; it does not establish full Windows
 model parity or publication of an application update offer.
 
 ## Application updates
@@ -107,3 +107,12 @@ candidate has reported RTX 5080 output evidence, but distribution enrollment,
 an independently reviewed image baseline and a Studio Image Generator job are
 still required. Qwen/Storyboard and other additional model families retain the
 limits in [Windows models](WINDOWS-MODELS.md).
+
+## Publication record
+
+The 1.02.36 prerelease publishes the reviewed Mac ZIP, unsigned Windows Setup
+and portable ZIP, the matching SDK packages, checksums and review record.
+Installer bytes remain those identified above; subsequent source changes were
+acceptance tests and documentation, with no production-code difference from
+the Windows build source. The preview feeds stay empty pending shipping-app
+upgrade qualification. Publication does not change the remaining boundaries.
