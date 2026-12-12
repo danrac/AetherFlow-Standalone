@@ -26,6 +26,9 @@ jobs:
     env:
       CARGO_BUILD_JOBS: 3
       CARGO_PROFILE_RELEASE_DEBUG: 0
+      # This harness qualifies install/job behavior, not Rust rendering performance.
+      # The independently qualified frozen inference worker is unchanged.
+      CARGO_PROFILE_RELEASE_OPT_LEVEL: 0
     steps:
       - uses: actions/checkout@v4
       - name: Require an enrolled public automatic download catalog
