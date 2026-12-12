@@ -137,3 +137,13 @@ verified. Automatic runs retain console logs without uploading artifacts.
 Manual workflow dispatch can enable `retain_artifacts` after checking the storage
 allowance; those evidence/development executable uploads expire after one day.
 No paid/larger runner, account budget or runner registration is changed.
+
+## First hosted CI result
+
+Commit `678c6ca` was pushed to the existing scoped branch. The first hosted run
+[48909420956](https://github.com/danrac/AetherFlow-Standalone/actions/runs/48909420956)
+failed compilation on both macOS ARM64 and Windows MSVC because an existing
+Studio unit test referenced removed `SolidDraft.width`/`height` fields. The
+isolated follow-up changes those assertions to the existing `size` array, with
+no application/rendering behavior change. Native Windows execution, GPU and
+provider acceptance remain unverified until their respective gates run.

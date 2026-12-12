@@ -8535,8 +8535,14 @@ mod tests {
 
         studio.dispatch("add", &ctx);
         let draft = studio.solid_draft.take().expect("solid draft");
-        assert_eq!(draft.width, original.document.composition().width);
-        assert_eq!(draft.height, original.document.composition().height);
+        assert_eq!(
+            draft.size[0],
+            f64::from(original.document.composition().width)
+        );
+        assert_eq!(
+            draft.size[1],
+            f64::from(original.document.composition().height)
+        );
         assert_eq!(studio.session.revision(), original.revision);
 
         studio.dispatch("new_comp", &ctx);
