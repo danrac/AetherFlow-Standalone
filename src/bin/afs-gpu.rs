@@ -46,10 +46,13 @@ fn install_verify_gpu_effects() -> R<TemporaryGpuPackages> {
     create_private_directory(&package_root)?;
     let temporary_packages = TemporaryGpuPackages(package_root.clone());
 
-    let source_package =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/plugins/external-invert");
-    let source_manifest = fs::read(source_package.join(plugin_api::MANIFEST_FILE))?;
-    let manifest: EffectPluginManifest = serde_json::from_slice(&source_manifest)?;
+    // The distributed verifier must not depend on the build machine's source
+    // checkout. Keep its exact enrolled oracle package alongside the binary.
+    let source_manifest =
+        include_bytes!("../../examples/plugins/external-invert/aetherflow-effect.json");
+    let source_shader =
+        include_bytes!("../../examples/plugins/external-invert/external_invert.wgsl");
+    let manifest: EffectPluginManifest = serde_json::from_slice(source_manifest)?;
     manifest.validate()?;
     let enrolled = plugin_api::shipped_gpu_effect_manifest("invert")
         .ok_or("shipped Invert GPU manifest is unavailable")?;
@@ -65,9 +68,8 @@ fn install_verify_gpu_effects() -> R<TemporaryGpuPackages> {
         .ok_or("shipped Invert GPU descriptor is unavailable")?
         .shader_path
         .clone();
-    let shader_source = source_package.join(&shader_relative);
-    if !fs::symlink_metadata(&shader_source)?.file_type().is_file() {
-        return Err("shipped Invert shader is not a regular file".into());
+    if shader_relative != "external_invert.wgsl" {
+        return Err("shipped Invert shader does not match the embedded verifier fixture".into());
     }
     let installed_package = package_root.join("builtin-invert");
     fs::create_dir(&installed_package)?;
@@ -79,7 +81,7 @@ fn install_verify_gpu_effects() -> R<TemporaryGpuPackages> {
     if let Some(parent) = installed_shader.parent() {
         fs::create_dir_all(parent)?;
     }
-    fs::copy(shader_source, installed_shader)?;
+    fs::write(installed_shader, source_shader)?;
 
     let enabled = BTreeSet::from([plugin_api::BUILTIN_INVERT_ID.to_owned()]);
     let registered = plugin_api::configure_external_effects(&package_root, enabled)?;
