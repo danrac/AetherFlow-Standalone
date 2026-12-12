@@ -4,6 +4,8 @@ A native motion-design and compositing application for macOS, built with Rust, e
 
 **Version 1.02.35 prerelease.** Runtime Manager provides CEP-inspired model cards, a persistent default library, automatic FLUX and caption runtime/model installation, and verified upgrades of recognized older managed caption packages. Models remain outside the application. See the [1.02.35 release notes](docs/releases/v1.02.35.md), [qualification record](docs/RELEASE-QUALIFICATION-1.02.35.md), [Runtime Manager guide](docs/RUNTIME-MANAGER.md), and [release process](docs/RELEASING.md). Earlier audits and validation hashes below describe their dated snapshots and do not qualify this version.
 
+**[Download AetherFlow 1.02.35 for macOS Apple Silicon](https://github.com/danrac/AetherFlow-Standalone/releases/download/v1.02.35/AetherFlow-1.02.35-macOS-arm64.zip)** · [Release details and checksums](https://github.com/danrac/AetherFlow-Standalone/releases/tag/v1.02.35)
+
 [Browse the 0.21.0 source tag](https://github.com/danrac/AetherFlow-Standalone/tree/v0.21.0) · [User guide](docs/USER-GUIDE.md) · [Build from source](docs/BUILDING.md) · [Current implementation status](docs/LOCAL-IMPLEMENTATION-STATUS-1.02.33.md) · [Implementation audit](docs/IMPLEMENTATION-AUDIT-2026-10-03.md) · [Documentation index](docs/FEATURE-INDEX.md)
 
 [Rendering quality and soft shadows](docs/RENDER-QUALITY.md) · [Live text bevels and materials](docs/LIVE-TEXT-BEVELS.md) · [Environment image reflections](docs/ENVIRONMENT-REFLECTIONS.md) · [Source-color fix](docs/SOURCE-COLOR-0831.md) · [Universal 3D manipulator and preview quality](docs/UNIVERSAL-GIZMO-PREVIEW-083.md) · [Point tracking and Chroma Key](docs/TRACKING-KEYER.md) · [Measured validation and limits](docs/TRACKING-KEYER-VALIDATION.md)

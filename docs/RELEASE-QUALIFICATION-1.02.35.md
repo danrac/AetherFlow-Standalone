@@ -30,9 +30,7 @@ The signing and launch-readiness receipts are
 `out/notarization/editor-10235-caption-upgrade/AetherFlow.signing.json` and
 `launch-readiness.json`. The Studio executable SHA-256 is
 `6d5b4f44f069003a71d48cc92869c8c6c62cd7bc37ea3787179f62440c10f904`.
-The previous `editor-10235-no-jit` ZIP and transport receipts apply only to that
-earlier candidate. Final release-archive transport and public browser-download
-acceptance remain pending for the application inventory above.
+The published [1.02.35 prerelease](https://github.com/danrac/AetherFlow-Standalone/releases/tag/v1.02.35) is bound to source commit `6c49245a85c0aea53cd412646c0dc61707675ea8`. Its ZIP is **187,480,499 bytes**, SHA-256 `55efe6d4d9bee16627e71b68fef002da75db7ec2039f1ef6762d3d7e6dfdb9f1`. Fresh extraction preserved all 7,335 inventory entries and passed ZIP CRC, the model guard, strict/deep signature, notarization, stapler and enabled Gatekeeper checks. Evidence is under `out/releases/v1.02.35-6c49245a85c0`. The earlier `editor-10235-no-jit` ZIP receipts qualify only that earlier candidate. Post-publication documentation and metadata follow-ups do not change the shipping ZIP or its source tag.
 
 ## Runtime and model acceptance
 
@@ -70,8 +68,9 @@ known 441-entry caption predecessor. The original user library was preserved.
 - **Save, restart and normal quit — PASS:** the saved task-owned project reopened cleanly in the same isolated profile with one caption layer and the managed model folder intact. The exact signed application quit normally with status 0 before and after restart. After restart the summary caption card displayed **Detected**, while Advanced Captions displayed **READY** with both operations **Available**. Verification display state is session-scoped; persisted files are not a remembered inference qualification.
 - **Bounded menu and dialog inspection — PASS:** all nine native top-level menus were inspected and readable. New Solid → Cancel preserved the clean project, the native Import chooser opened, Quick Guide opened, and Plugin Manager opened with a readable long scrolling list. Runtime Manager's wide two-column layout and the narrow single-column view reached through Preferences were checked. These are the actions actually exercised, not exhaustive acceptance of every menu command or dialog.
 
-The remaining public **Safari download, quarantine and launch check is PENDING**
-until after publication. The bounded prerelease live UI checks above are complete.
+**Anonymous public Safari download and normal Finder launch — PASS.** A newly cloned vanilla macOS 26.6.2 arm64 VM, with 4 GiB RAM and two CPUs, opened the public release without signing in and downloaded the attached ZIP through Safari's normal Allow flow. The archive matched the published size and SHA-256. Genuine Safari quarantine remained on the archive, extracted app and installed copy under `~/Applications`; no quarantine attributes were created or removed. Strict/deep signatures, notarization and fresh enabled Gatekeeper assessment passed. Normal Finder open displayed the standard internet-download confirmation stating Apple checked the app and detected no malicious software; choosing Open launched version 1.02.35. Welcome dismissal and Window → Runtime Manager then showed the default `~/Library/Application Support/AetherFlow/Models`, 0.0 MiB, 0/3 ready and four readable install actions in two columns. No Open Anyway, per-app exception or bypass was used. This establishes public delivery, trust and first-launch UI; no fresh GUI model inference in this guest is claimed.
+
+Evidence is `out/clean-machine/public-safari-live-ui-receipt.json` and `public-safari-download-trust-receipt.json`. Independent anonymous curl transport also returned HTTPS 200 with the exact ZIP size/hash and normal TLS verification; its receipt is `out/public-download-10235-anonymous-curl/HTTP-TRANSPORT-RECEIPT.json`. The bounded prerelease live and public-delivery checks above are complete.
 
 Known UI limits remain: Quick Guide contains two older menu-instruction labels;
 Plugin Manager's accessibility surface exposed its container rather than the full
@@ -106,8 +105,4 @@ not a full live-button generation workflow.
 
 ## Preview scope and release handoff
 
-Bundled documentation reflects its staging snapshot. Current qualification is
-maintained here without rewriting signed app resources. Bind the final source
-commit and publish only assets whose packaging and acceptance receipts agree.
-This record does not yet claim a published 1.02.35 editor release, completed
-public Safari download acceptance or comprehensive GUI/artist acceptance.
+Bundled documentation reflects its staging snapshot. Current qualification is maintained here without rewriting signed app resources. The public prerelease, its original source tag and ZIP remain unchanged by this documentation follow-up. The bounded checks above do not establish comprehensive GUI/artist acceptance or full model inference on every supported machine.
