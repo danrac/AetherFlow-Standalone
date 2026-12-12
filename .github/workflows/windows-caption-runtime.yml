@@ -3,6 +3,7 @@ on:
   push:
     branches: [agent/windows-runtime-parity]
     paths:
+      - '.gitattributes'
       - '.github/workflows/windows-caption-runtime.yml'
       - 'native/language/**'
       - 'tools/language/**'

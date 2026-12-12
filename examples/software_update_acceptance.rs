@@ -62,10 +62,16 @@ fn run() -> Result<(), String> {
         return Err("Unexpected fixture app identity".into());
     }
     let executable = std::env::current_exe().map_err(|e| e.to_string())?;
-    let marker = executable
+    let executable_directory = executable
         .parent()
-        .ok_or("Missing fixture executable parent")?
-        .join("acceptance-version.txt");
+        .ok_or("Missing fixture executable parent")?;
+    #[cfg(target_os = "macos")]
+    let marker = executable_directory
+        .parent()
+        .ok_or("Missing fixture Contents directory")?
+        .join("Resources/acceptance-version.txt");
+    #[cfg(not(target_os = "macos"))]
+    let marker = executable_directory.join("acceptance-version.txt");
     let marker_text = fs::read_to_string(&marker).map_err(|e| e.to_string())?;
     let mut receipt = json!({"fixture":"Velopack two-version lifecycle; no GPU or production custom feed", "pid":std::process::id(),
         "app_id":manager.get_app_id(), "installed_version":manager.get_current_version_as_string(),
