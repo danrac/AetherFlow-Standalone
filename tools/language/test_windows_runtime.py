@@ -149,6 +149,19 @@ class WindowsRuntimeBoundaries(unittest.TestCase):
                 import hashlib
                 self.assertEqual(hashlib.sha256((root/notice['file']).read_bytes()).hexdigest(),notice['sha256'])
 
+    def test_runtime_support_notices_preserve_primary_bytes_and_provenance_scope(self):
+        import hashlib
+        root=ROOT/'native/language/windows-codec-notices'
+        records=json.loads((root/'SOURCE-INFO.json').read_bytes())['runtime_support_notice_references']
+        self.assertEqual({r['name'] for r in records},{'gcc-runtime','mingw-winpthreads','libiconv','zlib'})
+        for record in records:
+            self.assertTrue(record['primary_notice_bytes_verified'])
+            self.assertTrue(record['provenance_scope'])
+            self.assertTrue(record['notices'])
+            for notice in record['notices']:
+                self.assertTrue(notice['url'].startswith('https://'))
+                self.assertEqual(hashlib.sha256((root/notice['file']).read_bytes()).hexdigest(),notice['sha256'])
+
     def test_independent_wer_known_edit_counts(self):
         self.assertEqual(word_error_rate('one two three four', 'one two four'), 0.25)
         self.assertEqual(word_error_rate('one two', 'ONE, two!'), 0)

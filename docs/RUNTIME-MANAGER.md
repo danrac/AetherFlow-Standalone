@@ -1,4 +1,4 @@
-# Runtime Manager — 1.02.35 development preview
+# Runtime Manager
 
 Open **Window → Runtime Manager**. The manager uses the original CEP reference's
 shared graphite palette, four summary tiles, teal primary actions, uppercase
@@ -7,6 +7,13 @@ stack cards vertically. Search filters by component name and operation. Folder
 bindings, backup settings and technical paths remain in expandable sections.
 In-app menus and dialogs share the same palette; the macOS menu bar uses the
 system appearance.
+
+The published Mac 1.02.35 release and the Windows 1.02.36 integration candidate
+have different enrolled runtimes. See [Windows models](WINDOWS-MODELS.md) for
+Windows setup and the supported-action matrix. SAM checkpoint installation is
+separate from the Mac MPS or Windows CUDA runtime needed to process it. The Mac
+FLUX runtime cannot be used on Windows. Application updates are described in
+[application updates](DISTRIBUTION-AND-UPDATES.md).
 
 ## Model storage
 
@@ -39,7 +46,7 @@ it without overwriting another file, and binds the verified model automatically.
 Failed downloads never become the active model; a matching prior download can be
 reused. Other architectures and arbitrary checkpoint URLs are unsupported.
 
-The model-free signed Roto helper receives the bound checkpoint over its fixed
+The macOS model-free signed Roto helper receives the bound checkpoint over its fixed
 bounded binary transport. It verifies the checkpoint again in its private scratch
 folder before MPS inference, then removes that temporary copy on job exit. No
 weights are written into the signed application bundle. The download remains in
@@ -49,7 +56,7 @@ Model files, an installed runtime, a verified GPU capability and successful
 inference are separate states. **Verified files** does not mean inference has
 been tested. Runtime absence or disabled components are shown separately.
 
-**FLUX.2 Klein** now has a combined runtime/model installer. It downloads the
+**FLUX.2 Klein on Apple silicon Mac** has a combined runtime/model installer. It downloads the
 model-free frozen runtime and approximately 4.62 GB of pinned upstream model
 files, verifies both, binds them and selects FLUX automatically. Its enrolled
 runtime requires Apple silicon, macOS 26.2 or later, and at least 10 GiB available
@@ -64,10 +71,13 @@ needed. See [automatic model installation](AUTOMATIC-MODEL-INSTALLATION.md) and
 
 **Caption upgrades:** the same install action upgrades recognized older managed caption packages automatically. It keeps all currently installed speech/translation operations and verifies the replacement runtime and models together before activation. Cancelling before activation or a failed download leaves the older package usable. Unknown packages, modified files, unexpected entries and links are preserved and refused; choose a fresh library or use the supported managed removal controls for those cases. No unrelated library files are removed.
 
-These are development-source features. The runtime catalogs now pin separate
-Developer ID-signed, notarized and stapled runtime archives, verified again after
-archive extraction. Runtime assets are public; complete editor release acceptance
-remains pending. See the current [qualification record](RELEASE-QUALIFICATION-1.02.35.md).
+The Mac catalogs pin separate Developer ID-signed, notarized and stapled runtime
+archives, verified again after extraction. The Windows caption runtime uses its
+own frozen CPU package and pinned inventory; it does not carry a Mac Developer
+ID signature. Windows FLUX/Roto GPU runtime enrollment remains separate. The
+published Mac release's checks are recorded in
+[1.02.35 qualification](RELEASE-QUALIFICATION-1.02.35.md); newer integration
+checks do not rewrite that release's evidence.
 
 The older sections below record historical behavior and validation. Claims of
 no network downloads and a mandatory user-selected library describe older builds.

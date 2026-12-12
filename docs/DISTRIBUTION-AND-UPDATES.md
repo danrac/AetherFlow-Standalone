@@ -24,6 +24,8 @@ Mac release packaging must preserve the already signed native helpers, sign the 
 
 The SDK controller has focused tests for explicit download consent, restart guards, version/platform/channel refusal, package integrity, and bounded shutdown while checking or downloading. UI checks exercise download/install controls and unsaved-work choices. These tests are separate from a native installed older-to-newer update.
 
+An owned macOS 26.6.2 arm64 VM passed a real SDK fixture update from 1.2.36 to 1.2.37 at the same install path, with a new process and changed version marker. External model and preference sentinels survived update and removal of the owned app. Target package SHA-256: `326fda924345717cd4ce185213fd831a35da3bfc15e5af24bdf704b4e9c1e08f`. This is an unsigned private mechanism fixture, not acceptance of a signed shipping application. Windows installed lifecycle testing is still pending.
+
 Native two-version installation, replacement, relaunch, and user-data preservation are release gates for each platform. Test an installed SDK package rather than a hand-copied payload. Keep actual acceptance evidence tied to the exact source and package hashes. A packaging probe or compilation alone does not establish a successful in-place update, rollback, signing trust, or clean-machine acceptance. No production updater feed or update-enabled public installer is claimed by this document before those gates pass.
 
 ## Plugin management and future catalog

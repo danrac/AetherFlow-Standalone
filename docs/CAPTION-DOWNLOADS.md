@@ -1,5 +1,13 @@
 # Automatic speech and translation installation
 
+The Windows 1.02.36 integration candidate has a separate frozen CPU worker,
+media decoder and download catalog. Its native build, pinned upstream conversion,
+English/Spanish inference and model-free archive checks pass. Public catalog
+enrollment and production automatic download/binding acceptance are tracked
+separately; the published older Windows preview does not acquire these features.
+See [Windows models](WINDOWS-MODELS.md). Mac Developer ID/notarization evidence
+below applies to the Mac runtime.
+
 In Runtime Manager, choose Captions and install speech and translation. The application selects its normal model library automatically; choosing another writable library is optional. The artist does not install Python, Homebrew, pip, or a development checkout. Transcribe and Translate remain separate components, so a completed speech installation stays available if translation is cancelled or its download fails.
 
 The installer downloads a separate, model-free AetherFlow caption runtime. Speech weights come directly from the pinned [Systran Whisper Tiny repository](https://huggingface.co/Systran/faster-whisper-tiny/tree/d90ca5fe260221311c53c58e660288d3deb8d356), and Silero VAD comes from the pinned [upstream faster-whisper source](https://github.com/SYSTRAN/faster-whisper/tree/65882eee9f5cdbeeb2d877f1131d48cf241b327d/faster_whisper/assets). Translation downloads the [University of Helsinki English–Spanish model](https://github.com/Helsinki-NLP/Tatoeba-Challenge/tree/master/models/eng-spa), `opus-2021-02-19.zip`, directly from its upstream host. The frozen runtime converts that model locally to CTranslate2 int8 and checks every converted output against the enrolled inventory. Archive scripts are never executed.

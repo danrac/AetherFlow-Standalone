@@ -273,5 +273,85 @@
         }
       ]
     }
+  ],
+  "runtime_support_notice_references": [
+    {
+      "name": "gcc-runtime",
+      "provenance_scope": "GCC16.1.0 upstream release reference; libgcc binary embeds GCC16.1.0. Reference notices do not establish exact build provenance of every bundled GCC runtime.",
+      "primary_notice_bytes_verified": true,
+      "notices": [
+        {
+          "url": "https://raw.githubusercontent.com/gcc-mirror/gcc/6afcc4f6da931eb93f3ab001a0dd9650ea71d1ea/COPYING3",
+          "file": "gcc-runtime/COPYING3.txt",
+          "sha256": "8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903"
+        },
+        {
+          "url": "https://raw.githubusercontent.com/gcc-mirror/gcc/6afcc4f6da931eb93f3ab001a0dd9650ea71d1ea/COPYING.RUNTIME",
+          "file": "gcc-runtime/COPYING.RUNTIME.txt",
+          "sha256": "9d6b43ce4d8de0c878bf16b54d8e7a10d9bd42b75178153e3af6a815bdc90f74"
+        },
+        {
+          "url": "https://raw.githubusercontent.com/gcc-mirror/gcc/6afcc4f6da931eb93f3ab001a0dd9650ea71d1ea/libstdc++-v3/src/c++98/compatibility.cc",
+          "file": "gcc-runtime/libstdc++-copyright-source.cc.txt",
+          "sha256": "91871b1ded0f0f53a716efe863085a1b0a262b3eebbabe159b030b554828e9e5"
+        }
+      ]
+    },
+    {
+      "name": "mingw-winpthreads",
+      "provenance_scope": "Primary upstream pinned notice reference for libwinpthread; exact bundled source revision is not proven.",
+      "primary_notice_bytes_verified": true,
+      "notices": [
+        {
+          "url": "https://raw.githubusercontent.com/mingw-w64/mingw-w64/6bbf64ca2c67b4571e8bd46024f6cdfe2f9c4875/mingw-w64-libraries/winpthreads/COPYING",
+          "file": "mingw-winpthreads/COPYING.txt",
+          "sha256": "63263614cdd29f2f93cba85e992f041b31f9fc7b4033692f31269489a8a1b177"
+        },
+        {
+          "url": "https://raw.githubusercontent.com/mingw-w64/mingw-w64/6bbf64ca2c67b4571e8bd46024f6cdfe2f9c4875/COPYING",
+          "file": "mingw-winpthreads/PROJECT-COPYING.txt",
+          "sha256": "99a69660981156c21336fdb5661f89341b013c94e4bf9e1c7467b4745718397f"
+        }
+      ]
+    },
+    {
+      "name": "zlib",
+      "provenance_scope": "Upstream1.3.2 license reference; binary embeds zlib1.3.2 copyright.",
+      "primary_notice_bytes_verified": true,
+      "notices": [
+        {
+          "url": "https://raw.githubusercontent.com/madler/zlib/da607da739fa6047df13e66a2af6b8bec7c2a498/LICENSE",
+          "file": "zlib/LICENSE.txt",
+          "sha256": "e32ff4e00d9d94930537635291da39e7e612703334bf6fde8c7f1686fe8a45a2"
+        }
+      ]
+    },
+    {
+      "name": "libiconv",
+      "source_url": "https://ftp.gnu.org/pub/gnu/libiconv/libiconv-1.18.tar.gz",
+      "source_archive_sha256": "3b08f5f4f9b4eb82f151a7040bfd6fe6c6fb922efe4b1659c66ea933276965e8",
+      "provenance_scope": "GNU1.18 upstream notice reference; exact bundled libiconv source revision is not proven.",
+      "primary_notice_bytes_verified": true,
+      "notices": [
+        {
+          "url": "https://ftp.gnu.org/pub/gnu/libiconv/libiconv-1.18.tar.gz",
+          "upstream_path": "libiconv-1.18/COPYING",
+          "file": "libiconv/libiconv-1.18-COPYING.txt",
+          "sha256": "8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903"
+        },
+        {
+          "url": "https://ftp.gnu.org/pub/gnu/libiconv/libiconv-1.18.tar.gz",
+          "upstream_path": "libiconv-1.18/COPYING.LIB",
+          "file": "libiconv/libiconv-1.18-COPYING.LIB.txt",
+          "sha256": "20e50fe7aae3e56378ebf0417d9de904f55a0e61e4df315333e632a4d3555d95"
+        },
+        {
+          "url": "https://ftp.gnu.org/pub/gnu/libiconv/libiconv-1.18.tar.gz",
+          "upstream_path": "libiconv-1.18/libcharset/COPYING.LIB",
+          "file": "libiconv/libiconv-1.18-libcharset-COPYING.LIB.txt",
+          "sha256": "20e50fe7aae3e56378ebf0417d9de904f55a0e61e4df315333e632a4d3555d95"
+        }
+      ]
+    }
   ]
 }

@@ -80,6 +80,12 @@ def record_notices(payload):
         for notice in source['notices']:
             if digest(codec_notices / notice['file']) != notice['sha256']:
                 raise ValueError('Windows codec notice differs from its source inventory')
+    for source in codec_source_info['runtime_support_notice_references']:
+        if not source.get('primary_notice_bytes_verified') or not source.get('notices'):
+            raise ValueError('Windows runtime support notices are incomplete')
+        for notice in source['notices']:
+            if digest(codec_notices / notice['file']) != notice['sha256']:
+                raise ValueError('Windows runtime support notice differs from its primary source')
     shutil.copytree(codec_notices, notices / 'windows-codecs')
     import av
     from av._core import library_meta

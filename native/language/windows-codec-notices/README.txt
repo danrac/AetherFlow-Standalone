@@ -19,3 +19,8 @@ No blanket licensing or platform acceptance claim is made by this notice.
 
 No model weights are included in this codec/runtime package. Speech and
 translation models are downloaded separately from their pinned upstream sources.
+
+Runtime support notices also retain primary upstream GCC runtime license and
+runtime exception, MinGW winpthreads, GNU libiconv, and zlib license texts.
+SOURCE-INFO.json distinguishes direct primary notice references from verified
+source archives and identifies unproven exact binary source revisions.
