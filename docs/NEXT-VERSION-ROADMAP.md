@@ -1,3 +1,5 @@
+> **Status update (2026-12-24):** See [the current development roadmap](DEVELOPMENT-ROADMAP.md) for the latest qualified local checkpoints and planned work. The October 2026 status and older roadmap entries below are retained as historical context, not current release claims.
+
 ## Current status: local source audit — 2026-10-03
 
 `APP_VERSION` remains 1.02.33. The inspected working tree contains extensive
