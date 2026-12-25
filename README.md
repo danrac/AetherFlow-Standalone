@@ -8,6 +8,8 @@ A native motion-design and compositing application for Apple silicon macOS and W
 
 Mac requires Apple silicon and macOS 26.0+; the app is Developer ID signed and notarized. Windows requires Windows 11 x64; this preview is unsigned. Install this version manually once to enable future update checks. Current update feeds contain no application packages. [Previous Mac release 1.02.35](https://github.com/danrac/AetherFlow-Standalone/releases/tag/v1.02.35).
 
+**Development roadmap:** [Verified local progress and planned engineering work](docs/DEVELOPMENT-ROADMAP.md). Local review milestones are distinct from the published 1.02.36 prerelease.
+
 [Browse the 0.21.0 source tag](https://github.com/danrac/AetherFlow-Standalone/tree/v0.21.0) · [User guide](docs/USER-GUIDE.md) · [Build from source](docs/BUILDING.md) · [Current implementation status](docs/LOCAL-IMPLEMENTATION-STATUS-1.02.33.md) · [Implementation audit](docs/IMPLEMENTATION-AUDIT-2026-10-03.md) · [Documentation index](docs/FEATURE-INDEX.md)
 
 [Rendering quality and soft shadows](docs/RENDER-QUALITY.md) · [Live text bevels and materials](docs/LIVE-TEXT-BEVELS.md) · [Environment image reflections](docs/ENVIRONMENT-REFLECTIONS.md) · [Source-color fix](docs/SOURCE-COLOR-0831.md) · [Universal 3D manipulator and preview quality](docs/UNIVERSAL-GIZMO-PREVIEW-083.md) · [Point tracking and Chroma Key](docs/TRACKING-KEYER.md) · [Measured validation and limits](docs/TRACKING-KEYER-VALIDATION.md)
