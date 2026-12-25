@@ -1,3 +1,5 @@
+> **Status update (2026-12-24):** See [the current development roadmap and verified change log](DEVELOPMENT-ROADMAP.md). The October 2026 local snapshot and earlier development history below remain historical context; for published versions, see [GitHub Releases](https://github.com/danrac/AetherFlow-Standalone/releases).
+
 # Current local source snapshot — APP_VERSION 1.02.33 (unpublished)
 
 The local working tree contains substantial uncommitted work beyond GitHub
