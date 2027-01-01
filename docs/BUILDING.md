@@ -1,5 +1,8 @@
 # Building and validation
 
+For the Review 82 Windows branch, use the [x64 NVIDIA development procedure](WINDOWS-REVIEW82.md).
+The Apple prerequisites and release tooling below describe the macOS build.
+
 ## Requirements
 
 The validated desktop platform is Apple Silicon macOS. The historical core target is macOS 13+, but the current 1.02.34 preview runtime closure requires macOS 26.0+. Release staging inspects every Mach-O leaf and sets the bundle minimum to the highest actual requirement. This preview is validated on Apple M4 / macOS 26.5.2; earlier macOS support requires compatible rebuilt runtime dependencies and separate acceptance. Development requires Rust 1.95.0, Python 3, and Xcode command-line tools with Swift and the macOS SDK. Dependencies are pinned in Cargo.lock. Other toolchains and Windows are not validated.
