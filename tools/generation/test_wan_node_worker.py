@@ -76,8 +76,25 @@ class WanContract(unittest.TestCase):
                 cache.write_bytes(b'corrupted output')
                 with self.assertRaisesRegex(ValueError,'cache changed'):
                     worker.reference_control_path(library,832,480,9)
-                cache.unlink();target=library/'other.npy';target.write_bytes(payload);cache.symlink_to(target)
-                with self.assertRaises(ValueError):worker.reference_control_path(library,832,480,9)
+
+    def test_reference_control_refuses_symlink(self):
+        from unittest.mock import patch
+        import hashlib
+        import wan_quality_worker as worker
+        with tempfile.TemporaryDirectory() as root:
+            library = Path(root).resolve()
+            target = library / 'other.npy'
+            payload = b'qualified GPU output'
+            target.write_bytes(payload)
+            try:
+                (library / 'control.npy').symlink_to(target)
+            except OSError as error:
+                if getattr(error, 'winerror', None) == 1314:
+                    self.skipTest('Windows account lacks symlink creation privilege (WinError 1314)')
+                raise
+            pin = ('control.npy', hashlib.sha256(payload).hexdigest())
+            with patch.object(worker, 'REFERENCE_CONTROL', pin), self.assertRaises(ValueError):
+                worker.reference_control_path(library, 832, 480, 9)
 
     def test_static_projection_cache_is_bounded_and_preserves_unknown_inputs(self):
         from types import SimpleNamespace

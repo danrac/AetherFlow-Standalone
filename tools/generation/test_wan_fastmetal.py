@@ -1,6 +1,7 @@
 """Admission and authenticated-package contracts; no model execution required."""
 import copy, hashlib, json, tempfile, unittest, zipfile
 from pathlib import Path
+from unittest.mock import patch
 import wan_fastmetal_worker as w
 class Contract(unittest.TestCase):
     def request(self):
@@ -27,38 +28,71 @@ class Contract(unittest.TestCase):
             r=self.request();r.update(changes);before=copy.deepcopy(r)
             with self.assertRaises((ValueError,TypeError)):w.validate_request(r)
             self.assertEqual(r,before)
-    def test_dependency_corruption_and_redirection(self):
-        with tempfile.TemporaryDirectory() as d:
-            root=Path(d).resolve();file=root/'dependency';file.write_bytes(b'good')
-            oldpins,oldsizes=w.PINS,w.FILE_SIZES
-            try:
-                w.PINS={'dependency':hashlib.sha256(b'good').hexdigest()};w.FILE_SIZES={'dependency':4}
-                self.assertEqual(w.verified_file(root,'dependency'),file)
-                file.write_bytes(b'evil')
-                with self.assertRaises(ValueError):w.verified_file(root,'dependency')
-                file.unlink();other=root/'other';other.write_bytes(b'good');file.symlink_to(other)
-                with self.assertRaises(ValueError):w.verified_file(root,'dependency')
-            finally:w.PINS,w.FILE_SIZES=oldpins,oldsizes
+    def make_redirect(self, link, data):
+        target = link.with_name('other' + link.suffix)
+        target.write_bytes(data)
+        try:
+            link.symlink_to(target)
+        except OSError as error:
+            if getattr(error, 'winerror', None) == 1314:
+                self.skipTest('Windows account lacks symlink creation privilege (WinError 1314)')
+            raise
+
+    def dependency_pins(self):
+        return patch.multiple(w, PINS={'dependency': hashlib.sha256(b'good').hexdigest()},
+                              FILE_SIZES={'dependency': 4})
+
+    def test_dependency_corruption(self):
+        with tempfile.TemporaryDirectory() as d, self.dependency_pins():
+            root = Path(d).resolve()
+            file = root / 'dependency'
+            file.write_bytes(b'good')
+            self.assertEqual(w.verified_file(root, 'dependency'), file)
+            file.write_bytes(b'evil')
+            with self.assertRaises(ValueError):
+                w.verified_file(root, 'dependency')
+
+    def test_dependency_redirection(self):
+        with tempfile.TemporaryDirectory() as d, self.dependency_pins():
+            root = Path(d).resolve()
+            self.make_redirect(root / 'dependency', b'good')
+            with self.assertRaises(ValueError):
+                w.verified_file(root, 'dependency')
+
     def test_vendor_archive_matches_reviewable_sources_and_pin(self):
         root=Path(__file__).resolve().parent;archive=root/'wan_fastmetal_core.zip'
         self.assertEqual(w.digest(archive),w.CORE_SHA256)
         with zipfile.ZipFile(archive) as z:
-            expected={str(p.relative_to(root)) for p in (root/'wan_fastmetal_core').iterdir() if p.is_file()}
+            expected={p.relative_to(root).as_posix() for p in (root/'wan_fastmetal_core').iterdir() if p.is_file()}
             self.assertEqual(set(z.namelist()),expected)
             for name in z.namelist():self.assertEqual(z.read(name),(root/name).read_bytes())
             source=json.loads(z.read('wan_fastmetal_core/SOURCE.json'))
             self.assertEqual(source['commit'],'4c41c999980f4597d768342d5be3dd7dcd5d25b9')
             self.assertIn(b'Apache License',z.read('wan_fastmetal_core/LICENSE'))
-    def test_image_reference_is_bounded_authenticated_and_local(self):
+    def image_fixture(self):
         import struct
+        data = b'\x89PNG\r\n\x1a\n' + struct.pack('>I', 13) + b'IHDR' + struct.pack('>II', 832, 480) + bytes(20)
+        request = self.request()
+        request['image'] = {'file': 'starting-image.png', 'sha256': hashlib.sha256(data).hexdigest()}
+        return request, data
+
+    def test_image_reference_is_bounded_authenticated_and_local(self):
         with tempfile.TemporaryDirectory() as d:
-            root=Path(d).resolve();p=root/'starting-image.png';data=b'\x89PNG\r\n\x1a\n'+struct.pack('>I',13)+b'IHDR'+struct.pack('>II',832,480)+bytes(20);p.write_bytes(data)
-            r=self.request();r['image']={'file':p.name,'sha256':hashlib.sha256(data).hexdigest()};w.validate_request(r);self.assertEqual(w.image_payload(root,r),data)
+            root=Path(d).resolve();p=root/'starting-image.png'
+            r, data = self.image_fixture()
+            p.write_bytes(data)
+            w.validate_request(r);self.assertEqual(w.image_payload(root,r),data)
             r['image']['file']='../elsewhere.png'
             with self.assertRaises(ValueError):w.validate_request(r)
             r['image']['file']=p.name;p.write_bytes(data+b'x')
             with self.assertRaises(ValueError):w.image_payload(root,r)
-            p.unlink();other=root/'other.png';other.write_bytes(data);p.symlink_to(other)
-            with self.assertRaises(ValueError):w.image_payload(root,r)
+
+    def test_image_reference_refuses_symlink(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d).resolve()
+            request, data = self.image_fixture()
+            self.make_redirect(root / 'starting-image.png', data)
+            with self.assertRaisesRegex(ValueError, 'Invalid conditioning image path'):
+                w.image_payload(root, request)
 
 if __name__=='__main__':unittest.main()
