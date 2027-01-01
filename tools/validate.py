@@ -19,17 +19,17 @@ OUT.mkdir(exist_ok=True)
 os.chdir(ROOT)
 commands = []
 
-def run(args, name, expected=0):
+def run(args, name, expected=0, stderr=subprocess.STDOUT):
     started = time.monotonic()
     print(f"[validate] START {name}: cwd={ROOT} argv={args}", flush=True)
-    result = subprocess.run(args, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    result = subprocess.run(args, text=True, stdout=subprocess.PIPE, stderr=stderr)
     log_path = OUT / (name + '.log')
     log_path.write_text(result.stdout)
     elapsed = time.monotonic() - started
     commands.append({'argv': args, 'exit_code': result.returncode, 'expected_exit': expected, 'log': name + '.log', 'elapsed_seconds': round(elapsed, 3)})
     print(f"[validate] END {name}: exit={result.returncode} duration_s={elapsed:.3f} log={log_path.resolve()}", flush=True)
     if result.returncode != expected:
-        print(result.stdout)
+        print(result.stdout[-12000:])
         raise RuntimeError(f'{name} failed: {result.returncode}')
     return result.stdout
 
@@ -71,15 +71,35 @@ try:
     run([sys.executable, 'tests/test_particle_worker_appearance.py'], 'particle-worker-appearance-tests')
     run([sys.executable, 'tools/generation/test_wan_node_worker.py', '-v'], 'wan-worker-contract-tests')
     run([sys.executable, 'tools/generation/test_wan_fastmetal.py', '-v'], 'wan-fastmetal-contract-tests')
-    run([sys.executable, 'tools/generation/test_one_to_all_worker.py'], 'one-to-all-worker-contract-tests')
+    run([sys.executable, 'tools/generation/test_one_to_all_worker.py', '-v'], 'one-to-all-worker-contract-tests')
     run([sys.executable, 'tools/generation/test_one_to_all_geometry.py'], 'one-to-all-geometry-contract-tests')
     run([sys.executable, '-B', 'tools/generation/test_agent_qwen.py'], 'native-agent-qwen-adapter-tests')
     run([sys.executable, '-B', 'tools/generation/test_vision_review.py'], 'native-vision-admission-tests')
-    run([sys.executable, '-B', 'tools/generation/test_model_resource_guard.py'], 'model-resource-guard-tests')
-    run([sys.executable, '-B', 'tools/test_agent_design_packages.py'], 'agent-design-package-tests')
-    run(['sh', 'tools/cargo.sh', 'fmt', '--check'], 'format')
-    run(['sh', 'tools/cargo.sh', 'clippy', '--offline', '--locked', '--all-targets', '--', '-D', 'warnings'], 'lint')
-    test_args = ['sh', 'tools/cargo.sh', 'test', '--offline', '--locked']
+    run([sys.executable, '-B', 'tools/generation/test_model_resource_guard.py', '-v'], 'model-resource-guard-tests')
+    run([sys.executable, '-B', 'tools/test_agent_design_packages.py', '-v'], 'agent-design-package-tests')
+    if os.name == 'nt':
+        from ci_portable import windows_fmt_commands
+        cargo = ['cargo']
+        target = ['--target', 'x86_64-pc-windows-msvc']
+        os.environ['CARGO_TARGET_DIR'] = str(ROOT / 'target')
+        afs = 'target/x86_64-pc-windows-msvc/release/afs.exe'
+        metadata = run(cargo + ['metadata', '--offline', '--locked', '--no-deps', '--format-version', '1'],
+                       'format-metadata', stderr=None)
+        failures = []
+        for index, batch in enumerate(windows_fmt_commands(json.loads(metadata)), 1):
+            try:
+                run(batch, f'format-{index}')
+            except RuntimeError as error:
+                failures.append(str(error))
+        if failures:
+            raise RuntimeError(', '.join(failures))
+    else:
+        cargo = ['sh', 'tools/cargo.sh']
+        target = []
+        afs = 'target/release/afs'
+        run(cargo + ['fmt', '--check'], 'format')
+    run(cargo + ['clippy', '--offline', '--locked', *target, '--all-targets', '--', '-D', 'warnings'], 'lint')
+    test_args = cargo + ['test', '--offline', '--locked', *target]
     if sys.platform == 'darwin':
         # Metal initializes CoreFoundation bundle discovery before the first
         # render. Launch test executables from a small directory rather than
@@ -96,22 +116,25 @@ try:
             test_log = run(test_args + runner_args + ['--', '--skip', transport_group], 'tests') + '\n' + transport_log
     else:
         test_log = run(test_args, 'tests')
-    run(['sh', 'tools/cargo.sh', 'build', '--offline', '--locked', '--release'], 'build')
-    run(['target/release/afs', 'render', 'examples/two-solids.json', '--frames', '0,6,12,23', '--output', 'out/frames'], 'render')
+    run(cargo + ['build', '--offline', '--locked', *target, '--release'], 'build')
+    run([afs, 'render', 'examples/two-solids.json', '--frames', '0,6,12,23', '--output', 'out/frames'], 'render')
     comparison = verify(OUT / 'frames')
     (OUT / 'pixel-comparison.json').write_text(json.dumps(comparison, indent=2))
-    invalid = run(['target/release/afs', 'render', 'examples/two-solids.json', '--frames', '24', '--output', 'out/invalid'], 'invalid-frame', expected=1)
+    invalid = run([afs, 'render', 'examples/two-solids.json', '--frames', '24', '--output', 'out/invalid'], 'invalid-frame', expected=1)
     assert json.loads(invalid)['code'] == 'TIME_OUT_OF_RANGE'
     assert not list((OUT / 'invalid').glob('frame-*'))
     # A second invocation must reproduce the same PNG bytes with pinned encoder.
-    run(['target/release/afs', 'render', 'examples/two-solids.json', '--frames', '0,6,12,23', '--output', 'out/repeat'], 'repeat')
+    run([afs, 'render', 'examples/two-solids.json', '--frames', '0,6,12,23', '--output', 'out/repeat'], 'repeat')
     for frame in (0, 6, 12, 23):
         assert digest(OUT / f'frames/frame-{frame:04}.png') == digest(OUT / f'repeat/frame-{frame:04}.png')
-    env = dict(os.environ, CARGO_HOME=str(ROOT/'.tooling/cargo'), RUSTUP_HOME=str(ROOT/'.tooling/rustup'))
-    report['rustc'] = subprocess.check_output([str(ROOT/'.tooling/cargo/bin/rustc'), '-Vv'], text=True, env=env)
+    if os.name == 'nt':
+        report['rustc'] = subprocess.check_output(['rustc', '-Vv'], text=True)
+    else:
+        env = dict(os.environ, CARGO_HOME=str(ROOT/'.tooling/cargo'), RUSTUP_HOME=str(ROOT/'.tooling/rustup'))
+        report['rustc'] = subprocess.check_output([str(ROOT/'.tooling/cargo/bin/rustc'), '-Vv'], text=True, env=env)
     report['source'] = source_record()
     report['source']['build_profile'] = 'release, default Cargo optimization'
-    report['binary_sha256'] = digest(ROOT/'target/release/afs')
+    report['binary_sha256'] = digest(ROOT / afs)
     report['outputs'] = {p.relative_to(ROOT).as_posix(): digest(p) for p in (OUT/'frames').iterdir()}
     report['tests'] = {'integration_tests': test_log.split('Running tests/correctness')[1].split('Doc-tests')[0] if 'Running tests/correctness' in test_log else test_log,
                        'independent_png_decode': 'pass', 'repeat_png_bytes': 'pass', 'frame_24_refusal': 'pass'}
