@@ -671,7 +671,7 @@ fn receipt_is_current(path: &Path, stamps: &[FileStamp]) -> bool {
         } else {
             path.join(&stamp.relative_path)
         };
-        let Ok(metadata) = fs::symlink_metadata(&file) else {
+        let Ok((metadata, identity)) = observed_metadata(&file) else {
             return false;
         };
         if metadata.file_type().is_symlink()
@@ -689,19 +689,17 @@ fn receipt_is_current(path: &Path, stamps: &[FileStamp]) -> bool {
         if modified_nanos != stamp.modified_nanos {
             return false;
         }
-        let (device, inode, changed_nanos) = metadata_identity(&metadata);
-        device == stamp.device && inode == stamp.inode && changed_nanos == stamp.changed_nanos
+        identity == (stamp.device, stamp.inode, stamp.changed_nanos)
     })
 }
 
 fn stamp_for(path: &Path, relative_path: &str) -> Result<FileStamp, String> {
-    let metadata = fs::symlink_metadata(path).map_err(|error| error.to_string())?;
+    let (metadata, (device, inode, changed_nanos)) = observed_metadata(path)?;
     let modified_nanos = metadata
         .modified()
         .ok()
         .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
         .map(|duration| duration.as_nanos());
-    let (device, inode, changed_nanos) = metadata_identity(&metadata);
     Ok(FileStamp {
         relative_path: relative_path.to_owned(),
         bytes: metadata.len(),
@@ -963,8 +961,7 @@ pub fn verify_component(id: ComponentId) -> Result<Snapshot, String> {
             let metadata = file.metadata().map_err(|error| error.to_string())?;
             if !metadata.is_file()
                 || metadata.len() != EXPECTED_BYTES
-                || metadata_identity(&metadata)
-                    != (before.device, before.inode, before.changed_nanos)
+                || !matches_open_file(&before, &file, &metadata)
             {
                 return Err(
                     "SAM 2.1 small checkpoint size differs from the enrolled manifest".into(),
@@ -1038,8 +1035,82 @@ fn stamp_tree(root: &Path) -> Result<Vec<FileStamp>, String> {
     Ok(found)
 }
 
+type StampIdentity = (Option<u64>, Option<u64>, Option<i128>);
+
+#[cfg(not(windows))]
+fn observed_metadata(path: &Path) -> Result<(fs::Metadata, StampIdentity), String> {
+    let metadata = fs::symlink_metadata(path).map_err(|error| error.to_string())?;
+    let identity = metadata_identity(&metadata);
+    Ok((metadata, identity))
+}
+
+#[cfg(windows)]
+fn observed_metadata(path: &Path) -> Result<(fs::Metadata, StampIdentity), String> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
+    };
+    // Permit directory stamps and inspect the final entry without following links.
+    let file = OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)
+        .map_err(|error| error.to_string())?;
+    let metadata = file.metadata().map_err(|error| error.to_string())?;
+    Ok((metadata, windows_identity(&file)?))
+}
+
+fn matches_open_file(stamp: &FileStamp, _file: &fs::File, _metadata: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    let Ok(identity) = windows_identity(_file) else {
+        return false;
+    };
+    #[cfg(not(windows))]
+    let identity = metadata_identity(_metadata);
+    identity == (stamp.device, stamp.inode, stamp.changed_nanos)
+}
+
+// Detect replacements even when length and last-write time match. These
+// stamps invalidate cached receipts and cannot substitute for a content hash.
+#[cfg(windows)]
+fn windows_identity(file: &fs::File) -> Result<StampIdentity, String> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FileBasicInfo, GetFileInformationByHandle, GetFileInformationByHandleEx,
+        BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_REPARSE_POINT, FILE_BASIC_INFO,
+    };
+    let handle = file.as_raw_handle();
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    let mut basic = FILE_BASIC_INFO::default();
+    // SAFETY: the file owns the live handle throughout both queries. Each
+    // writable output has the layout and size required for its query.
+    unsafe {
+        if GetFileInformationByHandle(handle, &mut info) == 0
+            || GetFileInformationByHandleEx(
+                handle,
+                FileBasicInfo,
+                std::ptr::from_mut(&mut basic).cast(),
+                std::mem::size_of::<FILE_BASIC_INFO>() as u32,
+            ) == 0
+        {
+            return Err(std::io::Error::last_os_error().to_string());
+        }
+    }
+    if info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return Err("Runtime receipts cannot refer to redirected entries".into());
+    }
+    let index = (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow);
+    // Windows counts 100 ns intervals since 1601. Store Unix nanoseconds.
+    let changed = (i128::from(basic.ChangeTime) - 116_444_736_000_000_000) * 100;
+    Ok((
+        Some(u64::from(info.dwVolumeSerialNumber)),
+        Some(index),
+        Some(changed),
+    ))
+}
+
 #[cfg(unix)]
-fn metadata_identity(metadata: &fs::Metadata) -> (Option<u64>, Option<u64>, Option<i128>) {
+fn metadata_identity(metadata: &fs::Metadata) -> StampIdentity {
     use std::os::unix::fs::MetadataExt;
     let changed = i128::from(metadata.ctime())
         .checked_mul(1_000_000_000)
@@ -1047,8 +1118,8 @@ fn metadata_identity(metadata: &fs::Metadata) -> (Option<u64>, Option<u64>, Opti
     (Some(metadata.dev()), Some(metadata.ino()), changed)
 }
 
-#[cfg(not(unix))]
-fn metadata_identity(_: &fs::Metadata) -> (Option<u64>, Option<u64>, Option<i128>) {
+#[cfg(not(any(unix, windows)))]
+fn metadata_identity(_: &fs::Metadata) -> StampIdentity {
     (None, None, None)
 }
 
@@ -1147,9 +1218,7 @@ fn verify_download_controlled(
     }
     let mut file = options.open(path).map_err(|e| e.to_string())?;
     let metadata = file.metadata().map_err(|e| e.to_string())?;
-    if !metadata.is_file()
-        || metadata_identity(&metadata) != (before.device, before.inode, before.changed_nanos)
-    {
+    if !metadata.is_file() || !matches_open_file(&before, &file, &metadata) {
         return Err("Downloaded model changed during verification".into());
     }
     let checked = crate::model_library::verify_model_reader_digest_native(
@@ -1213,15 +1282,17 @@ fn verified_roto_checkpoint_at(
         options.custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
     }
     let mut file = options.open(path).map_err(|error| error.to_string())?;
-    let expected_identity = (before.device, before.inode, before.changed_nanos);
     let opened = file.metadata().map_err(|error| error.to_string())?;
-    if !opened.is_file() || opened.len() != length || metadata_identity(&opened) != expected_identity {
+    if !opened.is_file() || opened.len() != length || !matches_open_file(&before, &file, &opened) {
         return Err("Roto checkpoint changed before verification".into());
     }
     verify_roto_checkpoint_reader(&mut file, length, digest, cancel)?;
     let after = file.metadata().map_err(|error| error.to_string())?;
-    if cancel.load(Ordering::Acquire) || !after.is_file() || after.len() != length
-        || metadata_identity(&after) != expected_identity || stamp_for(path, ".")? != before
+    if cancel.load(Ordering::Acquire)
+        || !after.is_file()
+        || after.len() != length
+        || !matches_open_file(&before, &file, &after)
+        || stamp_for(path, ".")? != before
     {
         return Err("Roto checkpoint changed or its verification was cancelled".into());
     }
@@ -2239,7 +2310,22 @@ mod tests {
         assert!(receipt_is_current(&dir, std::slice::from_ref(&original)));
         let replacement = dir.join("replacement.bin");
         fs::write(&replacement, b"other").unwrap();
+        #[cfg(windows)]
+        OpenOptions::new()
+            .write(true)
+            .open(&replacement)
+            .unwrap()
+            .set_modified(fs::metadata(&path).unwrap().modified().unwrap())
+            .unwrap();
         fs::rename(replacement, &path).unwrap();
+        #[cfg(windows)]
+        {
+            let changed = stamp_for(&path, "component.bin").unwrap();
+            assert_eq!(changed.modified_nanos, original.modified_nanos);
+            assert!(original.device.is_some() && original.changed_nanos.is_some());
+            assert_eq!(changed.device, original.device);
+            assert_ne!(changed.inode, original.inode);
+        }
         assert!(!receipt_is_current(&dir, std::slice::from_ref(&original)));
         fs::remove_dir_all(dir).unwrap();
     }
