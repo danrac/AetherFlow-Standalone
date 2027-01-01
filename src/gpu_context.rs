@@ -915,24 +915,25 @@ impl GpuContext {
         let backends = crate::gpu_backend::selected_backends()?;
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
             backends,
+            #[cfg(windows)]
+            backend_options: {
+                let mut options = wgpu::BackendOptions::default();
+                options.dx12.shader_compiler = crate::gpu_backend::dx12_compiler()?;
+                options
+            },
             ..wgpu::InstanceDescriptor::new_without_display_handle()
         });
         let adapters = pollster::block_on(instance.enumerate_adapters(backends));
         if adapters.is_empty() {
             return Err(crate::gpu::no_adapter_message(backends, &adapters));
         }
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::HighPerformance,
-            force_fallback_adapter: false,
-            compatible_surface: None,
-            ..Default::default()
-        }))
-        .map_err(|error| {
-            format!(
-                "{}; request failed: {error}",
-                crate::gpu::no_adapter_message(backends, &adapters)
-            )
-        })?;
+        let adapter =
+            crate::gpu_backend::headless_adapter(&instance, &adapters).map_err(|error| {
+                format!(
+                    "{}; request failed: {error}",
+                    crate::gpu::no_adapter_message(backends, &adapters)
+                )
+            })?;
         let adapter_info = adapter.get_info();
         if !matches!(
             adapter_info.backend,
