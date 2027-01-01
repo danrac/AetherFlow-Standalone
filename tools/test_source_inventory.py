@@ -1,7 +1,22 @@
-import unittest,tempfile
+import os
+import subprocess
+import tempfile
+import unittest
 from pathlib import Path
 from source_inventory import source_paths
 class InventoryTests(unittest.TestCase):
+    @unittest.skipUnless(os.name == 'nt', 'Windows NTFS junctions')
+    def test_windows_junctions_are_not_traversed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / 'checkout'
+            (root / 'src').mkdir(parents=True)
+            (root / 'src/main.rs').write_text('fixture')
+            (Path(tmp) / 'outside').mkdir()
+            (Path(tmp) / 'outside/private.txt').write_text('excluded')
+            subprocess.run(['cmd.exe', '/d', '/c', 'mklink', '/J', r'checkout\src\linked', 'outside'],
+                           cwd=tmp, check=True, capture_output=True)
+            self.assertEqual(source_paths(root), [root / 'src/main.rs'])
+
     def test_only_existing_exclusions_are_pruned(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp)
