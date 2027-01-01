@@ -45,10 +45,9 @@ fn typed_one_shot_request_guard_rejects_unknown_and_oversize(){
 
 #[test]
 fn actual_one_shot_cli_authenticates_owner_and_reports_typed_error(){
- if cfg!(windows){return;}
  use aetherflow_headless::{capabilities::{dispatch::Grant,live::Host,ipc::Server},session::Session};
  use std::{process::{Command,Stdio},io::Write,time::{Instant,Duration}};
- let Some(binary)=std::env::var_os("AF_MCP_TEST_BIN") else{panic!("Exact native CLI binary path required")};
+ let binary=std::env::var_os("AF_MCP_TEST_BIN").unwrap_or_else(||env!("CARGO_BIN_EXE_afs-mcp").into());
  let(t,p,root,c)=paths();std::fs::create_dir(&root).unwrap();
  #[cfg(unix)]{use std::os::unix::fs::PermissionsExt;std::fs::set_permissions(&root,std::fs::Permissions::from_mode(0o700)).unwrap();}
  let mut s=Session::new(storage::open(&p).unwrap()).unwrap();let mut host=Host::default();

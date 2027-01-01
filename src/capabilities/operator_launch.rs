@@ -15,9 +15,19 @@ pub struct Plan {
     pub existing_workflows:Vec<String>,
 }
 
-fn canonical_existing(path:&Path,what:&str)->Result<PathBuf,String>{
+/// Accept an ordinary absolute Windows drive path only when the canonical
+/// result differs solely by Rust's verbatim prefix. Never follow aliases.
+pub fn canonical_existing(path:&Path,what:&str)->Result<PathBuf,String>{
     if !path.is_absolute(){return Err(format!("{what} must be an absolute canonical path"));}
     let resolved=path.canonicalize().map_err(|_|format!("{what} is unavailable"))?;
+    #[cfg(windows)]
+    if let Some(std::path::Component::Prefix(prefix))=path.components().next(){
+        if matches!(prefix.kind(),std::path::Prefix::Disk(_)){
+            let mut expected=OsString::from(r"\\?\");
+            expected.push(path);
+            if resolved==Path::new(&expected){return Ok(resolved);}
+        }
+    }
     if resolved!=path{return Err(format!("{what} must not contain symlinks or relative components"));}
     Ok(resolved)
 }
@@ -60,6 +70,9 @@ impl Plan {
         let composition=comp.ok_or("Exact active composition ID required")?;
         let root=root.ok_or("New private connection root required")?;
         let temp=temp.canonicalize().map_err(|_|"Local temporary directory unavailable")?;
+        #[cfg(windows)]
+        let root=canonical_existing(root.parent().ok_or("Missing parent")?,"Connection parent")?
+            .join(root.file_name().ok_or("Missing connection name")?);
         if root.parent()!=Some(temp.as_path())||root.symlink_metadata().is_ok()
             ||root.file_name().and_then(|n|n.to_str()).is_none_or(|n|!n.starts_with("aetherflow-mcp-")||n.len()<=15||n.len()>100)
         {return Err("Choose a new aetherflow-mcp-* directory directly under the canonical local temporary root".into());}

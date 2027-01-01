@@ -34,7 +34,7 @@ fn actual_live_mcp_exact_import_one_undo_and_scope_refresh(){
     image::RgbaImage::from_pixel(8,8,image::Rgba([1,2,3,255])).save(&a).unwrap();
     let mut host=Host::default();let client=host.connect(&session,g).unwrap();
     let endpoint=scratch.0.join("connection.json");let server=ipc::Server::start(client,&endpoint,sid);
-    if cfg!(windows){assert!(server.is_err());return;}let _server=server.unwrap();
+    let _server=server.unwrap();
     let (tx,rx)=std::sync::mpsc::channel();
     let dest_assert=dest.clone();let ids_assert=ids.clone();
     let worker=std::thread::spawn(move||{

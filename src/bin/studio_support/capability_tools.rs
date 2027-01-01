@@ -469,6 +469,9 @@ impl Studio {
 
         let import_paths=self.capability_tools.external_import_paths.clone();
         let generated_inbox=self.capability_tools.external_generated_inbox;
+        if cfg!(windows) && generated_inbox {
+            return Err("The private generated-image inbox is unavailable on Windows.".into());
+        }
         if (!import_paths.is_empty()||generated_inbox)&&(!edit_existing||!task_commit){return Err("Image import enrollment requires separate active composition edit and bounded commit authorization".into());}
         let folder_organization=self.capability_tools.external_folder_organization;
         if folder_organization && (task_commit||edit_existing||create||text_assets){
@@ -493,6 +496,10 @@ impl Studio {
         {
             return Err("Choose a new scratch directory in a canonical parent".into());
         }
+        #[cfg(windows)]
+        aetherflow_headless::capabilities::ipc::create_private_directory(root)
+            .map_err(|e| e.to_string())?;
+        #[cfg(not(windows))]
         std::fs::create_dir(root).map_err(|e| e.to_string())?;
         #[cfg(unix)]
         {
@@ -1077,7 +1084,9 @@ impl Studio {
         // authority is not silently enrolled for an unqualified local model.
         if model.is_some()&&authoring{return Err("This local model is not qualified for authoring yet.".into());}
         if model.is_some()&&!local_model_connection::OwnedHost::available(){return Err("Packaged local assistant unavailable.".into());}
-        let generated=authoring&&self.target.is_some();
+        // Session-only Windows connections have private endpoint ACLs.
+        // Persistent pairing and the pinned generated-image spool remain Unix-only.
+        let generated=cfg!(unix)&&authoring&&self.target.is_some();
         self.capability_tools.external_generated_inbox=generated;
         self.capability_tools.external_folder_organization=false;
         if !authoring{self.capability_tools.external_import_paths.clear();}
@@ -1196,10 +1205,16 @@ impl Studio {
                 ui.label("Inspect this project with the selected local model. Native editing is not yet qualified.");
             }else{
                 ui.label("Read and edit this project: compositions, layers, nodes, effects, text and fonts.");
-                ui.label("Create working copies and apply bounded edits; generated images in saved projects.");
+                if cfg!(windows) {
+                    ui.label("Create working copies and apply bounded edits for this session.");
+                } else {
+                    ui.label("Create working copies and apply bounded edits; generated images in saved projects.");
+                }
             }
             ui.small("No other projects, arbitrary files, or network access. Imports require selected files.");
-            if self.target.is_some(){ui.small("Consent may be remembered for this saved project only.");}
+            if cfg!(windows) {
+                ui.small("Windows requires a new connection after reopening the project.");
+            } else if self.target.is_some(){ui.small("Consent may be remembered for this saved project only.");}
             let mut allow=already_approved||self.capability_tools.standard_consent==Some(session_id);
             if ui.add_enabled(!connected&&!already_approved,egui::Checkbox::new(&mut allow,if local{"Allow this project inspection"}else{"Allow these project permissions"})).changed(){
                 self.capability_tools.standard_consent=allow.then_some(session_id);
@@ -1220,7 +1235,7 @@ impl Studio {
                 if ui.add_enabled(ready,egui::Button::new("Connect model")).on_hover_text("Explicitly authorize this project connection").clicked(){
                     let result=if self.remembered_project_matches(){self.reconnect_remembered_pairing()}
                         else if standard{
-                            self.connect_project_consent(model.clone(),!local,true)
+                            self.connect_project_consent(model.clone(),!local,cfg!(unix))
                         }else if remembered{self.reconnect_remembered_pairing()}
                         else if self.capability_tools.remember_pairing{self.authorize_remembered_pairing()}
                         else{
@@ -1241,7 +1256,7 @@ impl Studio {
         }
         ui.horizontal(|ui|{
             let mut remember=self.capability_tools.remember_pairing;
-            if ui.add_enabled(!connected&&!remembered&&(!self.capability_tools.use_local_host||remember),egui::Checkbox::new(&mut remember,"Auto-connect this project on launch")).changed(){self.capability_tools.remember_pairing=remember;}
+            if ui.add_enabled(cfg!(unix)&&!connected&&!remembered&&(!self.capability_tools.use_local_host||remember),egui::Checkbox::new(&mut remember,"Auto-connect this project on launch")).changed(){self.capability_tools.remember_pairing=remember;}
         });
         if !connected&&!remembered&&self.capability_tools.remember_pairing{
             ui.checkbox(&mut self.capability_tools.reopen_paired_project,"Reopen this saved project on launch");
@@ -1263,7 +1278,7 @@ impl Studio {
                 ui.add_enabled(!self.capability_tools.remember_pairing,egui::Checkbox::new(&mut self.capability_tools.create,"Allow creating empty compositions"));
                 ui.add_enabled(!self.capability_tools.remember_pairing,egui::Checkbox::new(&mut self.capability_tools.external_folder_organization,"Authorize project folder organization only (owner Apply required)"));
                 ui.separator();ui.label("Generated images");
-                ui.checkbox(&mut self.capability_tools.external_generated_inbox,"Authorize a private generated-image inbox");
+                ui.add_enabled(cfg!(unix),egui::Checkbox::new(&mut self.capability_tools.external_generated_inbox,"Authorize a private generated-image inbox"));
                 ui.small("Session-private PNG/JPEG only · 16 images / 64 MiB · requires edit and commit.");
                 ui.separator();ui.label("Existing file rights (this session only)");
                 ui.small(format!("{} exact still images selected. No folder access.",self.capability_tools.external_import_paths.len()));
@@ -1311,7 +1326,7 @@ impl Studio {
                 ui.small(format!("Authorized existing images: {}",self.capability_tools.external_import_count));
             }
             if self.capability_tools.ticket.is_some(){ui.small("A native edit awaits review.");if ui.button("Review pending edit").clicked(){self.capability_tools.open=true;}}
-            if ui.button("Reset remembered authorization").clicked(){if let Err(e)=self.forget_remembered_pairing(){self.capability_tools.message=e;}self.begin_external_permission_draft();}
+            if cfg!(unix)&&ui.button("Reset remembered authorization").clicked(){if let Err(e)=self.forget_remembered_pairing(){self.capability_tools.message=e;}self.begin_external_permission_draft();}
         }
         if remembered||connected{
             if ui.button("Revoke authorization").clicked(){
@@ -1367,16 +1382,26 @@ impl Studio {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn settings_frame(ctx: &egui::Context, s: &mut Studio, events: Vec<egui::Event>, height: f32) -> egui::FullOutput {
+        let mut frame = ctx.run_ui(egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000., height))),
+            events,
+            ..Default::default()
+        }, |ui| s.external_mcp_settings(ui));
+        // This test inspects widgets and never submits a paint pass.
+        frame.textures_delta.clear();
+        frame
+    }
     #[test]
     fn normal_project_consent_pointer_authorizes_second_composition_and_reconnect(){
-        if cfg!(windows){return;}
         let(tx,_)=mpsc::sync_channel(1);let(_,rx)=mpsc::sync_channel(1);
         let mut s=Studio::from_parts(tx,rx,std::env::temp_dir());
         let mut doc=aetherflow_headless::editor::blank();let mut second=doc.composition().clone();
         second.id="comp-other".into();second.name="Other".into();second.layers.clear();second.layer_order.clear();
         doc.compositions.push(second);aetherflow_headless::editor::feature(&mut doc,"composition-instances.v1");doc.validate().unwrap();
         s.replace_project(doc);let ctx=egui::Context::default();ctx.all_styles_mut(|style|style.animation_time=0.);
-        let draw=|s:&mut Studio,events:Vec<egui::Event>|ctx.run_ui(egui::RawInput{screen_rect:Some(Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1000.,1000.))),events,..Default::default()},|ui|s.external_mcp_settings(ui));
+        let draw=|s:&mut Studio,events|settings_frame(&ctx,s,events,1000.);
         let click=|s:&mut Studio,caption:&str|{
             let _=draw(s,vec![]);let at=draw(s,vec![]).shapes.iter().find_map(|q|match &q.shape{egui::Shape::Text(t) if t.galley.text()==caption=>Some(t.pos+t.galley.size()*0.5),_=>None}).expect("actual project consent control");
             for pressed in [true,false]{let _=draw(s,vec![egui::Event::PointerMoved(at),egui::Event::PointerButton{pos:at,button:egui::PointerButton::Primary,pressed,modifiers:egui::Modifiers::NONE}]);}
@@ -1397,13 +1422,13 @@ mod tests {
         assert!(!s.ux.preferences_open);s.stop_capability_tools();let _=std::fs::remove_dir_all(endpoint.parent().unwrap());let _=std::fs::remove_dir_all(next.parent().unwrap());
         s.perform(Action::New,&ctx);assert_ne!(s.session.session_id(),sid);assert!(s.matching_project_consent().is_none());s.reconnect_assistant_from_composer();assert!(s.ux.preferences_open&&s.capability_tools.external.is_none());
     }
+    #[cfg(target_os = "macos")]
     #[test]
     fn local_automatic_connection_choice_requires_explicit_read_permission(){
-        if !local_model_connection::OwnedHost::supported(){return;}
         let(tx,_)=mpsc::sync_channel(1);let(_,rx)=mpsc::sync_channel(1);
         let mut s=Studio::from_startup_parts(tx,rx,std::env::temp_dir());
         let ctx=egui::Context::default();ctx.all_styles_mut(|style|style.animation_time=0.);
-        let draw=|s:&mut Studio,events:Vec<egui::Event>|ctx.run_ui(egui::RawInput{screen_rect:Some(Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1000.,900.))),events,..Default::default()},|ui|s.external_mcp_settings(ui));
+        let draw=|s:&mut Studio,events|settings_frame(&ctx,s,events,900.);
         let label=|o:&egui::FullOutput,caption:&str|o.shapes.iter().find_map(|shape|match &shape.shape{egui::Shape::Text(t) if t.galley.text()==caption=>Some(t.pos+t.galley.size()*0.5),_=>None});
         let click=|s:&mut Studio,caption:&str|{
             let at=label(&draw(s,vec![]),caption).expect("real local choice checkbox");
@@ -1432,7 +1457,7 @@ mod tests {
         use std::{net::{TcpListener,Ipv4Addr},io::{Read,Write}};
         let (tx,_)=mpsc::sync_channel(1);let(_,rx)=mpsc::sync_channel(1);let mut s=Studio::from_startup_parts(tx,rx,std::env::temp_dir());
         let ctx=egui::Context::default();ctx.all_styles_mut(|style|style.animation_time=0.);let before=s.session.snapshot();
-        let draw=|s:&mut Studio,events:Vec<egui::Event>|ctx.run_ui(egui::RawInput{screen_rect:Some(Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1000.,1800.))),events,..Default::default()},|ui|s.external_mcp_settings(ui));
+        let draw=|s:&mut Studio,events|settings_frame(&ctx,s,events,1800.);
         let label=|o:&egui::FullOutput,caption:&str|o.shapes.iter().find_map(|shape|match &shape.shape{egui::Shape::Text(t) if t.galley.text()==caption=>Some(t.pos+t.galley.size()*0.5),_=>None});
         let click=|s:&mut Studio,caption:&str|{let at=label(&draw(s,vec![]),caption).unwrap_or_else(||panic!("missing {caption}"));let event=|pressed|egui::Event::PointerButton{pos:at,button:egui::PointerButton::Primary,pressed,modifiers:egui::Modifiers::NONE};let _=draw(s,vec![egui::Event::PointerMoved(at),event(true)]);let _=draw(s,vec![event(false)]);};
         let _=draw(&mut s,vec![]);assert!(s.capability_tools.local_model_setup.inventory.is_none());
@@ -1445,9 +1470,9 @@ mod tests {
         assert!(s.capability_tools.external.is_none());assert_eq!(s.session.document(),&before.document);assert_eq!(s.session.revision(),before.revision);
         s.capability_tools.local_model_setup.scope(s.session.session_id().wrapping_add(1));assert!(s.capability_tools.local_model_setup.inventory.is_none());
     }
+    #[cfg(unix)]
     #[test]
     fn remembered_pairing_compact_settings_pointer_relaunch_disconnect_revoke(){
-        if cfg!(windows){return;}
         let temp=std::env::temp_dir().canonicalize().unwrap();
         let base=temp.join(format!("afs-pairing-pointer-{}",uuid::Uuid::new_v4()));std::fs::create_dir(&base).unwrap();
         let profile=base.join("profile");std::fs::create_dir(&profile).unwrap();
@@ -1465,7 +1490,7 @@ mod tests {
         let original=std::fs::read(&project).unwrap();
         let make=||{let(tx,_)=mpsc::sync_channel(1);let(_,rx)=mpsc::sync_channel(1);Studio::from_startup_parts(tx,rx,temp.clone())};
         let ctx=egui::Context::default();ctx.all_styles_mut(|style|style.animation_time=0.);let mut s=make();s.session.saved(&s.session.snapshot());s.perform(Action::Open(project.clone()),&ctx);
-        let draw=|s:&mut Studio,events:Vec<egui::Event>|ctx.run_ui(egui::RawInput{screen_rect:Some(Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1000.,1800.))),events,..Default::default()},|ui|s.external_mcp_settings(ui));
+        let draw=|s:&mut Studio,events|settings_frame(&ctx,s,events,1800.);
         let label=|o:&egui::FullOutput,caption:&str|o.shapes.iter().find_map(|shape|match &shape.shape{egui::Shape::Text(t) if t.galley.text()==caption=>Some(t.pos+t.galley.size()*0.5),_=>None});
         let click=|s:&mut Studio,caption:&str|{
             let at=label(&draw(s,vec![]),caption).unwrap_or_else(||panic!("missing {caption}"));
@@ -1494,9 +1519,9 @@ mod tests {
         let third=store.paired_endpoint().unwrap();assert_ne!(third,next);if label(&draw(&mut s,vec![]),"Revoke authorization").is_none(){click(&mut s,"Advanced");}click(&mut s,"Revoke authorization");assert!(!third.exists());assert!(store.load().unwrap().is_none());assert_eq!(std::fs::read(&project).unwrap(),original);
         drop(s);std::fs::remove_dir_all(base).unwrap();
     }
+    #[cfg(unix)]
     #[test]
     fn external_mcp_generated_inbox_settings_pointer_and_native_async_import(){
-        if cfg!(windows){return;}
         let (tx, _) = mpsc::sync_channel(1);let (_, rx) = mpsc::sync_channel(1);
         let mut s=Studio::from_parts(tx,rx,std::env::temp_dir());
         let base=std::env::temp_dir().canonicalize().unwrap().join(format!("afs-studio-generated-import-{}",uuid::Uuid::new_v4()));
@@ -1505,7 +1530,7 @@ mod tests {
         aetherflow_headless::storage::SaveTarget::new(project.clone()).unwrap().save(s.session.document(),aetherflow_headless::storage::Fault::None).unwrap();
         s.path=project.display().to_string();
         let ctx=egui::Context::default();ctx.all_styles_mut(|style|style.animation_time=0.);
-        let draw=|s:&mut Studio,events:Vec<egui::Event>|ctx.run_ui(egui::RawInput{screen_rect:Some(Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1000.,1800.))),events,..Default::default()},|ui|s.external_mcp_settings(ui));
+        let draw=|s:&mut Studio,events|settings_frame(&ctx,s,events,1800.);
         let label=|o:&egui::FullOutput,caption:&str|o.shapes.iter().find_map(|shape|match &shape.shape{egui::Shape::Text(t) if t.galley.text()==caption=>Some(t.pos+t.galley.size()*0.5),_=>None});
         let _=draw(&mut s,vec![]);
         let click=|s:&mut Studio,caption:&str|{
@@ -1541,7 +1566,6 @@ mod tests {
     }
     #[test]
     fn external_mcp_enrolled_image_import_updates_hidden_native_project_and_scope() {
-        if cfg!(windows){return;}
         let (tx, _) = mpsc::sync_channel(1);let (_, rx) = mpsc::sync_channel(1);
         let mut s=Studio::from_parts(tx,rx,std::env::temp_dir());
         let base=std::env::temp_dir().canonicalize().unwrap().join(format!("afs-studio-image-import-{}",uuid::Uuid::new_v4()));
@@ -1587,7 +1611,6 @@ mod tests {
         let root = std::env::temp_dir().canonicalize().unwrap()
             .join(format!("afs-external-background-{}",uuid::Uuid::new_v4()));
         let result = s.start_external_mcp(&root,true,false,true,false);
-        if cfg!(windows){assert!(result.is_err());let _=std::fs::remove_dir_all(root);return;}
         result.unwrap();
         let endpoint=root.join("connection.json");
         let before=s.session.snapshot();
@@ -1644,7 +1667,6 @@ mod tests {
 
     #[test]
     fn operator_launch_actual_saved_project_hidden_owner_queue_and_failed_open_refusal(){
-        if cfg!(windows){return;}
         use aetherflow_headless::capabilities::{operator_launch::Plan,control::{Endpoint,Request,read_live_command},ipc::Remote};
         let (tx,_)=mpsc::sync_channel(1);let(_,rx)=mpsc::sync_channel(1);
         let temp=std::env::temp_dir().canonicalize().unwrap();
@@ -1655,7 +1677,7 @@ mod tests {
         let original=std::fs::read(&path).unwrap();
         let make_root=||temp.join(format!("aetherflow-mcp-{}",uuid::Uuid::new_v4()));
         let root=make_root();
-        let plan=Plan{project:path.clone(),composition:comp.clone(),root:root.clone(),edit:true,create:false,commit:true,text:false,generated:true,existing_workflows:vec![]};
+        let plan=Plan{project:path.clone(),composition:comp.clone(),root:root.clone(),edit:true,create:false,commit:true,text:false,generated:cfg!(unix),existing_workflows:vec![]};
         let mut s=Studio::from_startup_parts(tx,rx,temp.clone());s.session.saved(&s.session.snapshot());
         let ctx=egui::Context::default();
         let wrong=Plan{composition:"not-active".into(),root:make_root(),..plan.clone()};
@@ -1667,13 +1689,13 @@ mod tests {
         s.startup_loading=Some(StartupLoading{status:String::new(),failure:None,receiver:None,project:Some(path.clone()),operator_mcp:Some(plan)});
         s.finish_startup_loading(&ctx);
         assert!(!s.capability_tools.open&&!s.ux.preferences_open);
-        assert!(s.capability_tools.external.is_some());let endpoint=root.join("connection.json");assert!(endpoint.exists());assert!(root.join("GeneratedAssets").is_dir());
+        assert!(s.capability_tools.external.is_some());let endpoint=root.join("connection.json");assert!(endpoint.exists());assert_eq!(root.join("GeneratedAssets").is_dir(),cfg!(unix));
         let sid=s.session.session_id();let rev=s.session.revision();let before=s.session.document().clone();let (tx,rx)=mpsc::channel();
         let remote=Remote::load(&endpoint).unwrap();
         let worker=std::thread::spawn(move||{
             let mut remote=remote;let cancel=AtomicBool::new(false);
             let request=read_live_command(&b"{\"action\":\"context\"}"[..]).unwrap();
-            let status=remote.execute(&request,&cancel).unwrap();assert_eq!(status.value["sessionId"],sid);assert_eq!(status.value["boundedCommitAuthorized"],true);assert!(status.value["generatedAssetInbox"]["directory"].is_string());
+            let status=remote.execute(&request,&cancel).unwrap();assert_eq!(status.value["sessionId"],sid);assert_eq!(status.value["boundedCommitAuthorized"],true);assert_eq!(status.value["generatedAssetInbox"]["directory"].is_string(),cfg!(unix));
             let inv=|cap:&str,args:serde_json::Value|Request::Invoke{invocation:Invocation{version:1,session_id:sid,expected_revision:rev,capability:cap.into(),arguments:args},preview:None};
             let denied=remote.execute(&inv("creative.edit",serde_json::json!({"compositionId":comp,"operation":{"kind":"text","id":"denied-font","name":"Denied","position":[0,0],"style":{"content":"Denied","fontId":"arial","size":24}}})),&cancel);assert!(denied.is_err());
             let prepared=remote.execute(&inv("composition.update",serde_json::json!({"compositionId":comp,"patch":{"name":"Operator scoped edit"}})),&cancel).unwrap();
@@ -1696,7 +1718,6 @@ mod tests {
         let mut s = Studio::from_parts(tx, rx, std::env::temp_dir());
         let create_root=||std::env::temp_dir().canonicalize().unwrap().join(format!("afs-external-retire-{}",uuid::Uuid::new_v4()));
         let first=create_root();let result=s.start_external_mcp(&first,true,false,false,false);
-        if cfg!(windows){assert!(result.is_err());let _=std::fs::remove_dir_all(first);return;}
         result.unwrap();
         s.close_capability_console();
         let old=s.session.session_id();
@@ -1723,11 +1744,6 @@ mod tests {
             .unwrap()
             .join(format!("afs-external-ui-{}", uuid::Uuid::new_v4()));
         let result = s.start_external_mcp(&root, true, false, false, false);
-        if cfg!(windows) {
-            assert!(result.is_err());
-            let _ = std::fs::remove_dir_all(root);
-            return;
-        }
         result.unwrap();
         assert!(s.capability_tools.edits);
         assert!(!s.capability_tools.create);

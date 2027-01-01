@@ -351,11 +351,6 @@ fn live_ipc_uses_actual_owner_and_rejects_concurrent_user_revision() {
     let client = host.connect(&session, grant).unwrap();
     let endpoint = scratch.root.join("endpoint.json");
     let server = ipc::Server::start(client, &endpoint, session.session_id());
-    if cfg!(windows) {
-        assert!(matches!(server,Err(e) if e.code=="UNSUPPORTED_PLATFORM"));
-        assert!(!endpoint.exists());
-        return;
-    }
     let server = server.unwrap();
     let (tx, rx) = std::sync::mpsc::channel();
     let path = endpoint.clone();
@@ -683,6 +678,7 @@ fn contact_sheet_native_gpu_preserves_prescribed_cells_and_transparent_unused_re
             },
         ],
     }];
+    editor::feature(&mut doc, "transform-2d.v1");
     let s = Session::new(doc).unwrap();
     let comp = s.document().composition().id.clone();
     let grant = Grant::read_only(&s, std::slice::from_ref(&comp)).unwrap();
@@ -1769,7 +1765,6 @@ fn scoped_native_light_settings_live_ipc_keeps_owner_boundary(){
     let client=host.connect(&session,grant).unwrap();
     let endpoint=scratch.root.join("light-endpoint.json");
     let server=ipc::Server::start(client,&endpoint,sid);
-    if cfg!(windows){assert!(server.is_err());return;}
     let _server=server.unwrap();
     let (tx,rx)=std::sync::mpsc::channel();
     let worker=std::thread::spawn(move||{

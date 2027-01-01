@@ -114,7 +114,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let extended = flag == "--headless-create-large-journal";
             let path = std::path::PathBuf::from(path);
             let parent = path.parent().ok_or("Output parent required")?;
-            if path.exists() || parent.canonicalize()?.as_path() != parent {
+            if path.exists() || aetherflow_headless::capabilities::operator_launch::canonical_existing(parent,"Output parent").is_err() {
                 return Err("Choose a NEW directory in a canonical host-selected parent; existing projects are never overwritten".into());
             }
             headless_render_runtime()?;

@@ -147,7 +147,18 @@ fn read_private_endpoint(path: &Path) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+#[path = "ipc_windows.rs"]
+mod windows;
+#[cfg(windows)]
+pub use windows::create_private_directory;
+
+#[cfg(windows)]
+fn read_private_endpoint(path: &Path) -> Result<Vec<u8>> {
+    windows::read_endpoint(path, MAX_ENDPOINT_BYTES).map_err(io_error)
+}
+
+#[cfg(not(any(unix, windows)))]
 fn read_private_endpoint(_: &Path) -> Result<Vec<u8>> {
     Err(error(
         "UNSUPPORTED_PLATFORM",
@@ -230,8 +241,8 @@ pub struct Server {
 }
 impl Server {
     pub fn start(client: Client, path: &Path, session_id: u64) -> Result<Self> {
-        if cfg!(windows) {
-            return Err(error("UNSUPPORTED_PLATFORM","ipc","Windows private endpoint ACL enrollment is not yet verified; live IPC is disabled there"));
+        if !cfg!(any(unix, windows)) {
+            return Err(error("UNSUPPORTED_PLATFORM","ipc","Private endpoint enrollment is unavailable"));
         }
         let parent = path
             .parent()
@@ -253,17 +264,23 @@ impl Server {
             session_id,
         })
         .unwrap();
-        let mut options = std::fs::OpenOptions::new();
-        options.create_new(true).write(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        let mut file = options.open(path).map_err(io_error)?;
+        #[cfg(windows)]
+        let mut file = windows::create_endpoint(path).map_err(io_error)?;
+        #[cfg(not(windows))]
+        let mut file = {
+            let mut options = std::fs::OpenOptions::new();
+            options.create_new(true).write(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.mode(0o600);
+            }
+            options.open(path).map_err(io_error)?
+        };
         file.write_all(&contents)
             .and_then(|_| file.sync_all())
             .map_err(io_error)?;
+        drop(file);
         let stop = Arc::new(AtomicBool::new(false));
         let thread_stop = stop.clone();
         let thread_client = client.clone();
