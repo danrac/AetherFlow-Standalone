@@ -36,17 +36,26 @@ def run(args, name, expected=0):
 def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
+def source_record():
+    inventory = {p.relative_to(ROOT).as_posix(): digest(p) for p in source_paths(ROOT)}
+    return {'git_head': subprocess.run(['git', 'rev-parse', '--verify', 'HEAD'], capture_output=True, text=True).stdout.strip() or 'uncommitted initial checkout',
+            'branch': subprocess.check_output(['git', 'symbolic-ref', '--short', 'HEAD'], text=True).strip(),
+            'inventory_sha256': hashlib.sha256(json.dumps(inventory, sort_keys=True).encode()).hexdigest(),
+            'files': inventory}
+
 report = {'task': 'AFS-001', 'status': 'running', 'commands': commands,
           'date_utc': datetime.datetime.now(datetime.timezone.utc).isoformat(),
           'python': sys.version,
-          'hardware': {'system': platform.system(), 'machine': platform.machine(), 'os': platform.mac_ver()[0],
+          'hardware': {'system': platform.system(), 'machine': platform.machine(),
+                       'os': platform.mac_ver()[0] if sys.platform == 'darwin' else platform.version(),
                        'founder_machine_identity': 'not verified', 'gpu': 'not probed'},
           'gates': {'gpu': 'not run; out of scope', 'windows': 'not run', 'artist_acceptance': 'not run', 'release': 'not run'}}
 try:
-    run([sys.executable, 'tools/test_source_inventory.py'], 'inventory-tests')
-    run([sys.executable, 'tools/test_package_release.py'], 'release-packaging-tests')
+    # Keep the exact reasons for any unsupported link fixtures in the logs.
+    run([sys.executable, 'tools/test_source_inventory.py', '-v'], 'inventory-tests')
+    run([sys.executable, 'tools/test_package_release.py', '-v'], 'release-packaging-tests')
     run([sys.executable, 'tools/test_distribution_metadata.py'], 'distribution-metadata-tests')
-    run([sys.executable, 'tools/test_build_local_test.py'], 'local-app-staging-tests')
+    run([sys.executable, 'tools/test_build_local_test.py', '-v'], 'local-app-staging-tests')
     run([sys.executable, 'tools/test_payload_upgrade_rehearsal.py'], 'payload-upgrade-rehearsal')
     run([sys.executable, 'tools/test_fd_closefrom_macos.py'], 'native-fd-close-canary')
     run([sys.executable, 'examples/plugins/camera-solver-job/test_worker.py'], 'camera-job-tests')
@@ -100,12 +109,7 @@ try:
         assert digest(OUT / f'frames/frame-{frame:04}.png') == digest(OUT / f'repeat/frame-{frame:04}.png')
     env = dict(os.environ, CARGO_HOME=str(ROOT/'.tooling/cargo'), RUSTUP_HOME=str(ROOT/'.tooling/rustup'))
     report['rustc'] = subprocess.check_output([str(ROOT/'.tooling/cargo/bin/rustc'), '-Vv'], text=True, env=env)
-    report['source'] = {'git_head': subprocess.run(['git', 'rev-parse', '--verify', 'HEAD'], capture_output=True, text=True).stdout.strip() or 'uncommitted initial checkout',
-                        'branch': subprocess.check_output(['git', 'symbolic-ref', '--short', 'HEAD'], text=True).strip()}
-    sources = source_paths(ROOT)
-    inventory = {p.relative_to(ROOT).as_posix(): digest(p) for p in sources}
-    report['source']['inventory_sha256'] = hashlib.sha256(json.dumps(inventory, sort_keys=True).encode()).hexdigest()
-    report['source']['files'] = inventory
+    report['source'] = source_record()
     report['source']['build_profile'] = 'release, default Cargo optimization'
     report['binary_sha256'] = digest(ROOT/'target/release/afs')
     report['outputs'] = {p.relative_to(ROOT).as_posix(): digest(p) for p in (OUT/'frames').iterdir()}
@@ -115,6 +119,12 @@ try:
 except Exception as exc:
     report['status'] = 'fail'
     report['error'] = str(exc)
+    # Preserve evidence on hosts that cannot run every platform-specific gate.
+    if 'source' not in report:
+        try:
+            report['source'] = source_record()
+        except Exception as error:
+            report['source_error'] = str(error)
 finally:
     (OUT/'validation-report.json').write_text(json.dumps(report, indent=2))
 print(f"[validate] REPORT { (OUT / 'validation-report.json').resolve() }", flush=True)

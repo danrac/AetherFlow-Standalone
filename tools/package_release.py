@@ -48,8 +48,14 @@ def app_inventory(app: Path) -> dict:
             path = Path(folder) / name
             relative = path.relative_to(app).as_posix()
             reject_model_path(relative)
-            mode = path.lstat().st_mode
-            if stat.S_ISLNK(mode):
+            entry = path.lstat()
+            mode = entry.st_mode
+            junction = os.name == 'nt' and entry.st_reparse_tag == stat.IO_REPARSE_TAG_MOUNT_POINT
+            if stat.S_ISLNK(mode) or junction:
+                # os.walk follows Windows junctions even with followlinks=False.
+                # Inventory the redirect itself, never a second tree underneath it.
+                if name in directories:
+                    directories.remove(name)
                 target = os.readlink(path)
                 try:
                     path.resolve(strict=True).relative_to(app.resolve())
