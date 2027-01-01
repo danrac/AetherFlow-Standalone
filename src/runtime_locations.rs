@@ -236,8 +236,7 @@ pub enum ResolvedImageProvider {
 
 fn config_path() -> Result<PathBuf, String> {
     if let Some(profile) = std::env::var_os("AETHERFLOW_LOCAL_TEST_PROFILE") {
-        let root = PathBuf::from(profile);
-        validate_profile_root(&root)?;
+        let root = crate::app_profile::validate_root(Path::new(&profile))?;
         return Ok(root.join("AetherFlow").join(CONFIG_NAME));
     }
     let base = if cfg!(windows) {
@@ -255,27 +254,6 @@ fn config_path() -> Result<PathBuf, String> {
         .ok_or("User application data directory unavailable")?
         .join("AetherFlow")
         .join(CONFIG_NAME))
-}
-
-fn validate_profile_root(root: &Path) -> Result<(), String> {
-    const MARKER: &[u8] = b"AetherFlow local test profile v1\n";
-    if !root.is_absolute()
-        || root
-            .components()
-            .any(|part| part == std::path::Component::ParentDir)
-    {
-        return Err("local test profile must be absolute and normalized".into());
-    }
-    if root.canonicalize().map_err(|error| error.to_string())? != root {
-        return Err("local test profile must not contain symlinked path components".into());
-    }
-    if fs::read(root.join(".aetherflow-local-test-profile"))
-        .map_err(|_| "local test profile marker is unavailable")?
-        != MARKER
-    {
-        return Err("local test profile marker is invalid".into());
-    }
-    Ok(())
 }
 
 fn load_at(path: &Path) -> Result<Config, String> {
@@ -376,6 +354,15 @@ fn validate_config(config: &Config) -> Result<(), String> {
     Ok(())
 }
 
+fn create_owned_directory(path: &Path, label: &str) -> Result<(), String> {
+    #[cfg(windows)]
+    crate::app_profile::check_directory_chain(path)?;
+    fs::create_dir_all(path).map_err(|error| format!("Could not create {label}: {error}"))?;
+    #[cfg(windows)]
+    crate::app_profile::check_directory_chain(path)?;
+    Ok(())
+}
+
 fn save_at(path: &Path, config: &Config) -> Result<(), String> {
     let mut config = config.clone();
     config.version = VERSION;
@@ -383,11 +370,16 @@ fn save_at(path: &Path, config: &Config) -> Result<(), String> {
     let parent = path
         .parent()
         .ok_or("Runtime locations path has no parent")?;
-    fs::create_dir_all(parent)
-        .map_err(|error| format!("Could not create runtime settings directory: {error}"))?;
-    if parent.canonicalize().map_err(|error| error.to_string())? != parent {
+    create_owned_directory(parent, "runtime settings directory")?;
+    let canonical = parent.canonicalize().map_err(|error| error.to_string())?;
+    #[cfg(not(windows))]
+    if canonical != parent {
         return Err("Runtime settings directory must be canonical".into());
     }
+    let path = canonical.join(
+        path.file_name()
+            .ok_or("Runtime settings filename is missing")?,
+    );
     let bytes = serde_json::to_vec(&config).map_err(|error| error.to_string())?;
     if bytes.len() as u64 > MAX_CONFIG_BYTES {
         return Err("Runtime locations file exceeds its size limit".into());
@@ -402,7 +394,7 @@ fn save_at(path: &Path, config: &Config) -> Result<(), String> {
         file.write_all(&bytes).map_err(|error| error.to_string())?;
         file.sync_all().map_err(|error| error.to_string())?;
         drop(file);
-        fs::rename(&temporary, path).map_err(|error| error.to_string())?;
+        fs::rename(&temporary, &path).map_err(|error| error.to_string())?;
         Ok(())
     })();
     if result.is_err() {
@@ -1417,11 +1409,18 @@ pub fn backup_root() -> Result<Option<PathBuf>, String> {
 /// Suggested storage is outside the application bundle, survives app updates,
 /// and needs no administrator access. Resolving this path creates no files.
 pub fn default_models_root() -> Result<PathBuf, String> {
-    let settings = config_path()?;
-    let root = settings
-        .parent()
-        .ok_or("Application data directory unavailable")?
-        .join("Models");
+    // Keep large new libraries out of roaming Windows profiles. Configuration
+    // and existing bindings stay put, and marked profiles remain isolated.
+    let base = if cfg!(windows) && std::env::var_os("AETHERFLOW_LOCAL_TEST_PROFILE").is_none() {
+        PathBuf::from(
+            std::env::var_os("LOCALAPPDATA")
+                .ok_or("Windows local application data directory unavailable")?,
+        )
+        .join("AetherFlow")
+    } else {
+        application_directory()?
+    };
+    let root = base.join("Models");
     if !root.is_absolute()
         || root
             .components()
@@ -1450,7 +1449,7 @@ pub fn ensure_models_root() -> Result<PathBuf, String> {
         return Ok(root);
     }
     let root = default_models_root()?;
-    fs::create_dir_all(&root).map_err(|e| format!("Could not create the model library: {e}"))?;
+    create_owned_directory(&root, "the model library")?;
     let root = canonical_existing(&root, true)?;
     if config
         .backup_root
@@ -1826,6 +1825,51 @@ mod tests {
         path.canonicalize().unwrap()
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn settings_save_and_reopen_with_ordinary_windows_paths() {
+        let dir = std::env::temp_dir().join(format!("afs settings {}", uuid::Uuid::new_v4()));
+        let settings = dir.join("New Profile/AetherFlow").join(CONFIG_NAME);
+        let library = dir.join("Models with spaces");
+        fs::create_dir_all(&library).unwrap();
+        let checkpoint = library.join("checkpoint.pt");
+        fs::write(&checkpoint, b"binding fixture").unwrap();
+        save_at(&settings, &Config::default()).unwrap();
+        let mut config = load_at(&settings).unwrap();
+        config.models_root = Some(library.canonicalize().unwrap());
+        config.bindings.insert(
+            ComponentId::RotoSamSmall,
+            checkpoint.canonicalize().unwrap(),
+        );
+        save_at(&settings, &config).unwrap();
+        let reopened = load_at(&settings).unwrap();
+        assert_eq!(reopened.models_root, config.models_root);
+        assert_eq!(reopened.bindings, config.bindings);
+        assert_eq!(fs::read_dir(settings.parent().unwrap()).unwrap().count(), 1);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn settings_refuse_windows_junction_before_creating_children() {
+        let dir = std::env::temp_dir().join(format!("afs-junction-{}", uuid::Uuid::new_v4()));
+        let target = dir.join("target");
+        let link = dir.join("redirected");
+        fs::create_dir_all(&target).unwrap();
+        let status = Command::new("cmd.exe")
+            .args(["/D", "/C", "mklink", "/J"])
+            .arg(&link)
+            .arg(&target)
+            .status()
+            .unwrap();
+        assert!(status.success(), "could not create junction fixture");
+        let settings = link.join("AetherFlow").join(CONFIG_NAME);
+        assert!(save_at(&settings, &Config::default()).is_err());
+        assert_eq!(fs::read_dir(&target).unwrap().count(), 0);
+        fs::remove_dir(&link).unwrap();
+        fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn download_publication_checks_bytes_hash_and_preserves_existing_files() {
         let dir = root("model-download");
@@ -2180,7 +2224,9 @@ mod tests {
     #[test]
     fn invalid_profile_marker_fails_closed_without_a_global_fallback() {
         let dir = root("invalid-marker");
-        assert!(validate_profile_root(&dir).unwrap_err().contains("marker"));
+        assert!(crate::app_profile::validate_root(&dir)
+            .unwrap_err()
+            .contains("marker"));
         fs::remove_dir_all(dir).unwrap();
     }
 
