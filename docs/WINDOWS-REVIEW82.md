@@ -90,8 +90,14 @@ headless rendering and a surface-compatible one for Studio. Inspect
 and absent from project files. Without it the usual platform policy applies.
 Metal on macOS remains the default there. A Windows Metal override, missing
 DXC pair or missing eligible NVIDIA device must fail. CPU references below
-are explicit test oracles. Codec I/O, geometry preparation and readback
-still involve CPU work.
+are explicit test oracles.
+
+The tested Windows media path uses the CPU for ffprobe metadata inspection,
+FFmpeg video decoding and scratch-file I/O. AetherFlow uploads the decoded
+planes or packed samples to DX12 for color conversion and compositing.
+For PNG export the GPU packs the output pixels, then the CPU reads them
+back, compresses the PNG and writes the file. Geometry preparation also uses
+the CPU. These checks did not exercise NVDEC or NVENC.
 
 ## Local ZIP and acceptance
 
