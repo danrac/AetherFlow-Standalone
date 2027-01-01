@@ -58,7 +58,7 @@ try:
     run([sys.executable, 'tools/test_build_local_test.py', '-v'], 'local-app-staging-tests')
     run([sys.executable, 'tools/test_payload_upgrade_rehearsal.py'], 'payload-upgrade-rehearsal')
     run([sys.executable, 'tools/test_fd_closefrom_macos.py'], 'native-fd-close-canary')
-    run([sys.executable, 'examples/plugins/camera-solver-job/test_worker.py'], 'camera-job-tests')
+    run([sys.executable, 'examples/plugins/camera-solver-job/test_worker.py', '-v'], 'camera-job-tests')
     run([sys.executable, 'examples/plugins/roto-brush/test_worker.py'], 'roto-job-tests')
     run([sys.executable, 'tools/roto/test_checkpoint_transport.py'], 'roto-checkpoint-transport-tests')
     roto_python = ROOT / '.tooling/roto/venv/bin/python'

@@ -15,6 +15,24 @@ TOOLS = ["openMVG_main_GeometricFilter", "openMVG_main_SfM", "openMVG_main_Conve
 SCHEMA = "camera.gpu-artifacts.v1"
 
 
+def run_windows_fixture_worker(bin_dir):
+    """Let Windows launch the synthetic Python tools without POSIX shebangs."""
+    from unittest.mock import patch
+    import camera_solver_worker as worker
+
+    popen = subprocess.Popen
+    tools = {bin_dir / name for name in TOOLS}
+
+    def launch(args, **kwargs):
+        if Path(args[0]) not in tools:
+            raise AssertionError(f"Unexpected fixture program: {args[0]}")
+        # Start a real child. Only the worker should read the cancellation pipe.
+        return popen([sys.executable, *args], stdin=subprocess.DEVNULL, **kwargs)
+
+    with patch.object(worker.subprocess, "Popen", launch):
+        return worker.main()
+
+
 class CameraSolverWorkerTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="aetherflow-camera-job-")
@@ -113,8 +131,19 @@ elif "-m" in args and "-p" in args:
     def launch(self):
         for name in TOOLS:
             self.make_tool(name, slow=(name == TOOLS[0]))
-        return subprocess.Popen([sys.executable, str(WORKER)], stdin=subprocess.PIPE,
+        command = [sys.executable, str(WORKER)]
+        if sys.platform == "win32":
+            command = [sys.executable, "-B", __file__, "--windows-fixture-worker", str(self.bin)]
+        return subprocess.Popen(command, stdin=subprocess.PIPE,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+
+    def make_symlink(self, link, destination):
+        try:
+            link.symlink_to(destination)
+        except OSError as error:
+            if sys.platform == "win32" and error.winerror == 1314:
+                self.skipTest("Windows account lacks symlink creation privilege (WinError 1314)")
+            raise
 
     def run_request(self, request=None):
         process = self.launch()
@@ -191,7 +220,7 @@ elif "-m" in args and "-p" in args:
         elsewhere = self.root / "external-feat"
         elsewhere.write_bytes(data)
         path.unlink()
-        path.symlink_to(elsewhere)
+        self.make_symlink(path, elsewhere)
         code, events = self.run_request()
         self.assertNotEqual(code, 0)
         self.assertEqual(events[0]["type"], "error")
@@ -227,7 +256,7 @@ elif "-m" in args and "-p" in args:
         copy_path = self.root / "manifest-copy.json"
         copy_path.write_bytes(self.manifest_path.read_bytes())
         self.manifest_path.unlink()
-        self.manifest_path.symlink_to(copy_path)
+        self.make_symlink(self.manifest_path, copy_path)
         code, events = self.run_request(request)
         self.assertNotEqual(code, 0)
         self.assertEqual(events[0]["type"], "error")
@@ -254,4 +283,6 @@ elif "-m" in args and "-p" in args:
 
 
 if __name__ == "__main__":
+    if sys.platform == "win32" and sys.argv[1:2] == ["--windows-fixture-worker"]:
+        raise SystemExit(run_windows_fixture_worker(Path(sys.argv[2]).resolve(strict=True)))
     unittest.main()
