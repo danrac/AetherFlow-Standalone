@@ -2062,6 +2062,7 @@ impl StagedAtlas{
 }
 struct SceneRenderRequest<'a> {
     size: [u32; 2],
+    has_secondary_geometry: bool,
     region: Option<crate::region_render::RegionRect>,
     time: crate::document::Time,
     depth: u8,
@@ -2129,16 +2130,51 @@ fn bounded_scene_shader_source_full_variant(optical_maps:bool,residual_bump:bool
     if stock.matches(MAIN).count()!=1{return Err(fail("bounded scene shader anchor changed"));}
     Ok(stock.replacen(MAIN,"@group(0) @binding(3) var<uniform> batch_origin: vec4<u32>;\n@compute @workgroup_size(8,8)\nfn main(@builtin(global_invocation_id) local_id: vec3<u32>) {\n    let id=vec3<u32>(local_id.xy+batch_origin.xy,local_id.z);",1))
 }
+// DXC inlines the entire secondary shading call tree at every bounce, even
+// when the scene has no ray geometry. For an empty table the packed section
+// offset is zero: scene_ray_closest returns a miss, single_scatter returns
+// black and trace_lit_path returns the zero LitVertex radiance. Specialize
+// only those results. Direct shadows and environment lighting are separate.
+#[cfg(any(windows, test))]
+fn empty_ray_scene_shader(mut source: String) -> Result<String> {
+    for witness in [
+        "let section=data[data[3]+3u];\n    if section==0u {return SceneRayHit(0u,0.0);}",
+        "let far_hit=scene_ray_closest(point,-view,shell);\n    if far_hit.record==0u {return vec3<f32>(0.0);}",
+        "let ray=scene_ray_closest(origin,direction,0u);\n    let hit=ray.record;\n    if hit==0u {return LitVertex();}",
+        "let first=lit_vertex(base,origin,direction);\n    if segments<=1u || first.radiance.w==0.0 {return first.radiance;}",
+    ] {
+        if source.matches(witness).count() != 1 {
+            return Err(fail("empty-ray shader miss contract changed"));
+        }
+    }
+    for (signature, miss) in [
+        ("fn scene_ray_closest(", "SceneRayHit(0u,0.0)"),
+        ("fn single_scatter(", "vec3<f32>(0.0)"),
+        ("fn trace_lit_path(", "vec4<f32>(0.0)"),
+    ] {
+        let invalid = || fail(format!("unexpected empty-ray shader anchor: {signature}"));
+        let (before, rest) = source.split_once(signature).ok_or_else(invalid)?;
+        if rest.contains(signature) {
+            return Err(invalid());
+        }
+        let (args, body) = rest.split_once('{').ok_or_else(invalid)?;
+        let (original, _) = body.split_once("\n}").ok_or_else(invalid)?;
+        let start = before.len() + signature.len() + args.len() + 1;
+        source.replace_range(start..start + original.len(), &format!(" return {miss};"));
+    }
+    Ok(source)
+}
+
 struct Resources {
     gpu: Gpu,
-    pipeline: wgpu::ComputePipeline,
-    bounded_scene_pipeline:Option<wgpu::ComputePipeline>,
+    // Index by bounded dispatch and empty-ray specialization independently.
+    scene_pipelines: [[Option<wgpu::ComputePipeline>; 2]; 2],
     optical_scene_pipeline:Option<wgpu::ComputePipeline>,
     bounded_optical_scene_pipeline:Option<wgpu::ComputePipeline>,
     residual_scene_pipelines:[Option<wgpu::ComputePipeline>;4],
     caustic_resident:Option<crate::gpu_caustic_forward::Resources>,
     #[cfg(test)]
-    trace_pipeline: wgpu::ComputePipeline,
+    trace_pipeline: Option<wgpu::ComputePipeline>,
     empty_background: wgpu::Texture,
     frame_copy_pipeline: wgpu::ComputePipeline,
     region_copy_pipeline:Option<wgpu::ComputePipeline>,
@@ -2262,44 +2298,47 @@ struct Buffers {
     world: Option<ResidentWorld>,
 }
 impl Resources {
+    fn scene_pipeline(&mut self, bounded: bool, has_secondary_geometry: bool) -> Result<wgpu::ComputePipeline> {
+        let primary_only = cfg!(windows) && !has_secondary_geometry;
+        let slot = &mut self.scene_pipelines[usize::from(bounded)][usize::from(primary_only)];
+        if let Some(pipeline) = slot {
+            return Ok(pipeline.clone());
+        }
+        let source = if bounded {
+            bounded_scene_shader_source()?
+        } else {
+            scene_shader_source(false).to_owned()
+        };
+        #[cfg(windows)]
+        let source = if primary_only { empty_ray_scene_shader(source)? } else { source };
+        let pipeline = Self::compile_scene(&self.gpu, &source)?;
+        *slot = Some(pipeline.clone());
+        Ok(pipeline)
+    }
+
+    fn compile_scene(gpu: &Gpu, source: &str) -> Result<wgpu::ComputePipeline> {
+        let scope = gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let shader = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("Shared mesh scene"),
+            source: wgpu::ShaderSource::Wgsl(source.into()),
+        });
+        let pipeline = gpu.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("Mesh coverage depth lighting"),
+            layout: None,
+            module: &shader,
+            entry_point: Some("main"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        if let Some(e) = pollster::block_on(scope.pop()) {
+            return Err(fail(e));
+        }
+        Ok(pipeline)
+    }
+
     fn new() -> Result<Self> {
         let gpu = Gpu::new()?;
         let scope = gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);
-        let shader = gpu
-            .device
-            .create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some("Shared mesh scene"),
-                source: wgpu::ShaderSource::Wgsl(include_str!("../shaders/scene.wgsl").into()),
-            });
-        let pipeline = gpu
-            .device
-            .create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                label: Some("Mesh coverage depth lighting"),
-                layout: None,
-                module: &shader,
-                entry_point: Some("main"),
-                compilation_options: Default::default(),
-                cache: None,
-            });
-        #[cfg(test)]
-        let trace_pipeline = {
-            let source = scene_trace_shader_source();
-            let shader = gpu
-                .device
-                .create_shader_module(wgpu::ShaderModuleDescriptor {
-                    label: Some("Test-only scene sample trace"),
-                    source: wgpu::ShaderSource::Wgsl(source.into()),
-                });
-            gpu.device
-                .create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                    label: Some("Test-only scene trace pipeline"),
-                    layout: None,
-                    module: &shader,
-                    entry_point: Some("main"),
-                    compilation_options: Default::default(),
-                    cache: None,
-                })
-        };
         let frame_copy_shader = gpu
             .device
             .create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -2349,14 +2388,13 @@ impl Resources {
         });
         Ok(Self {
             gpu,
-            pipeline,
-            bounded_scene_pipeline:None,
+            scene_pipelines: Default::default(),
             optical_scene_pipeline:None,
             bounded_optical_scene_pipeline:None,
             residual_scene_pipelines:std::array::from_fn(|_|None),
             caustic_resident:None,
             #[cfg(test)]
-            trace_pipeline,
+            trace_pipeline: None,
             empty_background,
             frame_copy_pipeline,
             region_copy_pipeline:None,
@@ -2372,7 +2410,8 @@ impl Resources {
             epoch: CACHE_EPOCH.load(Ordering::SeqCst),
         })
     }
-    fn run(&mut self, w: u32, h: u32, input: &[u8]) -> Result<Vec<[f32; 4]>> {
+    fn run(&mut self, w: u32, h: u32, input: &[u8], has_secondary_geometry: bool) -> Result<Vec<[f32; 4]>> {
+        let pipeline = self.scene_pipeline(false, has_secondary_geometry)?;
         self.local_packet_producer=None;
         self.caustic_resident=None;
         let epoch = CACHE_EPOCH.load(Ordering::SeqCst);
@@ -2462,7 +2501,7 @@ impl Resources {
         TEXTURE_UPLOAD.with(|v| v.set(uploaded));
         let group = g.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: None,
-            layout: &self.pipeline.get_bind_group_layout(0),
+            layout: &pipeline.get_bind_group_layout(0),
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
@@ -2487,7 +2526,7 @@ impl Resources {
         let mut encoder = g.device.create_command_encoder(&Default::default());
         {
             let mut pass = encoder.begin_compute_pass(&Default::default());
-            pass.set_pipeline(&self.pipeline);
+            pass.set_pipeline(&pipeline);
             pass.set_bind_group(0, &group, &[]);
             pass.dispatch_workgroups(w.div_ceil(8), h.div_ceil(8), 1);
         }
@@ -2560,6 +2599,7 @@ impl Resources {
         let allocation_profile=crate::profile_capture::scope("3D resident GPU / admission and buffer allocation");
         let SceneRenderRequest {
             size,
+            has_secondary_geometry,
             region,
             time,
             depth,
@@ -2636,7 +2676,7 @@ impl Resources {
             if let Some(e)=pollster::block_on(validation.pop()){return Err(fail(e));}
             self.optical_scene_pipeline=Some(pipeline);
         }
-        if !residual_bump && batch_group_limit.is_some() && (if optical_maps{self.bounded_optical_scene_pipeline.is_none()}else{self.bounded_scene_pipeline.is_none()}){
+        if !residual_bump && optical_maps && batch_group_limit.is_some() && self.bounded_optical_scene_pipeline.is_none(){
             let source=bounded_scene_shader_source_variant(optical_maps)?;
             let validation=self.gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);
             let module=self.gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor{
@@ -2645,8 +2685,13 @@ impl Resources {
                 label:Some("Native resident 3D scene batch"),layout:None,module:&module,
                 entry_point:Some("main"),compilation_options:Default::default(),cache:None});
             if let Some(e)=pollster::block_on(validation.pop()){return Err(fail(e));}
-            if optical_maps{self.bounded_optical_scene_pipeline=Some(pipeline);}else{self.bounded_scene_pipeline=Some(pipeline);}
+            self.bounded_optical_scene_pipeline=Some(pipeline);
         }
+        let stock = if optical_maps || residual_bump {
+            None
+        } else {
+            Some(self.scene_pipeline(batch_group_limit.is_some(), has_secondary_geometry)?)
+        };
         if gpu_project_count>0 && self.project_packets_pipeline.is_none(){
             let validation=self.gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);
             let module=self.gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor{
@@ -3126,9 +3171,14 @@ impl Resources {
         if trace_target.is_some()&&(optical_maps||residual_bump){return Err(fail("legacy pixel trace unavailable for optical image-map or residual Bump scene"));}
         let scene_pipeline = if residual_bump {self.residual_scene_pipelines[residual_pipeline_index].as_ref().unwrap()}else if optical_maps {
             if batch_group_limit.is_some(){self.bounded_optical_scene_pipeline.as_ref().unwrap()}else{self.optical_scene_pipeline.as_ref().unwrap()}
-        }else if batch_group_limit.is_some(){self.bounded_scene_pipeline.as_ref().unwrap()}else{&self.pipeline};
+        }else{stock.as_ref().unwrap()};
         #[cfg(test)]
-        let scene_pipeline=if trace_target.is_some(){&self.trace_pipeline}else{scene_pipeline};
+        let scene_pipeline=if trace_target.is_some(){
+            if self.trace_pipeline.is_none() {
+                self.trace_pipeline = Some(Self::compile_scene(g, &scene_trace_shader_source())?);
+            }
+            self.trace_pipeline.as_ref().unwrap()
+        }else{scene_pipeline};
         #[cfg(test)]
         if ring.is_some()&&trace_target.is_some(){return Err(fail("ring unavailable for legacy pixel trace"));}
         let ring_stock=if ring.is_some(){Some(crate::gpu_scene_wavefront::ring_stock_source(&bounded_scene_shader_source_full_variant(optical_maps,residual_bump)?)?)}else{None};
@@ -3559,7 +3609,7 @@ pub(crate) fn raster(
         background,
     )?;
     let mut guard=scene_gpu_admission(false,&||false)?;
-    let result = guard.as_mut().map_err(|e| fail(&*e))?.run(w, h, &input)?;
+    let result = guard.as_mut().map_err(|e| fail(&*e))?.run(w, h, &input, !reflection_geometry.is_empty())?;
     USED.with(|v| v.set(true));
     LAST_ERROR.with(|v| *v.borrow_mut() = None);
     Ok(result)
@@ -3908,6 +3958,7 @@ fn raster_frame_reflection_view(
     let resource=guard.as_mut().map_err(|e|fail(&*e))?;
     let result = resource.run_frame(SceneRenderRequest {
             size: [w, h],
+            has_secondary_geometry: !reflection_geometry.is_empty(),
             region,
             time,
             depth,
@@ -3992,6 +4043,23 @@ pub(crate) fn exact_world_bvh_survives_worker_replacement_without_old_material_r
 mod tests {
     use super::*;
 
+    #[test]
+    fn empty_ray_specialization_checks_miss_contract_and_validates_both_dispatches() {
+        let stock = scene_shader_source(false);
+        assert_eq!(stock, include_str!("../shaders/scene.wgsl"));
+        for source in [stock.to_owned(), bounded_scene_shader_source().unwrap()] {
+            let variant = empty_ray_scene_shader(source.clone()).unwrap();
+            assert!(variant.ends_with(source.split_once("@compute").unwrap().1));
+            assert!(variant.starts_with(source.split_once("fn scene_ray_closest(").unwrap().0));
+            let module = wgpu::naga::front::wgsl::parse_str(&variant).unwrap();
+            wgpu::naga::valid::Validator::new(
+                wgpu::naga::valid::ValidationFlags::all(),
+                wgpu::naga::valid::Capabilities::all(),
+            ).validate(&module).unwrap();
+            assert!(empty_ray_scene_shader(source.replace("return LitVertex();", "return other;")).is_err());
+            assert!(empty_ray_scene_shader(source.replace("fn trace_lit_path(", "fn changed(")).is_err());
+        }
+    }
 
 
     #[test]
