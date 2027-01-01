@@ -179,7 +179,12 @@ class DesignPackages(unittest.TestCase):
             data = path / 'data.json'
             data.write_text('{}')
             link = path / 'link.json'
-            link.symlink_to(data)
+            try:
+                link.symlink_to(data)
+            except OSError as exc:
+                if getattr(exc, 'winerror', None) == 1314:
+                    self.skipTest('Windows account lacks symlink creation privilege (WinError 1314)')
+                raise
             with self.assertRaises(ValueError):
                 compiler.read_json(link)
 

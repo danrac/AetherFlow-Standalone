@@ -25,6 +25,8 @@ HERE=ROOT/'tools/generation'
 def module(name):
     spec=importlib.util.spec_from_file_location(name,HERE/(name+'.py'));value=importlib.util.module_from_spec(spec);spec.loader.exec_module(value);return value
 media=module('one_to_all_media');worker=module('one_to_all_worker')
+POSIX_SNAPSHOT = unittest.skipIf(os.name == 'nt' and not hasattr(os, 'O_NOFOLLOW'),
+                                 'The pinned One-to-All snapshot helper requires POSIX O_NOFOLLOW')
 
 def source(path,kind,width=16,height=12):
     return dict(asset_id=kind,path=str(path),kind=kind,width=width,height=height,identity=media.identity(path.stat()))
@@ -55,17 +57,46 @@ class Contracts(unittest.TestCase):
         worker.validate_request(q);self.assertEqual(q['reference_pose']['body'][0],body[0])
         q['reference_pose']['body'][0]['position']=[.1,0]
         with self.assertRaises(ValueError):worker.validate_request(q)
-    def test_stale_and_symlink_sources_refuse(self):
+    def test_stale_sources_refuse(self):
         self.image.write_bytes(b'changed')
         with self.assertRaises(ValueError):worker.validate_request(self.request)
-        link=self.root/'link.png';link.symlink_to(self.image);q=copy.deepcopy(self.request);q['reference']=source(self.image,'image');q['reference']['path']=str(link)
+
+    def test_symlink_sources_refuse(self):
+        link = self.root / 'link.png'
+        try:
+            link.symlink_to(self.image)
+        except OSError as exc:
+            if getattr(exc, 'winerror', None) == 1314:
+                self.skipTest('Windows account lacks symlink creation privilege (WinError 1314)')
+            raise
+        q = copy.deepcopy(self.request)
+        q['reference']['path'] = str(link)
         with self.assertRaises(ValueError):worker.validate_request(q)
+
+    @unittest.skipUnless(os.name == 'nt' and not hasattr(os, 'O_NOFOLLOW'),
+                         'Windows without POSIX O_NOFOLLOW')
+    def test_unsupported_snapshot_stops_before_open_or_publication(self):
+        # The hash-pinned helper cannot safely open a source on this host.
+        # Verify that it never falls back to opening it without O_NOFOLLOW.
+        existing = self.root / 'existing.png'
+        existing.write_bytes(b'keep')
+        fresh = self.root / 'fresh.png'
+        for target in (existing, fresh):
+            with self.subTest(target=target), mock.patch.object(media.os, 'open', wraps=os.open) as opened:
+                with self.assertRaisesRegex(AttributeError, 'O_NOFOLLOW'):
+                    media.snapshot(self.request['reference'], target)
+                opened.assert_not_called()
+        self.assertFalse(fresh.exists())
+        self.assertEqual(existing.read_bytes(), b'keep')
+
+    @POSIX_SNAPSHOT
     def test_snapshot_is_exact_and_rejects_changed_admission(self):
         copied=self.root/'snapshot.png';result=media.snapshot(self.request['reference'],copied)
         self.assertEqual(copied.read_bytes(),self.image.read_bytes());self.assertEqual(result['sha256'],hashlib.sha256(copied.read_bytes()).hexdigest())
         q=copy.deepcopy(self.request['reference']);q['identity']['inode']+=1
         with self.assertRaises(ValueError):media.snapshot(q,self.root/'refused.png')
         self.assertFalse((self.root/'refused.png').exists())
+    @POSIX_SNAPSHOT
     def test_mid_copy_mutation_refuses_and_removes_partial(self):
         original=os.read;changed=[False]
         def mutate(fd,count):
@@ -75,6 +106,7 @@ class Contracts(unittest.TestCase):
         with mock.patch.object(media.os,'read',side_effect=mutate):
             with self.assertRaises(ValueError):media.snapshot(self.request['reference'],self.root/'partial.png')
         self.assertFalse((self.root/'partial.png').exists())
+    @POSIX_SNAPSHOT
     def test_snapshot_never_overwrites_or_deletes_existing_target(self):
         target=self.root/'existing.png';target.write_bytes(b'keep-existing')
         with self.assertRaises(FileExistsError):media.snapshot(self.request['reference'],target)

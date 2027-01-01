@@ -1,6 +1,7 @@
 """Safety envelope tests without model loading; actual inference is separate."""
 from unittest.mock import patch
 from pathlib import Path
+import os
 import importlib.util,json,threading,time,unittest,tempfile,hashlib
 spec=importlib.util.spec_from_file_location("storyboard_prompt",Path(__file__).with_name("storyboard_prompt.py"));provider=importlib.util.module_from_spec(spec);spec.loader.exec_module(provider)
 class ModelResourceGuardTests(unittest.TestCase):
@@ -16,6 +17,23 @@ class ModelResourceGuardTests(unittest.TestCase):
                         provider._managed_json((123,54321),"/api/chat",data=b"proposal")
                 response.read.assert_not_called()
                 conn.close.assert_called_once()
+    @unittest.skipUnless(os.name == 'nt' and not hasattr(os, 'O_NOFOLLOW'),
+                         'Windows without POSIX O_NOFOLLOW')
+    def test_unsupported_warm_lease_stops_before_open_or_binding(self):
+        with tempfile.TemporaryDirectory() as directory:
+            store = Path(directory)
+            lease = provider._warm_lease_path(store)
+            lease.write_bytes(b'{}')
+            with patch.object(provider.os, 'open', wraps=os.open) as opened, \
+                    patch.object(provider, '_managed_gemma_binding') as bind:
+                with self.assertRaisesRegex(AttributeError, 'O_NOFOLLOW'):
+                    provider._warm_test_binding(store, store / 'ollama')
+                opened.assert_not_called()
+                bind.assert_not_called()
+            self.assertEqual(lease.read_bytes(), b'{}')
+
+    @unittest.skipIf(os.name == 'nt' and not hasattr(os, 'O_NOFOLLOW'),
+                     'Warm Gemma leases require POSIX O_NOFOLLOW, ownership and private mode bits')
     def test_warm_gemma_lease_requires_private_current_verified_runtime(self):
         profile = provider.MANAGED_QAT_PROFILE
         with tempfile.TemporaryDirectory() as root:
