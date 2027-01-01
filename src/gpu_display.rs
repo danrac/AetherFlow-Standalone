@@ -1954,6 +1954,7 @@ mod tests {
     #[test]
     #[ignore = "native GPU alpha display fixture; run only with exclusive GPU lease"]
     fn viewer_display_alpha_exact_native_full_half_and_soft_proof(){
+        use crate::color_finishing::{ProofView, ToneMapping};
         let image=crate::render::Image{role:crate::render::ImageRole::Color,width:2,height:2,
             time:crate::document::Time::new(0,1).unwrap(),pixels:vec![[0.2,0.1,0.05,0.5],[0.0,0.0,0.0,0.0],[0.5,0.4,0.3,1.0],[0.2,0.1,0.05,0.5]]};
         let frame=crate::gpu_frame::GpuFrame::upload_image(&image,32,true).unwrap();

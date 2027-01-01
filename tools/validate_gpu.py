@@ -13,6 +13,9 @@ if '--migration' in sys.argv[1:]:
         cwd=ROOT,
     ))
 os.chdir(ROOT)
+if sys.platform == 'win32':
+    from validate_windows_gpu import main as windows_main
+    raise SystemExit(windows_main())
 OUT=ROOT/'out/gpu'; OUT.mkdir(parents=True,exist_ok=True)
 commands=[]
 

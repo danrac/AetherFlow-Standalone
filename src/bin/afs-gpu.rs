@@ -101,9 +101,9 @@ fn fixture() -> Document {
 fn scene(name: &str) -> R<Document> {
     match name {
         "control" => Ok(fixture()),
-        "stress" => Ok(Document::parse(&storage::read_bounded(Path::new(
-            "examples/stress-1080p.json",
-        ))?)?),
+        "stress" => Ok(Document::parse(include_bytes!(
+            "../../examples/stress-1080p.json"
+        ))?),
         _ => Err("unknown scene".into()),
     }
 }

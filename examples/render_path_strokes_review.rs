@@ -32,6 +32,7 @@ fn geometry(anchors: &[[f64; 2]], closed: bool) -> PathGeometryV1 {
         points.extend([*point, incoming, outgoing]);
     }
     PathGeometryV1 {
+        geometry_modifiers: Vec::new(),
         version: 1,
         closed,
         points,

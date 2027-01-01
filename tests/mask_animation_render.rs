@@ -895,6 +895,7 @@ fn profile_hd_animated_mask_stage_costs_by_property() {
     }
 
     // Compile/reuse every pipeline exercised below before collecting timings.
+    render::reset_cpu_pixel_path_counters();
     let warmup = variant_document("combined");
     let warmup_frame =
         render::at_time_gpu_cancelable(&warmup, Time::new(1, 2).unwrap(), &|| false).unwrap();

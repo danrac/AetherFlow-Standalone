@@ -4149,7 +4149,10 @@ mod tests {
         s.creative_assistant.provider=Provider::ExternalMcp;
         s.creative_assistant.threads[0].draft="Only brighten the doorway.".into();
         let ctx=egui::Context::default();let rect=egui::Rect::from_min_size(egui::Pos2::new(10.,10.),egui::vec2(500.,100.));
-        let draw=|s:&mut Studio,events:Vec<egui::Event>|{let _=ctx.run_ui(egui::RawInput{screen_rect:Some(egui::Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(640.,220.))),events,..Default::default()},|ui|s.creative_assistant_composer(ui,0,rect));};
+        let draw=|s:&mut Studio,events:Vec<egui::Event>|{
+            let mut frame=ctx.run_ui(egui::RawInput{screen_rect:Some(egui::Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(640.,220.))),events,..Default::default()},|ui|s.creative_assistant_composer(ui,0,rect));
+            frame.textures_delta.clear();
+        };
         let click=|s:&mut Studio|{draw(s,vec![]);let slot=ctx.data(|d|d.get_temp::<(egui::Rect,bool,bool)>(egui::Id::new("prompt-qa-action")).unwrap()).0;
             let pos=slot.center();draw(s,vec![egui::Event::PointerMoved(pos),egui::Event::PointerButton{pos,button:egui::PointerButton::Primary,pressed:true,modifiers:Default::default()}]);
             draw(s,vec![egui::Event::PointerButton{pos,button:egui::PointerButton::Primary,pressed:false,modifiers:Default::default()}]);};
@@ -4170,7 +4173,6 @@ mod tests {
     fn native_external_checkpoint_save_retains_accepted_message_and_original_chat_store(){
         use aetherflow_headless::capabilities::{control::{Endpoint,Request},dispatch::Invocation,external_prompts::{Status,ClientAction},ipc::Remote};
         use std::sync::atomic::AtomicBool;
-        if cfg!(windows){return;}
         let mut s=studio();let ctx=egui::Context::default();
         let base=std::env::temp_dir().canonicalize().unwrap().join(format!("external-chat-checkpoint-{}",uuid::Uuid::new_v4()));std::fs::create_dir(&base).unwrap();
         let original_path=base.join("original.afp");let mut target=aetherflow_headless::storage::SaveTarget::new(original_path.clone()).unwrap();
@@ -6792,14 +6794,17 @@ call("aetherflow.transaction",{{"action":"commit"}})"#));
     fn compact_model_connect_pointer_routes_legacy_local_chat_even_after_cancel(){
         // Simulates the legacy already-chosen Built-in mode, then goes through
         // the actual primary Connect control (not the hidden provider selector).
-        if cfg!(windows){return;}
         let mut s=studio();assert!(s.creative_assistant.provider==Provider::Local);
         assert!(State::default().provider==Provider::ExternalMcp);
         s.begin_connection_preferences();
         let ctx=egui::Context::default();ctx.all_styles_mut(|style|style.animation_time=0.);
-        let draw=|s:&mut Studio,events:Vec<egui::Event>|ctx.run_ui(egui::RawInput{
-            screen_rect:Some(egui::Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(800.,850.))),events,..Default::default()
-        },|ui|s.external_mcp_settings(ui));
+        let draw=|s:&mut Studio,events:Vec<egui::Event>|{
+            let mut frame=ctx.run_ui(egui::RawInput{
+                screen_rect:Some(egui::Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(800.,850.))),events,..Default::default()
+            },|ui|s.external_mcp_settings(ui));
+            frame.textures_delta.clear();
+            frame
+        };
         let click=|s:&mut Studio,caption:&str|{
             let _=draw(s,vec![]);
             let at=draw(s,vec![]).shapes.iter().find_map(|q|match &q.shape{

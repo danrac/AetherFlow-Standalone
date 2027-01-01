@@ -8,18 +8,20 @@ fn report() -> Result<Value, String> {
     let backends = gpu_backend::selected_backends()?;
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
         backends,
+        #[cfg(windows)]
+        backend_options: {
+            let mut options = wgpu::BackendOptions::default();
+            options.dx12.shader_compiler = gpu_backend::dx12_compiler()?;
+            options
+        },
         ..wgpu::InstanceDescriptor::new_without_display_handle()
     });
     let adapters = pollster::block_on(instance.enumerate_adapters(backends));
-    let selected = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-        power_preference: wgpu::PowerPreference::HighPerformance,
-        force_fallback_adapter: false,
-        compatible_surface: None,
-        ..Default::default()
-    }));
+    let selected = gpu_backend::headless_adapter(&instance, &adapters);
     let selected = match selected {
         Ok(adapter) => {
             json!({"status": "selected_for_headless_probe", "name": adapter.get_info().name,
+            "vendor_id": adapter.get_info().vendor, "device_id": adapter.get_info().device,
             "backend": format!("{:?}", adapter.get_info().backend),
             "device_type": format!("{:?}", adapter.get_info().device_type),
             "production_device_created": false})

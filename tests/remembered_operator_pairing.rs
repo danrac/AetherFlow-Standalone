@@ -1,7 +1,7 @@
+#![cfg(unix)]
 use aetherflow_headless::{capabilities::{paired_operator::{Store,Scope},dispatch::Grant,ipc::Server,live::Host},editor,session::Session,storage};
 #[test]
 fn private_exact_pairing_fresh_credentials_exclusive_lock_and_revocation(){
- if cfg!(windows){return;}
  let temp=std::env::temp_dir().canonicalize().unwrap();let base=temp.join(format!("afs-remembered-pairing-{}",uuid::Uuid::new_v4()));std::fs::create_dir(&base).unwrap();
  let project=base.join("project.afp");let d=editor::blank();let id=d.document_id.clone();let comp=d.composition().id.clone();
  storage::SaveTarget::new(project.clone()).unwrap().save(&d,storage::Fault::None).unwrap();

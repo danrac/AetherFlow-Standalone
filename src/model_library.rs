@@ -1327,7 +1327,31 @@ pub(crate) fn rename_directory_noreplace(source: &Path, destination: &Path) -> s
     }
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+pub(crate) fn rename_directory_noreplace(source: &Path, destination: &Path) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
+
+    fn wide(path: &Path) -> std::io::Result<Vec<u16>> {
+        let mut bytes: Vec<u16> = path.as_os_str().encode_wide().collect();
+        if bytes.contains(&0) {
+            return Err(std::io::ErrorKind::InvalidInput.into());
+        }
+        bytes.push(0);
+        Ok(bytes)
+    }
+    let source = wide(source)?;
+    let destination = wide(destination)?;
+    // Both strings are NUL-terminated and remain live for the call. Zero flags
+    // forbids replacement and cross-volume copy, even if another writer wins.
+    if unsafe { MoveFileExW(source.as_ptr(), destination.as_ptr(), 0) } == 0 {
+        Err(std::io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
 pub(crate) fn rename_directory_noreplace(source: &Path, destination: &Path) -> std::io::Result<()> {
     if destination.exists() {
         return Err(std::io::ErrorKind::AlreadyExists.into());

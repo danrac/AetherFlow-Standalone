@@ -70,6 +70,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .map(|(name, color)| Command::TextMaterial {
                 id: name.to_lowercase(),
                 value: Some(Material {
+                    graph: None,
                     name: name.to_string(),
                     surface: Surface {
                         color,

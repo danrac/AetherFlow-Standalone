@@ -337,6 +337,10 @@ def write_manifest_output(path: Path, manifest: dict, *, fresh: bool) -> None:
         # Linking a completed temporary file publishes atomically and fails if
         # another process created the requested per-run receipt meanwhile.
         os.link(temporary, path)
+        if os.name == "nt":
+            # Windows cannot open directories with os.open for POSIX fsync.
+            # The file was flushed above and publication still refuses overwrite.
+            return
         descriptor_parent = os.open(path.parent, os.O_RDONLY)
         try:
             os.fsync(descriptor_parent)

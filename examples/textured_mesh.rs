@@ -190,6 +190,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 },
                 scale: [2.5, -1.5],
                 offset: [-0.3, 0.25],
+                ..Default::default()
             };
             let light = lighting::light(&d);
             lighting::set(&mut d, &id, surface, light)?;

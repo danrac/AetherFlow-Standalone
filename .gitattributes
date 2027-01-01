@@ -1,0 +1,4 @@
+# GPU source templates and registered manifests are compared byte-for-byte.
+*.wgsl text eol=lf
+native/gpu/effects.tsv text eol=lf
+examples/plugins/**/aetherflow-effect.json text eol=lf

@@ -96,7 +96,7 @@ class SandboxHelperStagingTests(unittest.TestCase):
             build_local_test.write_manifest_output(output, {"result": "new"}, fresh=False)
             self.assertEqual(json.loads(output.read_text()), {"result": "new"})
 
-    def test_explicit_manifest_output_rejects_outside_missing_and_symlink_paths(self) -> None:
+    def test_explicit_manifest_output_rejects_outside_missing_and_existing_paths(self) -> None:
         original_out = build_local_test.OUT
         original_root = build_local_test.ROOT
         with tempfile.TemporaryDirectory() as temporary:
@@ -107,8 +107,6 @@ class SandboxHelperStagingTests(unittest.TestCase):
             missing_parent = out / "not-created" / "receipt.json"
             target = out / "target.json"
             target.write_text("keep")
-            linked = out / "linked.json"
-            linked.symlink_to(target.name)
             build_local_test.OUT = out
             build_local_test.ROOT = root
             try:
@@ -117,12 +115,32 @@ class SandboxHelperStagingTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "direct child"):
                     build_local_test.resolve_manifest_output(missing_parent)
                 with self.assertRaises(FileExistsError):
-                    build_local_test.resolve_manifest_output(linked)
+                    build_local_test.resolve_manifest_output(target)
                 self.assertFalse(missing_parent.parent.exists())
                 self.assertEqual(target.read_text(), "keep")
             finally:
                 build_local_test.OUT = original_out
                 build_local_test.ROOT = original_root
+
+    def test_explicit_manifest_output_rejects_symlink(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            out = Path(temporary).resolve()
+            linked = out / "linked.json"
+            try:
+                linked.symlink_to("target.json")
+            except OSError as error:
+                if sys.platform == "win32" and error.winerror == 1314:
+                    self.skipTest("Windows account lacks symlink creation privilege (WinError 1314)")
+                raise
+            with mock.patch.object(build_local_test, "OUT", out):
+                # A dangling link must also be refused even when exists() is false.
+                with self.assertRaises(FileExistsError):
+                    build_local_test.resolve_manifest_output(linked)
+                target = out / "target.json"
+                target.write_text("keep")
+                with self.assertRaises(FileExistsError):
+                    build_local_test.resolve_manifest_output(linked)
+                self.assertEqual(target.read_text(), "keep")
 
     def test_unique_cli_app_writes_only_explicit_manifest(self) -> None:
         original_out = build_local_test.OUT

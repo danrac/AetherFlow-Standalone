@@ -120,6 +120,58 @@ connector retains its complete explicitly approved native capability surface.
 
 ## Build and launch
 
+### Windows x64 test build
+
+Use the adjacent `afs-mcp.exe` and `aetherflow-studio.exe` from the same build.
+Studio's External Assistants settings enable a **session-only** project
+connection. Select Connected assistant, review the project permissions,
+authorize and connect. Copy the standard connection settings under Advanced
+into the local client's project configuration. Connecting does not launch
+a model. Sending messages requires registration and polling as described above.
+Disconnect retires the endpoint. Revoke clears the session consent.
+
+For a narrower grant on the active composition, use an explicit launch. The
+project must already be saved. Replace the path and composition ID below with
+the exact local identities. Use a new directory under the system temp path.
+
+```powershell
+$bin = Resolve-Path .\target\x86_64-pc-windows-msvc\release
+$root = Join-Path ([IO.Path]::GetTempPath()) "aetherflow-mcp-$([guid]::NewGuid())"
+$project = (Resolve-Path .\synthetic.afp).Path
+& "$bin\aetherflow-studio.exe" $project --authorize-local-mcp --composition comp-001 --connection-root $root --allow-edit-active --allow-task-commit
+```
+
+Point the client at `afs-mcp.exe --live <root>\connection.json` once the file
+appears. Keep that file private. The host pins assistant saves to a new
+`project.afp` inside the session directory. Preserve that copy and its Media
+folder before cleaning up. Omit both permission flags for inspection only.
+
+Use a fixed local drive with Windows ACL support. Windows creates the scratch
+directory and fresh endpoint with a protected DACL granting only the current
+user full control. The launcher checks the owner and the exact DACL of the
+opened file, rejecting reparse points, hard links and oversized endpoints.
+Remembered pairing, the generated-image inbox, and the packaged macOS
+automatic assistant are unavailable on Windows.
+
+Run the local integration check with DXC available and an unlocked desktop.
+The test creates its own project and isolated profile, opens Studio, connects
+the actual MCP executable, and compares decoded PNGs across edits and Undo.
+Only synthetic evidence is retained. It never contacts a model service.
+
+```powershell
+python tools/acceptance/windows_mcp.py --bin $bin --output .\out\windows-mcp-01
+```
+
+The check verifies all pixels in three exported animated PNGs, refuses
+out-of-scope and stale edits, and reopens the saved copy through the
+read-only native CLI. Add `--with-3d` and use a fresh output directory to
+compare a 128×96 native region to the corresponding full-resolution cube
+preview. The existing 120-second native preview deadline still applies
+during cold shader compilation. The test disconnects and removes its own
+temporary project and profile on exit.
+
+### macOS
+
 Use the existing pinned toolchain and dependencies:
 
 ```sh
@@ -310,7 +362,8 @@ requires visual judgment. text.bounds is **xywh**; diagnostic source AABBs are *
 ## Safety, budgets, and implementation boundary
 
 Studio remains the only live Session owner. Loopback IPC uses an ephemeral port,
-0600 fresh endpoint file, host-created credential, session identity checks and a
+fresh private endpoint file (0600 on Unix, protected user-only ACL on Windows),
+host-created credential, session identity checks and a
 bounded worker pool. It is a private typed transport behind MCP, not public HTTP.
 Owner-thread polling serializes commands; workers render immutable snapshots.
 Stale revisions/results are rejected before/after rendering. IPC timeout/drop
@@ -333,8 +386,6 @@ undo/redo. Asset/font files are not an operating-system sandbox.
 No MCP tool executes shell/Python, arbitrary processes, networks, raw document
 replacement, permission escalation or arbitrary filesystem writes. Headless bridge
 and trusted live Python proposals remain available through their existing boundaries.
-Windows live IPC currently fails closed until native private-ACL enrollment is
-implemented/tested; native Windows/GPU acceptance is unverified.
 
 
 ### Optional reference-driven 3D practice

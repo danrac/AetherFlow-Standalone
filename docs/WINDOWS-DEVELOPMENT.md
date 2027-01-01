@@ -1,5 +1,9 @@
 # Windows development and native validation handoff
 
+**Review 82** has a separate [Windows x64 / NVIDIA build and test record](WINDOWS-REVIEW82.md).
+Use that procedure for the review branch. It requires DXC and describes the
+session-only MCP connection. The earlier testing prerelease below predates these checks.
+
 Status: development foundation, **not a supported Windows release**. See
 [CROSS-PLATFORM-PROGRESS.md](CROSS-PLATFORM-PROGRESS.md) for observed results and
 [audit/backlog](CROSS-PLATFORM-AUDIT.md) for unavailable subsystems.
@@ -102,8 +106,8 @@ The CI development artifact contains Rust executables only: no model weights,
 Python/provider packages, media helper, installer/signature or production resource
 closure. Run from a matching source checkout for development effect packages;
 artifact-only end-user installation is not claimed. For a downloaded CI artifact,
-point `$env:AETHERFLOW_EFFECTS_BUNDLE` to the matching checkout's absolute
-`examples\plugins` directory before launching; the compiled development path
+use a curated bundle of the matching enrolled GPU packages. The whole
+`examples\plugins` directory can contain duplicate plug-in IDs. The compiled development path
 otherwise points at the CI runner's checkout. The existing macOS package
 scripts must not be repurposed as Windows packaging without a resource audit.
 

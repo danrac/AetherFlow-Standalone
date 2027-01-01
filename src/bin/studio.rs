@@ -7748,8 +7748,30 @@ fn main() -> eframe::Result {
         &mut native_options.wgpu_options.wgpu_setup
     {
         setup.instance_descriptor.backends = gpu_backends;
+        #[cfg(windows)]
+        {
+            setup.instance_descriptor.backend_options.dx12.shader_compiler =
+                aetherflow_headless::gpu_backend::dx12_compiler().unwrap_or_else(|error| {
+                    eprintln!("GPU shader compiler: {error}");
+                    std::process::exit(2);
+                });
+        }
+        match aetherflow_headless::gpu_backend::require_nvidia() {
+            Ok(true) => {
+                setup.native_adapter_selector = Some(std::sync::Arc::new(
+                    aetherflow_headless::gpu_backend::select_nvidia,
+                ));
+            }
+            Ok(false) => {}
+            Err(error) => {
+                eprintln!("GPU adapter configuration: {error}");
+                std::process::exit(2);
+            }
+        }
         let previous_descriptor = setup.device_descriptor.clone();
         setup.device_descriptor = std::sync::Arc::new(move |adapter| {
+            #[cfg(windows)]
+            eprintln!("Studio presentation adapter: {:?}", adapter.get_info());
             let mut descriptor = previous_descriptor(adapter);
             descriptor.required_features |=
                 aetherflow_headless::gpu_context::bounded_requested_features(adapter.features());
