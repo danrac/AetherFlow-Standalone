@@ -98,6 +98,12 @@ impl Default for TextSource {
             source: None,
             content: "Your text".into(),
             synthesis:Default::default(),
+            #[cfg(windows)]
+            font: std::path::PathBuf::from(std::env::var_os("WINDIR").unwrap_or_else(|| "C:\\Windows".into()))
+                .join("Fonts\\arial.ttf")
+                .to_string_lossy()
+                .into_owned(),
+            #[cfg(not(windows))]
             font: "/System/Library/Fonts/Supplemental/Arial.ttf".into(),
             size: 72.,
             spacing: 0.,

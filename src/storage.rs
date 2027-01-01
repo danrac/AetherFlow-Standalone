@@ -122,11 +122,11 @@ pub enum Fault {
 }
 /// Publish an already complete same-volume export without replacing a destination.
 pub fn publish_new_output(source: &Path, destination: &Path) -> Result<()> {
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     {
         crate::model_library::rename_directory_noreplace(source, destination).map_err(ioerr)
     }
-    #[cfg(not(unix))]
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = (source, destination);
         Err(error(
@@ -171,7 +171,7 @@ pub fn publish_generated_text(path: &Path, bytes: &[u8]) -> Result<()> {
         // Concurrent publishers can fill the bounded registry between the
         // initial check and insertion. Preserve durability on that fallback.
         if !registered {
-            File::open(&absolute).and_then(|f| f.sync_all()).map_err(ioerr)?;
+            open_outline_for_sync(&absolute).and_then(|f| f.sync_all()).map_err(ioerr)?;
             #[cfg(unix)]
             sync_parent_directory(&absolute)?;
         }
@@ -184,6 +184,11 @@ fn sync_parent_directory(path: &Path) -> Result<()> {
     let parent = path.parent().ok_or_else(|| error("INVALID_PATH", "directory", "parent required"))?;
     File::open(parent).and_then(|d| d.sync_all())
         .map_err(|e| error("DURABILITY_UNCERTAIN", "directory", &e.to_string()))
+}
+
+fn open_outline_for_sync(path: &Path) -> std::io::Result<File> {
+    // Windows FlushFileBuffers needs write access. Never create or truncate.
+    OpenOptions::new().read(true).write(cfg!(windows)).open(path)
 }
 
 fn flush_referenced_generated_text(document: &Document) -> Result<()> {
@@ -204,7 +209,7 @@ fn flush_referenced_generated_text(document: &Document) -> Result<()> {
         if !meta.file_type().is_file() || meta.len() != *length {
             return Err(error("SOURCE_CHANGED", "text", "generated outline changed before save"));
         }
-        let mut file = File::open(path).map_err(ioerr)?;
+        let mut file = open_outline_for_sync(path).map_err(ioerr)?;
         let mut bytes = Vec::new();
         (&mut file).take(length.saturating_add(1)).read_to_end(&mut bytes).map_err(ioerr)?;
         if bytes.len() as u64 != *length || crate::creative_knowledge::content_sha256(&bytes) != *digest {
@@ -546,6 +551,30 @@ pub fn stage_media(
 mod generated_text_durability_tests {
     use super::*;
     use crate::{document::ProjectItem, editor, text};
+    #[cfg(windows)]
+    #[test]
+    fn windows_export_publication_preserves_competing_destinations() {
+        let root = std::env::temp_dir().join(format!("afs-export-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&root).unwrap();
+        let staging = root.join("staged");
+        let output = root.join("résultat final");
+        fs::write(&staging, b"frame").unwrap();
+        fs::write(&output, b"existing").unwrap();
+        assert!(publish_new_output(&staging, &output).is_err());
+        assert_eq!(fs::read(&output).unwrap(), b"existing");
+        fs::remove_file(&output).unwrap();
+        publish_new_output(&staging, &output).unwrap();
+        assert_eq!(fs::read(&output).unwrap(), b"frame");
+        fs::remove_file(&output).unwrap();
+        fs::create_dir(&staging).unwrap();
+        fs::write(staging.join("frame.png"), b"frame").unwrap();
+        fs::create_dir(&output).unwrap();
+        assert!(publish_new_output(&staging, &output).is_err());
+        fs::remove_dir(&output).unwrap();
+        publish_new_output(&staging, &output).unwrap();
+        assert_eq!(fs::read(output.join("frame.png")).unwrap(), b"frame");
+        fs::remove_dir_all(root).unwrap();
+    }
     #[test]
     fn generated_outline_publication_and_save_recovery_durability_barrier() {
         let root=std::env::temp_dir().join(format!("afs-text-durable-{}-{}",std::process::id(),TEMP.fetch_add(1,Ordering::Relaxed)));
