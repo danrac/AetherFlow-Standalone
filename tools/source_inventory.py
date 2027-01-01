@@ -12,4 +12,6 @@ def source_paths(root):
             path=base/name
             if name!='__pycache__' and not (base==root and name in EXCLUDED) and path.is_file():
                 files.append(path)
-    return sorted(files)
+    # WindowsPath ordering folds case. Keep source evidence in the same order
+    # as a case-sensitive checkout on macOS.
+    return sorted(files, key=lambda path: path.relative_to(root).as_posix())

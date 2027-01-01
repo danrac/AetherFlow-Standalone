@@ -7,8 +7,21 @@ class InventoryTests(unittest.TestCase):
             root=Path(tmp)
             for name in ['README.md','src/main.rs','docs/out/retained.txt','.git/config','.tooling/python/lib.py','target/debug/app','out/build.log','src/__pycache__/cache.pyc']:
                 path=root/name;path.parent.mkdir(parents=True,exist_ok=True);path.write_text('fixture')
-            (root/'linked.rs').symlink_to(root/'src/main.rs')
-            (root/'external-dir').symlink_to(root/'src',target_is_directory=True)
-            expected=['README.md','docs/out/retained.txt','linked.rs','src/main.rs']
-            self.assertEqual([str(p.relative_to(root)) for p in source_paths(root)],expected)
+            self.assertEqual([p.relative_to(root).as_posix() for p in source_paths(root)],
+                             ['README.md','docs/out/retained.txt','src/main.rs'])
+
+    def test_links_are_not_traversed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            (root/'src').mkdir()
+            (root/'src/main.rs').write_text('fixture')
+            try:
+                (root/'linked.rs').symlink_to(root/'src/main.rs')
+                (root/'external-dir').symlink_to(root/'src',target_is_directory=True)
+            except OSError as exc:
+                if getattr(exc, 'winerror', None) == 1314:
+                    self.skipTest("Windows account lacks symlink creation privilege")
+                raise
+            expected=['linked.rs','src/main.rs']
+            self.assertEqual([p.relative_to(root).as_posix() for p in source_paths(root)],expected)
 if __name__=='__main__':unittest.main()
