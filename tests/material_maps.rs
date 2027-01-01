@@ -46,16 +46,11 @@ fn numeric_png16_maps_preserve_values_and_material_bindings_survive_undo() {
                 surface: lighting::Surface {
                     model: lighting::Model::MetallicRoughness,
                     maps: lighting::Maps {
-                        recipes: Default::default(),
-                        workflow: Default::default(),
                         normal: Some(asset.id.clone()),
                         roughness: Some(asset.id.clone()),
                         metallic: Some(asset.id.clone()),
-                        cavity_strength: None,
                         occlusion: Some(asset.id.clone()),
-                        height: None,
-                        displacement: 0.,
-                        displacement_direction: Default::default(),
+                        ..Default::default()
                     },
                     ..Default::default()
                 },

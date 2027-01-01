@@ -49,16 +49,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 color: [0.8, 0.35, 0.08],
                 smooth: true,
                 maps: lighting::Maps {
-                    recipes: Default::default(),
-                    workflow: Default::default(),
-                    normal: None,
                     roughness: Some("rough-map".into()),
                     metallic: Some("metal-map".into()),
-                    cavity_strength: None,
-                        occlusion: Some("ao-map".into()),
-                    height: None,
-                    displacement: 0.,
-                    displacement_direction: Default::default(),
+                    occlusion: Some("ao-map".into()),
+                    ..Default::default()
                 },
                 filter: mesh_texture::Filter::Trilinear,
                 ..Default::default()

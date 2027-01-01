@@ -260,7 +260,6 @@ pub(super) fn is_unlocked()->bool {
 #[path="assistant_debug_identity.rs"]
 mod identity;
 
-#[cfg(unix)]
 const DELEGATED_SYNTHETIC_BRIEF_SHA:&str="0e7312f042f30b2dcdeb59082e42b36accec6c554e9ea1e970121850d69681bb";
 fn exact_delegated_brief(brief:&str)->bool {
     aetherflow_headless::creative_knowledge::content_sha256(brief.as_bytes())==DELEGATED_SYNTHETIC_BRIEF_SHA
@@ -298,6 +297,7 @@ fn sealed_comparison_matches(command:Option<ComparisonArm>, compiled:Option<&str
         _=>false,
     }
 }
+#[cfg(unix)]
 fn consume_private_ticket(
     trial:&Path,trial_id:&str,nonce:&str,shape_mode:bool,placement_mode:bool,authenticated_opener:impl FnOnce(i32)->bool,
 )->Option<Ticket> {

@@ -263,6 +263,7 @@ fn path_stroke_keeps_layer_effects_and_applies_opacity_once() {
         .unwrap();
     layer.opacity = 0.5;
     layer.effects.push(Effect {
+        rain_inputs: Default::default(),
         id: None,
         animation: Default::default(),
         expressions: Default::default(),

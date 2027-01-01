@@ -56,6 +56,7 @@ fn build_document(
         .assets
         .push(aetherflow_headless::document::ProjectItem {
             path_geometry: Some(PathGeometryV1 {
+                geometry_modifiers: Vec::new(),
                 version: 1,
                 closed: false,
                 // A deliberately uneven cubic makes arc-length spacing visible.
