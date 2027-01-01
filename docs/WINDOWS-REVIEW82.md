@@ -1,9 +1,8 @@
 # Review 82 on Windows x64 and NVIDIA
 
-**Unsigned local test build.** The editor, DX12 compositor, selected 3D scenes
-and session-scoped MCP were exercised on one Windows machine. The 4× antialias
-oracle fails and secondary-ray qualification is incomplete. Keep this build out
-of supported releases and updater feeds.
+**Unsigned local test build.** The editor, DX12 compositor, 37 scene comparisons,
+filtered reflection and GI regions and session-scoped MCP were exercised on one
+Windows machine. Keep this build out of supported releases and updater feeds.
 
 ## Source and scope
 
@@ -141,11 +140,13 @@ $env:AF_SCENE_PROOFS = "$run\sphere"
 cargo test --offline --locked --release --target $target --test gpu_scene_animation -- --ignored --nocapture
 & "$stage\afs.exe" sequence "$run\sphere\sphere.afp" --frames 0:12 --output "$run\sequence"
 Remove-Item Env:AF_SCENE_PROOFS
-foreach ($case in 'default','pbr-metal','native-soft-shadow','antialias') {
-    $env:AFS_SCENE_CASE = $case
-    cargo run --offline --locked --release --target $target --example verify_scene_gpu -- "$run\$case"
-}
-Remove-Item Env:AFS_SCENE_CASE
+Remove-Item Env:AFS_SCENE_CASE -ErrorAction SilentlyContinue
+cargo run --offline --locked --release --target $target --example verify_scene_gpu -- "$run\all-scenes"
+cargo test --offline --locked --target $target --lib -- dx12_specialization dx12::tests empty_ray_specialization native_residual_shader_variants
+cargo test --offline --locked --release --target $target --test region_render --test bounce -- --include-ignored --test-threads=1 --nocapture
+cargo test --offline --locked --release --target $target --test diffuse_depth -- --include-ignored --test-threads=1 --nocapture gi_depth_occluded_emitter_and_three_segment_color_bleed gi_depth_secondary_mirror_sees_the_relay
+python tools/ci_portable.py --target $target
+python tools/validate.py
 ```
 
 ## Observations and remaining failures
@@ -165,24 +166,51 @@ transfers where indicated. Builds ran concurrently for some measurements.
 
 The comparison used the historical CPU-oracle limits from [GPU scene](GPU-SCENE.md),
 [render quality](RENDER-QUALITY.md) and [normal maps](NORMAL-MAPS.md).
-No paired Metal captures or private benchmark projects were supplied. Default,
-PBR metal and native soft-shadow scenes had zero silhouette divergence and
-maximum covered-channel error at most 1.08e-6. Normal map error was below
-1.63e-5. A fresh macOS run is still needed.
+No paired Metal captures or private benchmark projects were supplied. The
+native shadow changed 5,054 pixels, matching the historical M4 result in
+[the handoff](NEXT-VERSION-HANDOFF.md). A fresh macOS run is still needed.
 
-* **4× antialias fails.** After 20 passing cases, one of 230,400 pixels at
-  (57,129) differed by more than one code. CPU RGBA (115,99,111,255) vs
-  DX12 (158,117,122,255). Maximum linear error 0.16954173 exceeds 0.002,
-  even though mean error is 2.92e-7. No threshold was relaxed.
-* **Cold 3D shaders can take minutes.** Windows specializes documented
-  miss values only for scenes with no secondary geometry. Three single-sample
-  region crops were exact. Further reflection and GI region runs exceeded
-  a 260 s test budget. Secondary-ray paths remain unqualified.
-* **Repository checks are partial.** Locked all-target checking passed.
-  `python tools/validate.py` stopped at two release symlink tests with
-  WinError 1314 on this account. The source-inventory exclusion test passed
-  and its symlink case skipped. `cargo fmt --all -- --check` hit Windows
-  error 206. Focused rustfmt passed on the new standalone Rust modules and
-  animation test. Strict Clippy (`cargo clippy --offline --locked --lib
-  --bins --target x86_64-pc-windows-msvc -- -D warnings`) reported 423
-  library errors. No broad style rewrite or lint suppression was applied.
+### DX12 scene checks
+
+* **Depth ordering.** A near-tie at (57,129) previously chose the wrong
+  triangle for one 4× sample. DX12 now compares interpolated reciprocal
+  depth offsets and retains the original perspective denominator. The
+  optimized result at that pixel matches CPU RGBA (115,99,111,255).
+  Maximum linear error for 4× dropped from 0.16954173 to 3.58e-7.
+  All 37 optimized cases passed with zero coverage disagreements. The
+  worst maximum error was 0.001787 at 64× and the worst mean was
+  5.04e-8 or less, within the original 0.002 and 0.00005 limits.
+* **Shader compilation.** DXC previously expanded repeated buffer loads in
+  each switch arm and compiled secondary paths even for unused features.
+  Windows now computes the word address before loading, shares GI evaluation
+  and specializes from primary packets and secondary geometry, including
+  off-camera ray targets. The cache holds up to 16 variants. Metal uses
+  the original WGSL. No ray budgets or image tolerances were reduced.
+  Tests parse and validate 48 specialized WGSL variants and check depth
+  rewrites on full and bounded dispatches.
+* **Regions and latency.** All nine region comparisons matched full-frame
+  pixels exactly, including filtered 4× reflections and GI that previously
+  timed out. All ten region tests passed in 112.27 s. The filtered crops
+  dispatched 56, 9 and 12 groups out of 221.
+  First use can still stall during DXC compilation. The optimized verifier
+  measured 8.58 s for the first environment reflection and warm medians
+  of 3.93 ms for the default scene, 21.62 ms at 1080p, 3.61 / 5.54 / 9.94 ms
+  at 4× / 16× / 64× and 125.46 ms for soft shadows. These include planning,
+  upload and readback. Other jobs were active.
+
+### Repository checks
+
+Locked all-target checking passed. Windows rustfmt now runs in batches
+to avoid command-line error 206. The portable runner reports independent
+checks even on failure and still returns failure when any gate fails.
+Workspace formatting differences and 423 strict Clippy library diagnostics
+remain blocking. Focused rustfmt passed on the new shader modules and animation
+fixture. For a separate lint run use `cargo clippy --offline --locked --lib
+--bins --target x86_64-pc-windows-msvc -- -D warnings`.
+
+The 17 Python suites in the source validator reported 235 passes and
+18 skips. The release and source-inventory fixtures exercise real NTFS junctions.
+Symlink creation tests requiring unavailable privileges skip explicitly
+on WinError 1314. POSIX-only One-to-All helpers remain unavailable on
+Windows. Their refusal is tested separately. The synthetic worker tests
+do not establish readiness for model inference.
