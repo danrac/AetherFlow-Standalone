@@ -114,6 +114,8 @@ pub(crate) fn contact_sheet(
     doc.compositions = vec![comp];
     crate::editor::feature(&mut doc, "project-items.v1");
     crate::editor::feature(&mut doc, "media-sources.v1");
+    // creative::solid uses centered anchors even for unscaled contact-sheet cells.
+    crate::editor::feature(&mut doc, "transform-2d.v1");
     doc.validate()?;
     let started = std::time::Instant::now();
     let sheet = crate::render::at_time_gpu_cancelable(

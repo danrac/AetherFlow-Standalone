@@ -348,13 +348,21 @@ impl SaveTarget {
 
 /// Store paths under the project folder relatively; retain other explicit references.
 pub fn portable(document: &Document, path: &Path) -> Document {
+    fn project_relative(path: &Path) -> String {
+        let value = path.display().to_string();
+        // A backslash is a legal filename character on macOS. Normalize only
+        // Windows separators, and only for references inside this project.
+        #[cfg(windows)]
+        let value = value.replace('\\', "/");
+        value
+    }
     let mut doc = document.clone();
     let parent = path.parent().unwrap_or(Path::new("."));
     if let Ok(base) = parent.canonicalize() {
         for item in &mut doc.assets {
             if let Some(path) = &mut item.path {
                 if let Ok(relative) = Path::new(path).strip_prefix(&base) {
-                    *path = relative.display().to_string();
+                    *path = project_relative(relative);
                 }
             }
         }
@@ -363,7 +371,7 @@ pub fn portable(document: &Document, path: &Path) -> Document {
                 for effect in &mut layer.effects {
                     if let Some(reference) = &mut effect.simulation_bake {
                         if let Ok(relative) = Path::new(&reference.path).strip_prefix(&base) {
-                            reference.path = relative.display().to_string();
+                            reference.path = project_relative(relative);
                         }
                     }
                 }
@@ -551,6 +559,36 @@ pub fn stage_media(
 mod generated_text_durability_tests {
     use super::*;
     use crate::{document::ProjectItem, editor, text};
+    #[cfg(windows)]
+    #[test]
+    fn windows_local_media_round_trips_with_portable_separators() {
+        let dir = std::env::temp_dir().join(format!("afs-media-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&dir).unwrap();
+        let root = dir.canonicalize().unwrap();
+        let project = root.join("test.afp");
+        let original = root.join("Media").join("éclair.png");
+        let mut doc = editor::blank();
+        doc.assets.push(ProjectItem {
+            id: "image-for-roundtrip".into(),
+            name: "Image".into(),
+            kind: "image".into(),
+            size: [4., 2.],
+            color_linear: [1.; 4],
+            path: Some(original.display().to_string()),
+            duration: None,
+            path_geometry: None,
+            shape: None,
+            primitive: None,
+        });
+        editor::feature(&mut doc, "project-items.v1");
+        editor::feature(&mut doc, "media-sources.v1");
+        let bytes = project_bytes(&doc, &project).unwrap();
+        let parsed = parse_project(&bytes).unwrap();
+        assert_eq!(parsed.assets.last().unwrap().path.as_deref(), Some("Media/éclair.png"));
+        let reopened = open_with_base_bytes(&bytes, &root).unwrap();
+        assert_eq!(reopened, doc);
+        fs::remove_dir(root).unwrap();
+    }
     #[cfg(windows)]
     #[test]
     fn windows_export_publication_preserves_competing_destinations() {
