@@ -346,6 +346,10 @@ pub const CATALOG: &[(&str, &str, &str)] = &[
     ("turbulence_noise", "Turbulence Noise", "Generate"),
     (FRACTAL_NOISE_ID, "Fractal Noise", "Generate"),
     ("voronoi", "Voronoi Noise", "Generate"),
+    ("density_instance", "Volume Instance", "Generate"),
+    ("rain_glass", "Rain on Glass", "Distort"),
+    ("density3d", "Density 3D · Preview", "Generate"),
+    ("particles3d", "Particles 3D", "Generate"),
     ("particles", "Particles", "Generate"),
     ("turbulence_distort", "Turbulent Displace", "Distort"),
     ("wave", "Wave", "Distort"),
@@ -623,6 +627,11 @@ pub fn menu_catalog() -> impl Iterator<Item = (&'static str, &'static str, &'sta
         crate::plugin_api::external_replacement_for_legacy_effect(id)
             .is_none_or(|replacement| crate::plugin_api::bundled_manifest(replacement).is_none())
     })
+}
+/// Alternate artist search vocabulary for canonical stock effects. Search
+/// aliases never create a second effect ID or switch a saved mode implicitly.
+pub fn search_aliases(kind:&str)->&'static str{
+    if kind==FRACTAL_NOISE_ID{"marble marbling pitting pits mineral veins"}else{""}
 }
 /// Resolve a user-facing name while retaining the original ID for unavailable custom effects.
 pub fn display_name(kind: &str) -> std::borrow::Cow<'_, str> {
@@ -910,6 +919,15 @@ pub fn default_effect(kind: &str) -> Effect {
         // Persist the new default without changing old effects that relied on the implicit rate.
         params.insert("speed".into(), 0.);
     }
+    if matches!(kind,"rain_glass"|"particles3d"|"density3d"|"density_instance") {
+        params.extend(parameters(kind).into_iter().map(|(id,_,v,_,_)|(id.into(),v)));
+    }
+    if kind=="density3d"{params.remove("depth_clip");} // preserve legacy default representation
+    // New Pitting controls remain implicit until an artist authors one.
+    // A newly created ordinary Fractal Noise retains its prior representation.
+    if kind==FRACTAL_NOISE_ID{params.retain(|name,_|!name.starts_with("pit_")&&!name.starts_with("marble_"));}
+    // Missing keys on saved Lens Lab instances retain their prior behavior.
+    if kind=="rain_glass" {params.insert("flow_coupling".into(),0.9);}
     Effect {
         id: None,
         animation: Default::default(),
@@ -918,7 +936,7 @@ pub fn default_effect(kind: &str) -> Effect {
         sprite_source: None,
         curve_emitter: None,
         particle_appearance: None,
-        particle_over_life: None,
+        particle_over_life: None, rain_inputs:Default::default(),
         emitter_source: None,
         kind: kind.into(),
         enabled: true,
@@ -967,6 +985,10 @@ pub fn default_effect(kind: &str) -> Effect {
 /// (id, label, default, minimum, maximum)
 pub fn parameters(kind: &str) -> Vec<(&'static str, &'static str, f64, f64, f64)> {
     match kind {
+        "rain_glass"=>[crate::rain_glass::CONTROLS, &crate::atmos_cache::CONTROLS[1..]].concat(),
+        "density_instance" => [crate::volume_instance::CONTROLS,crate::atmos_cache::CONTROLS].concat(),
+        "density3d" => [crate::volume::CONTROLS,crate::volume::SCENE_CONTROLS,crate::atmos_cache::CONTROLS].concat(),
+        "particles3d" => [crate::particles3d::CONTROLS,crate::atmos_cache::CONTROLS].concat(),
         "camera_tracker" => vec![
             (
                 "minimum_points_per_frame",
@@ -1121,6 +1143,11 @@ fn levels_parameter_spec(kind: &str, name: &str) -> Option<(f64, f64, f64, bool)
 
 /// Integer controls that represent switches must stay on discrete Hold keys.
 pub fn parameter_requires_hold(kind: &str, name: &str) -> bool {
+    if matches!(kind,"particles3d"|"density3d"|"density_instance")&&matches!(name,"freeze_state"|"freeze_frame"){return true;}
+    if kind=="density_instance" {return name=="depth_clip";}
+    if kind=="rain_glass"{return name=="freeze_frame"||crate::rain_glass::discrete(name);}
+    if kind=="density3d" {return crate::volume::discrete(name);}
+    if kind == "particles3d" { return crate::particles3d::discrete(name); }
     (is_gradient(kind) && name == "ramp_shape")
         || levels_parameter_spec(kind, name).is_some_and(|(_, _, _, integer)| integer)
         || (kind == "studio.aetherflow.hue-saturation" && name == "colorize")
@@ -1143,6 +1170,7 @@ pub fn parameter_requires_hold(kind: &str, name: &str) -> bool {
                     | "cycle_enabled"
                     | "cycle"
                     | "seed"
+                    | "tile_cells"
             ))
         || (kind == BRIGHTNESS_CONTRAST_ID && name == "use_legacy")
         || (kind == BLACK_WHITE_ID && name == "tint")
@@ -1956,6 +1984,11 @@ pub fn particle_system_for_effect(
         }
         let (rate_interpolation, mut rate_curve) =
             if let Some(track) = effect.animation.get("rate") {
+                if track.has_side_modes() {
+                    return Err(crate::particle_core::ParticleError::Invalid(
+                        "animated particle rate does not support per-key interpolation",
+                    ));
+                }
                 let interpolation = match track.interpolation.as_str() {
                     "linear" => RateInterpolation::Linear,
                     "hold" => RateInterpolation::Hold,
@@ -2155,7 +2188,7 @@ pub(crate) fn validate_particle_v2_tracks(
     if effect
         .animation
         .get("rate")
-        .is_some_and(|track| !matches!(track.interpolation.as_str(), "linear" | "hold"))
+        .is_some_and(|track| track.has_side_modes() || !matches!(track.interpolation.as_str(), "linear" | "hold"))
     {
         return Err(ParticleError::Invalid(
             "animated particle rate supports only Linear or Hold interpolation",
@@ -2196,6 +2229,11 @@ pub(crate) fn particle_lifetime_envelope(
 }
 /// Whether this effect control is an integer in the host or plugin schema.
 pub fn parameter_is_integer(kind: &str, name: &str) -> bool {
+    if kind=="rain_glass"{return name=="freeze_frame"||crate::rain_glass::discrete(name);}
+    if matches!(kind,"particles3d"|"density3d"|"density_instance")&&matches!(name,"freeze_state"|"freeze_frame"){return true;}
+    if kind=="density_instance" {return name=="depth_clip";}
+    if kind=="density3d" {return crate::volume::discrete(name);}
+    if kind == "particles3d" { return crate::particles3d::discrete(name); }
     (is_gradient(kind) && name == "ramp_shape")
         || (kind == "turbulence_noise" && name == "octaves")
         || (kind == "particles"
@@ -2304,6 +2342,7 @@ fn glow_extraction_mask(pixel: [f32; 4], threshold: f32, softness: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 pub fn valid(e: &Effect) -> bool {
+    if crate::missing_effects::opaque_saved_effect(e){return true;}
     if e.expressions.len() > 64
         || e.expressions.iter().any(|(property, expression)| {
             parameter_bounds(e, property).is_none()
@@ -2538,7 +2577,7 @@ pub(crate) fn pixel(p: &[[f32; 4]], w: usize, h: usize, x: f64, y: f64) -> [f32;
     }
     result
 }
-fn blur(p: &[[f32; 4]], w: usize, h: usize, r: usize) -> Vec<[f32; 4]> {
+pub(crate) fn blur(p: &[[f32; 4]], w: usize, h: usize, r: usize) -> Vec<[f32; 4]> {
     if r == 0 {
         return p.to_vec();
     }
@@ -3609,13 +3648,16 @@ pub fn valid_animation(e: &Effect) -> bool {
                     && t.keys.len() <= 256
                     && ["linear", "smooth", "hold", "weighted"].contains(&t.interpolation.as_str())
                     && (!parameter_requires_hold(&e.kind, name) || t.interpolation == "hold")
+                    && (!t.has_side_modes() || (!parameter_requires_hold(&e.kind, name)
+                        && !(e.kind == "particles" && name == "rate")))
                     && t.keys
                         .windows(2)
                         .all(|w| w[0].time.compare(w[1].time).is_lt())
                     && t.keys.iter().all(|k| {
                         k.time.validated().is_ok()
                             && k.tangents.is_none_or(|t| {
-                                t.incoming
+                                t.incoming_mode != Some(crate::document::TemporalMode::Hold)
+                                    && t.incoming
                                     .iter()
                                     .chain(&t.outgoing)
                                     .all(|v| v.is_finite() && (0.0..=1.).contains(v))
@@ -3972,10 +4014,12 @@ mod particle_system_effect_tests {
         lifetime.keys[0].tangents = Some(crate::document::TemporalTangents {
             incoming: [1.0, 1.0],
             outgoing: [0.0, 0.0],
+            ..Default::default()
         });
         lifetime.keys[1].tangents = Some(crate::document::TemporalTangents {
             incoming: [0.0, 0.0],
             outgoing: [1.0, 1.0],
+            ..Default::default()
         });
         effect.animation.insert("lifetime".into(), lifetime.clone());
         let envelope = particle_lifetime_envelope(&effect).unwrap();

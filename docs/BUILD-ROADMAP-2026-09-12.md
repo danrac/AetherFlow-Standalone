@@ -12,7 +12,7 @@ Current work in progress: `src/export.rs` now contains ImageFormat and PNG16/EXR
 
 Previous image/depth validation: 233 tests; native synthetic PSD/PDF-compatible AI tests; Metal correctness/soak. Native GUI unavailable while Mac locked. Preserve all cumulative uncommitted work and earlier standalone app bundles.
 
-CEP read-only references located under `/Users/danracusin/Library/Application Support/Adobe/CEP/extensions/AetherFlow_CEP/knowledge-base/`. Reviewed `architecture/runtime-manager.md`, `schemas/shader-definition-1.0.0.md`, and `architecture/hdri-generate-node.md`. Runtime state must distinguish artifact presence from validation/readiness. Shader design separates material definition from renderer. The described HDRI model is internal-research-only and productionAccepted=false; do not bundle it as production-capable or copy model assets implicitly.
+CEP read-only references located under `<local path omitted> Support/Adobe/CEP/extensions/AetherFlow_CEP/knowledge-base/`. Reviewed `architecture/runtime-manager.md`, `schemas/shader-definition-1.0.0.md`, and `architecture/hdri-generate-node.md`. Runtime state must distinguish artifact presence from validation/readiness. Shader design separates material definition from renderer. The described HDRI model is internal-research-only and productionAccepted=false; do not bundle it as production-capable or copy model assets implicitly.
 
 ## Current continuation: true 3D camera solving (2026-09-23)
 

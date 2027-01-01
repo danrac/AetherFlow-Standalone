@@ -1,0 +1,42 @@
+{
+  "format": "aetherflow.semantic-regression-protocol",
+  "version": 7,
+  "fixture": "heldout.json",
+  "fixtureSha256": "a35a3fe5de0c9d67f7b6296054993ce446859d50981374f83c8f86922b4b093d",
+  "labelReview": "heldout-review-v1.json",
+  "labelsChanged": false,
+  "package": "design-brief-interpreter@1.5.0",
+  "packageSha256": "2ca69f72f146f1b99791ddf2d923621426c22c3f3200222d4fc47f13c9aca0f7",
+  "historicalReceiptSha256": "0b89496f4bdafeb0aeea1f7835741fb8a0d8063ea349fdbca1db962377b4f780",
+  "historicalSourceInventory": "b82690d8cc6565b520c985abeaac0b77f67a3cd04f17e59e6ad136a231c29cdf",
+  "historicalExact": 19,
+  "newRuns": 40,
+  "primary": "exact four-field agreement; paired case changes against preferred 1.3 historical results",
+  "secondary": [
+    "intent/operation/clarification fields",
+    "per-family agreement",
+    "gains and regressions",
+    "preflagged 25/30 sensitivity",
+    "Rust-valid completion",
+    "read-only invariants"
+  ],
+  "strictRequired": 40,
+  "promotion": false,
+  "limitations": [
+    "Previously observed agent-authored regression set; human review pending",
+    "Historical comparison, not simultaneous randomized baseline",
+    "Meaning-only contract, isolated raw brief, concise versioned guidance and no scene/read tools form one bundle; causal effects not individually isolated",
+    "One run per brief, five intent families, only two clarification positives"
+  ],
+  "noTuningDuringRun": true,
+  "defaultFormatter": "nodes::prompt",
+  "experimentalFormatter": "nodes::isolated_brief_prompt",
+  "reason": "Host-enforced meaning-only model boundary and separate native scoped resource inventory; no availability claims by meaning model",
+  "rawBrief": true,
+  "isolatedInput": true,
+  "historicalPackage": "design-brief-interpreter@1.3.0",
+  "contrastFixture": "meaning-resource-contrasts-v1.json",
+  "contrastSha256": "8e0b010c94ef2bbac6d1a666001a2365a94a1e6e94f4e4b98915cc14b42ce0ed",
+  "contrastRuns": 16,
+  "contrastsHumanApproved": false
+}

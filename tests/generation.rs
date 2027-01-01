@@ -323,7 +323,7 @@ fn generic_video_provider_controls_readiness_and_preserves_authored_recipe() {
     assert!(generation::video_settings_ready(&node.kind, settings));
     let original = settings.clone();
     wf::select_video_workflow(&mut node, VideoWorkflow::WanLegacy).unwrap();
-    assert!(!generation::video_settings_ready(
+    assert!(generation::video_settings_ready(
         &node.kind,
         node.generation.as_ref().unwrap()
     ));
@@ -513,6 +513,7 @@ fn one_to_all_motion_window_pose_and_output_envelope_are_explicit_and_bounded() 
             fps: 24,
         }),
         video_workflow: Some(generation::VideoWorkflow::OneToAll13bV1),
+        image_workflow: None,
         motion: Some(MotionSettings {
             start_frame: 127,
             end_frame: 184,
@@ -1112,4 +1113,186 @@ fn run_real_one_to_all_original_inputs_review() {
     assert_eq!(generated.generation.as_ref().unwrap().versions.len(), 1);
     assert_eq!(wf::timeline_bridges(&reopened).unwrap().bridges.len(), 1);
     std::fs::write(output.join("node-api-result.json"),serde_json::to_vec_pretty(&serde_json::json!({"status":"accepted_and_saved","project":project,"request_fixture":request_path,"generated_asset":generated.item,"worker_receipt":job_directory.join("receipt.json"),"scope":"One genuine experimental body-motion node API run; no visual-quality acceptance"})).unwrap()).unwrap();
+}
+
+#[test]
+fn authored_image_model_selection_survives_roundtrip_and_old_nodes_inherit_default() {
+    use aetherflow_headless::generation::{effective_image_workflow, ImageWorkflow, Settings};
+    let original = Settings::default();
+    let old = serde_json::to_value(&original).unwrap();
+    assert!(old.get("image_workflow").is_none());
+    let restored: Settings = serde_json::from_value(old).unwrap();
+    assert_eq!(restored.image_workflow, None);
+    for workflow in [
+        ImageWorkflow::Flux2Klein,
+        ImageWorkflow::LegacyPackage,
+        ImageWorkflow::ZImageTurbo,
+    ] {
+        let mut settings = original.clone();
+        settings.image_workflow = Some(workflow);
+        let restored: Settings =
+            serde_json::from_slice(&serde_json::to_vec(&settings).unwrap()).unwrap();
+        assert_eq!(effective_image_workflow(&restored).unwrap(), workflow);
+    }
+    let mut invalid = serde_json::to_value(original).unwrap();
+    invalid["image_workflow"] = "unregistered_model".into();
+    assert!(serde_json::from_value::<Settings>(invalid).is_err());
+}
+
+#[test]
+fn custom_generation_dimensions_enforce_backend_alignment_and_workload_caps() {
+    use aetherflow_headless::generation::{
+        image_resolution_limits, image_shape_ready, video_frame_limit_for, video_resolution_limits,
+        ImageWorkflow, Settings, VideoWorkflow,
+    };
+    let flux = image_resolution_limits(ImageWorkflow::Flux2Klein);
+    for shape in [
+        (128, 128),
+        (640, 384),
+        (384, 640),
+        (1024, 1024),
+        (128, 1024),
+    ] {
+        assert!(flux.accepts(shape.0, shape.1));
+    }
+    for shape in [
+        (127, 512),
+        (513, 512),
+        (1024, 1040),
+        (u32::MAX, 128),
+        (0, 128),
+    ] {
+        assert!(!flux.accepts(shape.0, shape.1));
+    }
+    let mut image = Settings {
+        image_workflow: Some(ImageWorkflow::ZImageTurbo),
+        ..Default::default()
+    };
+    assert!(!image_shape_ready(&image));
+    image.image_workflow = Some(ImageWorkflow::LegacyPackage);
+    image.width = 256;
+    image.height = 256;
+    assert!(!image_shape_ready(&image));
+    for (workflow, accepted, refused, cap) in [
+        (VideoWorkflow::WanLegacy, (512, 448), (513, 448), 49),
+        (VideoWorkflow::WanFast, (512, 448), (512, 432), 49),
+    ] {
+        let settings = Settings {
+            video_workflow: Some(workflow),
+            ..Default::default()
+        };
+        assert_eq!(
+            video_frame_limit_for("video_generate", &settings, accepted.0, accepted.1),
+            Some(cap)
+        );
+        assert_eq!(
+            video_frame_limit_for("video_generate", &settings, refused.0, refused.1),
+            None
+        );
+        assert!(!video_resolution_limits(workflow).accepts(832, 512));
+        assert!(!video_resolution_limits(workflow).accepts(u32::MAX, u32::MAX));
+    }
+    let motion = video_resolution_limits(VideoWorkflow::OneToAll13bV1);
+    assert!(motion.accepts(384, 512));
+    assert!(!motion.accepts(512, 384));
+}
+
+#[test]
+fn typed_dimensions_persist_when_model_admission_refuses_them_before_work() {
+    use generation::{ImageWorkflow, Settings, VideoSettings, VideoWorkflow};
+    let root = std::env::temp_dir().join(format!(
+        "afs-typed-generation-dimensions-{}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&root).unwrap();
+    for (kind, image_workflow, video_workflow, video) in [
+        (
+            "image_generate",
+            Some(ImageWorkflow::Flux2Klein),
+            None,
+            None,
+        ),
+        (
+            "video_generate",
+            None,
+            Some(VideoWorkflow::WanLegacy),
+            Some(VideoSettings::default()),
+        ),
+        (
+            "video_generate",
+            None,
+            Some(VideoWorkflow::WanFast),
+            Some(VideoSettings::default()),
+        ),
+    ] {
+        let mut doc = editor::blank();
+        let mut workflow = wf::new_workflow("typed-dimensions", "Typed dimensions");
+        let mut node = wf::new_node(&workflow, kind);
+        let settings = Settings {
+            width: 257,
+            height: 1080,
+            prompt: "An authored request".into(),
+            image_workflow,
+            video_workflow,
+            video,
+            ..Default::default()
+        };
+        assert!(settings.valid());
+        if kind == "image_generate" {
+            assert!(!generation::image_shape_ready(&settings));
+        } else {
+            assert!(!generation::video_settings_ready(kind, &settings));
+        }
+        node.generation = Some(settings.clone());
+        workflow.nodes.push(node);
+        wf::store(
+            &mut doc,
+            &wf::Book {
+                version: 1,
+                workflows: vec![workflow],
+            },
+        )
+        .unwrap();
+        let reopened = Document::parse(&doc.serialize().unwrap()).unwrap();
+        assert_eq!(
+            wf::read(&reopened).unwrap().workflows[0].nodes[0]
+                .generation
+                .as_ref()
+                .unwrap(),
+            &settings
+        );
+        let output = root.join(format!("{}-{:?}", kind, video_workflow));
+        assert!(!output.exists());
+        let error = generation::start(kind, &settings, &output)
+            .err()
+            .expect("unsupported typed dimensions must refuse before a job");
+        assert!(
+            error.contains("dimensions") || error.contains("resolution"),
+            "{error}"
+        );
+        assert!(!output.exists());
+    }
+    for (width, height) in [(0, 512), (4097, 512), (512, 0), (512, 4097)] {
+        assert!(!Settings {
+            width,
+            height,
+            ..Default::default()
+        }
+        .valid());
+    }
+    // The authored-schema expansion must not broaden the separate HDRI worker contract.
+    let settings = Settings {
+        width: 257,
+        height: 1080,
+        prompt: "A bright studio".into(),
+        ..Default::default()
+    };
+    let package = root.join("nonexistent-package");
+    let output = root.join("hdri-refused");
+    let error = generation::start_in_package(&package, "hdri_generate", &settings, &output)
+        .err()
+        .unwrap();
+    assert!(error.contains("HDRI dimensions"), "{error}");
+    assert!(!output.exists());
+    std::fs::remove_dir_all(root).unwrap();
 }

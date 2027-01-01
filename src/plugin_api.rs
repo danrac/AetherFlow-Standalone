@@ -1695,8 +1695,8 @@ pub fn configure_external_effects_with_python(
 /// Configure the headless runtime from the current user's saved effect
 /// preferences and application-bundled packages. This reads preferences and
 /// package metadata only; it does not install packages, edit preferences, or
-/// start workers. Explicit enabled IDs remain the trust decision, and an
-/// installed user package shadows a same-ID bundled package.
+/// start workers. Verified shipped stock is always available; explicit enabled IDs remain
+/// the third-party trust decision. Modified stock cannot inherit legacy trust.
 pub fn configure_external_effects_from_user_preferences(
 ) -> Result<Vec<RegisteredPlugin>, RegistryError> {
     crate::app_profile::validate_startup()
@@ -1714,6 +1714,7 @@ pub fn configure_external_effects_from_user_preferences(
         &preference_path,
         bundled_directory.as_deref(),
         &development_packages,
+        std::env::var_os("AETHERFLOW_EFFECTS_BUNDLE").is_none(),
     )?;
     let available: Vec<_> = startup.registry.iter().cloned().collect();
     if freeze_plugin_execution_policy() == PluginExecutionPolicy::MacOsSandboxRequired
@@ -1743,6 +1744,7 @@ fn load_external_effect_startup(
     preference_path: &Path,
     bundled_directory: Option<&Path>,
     development_packages: &[PathBuf],
+    auto_enable_stock: bool,
 ) -> Result<ExternalEffectStartup, RegistryError> {
     let preferences = match fs::read(preference_path) {
         Ok(bytes) => {
@@ -1770,7 +1772,7 @@ fn load_external_effect_startup(
             preference_path.display()
         ))
     })?;
-    let enabled = match object.get("enabled_effect_plugins") {
+    let mut enabled = match object.get("enabled_effect_plugins") {
         None => BTreeSet::new(),
         Some(value) => value
             .as_array()
@@ -1824,6 +1826,29 @@ fn load_external_effect_startup(
     registry.overlay(EffectPluginRegistry::load_overlay_packages(
         development_packages,
     )?);
+    // Native packaged resources may supply built-ins, but an explicit
+    // environment/development override is never an automatic trust source.
+    if auto_enable_stock {
+        if let Some(directory)=bundled_directory {
+            let stock=EffectPluginRegistry::load_directory(directory)?;
+            for shipped in stock.iter() {
+                let id=&shipped.manifest.id;
+                if !matches!(shipped.manifest.implementation.kind.as_str(),
+                    "worker.stdio.persistent.v1" | "worker.job.stdio.v1" | GPU_EFFECT_KIND | GPU_PARTICLE_RENDER_KIND) {continue;}
+                // Match the actual selected registry package, not merely its
+                // claimed ID or a separate installed directory's good copy.
+                let exact=match registry.get(id) {
+                    Some(selected)=>package_trees_match(
+                        shipped.manifest_path.parent().ok_or_else(||RegistryError::Io("Invalid bundled manifest path".into()))?,
+                        selected.manifest_path.parent().ok_or_else(||RegistryError::Io("Invalid installed manifest path".into()))?,
+                    )?,
+                    None=>false,
+                };
+                if exact {enabled.insert(id.clone());}
+                else {enabled.remove(id);}
+            }
+        }
+    }
     Ok(ExternalEffectStartup {
         registry,
         enabled,
@@ -1964,6 +1989,19 @@ pub fn synchronize_bundled_effect_packages(
         destination.as_ref(),
         BundledEffectSyncFailpoint::None,
         &historic_bundled_effect_hashes(),
+    )
+}
+
+/// Progress is emitted after reading, validating and hashing each shipped
+/// package, before its existing installation is reconciled.
+pub fn synchronize_bundled_effect_packages_with_progress(
+    bundled_directory: impl AsRef<Path>,
+    destination: impl AsRef<Path>,
+    mut progress: impl FnMut(&str),
+) -> Result<BundledEffectPackageSync, RegistryError> {
+    synchronize_bundled_effect_packages_reporting(
+        bundled_directory.as_ref(), destination.as_ref(), BundledEffectSyncFailpoint::None,
+        &historic_bundled_effect_hashes(), &mut progress,
     )
 }
 
@@ -2126,6 +2164,15 @@ fn synchronize_bundled_effect_packages_with_failpoint(
     failpoint: BundledEffectSyncFailpoint,
     historic_hashes: &BTreeMap<(String, String), BTreeSet<String>>,
 ) -> Result<BundledEffectPackageSync, RegistryError> {
+    synchronize_bundled_effect_packages_reporting(bundled_directory,destination,failpoint,historic_hashes, &mut |_| {})
+}
+fn synchronize_bundled_effect_packages_reporting(
+    bundled_directory: &Path,
+    destination: &Path,
+    failpoint: BundledEffectSyncFailpoint,
+    historic_hashes: &BTreeMap<(String, String), BTreeSet<String>>,
+    progress: &mut dyn FnMut(&str),
+) -> Result<BundledEffectPackageSync, RegistryError> {
     if !bundled_directory.is_dir() {
         return Ok(BundledEffectPackageSync::default());
     }
@@ -2168,8 +2215,39 @@ fn synchronize_bundled_effect_packages_with_failpoint(
             continue;
         }
         let bundle_hash = hash_effect_package_tree(&source)?;
+        progress(&manifest.id);
         let historical_hashes = historic_hashes.get(&(directory.clone(), manifest.id.clone()));
         let previous_record = ledger.packages.get(&manifest.id).cloned();
+        // A process may stop after copying an exact shipped stage but before
+        // its first ledger write. Recover only a byte-identical pristine first
+        // install, never a changed/unrecognized package or existing target.
+        let target = destination.join(&directory);
+        let stage = destination.join(format!("{BUNDLED_EFFECT_STAGE_PREFIX}{directory}"));
+        let backup = destination.join(format!("{BUNDLED_EFFECT_BACKUP_PREFIX}{directory}"));
+        if previous_record.is_none()
+            && installed_by_id.get(&manifest.id).is_none_or(Vec::is_empty)
+            && !path_entry_exists(&target)? && !path_entry_exists(&backup)?
+            && path_entry_exists(&stage)?
+            && hash_effect_package_tree(&stage).is_ok_and(|hash|hash==bundle_hash)
+        {
+            // Journal before rename, exactly like a new package. Subsequent
+            // interruption follows the established pending-hash recovery.
+            let mut pending=ledger.clone();
+            pending.packages.insert(manifest.id.clone(),BundledEffectOwnershipRecord{
+                directory:directory.clone(),tree_sha256:String::new(),pending_tree_sha256:Some(bundle_hash.clone()),previous_tree_sha256:None,
+            });
+            write_bundled_effect_ownership_ledger(&ledger_path,&pending)?;
+            fs::rename(&stage,&target).map_err(|e|RegistryError::Worker(format!("install verified interrupted stock stage: {e}")))?;
+            let mut committed=pending;
+            let record=committed.packages.get_mut(&manifest.id).expect("pending stock record");
+            record.tree_sha256=bundle_hash.clone();record.pending_tree_sha256=None;
+            write_bundled_effect_ownership_ledger(&ledger_path,&committed)?;
+            ledger=committed;
+            report.installed.push(manifest.id.clone());
+            installed_by_id=discover_installed_effect_packages(&destination)?;
+            installed_by_id.remove(&manifest.id);
+            continue;
+        }
         match recover_bundled_effect_interruption(
             &destination,
             &directory,
@@ -2997,6 +3075,10 @@ fn copy_and_verify_bundled_effect_tree(
 
 fn historic_bundled_effect_hashes() -> BTreeMap<(String, String), BTreeSet<String>> {
     [
+        // Exact signed R53 edge-distance Voronoi package, before cell fill.
+        ("external-builtin-voronoi","com.aetherflow.builtin.voronoi-noise","090f2830bb077e25f91441150d8027edc6348131715d70610a1d5252d859ac4c"),
+        // Exact original nearest-point Voronoi package shipped in Review 52.
+        ("external-builtin-voronoi","com.aetherflow.builtin.voronoi-noise","80c22b86a441339b05905b1330492bcd265bf7c1f7a9a91b291312c16a5c0762"),
         // Full package-tree digests generated from prior bundled app payloads
         // 1.02.15 through 1.02.21. The entries below were byte-identical in
         // each of those seven captured payloads. Directory is part of the key
@@ -3334,6 +3416,18 @@ pub fn bundled_effect_package_ids_exact_match(
     bundled_directory: impl AsRef<Path>,
     installed_directory: impl AsRef<Path>,
 ) -> Result<BTreeSet<String>, RegistryError> {
+    bundled_effect_package_ids_exact_match_with_progress(
+        bundled_directory, installed_directory, |_| {},
+    )
+}
+
+/// Report an ID only after the shipped package, installed bytes and manifest
+/// have passed the same exact-match checks as the trust-default path.
+pub fn bundled_effect_package_ids_exact_match_with_progress(
+    bundled_directory: impl AsRef<Path>,
+    installed_directory: impl AsRef<Path>,
+    mut verified: impl FnMut(&str),
+) -> Result<BTreeSet<String>, RegistryError> {
     let bundled_directory = bundled_directory.as_ref();
     let installed_directory = installed_directory.as_ref();
     let entries = fs::read_dir(bundled_directory)
@@ -3372,7 +3466,9 @@ pub fn bundled_effect_package_ids_exact_match(
                 | GPU_EFFECT_KIND
                 | GPU_PARTICLE_RENDER_KIND
         ) {
-            ids.insert(manifest.id);
+            if ids.insert(manifest.id.clone()) {
+                verified(&manifest.id);
+            }
         }
     }
     Ok(ids)
@@ -3542,6 +3638,9 @@ pub fn external_effect_manifest(id: &str) -> Option<EffectPluginManifest> {
 /// currently absent or disabled. Legacy serialized effect names resolve to
 /// their namespaced replacement ID. This exposes schema only; it does not
 /// install, trust, enable, or load shader source.
+/// Exact generated enrollment IDs; catalog discovery never trusts installed package names.
+pub fn shipped_gpu_effect_ids() -> impl Iterator<Item=&'static str> { ENROLLED_GPU_EFFECTS.iter().map(|effect|effect.id) }
+
 pub fn shipped_gpu_effect_manifest(id: &str) -> Option<&'static EffectPluginManifest> {
     static MANIFESTS: OnceLock<BTreeMap<&'static str, EffectPluginManifest>> = OnceLock::new();
     let package_id = external_replacement_for_legacy_effect(id).unwrap_or(id);
@@ -3563,6 +3662,9 @@ pub fn shipped_gpu_effect_manifest(id: &str) -> Option<&'static EffectPluginMani
 
 /// Whether an installed external effect package is explicitly enabled by the
 /// current Preferences trust list.
+pub fn external_effect_generation()->Option<u64>{
+    external_runtime().lock().ok().map(|runtime|runtime.generation)
+}
 pub fn external_effect_is_enabled(id: &str) -> bool {
     external_runtime()
         .lock()
@@ -3576,7 +3678,7 @@ pub fn shipped_external_effect_manifest(id: &str) -> Option<&'static EffectPlugi
     static LEVELS: OnceLock<EffectPluginManifest> = OnceLock::new();
     static HUE_SATURATION: OnceLock<EffectPluginManifest> = OnceLock::new();
     match id {
-        crate::effects::GRADIENT_PACKAGE_ID => shipped_gpu_effect_manifest(id),
+        crate::effects::GRADIENT_PACKAGE_ID | "com.aetherflow.builtin.voronoi-noise" => shipped_gpu_effect_manifest(id),
         crate::effects::UNMULT_ID
         | crate::effects::ROUGHEN_EDGES_ID
         | crate::effects::REPEAT_TILE_ID
@@ -6136,7 +6238,7 @@ fn apply_builtin_color_pixel(
                     curve_emitter: None,
                     emitter_source: None,
                     particle_appearance: None,
-                    particle_over_life: None,
+                    particle_over_life: None, rain_inputs:Default::default(),
                     params: params.clone(),
                     kind: "studio.aetherflow.curves".into(),
                     enabled: true,
@@ -7853,7 +7955,7 @@ mod tests {
         fs::write(&preference_path, &preference_bytes).unwrap();
 
         let startup =
-            load_external_effect_startup(&preference_path, Some(&bundle_root), &[]).unwrap();
+            load_external_effect_startup(&preference_path, Some(&bundle_root), &[], false).unwrap();
         assert_eq!(
             startup.enabled,
             ["studio.aetherflow.color-gain".to_owned()]
@@ -7875,6 +7977,24 @@ mod tests {
         );
         assert_eq!(fs::read(&user_shader).unwrap(), edited_shader);
         assert_eq!(fs::read(&preference_path).unwrap(), preference_bytes);
+        // The packaged trust policy never treats an old auto-enrolled ID as
+        // authorization for edited same-ID bytes. External mode above retains
+        // its explicit development behavior; no source or preferences changed.
+        let packaged=load_external_effect_startup(&preference_path,Some(&bundle_root),&[],true).unwrap();
+        assert!(!packaged.enabled.contains("studio.aetherflow.color-gain"));
+        assert_eq!(fs::read(&user_shader).unwrap(),edited_shader);
+        fs::copy(&shader_source,&user_shader).unwrap();
+        let preferences=serde_json::to_vec(&serde_json::json!({
+            "effect_plugin_directory":user_root,
+            "enabled_effect_plugins":["developer.custom.effect"],
+            "bundled_effect_defaults_initialized":true
+        })).unwrap();
+        fs::write(&preference_path,&preferences).unwrap();
+        let packaged=load_external_effect_startup(&preference_path,Some(&bundle_root),&[],true).unwrap();
+        assert_eq!(packaged.enabled,BTreeSet::from(["studio.aetherflow.color-gain".into(),"developer.custom.effect".into()]));
+        assert_eq!(fs::read(&preference_path).unwrap(),preferences);
+        let override_only=load_external_effect_startup(&preference_path,Some(&bundle_root),&[],false).unwrap();
+        assert_eq!(override_only.enabled,BTreeSet::from(["developer.custom.effect".into()]));
         fs::remove_dir_all(root).unwrap();
     }
 

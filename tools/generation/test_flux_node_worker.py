@@ -16,15 +16,15 @@ def request(width=128, height=128):
 
 
 class FluxNodeWorkerRequestTests(unittest.TestCase):
-    def test_exact_node_shapes_are_admitted(self):
-        for shape in ((128, 128), (512, 512)):
+    def test_custom_aligned_node_shapes_are_admitted(self):
+        for shape in ((128, 128), (512, 512), (640, 384), (384, 640), (1024, 1024), (128, 1024)):
             with self.subTest(shape=shape):
                 checked = validate_request(request(*shape))
                 self.assertEqual((checked["width"], checked["height"]), shape)
 
     def test_other_shapes_and_non_image_operations_are_refused(self):
-        for shape in ((256, 256), (432, 768), (512, 128)):
-            with self.subTest(shape=shape), self.assertRaisesRegex(ValueError, "qualified"):
+        for shape in ((127, 512), (512, 1025), (513, 512), (True, 512), (512.0, 512), (0, 512), (2**40, 512)):
+            with self.subTest(shape=shape), self.assertRaisesRegex(ValueError, "dimensions"):
                 validate_request(request(*shape))
         image = request()
         image["kind"] = "hdri_generate"

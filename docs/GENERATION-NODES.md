@@ -259,7 +259,7 @@ before scratch removal and preserve prior saved versions.
 
 # Image and HDRI generator nodes
 
-## Current provider workflow (local 2026-12-07, unpublished)
+## Earlier provider qualification (local 2026-12-07, unpublished)
 
 Image Generator has an explicit application-level provider choice: the legacy
 selected package or **FLUX.2 Klein 4B / MFLUX**. Existing Z-Image package admission
@@ -285,7 +285,8 @@ For the FLUX path:
    Bind the environment directory containing `pyvenv.cfg`, not a resolved system
    Python executable. Files are neither downloaded nor moved by binding.
 3. Verify both components, then explicitly choose **Use FLUX Image Generator**.
-4. Add Image Generator, enter a prompt/seed and choose 128×128 or 512×512.
+4. Add Image Generator, choose its Workflow / Model, enter a prompt/seed, and
+   type Width/Height or choose a preset within that model's displayed limits.
    Generate explicitly; progress and Cancel use the existing job lifecycle.
 5. Bind a Composition Input to your target project comp, then connect the
    generator's **Image** output directly to a **Timeline Layers** socket. The
@@ -317,7 +318,7 @@ caption/Roto boundaries, exact receipts and the version-unchanged local launcher
 
 The current Runtime Library Bounds launcher uses a separate marked profile with
 qualified FLUX, verified captions and the selected research HDRI runtime under
-`/Volumes/FrameFusion_C/AetherFlow-Local-AI`. The original HDRI package remains
+`<local path omitted>`. The original HDRI package remains
 retained, but the new profile no longer depends on its source-tree `out` path.
 The storage migration and current build are recorded in
 [model-library management](MODEL-LIBRARY-MANAGEMENT.md) and
@@ -386,7 +387,7 @@ Studio result and GPU readback gate, and its Image operation refused before work
 launch. The installed and development packages were not replaced or selected, so
 they still need an explicit update to use the new worker. Legacy Z-Image generation remains
 GPU-unaccepted. Hands-on artist acceptance is still pending.
-The local inspector now offers explicit 128×128 and 512×512 image sizes. Other
+The inspector at that October checkpoint offered explicit 128×128 and 512×512 image sizes. Other
 saved dimensions remain intact until the user chooses a supported size; they
 cannot start an image job. The package must declare both exact validated shapes
 and an accepted macOS MPS operation before image launch is admitted. These
@@ -409,10 +410,10 @@ successful node's **Image** output to the workflow Viewer, Render, Generate
 Texture Maps, or Composition Input Timeline Layers socket. Generated results are ordinary image items in the Project
 panel and remain usable in compositions and existing 3D material controls.
 
-The Image Generator offers 128×128 or 512×512 and a seed. Projects can still
-retain other valid saved dimensions; the inspector asks for an explicit size
-choice rather than silently rewriting them. The controls are included in the
-October 27 R8 local test app; live interaction acceptance remains incomplete.
+Image Generator offers a per-node model choice, a seed, and editable pixel
+dimensions with optional presets. The selected workflow supplies its resolution
+rules and readiness; unsupported dimensions remain visible and block Generate.
+See the December 11 model/size table below for current local workload limits.
 HDRI generation is an explicitly labeled **internal research** baseline at 256×128,
 with limited English semantic vocabulary. Its deterministic network does not use
 an image-generation seed. It is not a high-resolution production panorama model.
@@ -566,3 +567,58 @@ application profile for future launches. It can be changed in Runtime Manager. N
 embedded in the project. The real 0.88 app opened the generated `.afp` through its native Open handler
 (`generation-native-open.json`, status Project opened, pending false). Interactive
 mouse/keyboard acceptance and Windows execution are **NOT RUN**.
+
+## Model selection and typed pixel dimensions (2026-12-11)
+
+Image Generator stores an optional model workflow on each node. The Model dropdown
+shows FLUX.2 Klein, the selected legacy package, and Z-Image Turbo, with readiness
+from Runtime Manager's background snapshot. An installed checkpoint alone does
+not supply an executable adapter. Z-Image remains unavailable until an image
+workflow is implemented and qualified; the legacy option requires a package that
+accepts image generation. Choosing a model on one node does not change Runtime
+Manager's default or another node. Existing projects without this field inherit
+the application default. Switching models preserves dimensions and saved versions;
+unsupported settings remain visible and block Generate.
+
+Image and Video Generator expose editable Width (px) and Height (px), with size
+presets for convenience. Values are validated before launch and again by the
+worker. Invalid alignment is refused rather than rounded down by the backend.
+The limits below are bounded local application workloads, not upstream maxima.
+
+| Workflow | Pixel dimensions | Video length |
+| --- | --- | --- |
+| FLUX.2 Klein 4B, Q4 MLX | Each side 128–1024, multiples of 16; at most 1,048,576 pixels | Still image |
+| Legacy image package | 128×128 or 512×512, only if its image operation is accepted | Still image |
+| WAN 2.1 VACE 1.3B | Each side 128–832, multiples of 16; at most 399,360 pixels | 9–65 frames, `4n+1`, 12 or 24 fps; area tiers below |
+| FastMetal WAN 2.2 5B | Each side 128–832, multiples of 32; at most 399,360 pixels | 9–65 frames, `4n+1`, 12 or 24 fps; area tiers below |
+| One-to-All Animation 1.3B v1 | Fixed 384×512 in the current local motion pilot | Fixed 25 frames at 24 fps |
+
+WAN 2.1 allows up to 65 frames at ≤99,840 pixels, 49 at ≤235,520,
+and 33 at larger admitted sizes. FastMetal uses thresholds 106,496 and
+245,760 pixels. Changing dimensions does not silently shorten an authored clip;
+choose a supported length when the current duration exceeds the new limit.
+One-to-All shows disabled width/height controls and its fixed-size reason.
+
+The installed mflux 0.24 Config rounds dimensions down to multiples of 16;
+AetherFlow validates first to preserve the authored dimensions. WAN's stride and
+patching require multiples of 16; the local FastMetal VAE and patching require
+multiples of 32. Sources: [mflux Config](https://github.com/mflux-community/mflux/blob/main/src/mflux/models/common/config/config.py),
+[FLUX.2 Klein 4B](https://huggingface.co/black-forest-labs/FLUX.2-klein-4B),
+[WAN 1.3B configuration](https://github.com/Wan-Video/Wan2.1/blob/main/wan/configs/wan_t2v_1_3B.py),
+[FastMetal 5B](https://huggingface.co/FastVideo/FastMetal-5B-QAD), and
+[pinned One-to-All inference](https://github.com/ssj9596/One-to-All-Animation/blob/b3c9d886c93c43e767b995e93968708ee2d410cb/video-generation/inference_1.3b.py).
+
+### Native application generation acceptance
+
+Local test builds support an explicit developer acceptance run, separate from
+project content and normal startup. It requires `AFS_LOCAL_GENERATION_ACCEPTANCE=1`,
+a validated marked `AETHERFLOW_LOCAL_TEST_PROFILE`, and a saved project inside
+that profile's `AetherFlow` directory. A create-only request file there,
+`generation-acceptance-request.json`, contains `{"cases":[{"workflow":"id","node":"id"}]}`
+with 1–16 existing image/video generator nodes. It cannot execute scripts,
+change settings, or select another project. The actual native window invokes its
+production Generate and completion handlers, imports each result, saves and
+reopens the project, and records `generation-acceptance-result.json`. It requests
+a real native framebuffer capture after completion. An existing result file
+refuses a second run. Normal launches do not read this request or generate anything.
+This is automated native-window acceptance, not a claim of manual mouse testing.

@@ -126,6 +126,8 @@ impl Studio {
         }
         let mut open = true;
         egui::Window::new("Scripts").open(&mut open).default_width(480.).show(ctx, |ui| {
+            if ui.button("Agent Manager…").clicked() { self.agent_manager.open = true; }
+            if ui.button("External Assistants…").clicked() { self.open_external_assistant_settings(); }
             ui.label("Run trusted Python against the open project");
             ui.small("Python can access files and the network. External side effects cannot be undone. Project files never run scripts automatically.");
             ui.horizontal(|ui| {

@@ -10,7 +10,7 @@ A mask's name and animation follow it when reordered. Duplication allocates a fr
 
 The initial animated properties are Path, Opacity, Feather, and Expansion on 2D layers. Opacity is stored from 0 to 1 and shown from 0 to 100 percent. Feather is 0–500 source pixels; Expansion is −500 to 500 source pixels. Mode, inversion, and enabled state remain static.
 
-Path keys contain the flattened coordinates of a closed cubic Bézier contour. All keys retain the base contour's number and order of anchors and handles. A primitive is converted before its first path key. Insertion and deletion of points are refused while path keys exist; remove path animation while keeping the current evaluated contour before changing topology. Value and speed graphs support scalar mask properties. Path geometry uses canvas editing and a Timeline key lane rather than a scalar graph.
+Path keys contain the flattened coordinates of a closed cubic Bézier contour. All keys retain the base contour's number and order of anchors and handles. A primitive is converted before its first path key. Insertion and deletion of points are refused while path keys exist; remove path animation while keeping the current evaluated contour before changing topology. The Value Graph supports scalar mask properties. Path geometry uses canvas editing and a Timeline key lane rather than a scalar graph.
 
 ## Storage and evaluation
 
@@ -53,3 +53,9 @@ Production-source SHA-256: `0f17c9d7272f865b86073ba00d19b29fdea6e3e8f2c1d44cc625
 - Open `Launch Mask Animation Review.command` in that directory for the clean HD, 24 fps, 96-frame four-property example. `Mask Animation Live.afp` preserves the native UI edits. `Legacy Mask Review.afp` preserves the older static format for review.
 
 All artifacts and changes are local. Windows, public distribution, full 3D mask animation, and broader artist acceptance remain unverified or unsupported as described above.
+
+### Independent X / Y mask feather
+
+Mask Feather remains linked by default. In the mask inspector, enable **Separate Feather X/Y** to reuse the current X value as the initial Y value; both axes then have independent values and keyframes. The existing Feather track controls X when unlinked. The Timeline F/Shift-F reveal shows both axes on unlinked masks. Relinking restores the legacy scalar behavior; remove any Y animation first, so no authored keys are silently lost. Feather distances are composition-space horizontal/vertical pixel distances rather than per-vertex values. The GPU retains its existing three-box filtering method and its bounded page allocation; direct reduced previews scale the new independent axes to their target extent. This is not variable per-point path feather.
+
+Filtered masks retain authored composition-pixel distances while scrubbing and parked. A high-density idle viewport is not a new sampling domain for mask Feather or Expansion: the renderer samples the authored frame in that view, and Studio avoids a redundant parked detail overlay. Direct reduced-resolution layer previews convert both linked and unlinked feather axes (and scalar expansion) to their actual reduced raster spacing. A mixed 3D scene with authored-pixel mask filters uses the existing compatibility full-render route rather than silently resizing the feather. This preserves the geometry and alpha effect; it does not introduce a viewport-only blur.

@@ -6,6 +6,10 @@ use crate::{
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Navigation {
+    /// The exact camera being piloted, for disposable native previews only.
+    /// Not part of the serialized CameraFromView authoring contract.
+    #[serde(skip)]
+    pub pilot_camera: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub focal: Option<f64>,
     #[serde(default)]
@@ -18,6 +22,7 @@ pub struct Navigation {
 impl Default for Navigation {
     fn default() -> Self {
         Self {
+            pilot_camera: None,
             focal: None,
             roll: 0.,
             target: [0.; 3],
@@ -54,9 +59,16 @@ impl Navigation {
     pub fn from_camera(doc: &Document, layer: &crate::document::Layer, time: Time) -> Result<Self> {
         let pose = crate::evaluate::object_transform(layer, time)?
             .ok_or_else(|| crate::error("INVALID_CAMERA", &layer.id, "Missing camera transform"))?;
-        let distance = Self::frame(doc, time, None).distance;
+        let framed = Self::frame(doc, time, None);
+        let forward = rotate([0., 0., -1.], pose.rotation);
+        // Orbit around a point at the actual scene depth on the existing
+        // camera's optical axis, not a distance chosen to fit the full scene
+        // into a *different* view. Preserve the exact incoming camera pose.
+        let depth: f64 = (0..3).map(|i|(framed.target[i]-pose.position[i])*forward[i]).sum();
+        let distance = if depth.is_finite() && (2. ..=100000.).contains(&depth) {depth}else{framed.distance};
         let offset = rotate([0., 0., distance], pose.rotation);
         let nav = Self {
+            pilot_camera: Some(layer.id.clone()),
             target: std::array::from_fn(|i| pose.position[i] - offset[i]),
             yaw: (pose.rotation[1] + 180.).rem_euclid(360.) - 180.,
             pitch: (pose.rotation[0] + 180.).rem_euclid(360.) - 180.,
@@ -165,7 +177,12 @@ pub fn preview_document(doc: &Document, nav: &Navigation) -> Result<Document> {
     let focal = nav
         .focal
         .unwrap_or(next.composition().width.max(next.composition().height) as f64 * 1.5);
-    let mut first = true;
+    let target = if let Some(id)=&nav.pilot_camera {
+        next.composition().layers.iter().find(|l|l.camera.is_some()&&&l.id==id)
+            .ok_or_else(||crate::error("MISSING_CAMERA",id,"Piloted camera is no longer in this composition"))?.id.clone()
+    }else{
+        next.composition().layers.iter().find(|l|l.camera.is_some()).unwrap().id.clone()
+    };
     for l in next
         .composition_mut()
         .layers
@@ -173,14 +190,19 @@ pub fn preview_document(doc: &Document, nav: &Navigation) -> Result<Document> {
         .filter(|l| l.camera.is_some())
     {
         l.visible = false;
-        if first {
+        if l.id == target {
             l.visible = true;
             l.timing = None;
             l.object_transform = Some(nav.pose());
             l.camera.as_mut().unwrap().zoom = focal;
-            l.tracks.clear();
+            if nav.pilot_camera.is_some(){
+                l.tracks.retain(|t|crate::scene_render_settings::camera_dof_bounds(&t.property).is_some());
+            }else{
+                l.tracks.clear();
+                // A free editor orbit must not borrow an unrelated camera lens.
+                l.camera.as_mut().unwrap().depth_of_field=None;
+            }
             l.render_time = None;
-            first = false;
         }
     }
     next.validate()?;

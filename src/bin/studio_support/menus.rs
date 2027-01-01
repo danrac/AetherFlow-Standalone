@@ -191,6 +191,7 @@ impl Menus {
         let layer = Submenu::new("Layer", true);
         layer.append(&MenuItem::new("Create", false, None))?;
         item(&layer, &mut items, "add", "New Solid Layer…", None)?;
+        item(&layer, &mut items, "solid_settings", "Edit selected Solid Source…", None)?;
         item(
             &layer,
             &mut items,
@@ -200,13 +201,17 @@ impl Menus {
         )?;
         item(&layer, &mut items, "new_null", "New Null", None)?;
         item(&layer, &mut items, "new_text", "New Text Layer", None)?;
-        for (id, label) in [
-            ("new_cube", "New 3D Cube"),
-            ("new_sphere", "New 3D Sphere"),
-            ("new_cylinder", "New 3D Cylinder"),
-        ] {
-            item(&layer, &mut items, id, label, None)?;
+        item(&layer, &mut items, "new_rectangle_shape", "New Rectangle Shape Layer", None)?;
+        item(&layer, &mut items, "new_ellipse_shape", "New Ellipse Shape Layer", None)?;
+        for &(title,entries) in super::LAYER_CREATION_SUBMENUS{
+            let submenu=Submenu::new(title,true);
+            for &(id,label) in entries{
+                item(&submenu,&mut items,id,label,None)?;
+            }
+            layer.append(&submenu)?;
         }
+        // This is the distinct legacy surface-light controller, not a
+        // native 3D scene-light type. Keep its existing command separate.
         item(
             &layer,
             &mut items,
@@ -214,23 +219,10 @@ impl Menus {
             "New Key Light Controller",
             None,
         )?;
-        item(
-            &layer,
-            &mut items,
-            "new_directional_light",
-            "New Directional Light",
-            None,
-        )?;
-        item(
-            &layer,
-            &mut items,
-            "new_point_light",
-            "New Point Light",
-            None,
-        )?;
         item(&layer, &mut items, "new_camera", "New Camera", None)?;
         layer.append(&Native::separator())?;
         layer.append(&MenuItem::new("Edit", false, None))?;
+        item(&layer,&mut items,"convert_curve3d","Convert to 3D Curve",None)?;
         item(
             &layer,
             &mut items,
@@ -256,7 +248,7 @@ impl Menus {
             &layer,
             &mut items,
             "precompose",
-            "Pre-compose Selected Layers",
+            "Pre-compose Selected Layers…",
             Some((cmd | Modifiers::SHIFT, Code::KeyC)),
         )?;
         for (id, label, key) in [
@@ -336,15 +328,22 @@ impl Menus {
             ("preview", "Preview"),
             ("history", "History"),
             ("properties", "Properties"),
+            ("alignment", "Alignment"),
             ("font", "Font"),
+            ("shaders", "Shaders"),
+            ("profiler", "Profiler"),
+            ("scopes", "Scopes"),
             ("effects", "Effects"),
             ("item", "Item viewer"),
             ("queue", "Render Queue"),
             ("nodes", "Node Editor"),
-            ("tracking", "Tracking"),
+            ("tracking", "Tracker"),
             ("chroma", "Chroma Key"),
         ] {
             item(&window, &mut items, &format!("panel_{id}"), label, None)?;
+        }
+        for &(id, label) in super::creative_assistant::window_commands() {
+            item(&window, &mut items, id, label, None)?;
         }
         window.append(&Native::minimize(None))?;
         window.append(&Native::maximize(None))?;
@@ -372,7 +371,12 @@ impl Menus {
             let group = Submenu::new(category, true);
             for (id, label, kind) in aetherflow_headless::effects::menu_catalog() {
                 if kind == category {
-                    item(&group, &mut items, &format!("effect_{id}"), label, None)?;
+                    // Preferences trust choices take effect at restart, and
+                    // native menus are constructed after that registry is loaded.
+                    // An unavailable choice opens Plugin Manager, not an invalid
+                    // effect instance; the shared Studio command also preflights.
+                    item(&group, &mut items, &format!("effect_{id}"),
+                        &super::ux::effect_picker_label(id,label), None)?;
                 }
             }
             effects.append(&group)?;
@@ -380,6 +384,9 @@ impl Menus {
         root.append(&effects)?;
         let help = Submenu::new("Help", true);
         item(&help, &mut items, "help", "AetherFlow Quick Guide", None)?;
+        // Internal diagnostics remain available to development builds and
+        // the local afs-diagnostics CLI, not production artist menus.
+        #[cfg(debug_assertions)]
         item(
             &help,
             &mut items,
@@ -388,13 +395,6 @@ impl Menus {
             None,
         )?;
         help.append(&Native::separator())?;
-        item(
-            &help,
-            &mut items,
-            "demo",
-            "Example: First Motion Study",
-            None,
-        )?;
         item(&help, &mut items, "rhythms", "Example: Color Rhythms", None)?;
         root.append(&help)?;
         root.init_for_nsapp();
@@ -419,6 +419,8 @@ impl Menus {
     pub fn update(&self, state: State) {
         let State {
             blocked,
+            close_blocked,
+            timeline_tab_context,
             text,
             workflow_key_cut,
             workflow_key_lane_focused,
@@ -427,12 +429,17 @@ impl Menus {
             undo,
             redo,
             layers,
+            curve_convertible,
             inspector,
             show_layers,
             panels,
         } = state;
         for (id, item) in &self.items {
             let enabled = match id.as_str() {
+                "close_window" => !close_blocked,
+                // Explicit Quit remains invokable so pending modal/edit
+                // blockers are surfaced rather than silently swallowing Q.
+                "close" => true,
                 "cut" => text || (!blocked && workflow_key_cut),
                 "copy" | "paste" => text || !blocked,
                 "select_all" => !blocked,
@@ -440,6 +447,7 @@ impl Menus {
                 "redo" => text || (!blocked && redo),
                 "export" => !blocked,
                 "delete" => !blocked && !text && layers > 0,
+                "convert_curve3d" => !blocked && !text && curve_convertible,
                 "duplicate" if workflow_key_lane_focused => {
                     !blocked && !text && workflow_key_duplicate
                 }
@@ -461,6 +469,8 @@ impl Menus {
                     .map(|(_, name, visible)| {
                         format!("{} {name}", if *visible { "Hide" } else { "Show" })
                     })
+            } else if id == "close_window" {
+                Some(if timeline_tab_context {"Close Composition Tab"}else{"Close Window"}.into())
             } else if id == "inspector" {
                 Some(
                     if inspector {
@@ -505,6 +515,8 @@ impl Menus {
 
 pub struct State {
     pub blocked: bool,
+    pub close_blocked: bool,
+    pub timeline_tab_context: bool,
     pub text: bool,
     pub workflow_key_cut: bool,
     pub workflow_key_lane_focused: bool,
@@ -513,6 +525,7 @@ pub struct State {
     pub undo: bool,
     pub redo: bool,
     pub layers: usize,
+    pub curve_convertible:bool,
     pub inspector: bool,
     pub show_layers: bool,
     pub panels: Vec<(String, String, bool)>,

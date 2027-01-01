@@ -188,7 +188,7 @@ def make_plan(prompt,destination):
     require(prompt.strip() and len(prompt.encode())<=3000,"Supply a prompt of 1–3,000 bytes")
     require(not destination.exists() and not destination.is_symlink(),"Choose a new storyboard folder")
     require(destination.parent.resolve()==destination.parent and destination.parent.is_relative_to(PILOT)
-            and destination.parent.stat().st_dev==PILOT.stat().st_dev,"Save the pilot under FrameFusion_C's Sugi & Nawa folder")
+            and destination.parent.stat().st_dev==PILOT.stat().st_dev,"Save the pilot under the configured local model library's Sugi & Nawa folder")
     with tempfile.TemporaryDirectory(prefix=".storyboard-",dir=destination.parent) as temp:
         stage=Path(temp)/"publish"
         stage.mkdir()
@@ -417,7 +417,7 @@ def main():
         else:
             project=args.project.absolute()
             require(project.is_relative_to(PILOT) and project.resolve()==project,
-                    "Choose a saved pilot storyboard on FrameFusion_C")
+                    "Choose a saved pilot storyboard on the configured local model library")
             previous=args.previous.absolute() if args.previous else None
             require(previous is None or (previous.parent==project.parent and previous.resolve()==previous),
                     "Choose a prior draft in the same storyboard folder")

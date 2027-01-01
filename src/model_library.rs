@@ -918,7 +918,7 @@ fn ensure_backup_capacity(bytes_total: u64, free_bytes: u64) -> Result<(), Strin
 }
 
 #[cfg(unix)]
-fn available_bytes(path: &Path) -> Result<u64, String> {
+pub(crate) fn available_bytes(path: &Path) -> Result<u64, String> {
     use std::{ffi::CString, os::unix::ffi::OsStrExt};
     let path = CString::new(path.as_os_str().as_bytes())
         .map_err(|_| "Backup folder path contains a NUL byte")?;
@@ -939,7 +939,7 @@ fn available_bytes(path: &Path) -> Result<u64, String> {
 }
 
 #[cfg(not(unix))]
-fn available_bytes(_path: &Path) -> Result<u64, String> {
+pub(crate) fn available_bytes(_path: &Path) -> Result<u64, String> {
     Err("Cannot safely check free space for model-library backups on this platform".into())
 }
 
@@ -1100,13 +1100,26 @@ fn verify_file_digest(
     Ok(())
 }
 
-fn verify_reader_digest(
+pub(crate) fn verify_reader_digest(
     file: &mut impl Read,
     expected_bytes: u64,
     expected_hash: &str,
     cancel: &AtomicBool,
 ) -> Result<(), String> {
     let mut hash = Sha256::new();
+    let total=hash_reader(file,cancel,|bytes|hash.update(bytes))?;
+    compare_reader_digest(total,expected_bytes,&hash.finish_hex(),expected_hash)
+}
+
+pub(crate) fn verify_model_reader_digest_native(
+    file: &mut impl Read, expected_bytes:u64, expected_hash:&str, cancel:&AtomicBool,
+) -> Result<(),String> {
+    let mut hash=crate::media::FileSha256::new();
+    let total=hash_reader(file,cancel,|bytes|hash.update(bytes))?;
+    compare_reader_digest(total,expected_bytes,&crate::particle_bake::hex(&hash.finish()),expected_hash)
+}
+
+fn hash_reader(file:&mut impl Read,cancel:&AtomicBool,mut update:impl FnMut(&[u8])) -> Result<u64,String> {
     let mut buffer = vec![0; COPY_BUFFER_BYTES];
     let mut total = 0u64;
     loop {
@@ -1120,9 +1133,13 @@ fn verify_reader_digest(
         total = total
             .checked_add(count as u64)
             .ok_or("Backup verification size overflow")?;
-        hash.update(&buffer[..count]);
+        update(&buffer[..count]);
     }
-    if total != expected_bytes || hash.finish_hex() != expected_hash {
+    Ok(total)
+}
+
+fn compare_reader_digest(total:u64,expected_bytes:u64,actual:&str,expected:&str)->Result<(),String> {
+    if total != expected_bytes || actual != expected {
         return Err("Model file digest changed during backup verification".into());
     }
     Ok(())
@@ -1272,7 +1289,7 @@ fn require_same_directory(
 }
 
 #[cfg(unix)]
-fn rename_directory_noreplace(source: &Path, destination: &Path) -> std::io::Result<()> {
+pub(crate) fn rename_directory_noreplace(source: &Path, destination: &Path) -> std::io::Result<()> {
     use std::{ffi::CString, os::unix::ffi::OsStrExt};
     let source = CString::new(source.as_os_str().as_bytes())
         .map_err(|_| std::io::ErrorKind::InvalidInput)?;
@@ -1311,7 +1328,7 @@ fn rename_directory_noreplace(source: &Path, destination: &Path) -> std::io::Res
 }
 
 #[cfg(not(unix))]
-fn rename_directory_noreplace(source: &Path, destination: &Path) -> std::io::Result<()> {
+pub(crate) fn rename_directory_noreplace(source: &Path, destination: &Path) -> std::io::Result<()> {
     if destination.exists() {
         return Err(std::io::ErrorKind::AlreadyExists.into());
     }
@@ -1580,6 +1597,25 @@ mod tests {
     }
 
     #[test]
+    fn native_model_hash_matches_exact_reference_and_rejects_bad_bytes() {
+        let length=128*1024*1024;
+        let digest="254bcc3fc4f27172636df4bf32de9f107f620d559b20d760197e452b97453917";
+        let cancel=AtomicBool::new(false);
+        let before=std::time::Instant::now();
+        verify_reader_digest(&mut std::io::repeat(0).take(length),length,digest,&cancel).unwrap();
+        let portable=before.elapsed();
+        let before=std::time::Instant::now();
+        verify_model_reader_digest_native(&mut std::io::repeat(0).take(length),length,digest,&cancel).unwrap();
+        let native=before.elapsed();
+        eprintln!("128 MiB synthetic old/native ms: {:.3}/{:.3}",portable.as_secs_f64()*1000.,native.as_secs_f64()*1000.);
+        for (byte,n,wanted) in [(1,16,16),(0,15,16),(0,17,16)] {
+            assert!(verify_model_reader_digest_native(&mut std::io::repeat(byte).take(n),wanted,digest,&cancel).is_err());
+        }
+        cancel.store(true,Ordering::Release);
+        assert!(verify_model_reader_digest_native(&mut std::io::repeat(0).take(length),length,digest,&cancel).is_err());
+    }
+
+    #[test]
     fn cancellation_is_checked_between_digest_chunks() {
         struct CancellingReader<'a> {
             cancel: &'a AtomicBool,
@@ -1659,7 +1695,7 @@ mod tests {
 
 // Small streaming SHA-256 state: model files are never buffered as a whole.
 #[derive(Clone)]
-struct Sha256 {
+pub(crate) struct Sha256 {
     state: [u32; 8],
     block: [u8; 64],
     used: usize,
@@ -1667,7 +1703,7 @@ struct Sha256 {
 }
 
 impl Sha256 {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             state: [
                 0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
@@ -1678,7 +1714,7 @@ impl Sha256 {
             bytes: 0,
         }
     }
-    fn update(&mut self, mut data: &[u8]) {
+    pub(crate) fn update(&mut self, mut data: &[u8]) {
         self.bytes = self.bytes.wrapping_add(data.len() as u64);
         while !data.is_empty() {
             let count = (64 - self.used).min(data.len());
@@ -1692,7 +1728,7 @@ impl Sha256 {
             }
         }
     }
-    fn finish_hex(mut self) -> String {
+    pub(crate) fn finish_hex(mut self) -> String {
         let bits = self.bytes.wrapping_mul(8);
         self.block[self.used] = 0x80;
         self.used += 1;

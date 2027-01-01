@@ -66,6 +66,7 @@ pub(super) fn publish(
     target_doc.active_composition = Some(target.clone());
     let mut result = captions_ui::publish(&target_doc, &track, directory, replace_manual)?;
     result.active_composition = doc.active_composition.clone();
+    aetherflow_headless::project_folders::organize_workflow_items(doc,&mut result)?;
     Ok(result)
 }
 

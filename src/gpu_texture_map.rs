@@ -28,8 +28,8 @@ struct Params {
   height_amount: f32,
   metallic: f32,
   occlusion: f32,
-  pad0: f32,
-  pad1: f32,
+  relief_radius: f32,
+  reduction: f32,
 }
 @group(0) @binding(0) var source: texture_2d<f32>;
 @group(0) @binding(1) var destination: texture_storage_2d<rgba32float, write>;
@@ -94,27 +94,84 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
   }
   textureStore(destination, i, vec4<f32>(rgb, 1.0));
 }
+// New opt-in mode uses a separate resident preparation pass; legacy entry point
+// remains unchanged. Symmetric weighted local log means suppress broad smooth
+// illumination without treating the entire dark source as a recess.
+fn relief_luma(i: vec2<i32>) -> vec3<f32> {
+  let p = textureLoad(source, clamp(i, vec2<i32>(0), vec2<i32>(i32(params.width)-1,i32(params.height)-1)),0);
+  if p.a <= 0.00001 { return vec3<f32>(0.5,log(0.5),0.0); }
+  let y = clamp(dot(p.rgb/p.a,vec3<f32>(0.2126,0.7152,0.0722)),0.0,1.0);
+  return vec3<f32>(y,log(max(y,0.015)),1.0);
+}
+fn mean_log(i:vec2<i32>, radius:i32, center:f32)->f32 {
+  var sum=0.0;var mass=0.0;
+  for(var y=-1;y<=1;y+=1){for(var x=-1;x<=1;x+=1){
+    let p=relief_luma(i+vec2<i32>(x,y)*radius);
+    let k=select(1.0,2.0,x==0)*select(1.0,2.0,y==0)*p.z;
+    sum+=(center+clamp(p.y-center,-0.65,0.65))*k;mass+=k;
+  }}
+  if mass<=0.0{return center;}return sum/mass;
+}
+@compute @workgroup_size(8,8,1)
+fn relief_prepare(@builtin(global_invocation_id) gid:vec3<u32>){
+  if gid.x>=params.width||gid.y>=params.height{return;}
+  let i=vec2<i32>(gid.xy);let p=relief_luma(i);
+  if p.z==0.0{textureStore(destination,i,vec4<f32>(0.0,0.0,0.0,1.0));return;}
+  let wide=i32(params.relief_radius);let small=max(1,wide/4);
+  let low=mean_log(i,small,p.y);let broad=mean_log(i,wide,p.y);
+  let detail=p.y-low;let mids=low-broad;
+  let centered=clamp((1.0-params.reduction)*(p.x-0.5)+params.reduction*(0.45*mids+0.30*detail),-0.5,0.5);
+  let activity=clamp(abs(detail)*1.8+abs(mids)*0.35,0.0,1.0);
+  textureStore(destination,i,vec4<f32>(select(centered,-centered,params.invert!=0u),activity,1.0,1.0));
+}
+fn estimated_at(i:vec2<i32>,center:f32)->f32{
+  let p=textureLoad(source,clamp(i,vec2<i32>(0),vec2<i32>(i32(params.width)-1,i32(params.height)-1)),0);
+  return select(center,p.x,p.z>0.0);
+}
+fn cavity_at(i:vec2<i32>,center:f32,rad:i32)->f32{
+  let avg=(estimated_at(i-vec2<i32>(rad,0),center)+estimated_at(i+vec2<i32>(rad,0),center)+estimated_at(i-vec2<i32>(0,rad),center)+estimated_at(i+vec2<i32>(0,rad),center))*0.25;
+  return max(avg-center,0.0);
+}
+@compute @workgroup_size(8,8,1)
+fn relief_output(@builtin(global_invocation_id) gid:vec3<u32>){
+  if gid.x>=params.width||gid.y>=params.height{return;}
+  let i=vec2<i32>(gid.xy);let p=textureLoad(source,i,0);let center=p.x;
+  var rgb=vec3<f32>(clamp(0.5+center*2.0*params.height_amount,0.0,1.0));
+  if params.port==0u{
+    let dx=f32(min(i.x+1,i32(params.width)-1)-max(i.x-1,0));let dy=f32(min(i.y+1,i32(params.height)-1)-max(i.y-1,0));
+    let gain=params.normal_strength*f32(min(params.width,params.height))/256.0;
+    let nx=-(estimated_at(i+vec2<i32>(1,0),center)-estimated_at(i-vec2<i32>(1,0),center))/dx*gain;
+    let ny=(estimated_at(i+vec2<i32>(0,1),center)-estimated_at(i-vec2<i32>(0,1),center))/dy*gain;
+    rgb=select(vec3<f32>(0.5,0.5,1.0),normalize(vec3<f32>(nx,ny,1.0))*0.5+vec3<f32>(0.5),p.z>0.0);
+  }else if params.port==1u{rgb=vec3<f32>(clamp(params.roughness+params.variation*p.y,0.0,1.0));}
+  else if params.port==2u{rgb=vec3<f32>(params.metallic);}
+  else if params.port==4u{
+    let wide=i32(params.relief_radius);let small=max(1,wide/4);
+    rgb=vec3<f32>(select(1.0,clamp(1.0-params.occlusion*(3.0*cavity_at(i,center,small)+1.5*cavity_at(i,center,wide)),0.0,1.0),p.z>0.0));
+  }
+  textureStore(destination,i,vec4<f32>(rgb,1.0));
+}
 "#;
 
-static PIPELINE: OnceLock<Mutex<Option<Arc<wgpu::ComputePipeline>>>> = OnceLock::new();
+static PIPELINE: OnceLock<Mutex<[Option<Arc<wgpu::ComputePipeline>>;3]>> = OnceLock::new();
 
 fn fail(code: &'static str, message: impl std::fmt::Display) -> crate::Error {
     error(code, "gpu-texture-map", &message.to_string())
 }
 
-fn pipeline(context: &GpuContext) -> Result<Arc<wgpu::ComputePipeline>> {
+fn pipeline(context: &GpuContext, mode: usize) -> Result<Arc<wgpu::ComputePipeline>> {
     let cache = PIPELINE.get_or_init(Default::default);
     let mut cache = cache
         .lock()
         .map_err(|_| fail("GPU_TEXTURE_MAP_ERROR", "pipeline cache lock poisoned"))?;
-    if let Some(pipeline) = cache.as_ref() {
+    if let Some(pipeline) = cache[mode].as_ref() {
         return Ok(pipeline.clone());
     }
     let _pipeline_guard = context
         .pipeline_lock
         .lock()
         .map_err(|_| fail("GPU_TEXTURE_MAP_ERROR", "shared pipeline lock poisoned"))?;
-    if let Some(pipeline) = cache.as_ref() {
+    if let Some(pipeline) = cache[mode].as_ref() {
         return Ok(pipeline.clone());
     }
     let scope = context
@@ -175,7 +232,7 @@ fn pipeline(context: &GpuContext) -> Result<Arc<wgpu::ComputePipeline>> {
             label: Some("resident texture-map pipeline"),
             layout: Some(&layout),
             module: &module,
-            entry_point: Some("main"),
+            entry_point: Some(["main","relief_prepare","relief_output"][mode]),
             compilation_options: Default::default(),
             cache: None,
         },
@@ -183,7 +240,7 @@ fn pipeline(context: &GpuContext) -> Result<Arc<wgpu::ComputePipeline>> {
     if let Some(validation) = pollster::block_on(scope.pop()) {
         return Err(fail("GPU_SHADER_INVALID", validation));
     }
-    *cache = Some(created.clone());
+    cache[mode] = Some(created.clone());
     Ok(created)
 }
 
@@ -211,6 +268,7 @@ pub fn derive(
         || width < 2
         || height < 2
         || bytes > MAX_FRAME_BYTES
+        || (settings.relief.is_some() && bytes > MAX_FRAME_BYTES/2)
     {
         return Err(fail(
             "INVALID_VALUE",
@@ -221,7 +279,11 @@ pub fn derive(
         return Err(fail("RENDER_SUPERSEDED", "render canceled"));
     }
     let context = input.context();
-    let pipeline = pipeline(&context)?;
+    let relief=settings.relief.as_ref().filter(|_|port_index!=2);
+    let mode=if relief.is_some(){2}else{0};
+    let main_pipeline = pipeline(&context,mode)?;
+    let intermediate=relief.map(|_|create_frame_texture(&context,width,height,"resident bounded relief estimate"));
+    let prepare_pipeline=if relief.is_some(){Some(pipeline(&context,1)?)}else{None};
     let output = Arc::new(create_frame_texture(
         &context,
         width,
@@ -230,6 +292,7 @@ pub fn derive(
     ));
     let source_view = input.texture().create_view(&Default::default());
     let output_view = output.create_view(&Default::default());
+    let (radius,reduction)=relief.map(|r|(texture_maps::relief_radii(width,height,r).1 as f32,r.illumination_reduction as f32)).unwrap_or((0.,0.));
     let params = [width, height, port_index as u32, u32::from(settings.invert)]
         .into_iter()
         .flat_map(u32::to_le_bytes)
@@ -239,8 +302,8 @@ pub fn derive(
         .chain((settings.height as f32).to_le_bytes())
         .chain((settings.metallic as f32).to_le_bytes())
         .chain((settings.occlusion as f32).to_le_bytes())
-        .chain(0.0f32.to_le_bytes())
-        .chain(0.0f32.to_le_bytes())
+        .chain(radius.to_le_bytes())
+        .chain(reduction.to_le_bytes())
         .collect::<Vec<_>>();
     let params_buffer = context
         .device
@@ -249,39 +312,23 @@ pub fn derive(
             contents: &params,
             usage: wgpu::BufferUsages::UNIFORM,
         });
-    let bind_group = context
-        .device
-        .create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("resident texture-map bind group"),
-            layout: &pipeline.get_bind_group_layout(0),
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&source_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(&output_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: params_buffer.as_entire_binding(),
-                },
-            ],
-        });
-    let mut encoder = context
-        .device
-        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("resident texture-map dispatch"),
-        });
+    let intermediate_view=intermediate.as_ref().map(|t|t.create_view(&Default::default()));
+    let bind=|p:&wgpu::ComputePipeline,a:&wgpu::TextureView,b:&wgpu::TextureView|context.device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("resident texture-map bind group"),layout:&p.get_bind_group_layout(0),entries:&[
+            wgpu::BindGroupEntry{binding:0,resource:wgpu::BindingResource::TextureView(a)},
+            wgpu::BindGroupEntry{binding:1,resource:wgpu::BindingResource::TextureView(b)},
+            wgpu::BindGroupEntry{binding:2,resource:params_buffer.as_entire_binding()},
+        ]
+    });
+    let mut encoder = context.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {label:Some("resident texture-map dispatch")});
+    if let (Some(p),Some(v))=(&prepare_pipeline,&intermediate_view) {
+        let group=bind(p,&source_view,v);let mut pass=encoder.begin_compute_pass(&wgpu::ComputePassDescriptor{label:Some("resident relief preparation"),timestamp_writes:None});
+        pass.set_pipeline(p);pass.set_bind_group(0,&group,&[]);pass.dispatch_workgroups(width.div_ceil(8),height.div_ceil(8),1);
+    }
+    if cancelled(){return Err(fail("RENDER_SUPERSEDED","render canceled"));}
     {
-        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-            label: Some("resident texture-map dispatch"),
-            timestamp_writes: None,
-        });
-        pass.set_pipeline(&pipeline);
-        pass.set_bind_group(0, &bind_group, &[]);
-        pass.dispatch_workgroups(width.div_ceil(8), height.div_ceil(8), 1);
+        let group=bind(&main_pipeline,intermediate_view.as_ref().unwrap_or(&source_view),&output_view);let mut pass=encoder.begin_compute_pass(&wgpu::ComputePassDescriptor{label:Some("resident texture-map dispatch"),timestamp_writes:None});
+        pass.set_pipeline(&main_pipeline);pass.set_bind_group(0,&group,&[]);pass.dispatch_workgroups(width.div_ceil(8),height.div_ceil(8),1);
     }
     context.queue.submit([encoder.finish()]);
     if cancelled() {
@@ -353,6 +400,7 @@ mod tests {
             metallic: 0.61,
             occlusion: 0.45,
             invert: true,
+            relief: None,
         };
         let input = GpuFrame::upload_image(&image, 32, true).unwrap();
         for port in texture_maps::PORTS {

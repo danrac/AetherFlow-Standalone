@@ -1,7 +1,7 @@
 {
   "apiVersion": 1,
   "id": "com.aetherflow.builtin.vignette",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "name": "Vignette",
   "category": "Stylize",
   "description": "Darken or lighten toward the edges with highlight protection.",
@@ -75,6 +75,56 @@
       "maximum": 100,
       "units": "percent",
       "description": "Pin Highlights."
+    },
+    {
+      "id": "radius_pct",
+      "name": "Radius (%)",
+      "valueType": "number",
+      "default": 100,
+      "minimum": 1,
+      "maximum": 300,
+      "units": "percent",
+      "description": "Scale the optical radius. 100 preserves the original falloff."
+    },
+    {
+      "id": "aspect",
+      "name": "Aspect",
+      "valueType": "number",
+      "default": 1,
+      "minimum": 0.1,
+      "maximum": 10,
+      "units": "ratio",
+      "description": "Width divided by height. 1 is circular."
+    },
+    {
+      "id": "shape",
+      "name": "Squareness (%)",
+      "valueType": "number",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 100,
+      "units": "percent",
+      "description": "Move continuously from an ellipse to a rounded rectangle."
+    },
+    {
+      "id": "feather",
+      "name": "Feather (%)",
+      "valueType": "number",
+      "default": 100,
+      "minimum": 0,
+      "maximum": 100,
+      "units": "percent",
+      "description": "100 uses the original lens falloff. Zero gives a hard edge."
+    },
+    {
+      "id": "tilt",
+      "name": "Rotation (°)",
+      "valueType": "number",
+      "default": 0,
+      "minimum": -360,
+      "maximum": 360,
+      "units": "degrees",
+      "description": "Rotate the contour clockwise in layer space."
     }
   ],
   "preconditions": [

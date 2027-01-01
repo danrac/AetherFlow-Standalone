@@ -22,6 +22,7 @@ indexes feature contracts, workflows, test evidence, and historical design notes
 ## Timeline, viewers, and node workflows
 
 - [EffectCraft workflow follow-up](EFFECTCRAFT-WORKFLOW-PLAN.md) — local workflow improvements and snapshot-specific acceptance.
+- [Dedicated Shape items and geometry Contents](SHAPE-CONTENTS.md) — editable shared 2D geometry, ordered operators, and shape-tool dropdown.
 - [Persistent masks and animation](MASK-ANIMATION.md) — saved names/IDs, inline 2D mask keyframes, cubic path editing, and validation boundaries.
 - [HD mask rendering](MASK-HD-PERFORMANCE.md) — native GPU optimization measurements, pixel-parity checks, and current local-build acceptance.
 - [Mask reuse and viewer performance](MASK-REUSE-AND-VIEWER-PERFORMANCE.md) — filtered GPU coverage reuse, HD/4K dual-view validation, and bounded memory accounting.
@@ -95,3 +96,6 @@ indexes feature contracts, workflows, test evidence, and historical design notes
   later local-alpha snapshots. Only the 0.21.0 tag is verified on GitHub for this audit;
   later notes do not describe the GitHub checkout or the unpublished 1.02.33
   local test app.
+
+- [Source color interpretation](SOURCE-COLOR-INTERPRETATION.md) (source-color.v1)
+- [Color finishing and output profiles](COLOR-FINISHING.md) (color-finishing.v1)

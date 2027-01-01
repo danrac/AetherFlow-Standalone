@@ -1,0 +1,20 @@
+use aetherflow_headless::{document::Time,profile_capture,region_render::RegionRect,render,storage,gpu_scene,guide_layer,plugin_api};
+use std::{path::PathBuf,time::{Duration,Instant}};
+fn exact(a:&[[f32;4]],b:&[[f32;4]])->bool{a.len()==b.len()&&a.iter().zip(b).all(|(a,b)|a.iter().zip(b).all(|(x,y)|x.to_bits()==y.to_bits()))}
+fn crop(p:&[[f32;4]],w:usize,r:[u32;4])->Vec<[f32;4]>{(r[1]as usize..r[3]as usize).flat_map(|y|p[y*w+r[0]as usize..y*w+r[2]as usize].iter().copied()).collect()}
+fn save(dir:&std::path::Path,name:&str,img:&render::Image){let raw:Vec<_>=img.pixels.iter().flatten().flat_map(|v|v.to_le_bytes()).collect();std::fs::write(dir.join(format!("{name}.raw")),raw).unwrap();std::fs::write(dir.join(format!("{name}.png")),render::png_bytes(img).unwrap()).unwrap();}
+#[test]
+#[ignore="exclusive actual six-distinct paged atlas visible Guide native ROI exactness"]
+fn actual_wayobikal_paged_region_visible_guide_exact(){
+ plugin_api::configure_external_effects_from_user_preferences().unwrap();
+ assert!(std::env::var_os("AF_EXPERIMENT_STAGE_ATLAS").is_none()&&std::env::var_os("AF_EXPERIMENT_PAGED_ATLAS").is_none());
+ let source=PathBuf::from(std::env::var_os("AF_PAGED_REGION_PROJECT").unwrap());let out=PathBuf::from(std::env::var_os("AF_PAGED_REGION_OUTPUT").unwrap());assert!(!out.exists());std::fs::create_dir(&out).unwrap();
+ let original=std::fs::read(&source).unwrap();let d=storage::open(&source).unwrap();let c=d.composition();assert_eq!([c.width,c.height],[1920,1080]);assert_eq!(c.layers.iter().filter(|l|l.visible).count(),93);assert!(guide_layer::has_active(&d));let time=Time::new(0,1).unwrap();
+ let _=gpu_scene::take_used();let cap=profile_capture::begin();let start=Instant::now();let clean=render::at_time_gpu_preview_cancelable(&d,time,1,&||start.elapsed()>Duration::from_secs(90)).unwrap();let report=cap.finish_report();assert!(gpu_scene::take_used());let get=|label:&str|report.counters.iter().find(|x|x.label==label).map_or(0,|x|x.sum);assert_eq!(get("3D automatic exact atlas pressure retry success"),1);assert!(get("3D admission atlas bytes")>512*1024*1024);std::fs::write(out.join("full-profile.json"),serde_json::to_vec_pretty(&report).unwrap()).unwrap();
+ let visible=guide_layer::overlay(&d,time,1,&clean,&||false).unwrap().readback_image().unwrap();let clean=clean.readback_image().unwrap();save(&out,"full-visible-guide",&visible);save(&out,"full-clean",&clean);
+ for (name,rect,in_guide) in [("guide-interior",[1400,60,1600,190],true),("guide-edge",[1300,290,1450,380],true),("nameplate",[330,290,500,470],false),("jamb",[1110,220,1275,510],false)]{
+   let r=RegionRect::new(1920,1080,rect).unwrap();let start=Instant::now();let cap=profile_capture::begin();let _=gpu_scene::take_used();let roi=render::at_time_gpu_preview_region_cancelable(&d,time,r,&||start.elapsed()>Duration::from_secs(90)).unwrap().readback_image().unwrap();let report=cap.finish_report();assert!(gpu_scene::take_used());assert_eq!([roi.width,roi.height],r.extent());assert!(exact(&roi.pixels,&crop(&visible.pixels,1920,rect)),"actual paged+visible Guide ROI differs");assert_eq!(!exact(&roi.pixels,&crop(&clean.pixels,1920,rect)),in_guide);
+   let get=|label:&str|report.counters.iter().find(|x|x.label==label).map_or(0,|x|x.sum);assert_eq!(get("3D automatic exact atlas pressure retry success"),1);assert_eq!(get("3D staged native original-coordinate region admission"),1);assert!(get("3D admission atlas bytes")>512*1024*1024);assert!(get("3D region actual completed shading workgroups")<get("3D region full-frame baseline workgroups"));assert_eq!(get("Region native editor Guide layers"),1);save(&out,name,&roi);std::fs::write(out.join(format!("{name}-profile.json")),serde_json::to_vec_pretty(&report).unwrap()).unwrap();eprintln!("{name} actual paged native ROI {:?} groups {}/{} halo {}, visible Guide parity exact",rect,get("3D region actual completed shading workgroups"),get("3D region full-frame baseline workgroups"),get("3D region native halo pixels"));
+ }
+ assert_eq!(std::fs::read(&source).unwrap(),original,"no saved source mutation");
+}

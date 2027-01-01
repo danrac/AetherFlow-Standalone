@@ -12,14 +12,15 @@ pub fn materialize_sources(doc: &mut Document) -> crate::Result<()> {
     for ci in 0..next.compositions.len() {
         for li in 0..next.compositions[ci].layers.len() {
             let l = next.compositions[ci].layers[li].clone();
-            if l.source.is_some()
+            if crate::mograph::source(&l).is_some() || l.source.is_some()
                 || l.camera.is_some()
                 || l.light.is_some()
                 || l.kind == "adjustment"
             {
                 continue;
             }
-            if crate::workflows::is_generated_pattern_carrier(&next, &l.id) {
+            if crate::workflows::is_generated_pattern_carrier(&next, &l.id)
+                || crate::render_3d_image::for_layer(&next, &next.compositions[ci].id, &l.id).is_some() {
                 continue;
             }
             let id = unique_layer_id(&next);
@@ -42,6 +43,7 @@ pub fn materialize_sources(doc: &mut Document) -> crate::Result<()> {
             }
         }
     }
+    crate::text_animation::enroll_masks(&mut next);
     next.validate()?;
     *doc = next;
     Ok(())
@@ -71,7 +73,7 @@ pub fn property(
             force_key,
         };
     }
-    if force_key || layer.tracks.iter().any(|t| t.property == property) {
+    if force_key || property==crate::footage_time::PROPERTY || layer.tracks.iter().any(|t| t.property == property) {
         let mut track = layer
             .tracks
             .iter()
@@ -79,7 +81,7 @@ pub fn property(
             .cloned()
             .unwrap_or(Track {
                 property: property.into(),
-                interpolation: "linear".into(),
+                interpolation: if property==crate::text_animation::PROPERTY {"hold"} else {"linear"}.into(),
                 keys: vec![],
             });
         let tangents = track
@@ -131,6 +133,16 @@ pub fn timeline_frames(doc: &Document) -> crate::Result<i64> {
     crate::evaluate::frame_time(doc.composition(), frames - 1)?;
     Ok(frames)
 }
+pub const DEFAULT_CANVAS_EXTENT: [u32; 2] = [1920, 1080];
+
+pub fn new_project() -> Document {
+    let mut document = blank();
+    document.document_id = format!("project-{}",uuid::Uuid::new_v4());
+    let composition = document.composition_mut();
+    [composition.width, composition.height] = DEFAULT_CANVAS_EXTENT;
+    document
+}
+
 pub fn blank() -> Document {
     let mut d = demo();
     let c = d.composition_mut();
@@ -171,10 +183,13 @@ pub fn duplicate(doc: &Document, layer: &str) -> crate::Result<(String, Vec<Comm
     order.insert(index + 1, id.clone());
     let parent = crate::parenting::link(doc, layer);
     let shadow_catcher = crate::camera_solve::is_shadow_catcher(doc, layer);
-    if parent.is_some() || shadow_catcher || crate::lighting::surface(doc, layer).is_some() {
+    let mix=c.layers.iter().find(|l|l.id==layer).is_some_and(|l|crate::footage_time::frame_mix(doc,l));
+    let dedicated_shape=l.source.as_ref().is_some_and(|source|doc.assets.iter().any(|a|&a.id==source&&a.kind=="shape"));
+    if dedicated_shape || parent.is_some() || shadow_catcher || crate::lighting::surface(doc, layer).is_some() || mix {
         let mut document = doc.clone();
         document.composition_mut().layers.push(l);
         document.composition_mut().layer_order = order;
+        if dedicated_shape {crate::shape_contents::isolate_layer_source(&mut document,&id,true)?;}
         if let Some(link) = parent {
             document.extensions.get_mut(crate::parenting::EXT).unwrap()[&id] =
                 serde_json::to_value(link).unwrap();
@@ -186,6 +201,7 @@ pub fn duplicate(doc: &Document, layer: &str) -> crate::Result<(String, Vec<Comm
                 .unwrap()[&id] = true.into();
         }
         crate::lighting::copy_surface(&mut document, layer, &id)?;
+        crate::footage_time::copy_frame_mix(doc,&mut document,layer,&id);
         document.validate()?;
         return Ok((id, vec![Command::ReplaceDocument { document }]));
     }
@@ -259,6 +275,7 @@ pub fn feature(doc: &mut Document, feature: &str) {
 /// Add the format markers required by typed particle appearance authored by
 /// the current UI edit. Parsing and validation remain strict for imported data.
 pub fn admit_particle_appearance_features(doc: &mut Document, effect: &Effect) {
+    if crate::volume::uses_new_controls(effect){feature(doc,crate::volume_graph::FEATURE);}
     if effect.particle_appearance.is_some() {
         feature(doc, "particle-appearance.v1");
     }
@@ -326,6 +343,24 @@ fn instance_with_anchor(
     source: &str,
     center_anchor: bool,
 ) -> crate::Result<(String, Command)> {
+    if crate::glb_import::has_assembly(doc,source){
+        return instance_assembly(doc,source,None);
+    }
+    instance_single(doc,source,center_anchor)
+}
+
+fn instance_single(
+    doc:&Document,source:&str,center_anchor:bool,
+)->crate::Result<(String,Command)> {
+    instance_single_with_id(doc,source,center_anchor,None)
+}
+/// Caller has created a fresh native mesh source and supplies an authored ID.
+pub(crate) fn instance_native_named(doc:&Document,source:&str,id:&str)->crate::Result<(String,Command)> {
+    instance_single_with_id(doc,source,false,Some(id))
+}
+fn instance_single_with_id(
+    doc:&Document,source:&str,center_anchor:bool,requested_id:Option<&str>,
+)->crate::Result<(String,Command)> {
     let mut next = doc.clone();
     let (name, size, color) = if let Some(item) = doc.assets.iter().find(|a| a.id == source) {
         (item.name.clone(), item.size, item.color_linear)
@@ -334,16 +369,20 @@ fn instance_with_anchor(
     } else {
         return Err(crate::error("MISSING_OBJECT", source, "source not found"));
     };
-    let id = unique_layer_id(&next);
+    let id = requested_id.map(str::to_owned).unwrap_or_else(||unique_layer_id(&next));
     let c = next.composition_mut();
     let mut layer = Layer {
+        guide_layer: false,
         solo: false,
         scale_unlinked: false,
         modifiers: vec![],
         light: None,
         extrusion: None,
+        material: None,
         expressions: Default::default(),
+        animation_nodes: vec![],
         render_time: None,
+        edge_feather: 0.0,
         spatial_coordinates: false,
         spatial_anchor: [0.; 2],
         motion_blur: false,
@@ -397,6 +436,9 @@ fn instance_with_anchor(
             .any(|a| a.id == source && matches!(a.kind.as_str(), "audio" | "mesh"));
     if center_anchor {
         center_new_layer_anchor(&mut layer);
+        if let Ok(Some((min,max)))=crate::shape_contents::layer_bounds(doc,&layer,crate::document::Time{num:0,den:1}) {
+            layer.transform.anchor=[(min[0]+max[0])*0.5,(min[1]+max[1])*0.5];
+        }
     }
     c.layers.push(layer);
     c.layer_order.push(id.clone());
@@ -421,8 +463,49 @@ fn instance_with_anchor(
     if doc.compositions.iter().any(|c| c.id == source) {
         feature(&mut next, "composition-instances.v1");
     }
+    if crate::glb_import::has_source(&next,source) {
+        next=crate::scene3d::toggle(&next,std::slice::from_ref(&id),true)?;
+        let c=next.composition_mut();
+        let center=[c.width as f64*0.5,c.height as f64*0.5,0.];
+        let layer=c.layers.iter_mut().find(|l|l.id==id).unwrap();
+        layer.object_transform.as_mut().unwrap().position=center;
+        next=crate::glb_import::apply_source_material(&next,source,&id)?;
+    }
     next.validate()?;
     Ok((id, Command::ReplaceDocument { document: next }))
+}
+
+/// Instantiate every primitive into the actual scene under one native 3D
+/// controller. Child transforms preserve the world-space assembly size and
+/// center compensating OBJ source normalization. No precomp flattening.
+fn instance_assembly(doc:&Document,source:&str,frame:Option<i64>)->crate::Result<(String,Command)>{
+    let parts=crate::glb_import::assembly_parts(doc,source)?
+        .ok_or_else(||crate::error("INVALID_REFERENCE",source,"Assembly missing"))?;
+    let (root,Command::ReplaceDocument{document})=instance_single(doc,source,true)? else{unreachable!()};
+    let mut next=crate::scene3d::toggle(&document,std::slice::from_ref(&root),true)?;
+    let center=[next.composition().width as f64*0.5,next.composition().height as f64*0.5,0.];
+    let begin=frame.map(|f|crate::evaluate::frame_time(next.composition(),f)).transpose()?;
+    let at=begin.unwrap_or(Time::new(0,1)?);
+    let end=next.composition().duration;
+    let configure=|doc:&mut Document,id:&str,position:[f64;3],scale:f64|->crate::Result<()>{
+        let layer=doc.composition_mut().layers.iter_mut().find(|l|l.id==id).unwrap();
+        let tr=layer.object_transform.as_mut().ok_or_else(||crate::error("INVALID_TRANSFORM",id,"Missing native assembly transform"))?;
+        *tr=crate::document::ObjectTransform{position,scale:[scale;3],..Default::default()};
+        if let Some(begin)=begin{
+            layer.timing=Some(crate::document::LayerTiming{start:begin,in_point:begin,out_point:end});
+            feature(doc,"layer-timing.v1");
+        }
+        Ok(())
+    };
+    configure(&mut next,&root,center,1.)?;
+    for part in parts{
+        let (child,Command::ReplaceDocument{document})=instance_single(&next,&part.source,true)? else{unreachable!()};
+        next=document;
+        configure(&mut next,&child,std::array::from_fn(|i|center[i]+part.offset[i]),part.scale)?;
+        next=crate::parenting3d::assign(&next,&child,Some(&root),at)?;
+    }
+    next.validate()?;
+    Ok((root,Command::ReplaceDocument{document:next}))
 }
 
 /// Add/remove a property's key at exactly this time. Removing its last key retains
@@ -435,7 +518,9 @@ pub fn toggle_key(layer: &Layer, property_name: &str, time: Time) -> crate::Resu
         if track.keys.iter().any(|k| k.time.compare(time).is_eq()) {
             let mut next = track.clone();
             next.keys.retain(|k| !k.time.compare(time).is_eq());
-            return Ok(if next.keys.is_empty() {
+            return Ok(if next.keys.is_empty() && property_name==crate::footage_time::PROPERTY {
+                vec![Command::RemoveTrack{layer:layer.id.clone(),property:property_name.into()}]
+            } else if next.keys.is_empty() {
                 vec![
                     Command::RemoveTrack {
                         layer: layer.id.clone(),
@@ -573,12 +658,31 @@ pub fn instance_at(doc: &Document, source: &str, frame: i64) -> crate::Result<(S
     instance_at_source_range(doc, source, frame, None)
 }
 
+/// Artist Timeline insertion makes an independent Shape while graph and
+/// low-level live Item Input instantiation keep their referenced source.
+pub fn independent_instance_at_source_range(
+    doc:&Document, source:&str, frame:i64, range:Option<(Time,Time)>
+)->crate::Result<(String,Command)>{
+    let (id,Command::ReplaceDocument{mut document})=instance_at_source_range(doc,source,frame,range)? else{unreachable!()};
+    if doc.assets.iter().any(|a|a.id==source&&a.kind=="shape"){
+        crate::shape_contents::isolate_layer_source(&mut document,&id,true)?;
+        document.validate()?;
+    }
+    Ok((id,Command::ReplaceDocument{document}))
+}
+
 pub fn instance_at_source_range(
     doc: &Document,
     source: &str,
     frame: i64,
     source_range: Option<(Time, Time)>,
 ) -> crate::Result<(String, Command)> {
+    if crate::glb_import::has_assembly(doc,source){
+        if source_range.is_some(){
+            return Err(crate::error("INVALID_TIME",source,"Static mesh assemblies do not accept source trim ranges"));
+        }
+        return instance_assembly(doc,source,Some(frame));
+    }
     let (id, Command::ReplaceDocument { mut document }) = centered_instance(doc, source)? else {
         unreachable!()
     };
@@ -643,6 +747,7 @@ pub fn instance_at_source_range(
         .assets
         .iter()
         .any(|a| a.id == source && a.kind == "mesh")
+        && !crate::glb_import::has_source(doc,source)
     {
         document
             .composition_mut()
@@ -650,10 +755,7 @@ pub fn instance_at_source_range(
             .iter_mut()
             .find(|l| l.id == id)
             .unwrap()
-            .object_transform = Some(crate::document::ObjectTransform {
-            rotation: [20., 35., 0.],
-            ..Default::default()
-        });
+            .object_transform = Some(crate::document::ObjectTransform::default());
         document
             .composition_mut()
             .layers
@@ -688,6 +790,19 @@ pub fn new_null(doc: &Document) -> crate::Result<(String, Command)> {
         duration: None,
     });
     centered_instance(&next, &source)
+}
+
+/// Same native Null pipeline, with distinct prevalidated caller identities.
+pub(crate) fn new_null_named(doc:&Document,source:&str,id:&str,name:&str)->crate::Result<(String,Command)> {
+    crate::creative::validate_new_path_ids(doc,id,source)?;
+    let mut next=doc.clone();
+    feature(&mut next,"null-items.v1");
+    feature(&mut next,"project-items.v1");
+    next.assets.push(crate::document::ProjectItem {
+        primitive:None,path_geometry:None,id:source.into(),name:name.into(),
+        kind:"null".into(),size:[100.,100.],color_linear:[1.;4],shape:None,path:None,duration:None
+    });
+    instance_single_with_id(&next,source,true,Some(id))
 }
 
 /// Make a composition from one live source reference, preserving source duration.
@@ -735,7 +850,7 @@ pub fn visual_item(
     let old = doc
         .assets
         .iter()
-        .find(|a| a.id == id && a.kind == "solid")
+        .find(|a| a.id == id && matches!(a.kind.as_str(), "solid" | "shape"))
         .ok_or_else(|| crate::error("INVALID_REFERENCE", id, "Choose a solid or shape item"))?;
     if size
         .iter()
@@ -755,6 +870,15 @@ pub fn visual_item(
         for p in &mut shape.points {
             for axis in 0..2 {
                 p[axis] *= size[axis] / old.size[axis];
+            }
+        }
+    }
+    if item.kind == "shape" {
+        if let Some(geometry) = &mut item.path_geometry {
+            for p in &mut geometry.points {
+                for axis in 0..2 {
+                    p[axis] *= size[axis] / old.size[axis];
+                }
             }
         }
     }

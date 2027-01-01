@@ -12,6 +12,9 @@ use core::num::NonZeroU32;
 use egui::{Context, Event, UserData, ViewportId, ViewportIdMap, ViewportIdSet};
 use std::sync::Arc;
 
+#[cfg(target_os = "macos")]
+use crate::presentation_admission::PresentationAdmission;
+
 struct SurfaceState {
     surface: wgpu::Surface<'static>,
     alpha_mode: wgpu::CompositeAlphaMode,
@@ -48,6 +51,10 @@ pub struct Painter {
     surfaces: ViewportIdMap<SurfaceState>,
     capture_tx: CaptureSender,
     capture_rx: CaptureReceiver,
+    #[cfg(target_os = "macos")]
+    presentation_admission: PresentationAdmission,
+    #[cfg(target_os = "macos")]
+    deferred_captures: ViewportIdMap<Vec<UserData>>,
 }
 
 impl Painter {
@@ -88,6 +95,10 @@ impl Painter {
 
             capture_tx,
             capture_rx,
+            #[cfg(target_os = "macos")]
+            presentation_admission: PresentationAdmission::new(),
+            #[cfg(target_os = "macos")]
+            deferred_captures: Default::default(),
         }
     }
 
@@ -547,6 +558,12 @@ impl Painter {
         struct RendererQueueGuard<'q> {
             queue: &'q wgpu::Queue,
             commands_submitted: bool,
+            #[cfg(target_os = "macos")]
+            admission: &'q mut PresentationAdmission,
+            #[cfg(target_os = "macos")]
+            device: &'q wgpu::Device,
+            #[cfg(target_os = "macos")]
+            context: &'q Context,
         }
 
         impl Drop for RendererQueueGuard<'_> {
@@ -555,11 +572,31 @@ impl Painter {
                 // explicitly submitted.
                 if !self.commands_submitted {
                     self.queue.submit([]);
+                    #[cfg(target_os = "macos")]
+                    self.admission.submitted(self.device,self.queue,self.context);
                 }
             }
         }
 
-        let capture = !capture_data.is_empty();
+        // Keep eframe texture deltas unapplied while busy. Screenshot
+        // requests are owned by this painter and preserved on deferred draws.
+        #[cfg(target_os = "macos")]
+        {
+            self.deferred_captures.entry(viewport_id).or_default().extend(capture_data);
+            if !self.presentation_admission.admit(viewport_id) { return 0.0; }
+            // Previously this backoff was checked after uploads and creation
+            // of RendererQueueGuard, so every skipped repaint flushed an empty
+            // native submission. No queue work is emitted during backoff.
+            if let Some(surface)=self.surfaces.get_mut(&viewport_id)
+                && let Some(retry_at)=surface.drawable_retry_at {
+                let remaining=retry_at.saturating_duration_since(web_time::Instant::now());
+                if !remaining.is_zero(){
+                    self.context.request_repaint_after_for(remaining,viewport_id);
+                    return 0.0;
+                }
+                surface.drawable_retry_at=None;
+            }
+        }
         let mut vsync_sec = 0.0;
 
         // If the previous frame produced `CurrentSurfaceTexture::Lost`, the action match
@@ -605,15 +642,22 @@ impl Painter {
             return vsync_sec;
         };
 
-        let mut render_queue_guard = RendererQueueGuard {
-            queue: &render_state.queue,
-            commands_submitted: false,
-        };
-
         let Some(surface_state) = self.surfaces.get_mut(&viewport_id) else {
             return vsync_sec;
         };
-
+        #[cfg(target_os = "macos")]
+        let capture_data=self.deferred_captures.remove(&viewport_id).unwrap_or_default();
+        let capture=!capture_data.is_empty();
+        let mut render_queue_guard = RendererQueueGuard {
+            queue: &render_state.queue,
+            commands_submitted: false,
+            #[cfg(target_os = "macos")]
+            admission: &mut self.presentation_admission,
+            #[cfg(target_os = "macos")]
+            device: &render_state.device,
+            #[cfg(target_os = "macos")]
+            context: &self.context,
+        };
         let mut encoder =
             render_state
                 .device
@@ -653,18 +697,6 @@ impl Painter {
         if surface_state.needs_reconfigure {
             Self::configure_surface(surface_state, render_state, &self.config.surface);
             surface_state.needs_reconfigure = false;
-        }
-
-        #[cfg(target_os = "macos")]
-        if let Some(retry_at) = surface_state.drawable_retry_at {
-            let remaining = retry_at.saturating_duration_since(web_time::Instant::now());
-            if !remaining.is_zero() {
-                // Playback and preview workers may request immediate repaints.
-                // Leave those AppKit event-loop turns free of drawable waits.
-                self.context.request_repaint_after_for(remaining, viewport_id);
-                return vsync_sec;
-            }
-            surface_state.drawable_retry_at = None;
         }
 
         let output_frame = {
@@ -715,6 +747,8 @@ impl Painter {
                         }
                     }
                 }
+                #[cfg(target_os = "macos")]
+                self.deferred_captures.entry(viewport_id).or_default().extend(capture_data);
                 return vsync_sec;
             }
         };
@@ -831,6 +865,8 @@ impl Painter {
 
         // Ensure that the queue guard does not do unnecessary work when dropped
         render_queue_guard.commands_submitted = true;
+        #[cfg(target_os = "macos")]
+        render_queue_guard.admission.submitted(&render_state.device,&render_state.queue,&self.context);
 
         // Free textures marked for destruction **after** queue submit since they might still be used in the current frame.
         // Calling `wgpu::Texture::destroy` on a texture that is still in use would invalidate the command buffer(s) it is used in.
@@ -861,7 +897,23 @@ impl Painter {
             profiling::scope!("present");
             // wgpu doesn't document where vsync can happen. Maybe here?
             let start = web_time::Instant::now();
+            #[cfg(target_os = "macos")]
+            // SAFETY: the guarded HAL queue is accessed only for a read-only
+            // refusal counter; no native resource is submitted or destroyed.
+            let before=unsafe{render_state.queue.as_hal::<wgpu::hal::api::Metal>()}
+                .and_then(|queue|queue.native_present_rejections());
             render_state.queue.present(output_frame);
+            #[cfg(target_os = "macos")]
+            if let Some(before)=before {
+                let after=unsafe{render_state.queue.as_hal::<wgpu::hal::api::Metal>()}
+                    .and_then(|queue|queue.native_present_rejections());
+                if after.is_some_and(|after|after!=before){
+                    // wgpu's public Queue::present returns (), even when HAL
+                    // returns Timeout. Keep the latest UI/deltas and repaint
+                    // after native command pressure can drain.
+                    self.context.request_repaint_after_for(core::time::Duration::from_millis(16),viewport_id);
+                }
+            }
             vsync_sec += start.elapsed().as_secs_f32();
         }
 
@@ -884,6 +936,8 @@ impl Painter {
 
     pub fn gc_viewports(&mut self, active_viewports: &ViewportIdSet) {
         self.surfaces.retain(|id, _| active_viewports.contains(id));
+        #[cfg(target_os = "macos")]
+        self.deferred_captures.retain(|id,_|active_viewports.contains(id));
         self.depth_texture_view
             .retain(|id, _| active_viewports.contains(id));
         self.msaa_texture_view

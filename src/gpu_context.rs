@@ -10,6 +10,7 @@ use std::{
 const MAX_GPU_PASS_TIMESTAMP_SAMPLES: u32 = 64;
 
 struct PassTimestampCollector {
+    prefix: Option<String>,
     query_set: Arc<wgpu::QuerySet>,
     capacity: u32,
     next: u32,
@@ -365,9 +366,40 @@ impl Deref for GpuQueue {
     }
 }
 
+/// Native scene completion token. For a Studio-adopted device the callback
+/// is attached to the command buffer before submit. wgpu registers deferred
+/// actions just after its inner submit; a racing UI submission can extend
+/// the callback's watermark, never make it report an earlier completion.
+pub struct SceneSubmissionFence {
+    pub submission: wgpu::SubmissionIndex,
+    completion: Option<std::sync::mpsc::Receiver<()>>,
+}
+
+/// Test-only headless opt-in witness for the same wait policy used by Studio.
+thread_local! {
+    static RESPONSIVE_SCENE_WAIT_DIAGNOSTIC:std::cell::Cell<bool>=const{std::cell::Cell::new(false)};
+    static INTERACTIVE_OPTICAL_PACING:std::cell::Cell<bool>=const{std::cell::Cell::new(false)};
+}
+#[doc(hidden)]
+pub fn with_responsive_scene_wait_diagnostic<T>(operation:impl FnOnce()->T)->T {
+    struct Restore(bool);
+    impl Drop for Restore{fn drop(&mut self){RESPONSIVE_SCENE_WAIT_DIAGNOSTIC.with(|v|v.set(self.0));}}
+    let _restore=Restore(RESPONSIVE_SCENE_WAIT_DIAGNOSTIC.with(|v|v.replace(true)));
+    operation()
+}
+/// Explicit Composition foreground worker scope, never a saved setting.
+/// RAM fill, background work and export retain their established throughput.
+#[doc(hidden)]
+pub fn with_interactive_scene_pacing<T>(enabled:bool,operation:impl FnOnce()->T)->T{
+    struct Restore(bool);
+    impl Drop for Restore{fn drop(&mut self){INTERACTIVE_OPTICAL_PACING.with(|v|v.set(self.0));}}
+    let _restore=Restore(INTERACTIVE_OPTICAL_PACING.with(|v|v.replace(enabled)));
+    operation()
+}
 pub struct GpuContext {
     pub device: Arc<wgpu::Device>,
     pub queue: Arc<GpuQueue>,
+    presentation_shared: bool,
     pub adapter_info: wgpu::AdapterInfo,
     pub adapter_limits: wgpu::Limits,
     pub format_features: wgpu::TextureFormatFeatures,
@@ -465,12 +497,15 @@ impl Drop for LogicalTextureLease {
     }
 }
 
+#[derive(Debug,Clone,Default,serde::Serialize)]
+pub struct TransientLabelUsage{pub current_bytes:u64,pub pending_completion_bytes:u64,pub reservation_count:usize}
 #[derive(Debug)]
 struct TransientBudget {
     limit: u64,
     used: u64,
     reservations: usize,
     peak_used: u64,
+    labels:std::collections::BTreeMap<String,TransientLabelUsage>,
 }
 
 impl Default for TransientBudget {
@@ -480,6 +515,7 @@ impl Default for TransientBudget {
             used: 0,
             reservations: 0,
             peak_used: 0,
+            labels:Default::default(),
         }
     }
 }
@@ -498,6 +534,21 @@ impl TransientBudget {
         true
     }
 
+    fn reserve_labeled(&mut self,bytes:u64,label:&str)->bool{
+        if !self.reserve(bytes){return false;}
+        let e=self.labels.entry(label.to_owned()).or_default();e.current_bytes+=bytes;e.reservation_count+=1;true
+    }
+    fn mark_pending(&mut self,bytes:u64,label:&str){
+        if let Some(e)=self.labels.get_mut(label){e.pending_completion_bytes+=bytes;}
+    }
+    fn release_labeled(&mut self,bytes:u64,label:&str,pending:bool){
+        if let Some(e)=self.labels.get_mut(label){
+            e.current_bytes=e.current_bytes.saturating_sub(bytes);e.reservation_count=e.reservation_count.saturating_sub(1);
+            if pending{e.pending_completion_bytes=e.pending_completion_bytes.saturating_sub(bytes);}
+            if e.reservation_count==0{self.labels.remove(label);}
+        }
+        self.release(bytes);
+    }
     fn release(&mut self, bytes: u64) {
         self.used = self.used.saturating_sub(bytes);
         self.reservations = self.reservations.saturating_sub(1);
@@ -539,6 +590,12 @@ impl TransientReservation {
     pub fn track_submission(&mut self, _submission: &wgpu::SubmissionIndex) {
         self.has_submission = true;
     }
+    /// Adopt an extant GPU allocation that may have work already queued.
+    /// Drop must register the normal completion callback even when this
+    /// caller was not the original submitter. Does not submit empty work.
+    pub(crate) fn track_existing_queue_work(&mut self) {
+        self.has_submission=true;
+    }
 }
 
 impl Drop for TransientReservation {
@@ -549,11 +606,13 @@ impl Drop for TransientReservation {
             // budget state, avoiding a Queue -> GpuContext reference cycle.
             let budget = self.context.transient.clone();
             let queue = self.context.queue.clone();
-            release_after_queue_work(budget, self.bytes, move |callback| {
-                queue.on_submitted_work_done(callback)
-            });
+            let bytes=self.bytes;let label=self.label.clone();
+            if let Ok(mut b)=budget.lock(){b.mark_pending(bytes,&label);}
+            // The completion callback owns only the ledger; UI and device
+            // locks are never held while registering or invoking it.
+            queue.on_submitted_work_done(move ||{if let Ok(mut b)=budget.lock(){b.release_labeled(bytes,&label,true);}});
         } else if let Ok(mut budget) = self.context.transient.lock() {
-            budget.release(self.bytes);
+            budget.release_labeled(self.bytes,&self.label,false);
         }
     }
 }
@@ -594,6 +653,13 @@ impl GpuContext {
     pub fn begin_gpu_pass_timestamp_scope(
         self: &Arc<Self>,
     ) -> crate::Result<Option<GpuPassTimestampScope>> {
+        self.begin_gpu_pass_timestamp_scope_for_prefix(None)
+    }
+    /// Diagnostic subset: preserve the bounded query count and collect only
+    /// matching pass labels; default profiler behavior remains unchanged.
+    pub fn begin_gpu_pass_timestamp_scope_for_prefix(
+        self:&Arc<Self>, prefix:Option<&str>
+    )->crate::Result<Option<GpuPassTimestampScope>>{
         if !self
             .device_features
             .contains(wgpu::Features::TIMESTAMP_QUERY)
@@ -631,6 +697,7 @@ impl GpuContext {
             mapped_at_creation: false,
         });
         let collector = Arc::new(Mutex::new(PassTimestampCollector {
+            prefix:prefix.map(str::to_owned),
             query_set,
             capacity,
             next: 0,
@@ -660,6 +727,7 @@ impl GpuContext {
         ACTIVE_PASS_TIMESTAMP_COLLECTOR.with(|active| {
             let collector = active.borrow().as_ref()?.clone();
             let mut collector = collector.lock().ok()?;
+            if collector.prefix.as_deref().is_some_and(|p|!label.starts_with(p)){return None;}
             if collector.next >= collector.capacity {
                 collector.dropped = collector.dropped.saturating_add(1);
                 return None;
@@ -687,6 +755,7 @@ impl GpuContext {
         ACTIVE_PASS_TIMESTAMP_COLLECTOR.with(|active| {
             let collector = active.borrow().as_ref()?.clone();
             let mut collector = collector.lock().ok()?;
+            if collector.prefix.as_deref().is_some_and(|p|!label.starts_with(p)){return None;}
             if collector.next >= collector.capacity {
                 collector.dropped = collector.dropped.saturating_add(1);
                 return None;
@@ -828,6 +897,7 @@ impl GpuContext {
         Ok(Self {
             device: Arc::new(device),
             queue,
+            presentation_shared:true,
             adapter_info,
             adapter_limits: state.adapter.limits(),
             format_features,
@@ -897,6 +967,7 @@ impl GpuContext {
         Ok(Self {
             device: Arc::new(device),
             queue: Arc::new(GpuQueue::new(queue, Arc::new(Mutex::new(())))),
+            presentation_shared:false,
             adapter_info,
             adapter_limits,
             format_features,
@@ -921,6 +992,62 @@ impl GpuContext {
     /// Fail closed after an asynchronous validation error or device loss.
     pub fn ensure_healthy(&self) -> std::result::Result<(), String> {
         ensure_healthy(&self.failures)
+    }
+
+    /// Only the adopted presentation device (or the explicit native
+    /// diagnostic) needs UI-latency scheduling; offline Final remains stock.
+    pub(crate) fn responsive_scene_wait_active(&self)->bool {
+        self.presentation_shared||RESPONSIVE_SCENE_WAIT_DIAGNOSTIC.with(|v|v.get())
+    }
+    pub(crate) fn interactive_optical_batch_active(&self)->bool{
+        self.responsive_scene_wait_active()&&INTERACTIVE_OPTICAL_PACING.with(|v|v.get())
+    }
+    /// Scene commands that share the eframe presentation device cannot call
+    /// Device::poll(Wait) for a long fence. wgpu-core 30 holds its snatchable
+    /// resource reader across that HAL wait; Queue::present needs the writer.
+    /// Register a completion action on the command buffer before enqueueing.
+    #[doc(hidden)]
+    pub fn submit_scene_fence(&self, command:wgpu::CommandBuffer)->SceneSubmissionFence {
+        let responsive=self.responsive_scene_wait_active();
+        let completion=if responsive{
+            let(tx,rx)=std::sync::mpsc::sync_channel(1);
+            command.on_submitted_work_done(move||{let _=tx.try_send(());});
+            Some(rx)
+        }else{None};
+        SceneSubmissionFence{submission:self.queue.submit([command]),completion}
+    }
+
+    /// Preserve the same actual GPU completion and 30s scene watchdog.
+    /// Poll once per short slice then sleep outside all wgpu locks. A callback
+    /// is not success after device failure; retain the existing health/error
+    /// scope checks in the scene caller. Cancelled scene commands still drain
+    /// their accepted submission before scratch may be reused by another
+    /// frame (same lifetime rule as the legacy blocking wait).
+    #[doc(hidden)]
+    pub fn wait_scene_fence(&self, fence:&SceneSubmissionFence, timeout:std::time::Duration)->std::result::Result<(),String>{
+        let Some(completion)=&fence.completion else {
+            return self.device.poll(wgpu::PollType::Wait{submission_index:Some(fence.submission.clone()),timeout:Some(timeout)})
+                .map(|_|()).map_err(|e|e.to_string());
+        };
+        let deadline=std::time::Instant::now()+timeout;
+        loop {
+            self.device.poll(wgpu::PollType::Poll).map_err(|e|e.to_string())?;
+            self.ensure_healthy()?;
+            match completion.try_recv(){
+                Ok(())=>{crate::profile_capture::count("3D responsive exact scene fence completed",1);return Ok(());},
+                Err(std::sync::mpsc::TryRecvError::Disconnected)=>return Err("GPU scene completion callback disconnected".into()),
+                Err(std::sync::mpsc::TryRecvError::Empty)=>{}
+            }
+            let remaining=deadline.saturating_duration_since(std::time::Instant::now());
+            if remaining.is_zero(){return Err("GPU scene submission completion timed out".into());}
+            // Sleep on channel outside the native device reader lock. If
+            // eframe's own submit/poll delivers the callback, wake immediately.
+            match completion.recv_timeout(remaining.min(std::time::Duration::from_millis(1))){
+                Ok(())=>{self.ensure_healthy()?;crate::profile_capture::count("3D responsive exact scene fence completed",1);return Ok(());},
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected)=>return Err("GPU scene completion callback disconnected".into()),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout)=>{}
+            }
+        }
     }
 
     /// Reserve transient resources before allocation. The shared pool rejects
@@ -955,7 +1082,7 @@ impl GpuContext {
                 )
             })?;
             let limit = budget.limit;
-            if bytes <= limit && budget.reserve(bytes) {
+            if bytes <= limit && budget.reserve_labeled(bytes,&label) {
                 return Ok(TransientReservation {
                     context: self.clone(),
                     bytes,
@@ -967,7 +1094,18 @@ impl GpuContext {
         };
         let pressure_miss =
             bytes <= limit && used.checked_add(bytes).is_some_and(|next| next > limit);
-        if !pressure_miss || !crate::gpu_mask_stack::evict_filtered_mask_cache_for_context(self) {
+        let evicted = if pressure_miss {
+            // Both optional caches hold actual GPU reservations. Evaluate
+            // both eviction hooks without short-circuiting, no budget lock.
+            let masks=crate::gpu_mask_stack::evict_filtered_mask_cache_for_context(self);
+            let recipes=crate::mesh_texture::evict_static_recipe_cache_for_context(self);
+            let generated=crate::mesh_texture::evict_idle_shader_map_cache_for_context(self);
+            let merged=crate::gpu_material_maps::evict_idle_closed_merge_cache_for_context(self);
+            let decoded=crate::gpu_mesh_textures::evict_idle_pressure_decoded_cache(self);
+            masks||recipes||generated||merged||decoded
+        }else{false};
+        if !evicted {
+            self.log_transient_pressure(&label,bytes);
             return Err(crate::error(
                 "GPU_RESOURCE_BUDGET",
                 "gpu.transient",
@@ -1000,7 +1138,8 @@ impl GpuContext {
         })?;
         let retry_used = budget.used;
         let retry_limit = budget.limit;
-        if bytes > retry_limit || !budget.reserve(bytes) {
+        if bytes > retry_limit || !budget.reserve_labeled(bytes,&label) {
+            drop(budget);self.log_transient_pressure(&label,bytes);
             return Err(crate::error(
                 "GPU_RESOURCE_BUDGET",
                 "gpu.transient",
@@ -1017,6 +1156,15 @@ impl GpuContext {
         })
     }
 
+    /// Disjoint live/pending reservation breakdown. Logical texture totals
+    /// overlap these bytes; never add the two ledgers as disjoint allocations.
+    pub fn transient_usage_by_label(&self)->crate::Result<std::collections::BTreeMap<String,TransientLabelUsage>>{
+        self.transient.lock().map(|b|b.labels.clone()).map_err(|_|crate::error("GPU_RESOURCE_BUDGET","gpu.transient","budget lock is unavailable"))
+    }
+    fn log_transient_pressure(&self,label:&str,bytes:u64){
+        if std::env::var_os("AF_DIAGNOSTIC_TRANSIENT_LEDGER").as_deref()!=Some(std::ffi::OsStr::new("1")){return;}
+        if let Ok(labels)=self.transient_usage_by_label(){eprintln!("native transient pressure {label} requests {bytes}: {}",serde_json::to_string(&labels).unwrap_or_default());}
+    }
     /// Current transient scratch admission, for diagnostics and tests.
     pub fn transient_usage(&self) -> crate::Result<(u64, u64, usize)> {
         let budget = self.transient.lock().map_err(|_| {
@@ -1343,6 +1491,7 @@ mod tests {
             used: 0,
             reservations: 0,
             peak_used: 0,
+            labels:Default::default(),
         };
         assert!(budget.reserve(6));
         assert_eq!((budget.used, budget.reservations), (6, 1));
@@ -1365,6 +1514,15 @@ mod tests {
     }
 
     #[test]
+    fn labeled_reservation_accounting_preserves_pending_and_live_admission(){
+        let mut b=TransientBudget{limit:100,..Default::default()};
+        assert!(b.reserve_labeled(30,"resident material-map texture"));assert!(b.reserve_labeled(60,"active scene scratch"));
+        b.mark_pending(30,"resident material-map texture");assert_eq!(b.labels["resident material-map texture"].pending_completion_bytes,30);
+        assert!(!b.reserve_labeled(11,"refused"));assert!(!b.labels.contains_key("refused"));assert_eq!(b.used,90);
+        b.release_labeled(30,"resident material-map texture",true);assert_eq!(b.used,60);assert!(!b.labels.contains_key("resident material-map texture"));
+        assert!(b.reserve_labeled(40,"new map"));b.release_labeled(40,"new map",false);b.release_labeled(60,"active scene scratch",false);assert_eq!(b.used,0);assert!(b.labels.is_empty());
+    }
+    #[test]
     fn deferred_release_keeps_quota_until_completion_callback() {
         use super::release_after_queue_work;
         use std::sync::{Arc, Mutex};
@@ -1374,6 +1532,7 @@ mod tests {
             used: 0,
             reservations: 0,
             peak_used: 0,
+            labels:Default::default(),
         }));
         assert!(budget.lock().unwrap().reserve(6));
         let callback = Arc::new(Mutex::new(None::<Box<dyn FnOnce() + Send>>));
@@ -1406,6 +1565,7 @@ mod tests {
             used: 0,
             reservations: 0,
             peak_used: 0,
+            labels:Default::default(),
         }));
         assert!(budget.lock().unwrap().reserve(6));
         // Model a timed-out/device-lost queue that never invokes its callback.
@@ -1431,6 +1591,9 @@ mod tests {
         drop(reservation);
         let (pending, _, _) = context.transient_usage().unwrap();
         assert!(pending >= before + 64);
+        let labeled=context.transient_usage_by_label().unwrap();
+        assert_eq!(labeled["completion-test"].current_bytes,64);
+        assert_eq!(labeled["completion-test"].pending_completion_bytes,64);
         context
             .device
             .poll(wgpu::PollType::Wait {
@@ -1440,6 +1603,7 @@ mod tests {
             .expect("completion poll");
         let (after, _, _) = context.transient_usage().unwrap();
         assert_eq!(after, before);
+        assert!(!context.transient_usage_by_label().unwrap().contains_key("completion-test"));
     }
 
     #[test]
@@ -1477,6 +1641,7 @@ mod tests {
             used: 0,
             reservations: 0,
             peak_used: 0,
+            labels:Default::default(),
         }));
         let gate = Arc::new(Barrier::new(12));
         let workers: Vec<_> = (0..12)

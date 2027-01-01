@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const FEATURE_IDENTITIES: &str = "mask-identities.v1";
+pub const FEATURE_FEATHER_AXES: &str = "mask-feather-axes.v1";
 pub const FEATURE_ANIMATED: &str = "animated-masks.v1";
 
 pub fn property(id: &str, leaf: &str) -> String {
@@ -24,7 +25,7 @@ pub fn address(property: &str) -> Option<(&str, &str)> {
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
         || leaf.contains('/')
-        || !["opacity", "feather", "expansion", "path"].contains(&leaf)
+        || !["opacity", "feather", "featherY", "expansion", "path"].contains(&leaf)
     {
         return None;
     }
@@ -32,6 +33,7 @@ pub fn address(property: &str) -> Option<(&str, &str)> {
 }
 
 pub fn property_label(layer: &Layer, property: &str) -> String {
+    if property==crate::footage_time::PROPERTY{return "Source Time (s)".into();}
     let Some((id, leaf)) = address(property) else {
         return property.to_owned();
     };
@@ -45,7 +47,9 @@ pub fn property_label(layer: &Layer, property: &str) -> String {
     };
     let leaf = match leaf {
         "opacity" => "Opacity",
+        "feather" if mask.feather_y.is_some() || layer.tracks.iter().any(|t|address(&t.property)==Some((id,"featherY"))) => "Feather X",
         "feather" => "Feather",
+        "featherY" => "Feather Y",
         "expansion" => "Expansion",
         "path" => "Path",
         _ => unreachable!(),
@@ -254,12 +258,21 @@ fn set_scalar(mask: &mut Mask, leaf: &str, value: f64) {
     match leaf {
         "opacity" => mask.opacity = value,
         "feather" => mask.feather = value,
+        "featherY" => mask.feather_y = Some(value),
         "expansion" => mask.expansion = value,
         _ => unreachable!(),
     }
 }
 
 /// Evaluate all masks at time, applying the layer's render-time override consistently.
+/// Explicit, reversible foreground-blocker role on the owning layer only.
+/// Ordinary mask stack retains its old relative order. Blocker coverages are
+/// subtracted last, so an ordinary Add cannot accidentally reveal a blocker.
+pub const FEATURE_OCCLUSION:&str="occlusion-masks.v1";
+pub fn render_order(masks:&[Mask])->impl Iterator<Item=&Mask>{
+    masks.iter().filter(|m|m.enabled&&!m.is_occlusion())
+        .chain(masks.iter().filter(|m|m.enabled&&m.is_occlusion()))
+}
 pub fn evaluated_masks(layer: &Layer, time: Time) -> Result<Vec<Mask>> {
     let time = layer.render_time.unwrap_or(time).validated()?;
     let mut masks = layer.masks.clone();
@@ -304,7 +317,7 @@ pub fn set_base_property(layer: &mut Layer, id: &str, leaf: &str, value: &Value)
             .ok_or_else(|| error("INVALID_VALUE", leaf, "expected scalar"))?;
         let bounds = match leaf {
             "opacity" => (0.0, 1.0),
-            "feather" => (0.0, 500.0),
+            "feather" | "featherY" => (0.0, 500.0),
             "expansion" => (-500.0, 500.0),
             _ => return Err(error("UNSUPPORTED_PROPERTY", leaf, "unknown mask property")),
         };
@@ -353,7 +366,7 @@ pub fn validate_track(layer: &Layer, track: &Track) -> Result<()> {
             let value = key.value.as_f64().unwrap_or(f64::NAN);
             let range = match leaf {
                 "opacity" => (0.0, 1.0),
-                "feather" => (0.0, 500.0),
+                "feather" | "featherY" => (0.0, 500.0),
                 "expansion" => (-500.0, 500.0),
                 _ => unreachable!(),
             };
@@ -374,6 +387,81 @@ mod tests {
     use super::*;
     use crate::document::{Key, Shape};
 
+    fn occlusion_fixture()->(crate::document::Document,String,String){
+        let mut doc=crate::editor::blank();
+        let c=doc.composition_mut();c.width=64;c.height=40;
+        let background=&mut c.layers[0];background.name="Foreground footage control".into();
+        background.size=[64.,40.];background.position=[0.,0.];background.transform=Default::default();background.color_linear=[0.,0.,1.,1.];background.tracks.clear();
+        let background_id=background.id.clone();let mut replacement=background.clone();
+        replacement.id="tracked-replacement".into();replacement.name="Tracked screen replacement".into();replacement.color_linear=[1.,0.,0.,1.];
+        replacement.size=[48.,32.];
+        fn rect(a:[f64;2],b:[f64;2])->Shape{Shape{kind:"bezier".into(),points:[[a[0],a[1]],[b[0],a[1]],[b[0],b[1]],[a[0],b[1]]].into_iter().flat_map(|p|[p;3]).collect()}}
+        let make=|id:&str,shape:Shape,mode:&str,opacity:f64|Mask{id:Some(id.into()),name:Some(id.into()),shape,mode:mode.into(),inverted:false,enabled:true,opacity,feather:0.,feather_y:None,expansion:0.};
+        let mut first=make("hand-a",rect([8.,8.],[20.,20.]),"add",1.);first.set_occlusion(true);
+        let mut second=make("hand-b",rect([16.,8.],[28.,20.]),"difference",0.5);second.set_occlusion(true);
+        let ordinary=make("screen-coverage",rect([0.,0.],[40.,32.]),"add",1.);
+        // Ordinary Add intentionally occurs after both blocker rows, proving
+        // it cannot fill the holes in the dedicated occlusion stage.
+        replacement.masks=vec![first.clone(),second,ordinary];
+        let t0=Time::new(0,1).unwrap();let t1=Time::new(1,1).unwrap();
+        let key=|time,value|Key{time,value,tangents:None};
+        replacement.tracks=vec![
+            Track{property:"position".into(),interpolation:"linear".into(),keys:vec![key(t0,serde_json::json!([0.,0.])),key(t1,serde_json::json!([8.,0.]))]},
+            Track{property:property("hand-a","path"),interpolation:"linear".into(),keys:vec![key(t0,path_value(&first.shape).unwrap()),key(t1,path_value(&rect([12.,8.],[24.,20.])).unwrap())]},
+            Track{property:property("hand-b","opacity"),interpolation:"linear".into(),keys:vec![key(t0,serde_json::json!(0.5)),key(t1,serde_json::json!(1.0))]},
+        ];
+        let target=replacement.id.clone();c.layer_order.push(target.clone());c.layers.push(replacement);
+        for feature in ["shape-masks.v1","bezier-paths.v1",FEATURE_IDENTITIES,FEATURE_ANIMATED,FEATURE_OCCLUSION]{crate::editor::feature(&mut doc,feature);}
+        doc.validate().unwrap();(doc,background_id,target)
+    }
+
+    #[test]
+    fn occlusion_role_preserves_original_mode_normal_order_and_independent_keys(){
+        let (doc,_,target)=occlusion_fixture();
+        let l=doc.composition().layers.iter().find(|l|l.id==target).unwrap();
+        let evaluated=evaluated_masks(l,Time::new(1,2).unwrap()).unwrap();
+        assert_eq!(evaluated[0].id.as_deref(),Some("hand-a"));assert_eq!(evaluated[1].opacity,0.75);
+        let order:Vec<_>=render_order(&evaluated).map(|m|m.id.as_deref().unwrap()).collect();
+        assert_eq!(order,vec!["screen-coverage","hand-a","hand-b"]);
+        let mut ordinary=l.masks[1].clone();ordinary.set_occlusion(false);assert_eq!(ordinary.mode,"difference");ordinary.set_occlusion(true);assert_eq!(ordinary,l.masks[1]);
+        assert_eq!(crate::document::Document::parse(&doc.serialize().unwrap()).unwrap(),doc);
+        let mut invalid=doc.clone();invalid.required_features.retain(|f|f!=FEATURE_OCCLUSION);assert!(invalid.validate().is_err());
+    }
+
+    #[test]
+    #[ignore="native GPU: two independent animated occluders over tracked replacement motion"]
+    fn native_animated_occlusion_holes_reveal_foreground_and_preserve_ordinary_masks(){
+        let (doc,background,target)=occlusion_fixture();
+        let t0=Time::new(0,1).unwrap();let t1=Time::new(1,1).unwrap();
+        let sample=|image:&crate::render::Image,x:u32,y:u32|image.pixels[(y*image.width+x) as usize];
+        let gpu=|d:&crate::document::Document,t:Time|crate::render::at_time_gpu_cancelable(d,t,&||false).unwrap().readback_image().unwrap();
+        let mut isolated=doc.clone();isolated.composition_mut().layers.iter_mut().find(|l|l.id==background).unwrap().visible=false;
+        for t in [t0,t1]{
+            let cpu=crate::render::at_time(&isolated,t).unwrap();let actual=gpu(&isolated,t);
+            assert!(cpu.pixels.iter().zip(&actual.pixels).all(|(a,b)|(a[3]-b[3]).abs()<=1.1/255.),"CPU/GPU role coverage differs");
+            let moved=t==t1;let x=if moved{8}else{0};
+            assert_eq!(sample(&actual,x+3,10)[3],1.);
+            assert_eq!(sample(&actual,x+17,10)[3],0.);
+            assert!((sample(&actual,x+26,10)[3]-if moved{0.}else{128./255.}).abs()<=1.1/255.);
+            assert_eq!(sample(&actual,x+42,10)[3],0.,"ordinary screen boundary retained");
+            let composite=gpu(&doc,t);
+            assert_eq!(sample(&composite,x+17,10),[0.,0.,1.,1.],"occluded replacement reveals untouched background");
+            assert_eq!(sample(&composite,x+3,10),[1.,0.,0.,1.]);
+        }
+        // First and only enabled occluder must start from opaque, not the
+        // legacy first-mask selected region rule.
+        let mut only=isolated.clone();let l=only.composition_mut().layers.iter_mut().find(|l|l.id==target).unwrap();
+        l.masks[0].enabled=false;l.masks[2].enabled=false;
+        let image=gpu(&only,t0);assert_eq!(sample(&image,3,10)[3],1.);
+        assert!((sample(&image,25,10)[3]-128./255.).abs()<=1.1/255.);
+        // Existing ordinary masks render identically when role is off.
+        let mut off=doc.clone();let l=off.composition_mut().layers.iter_mut().find(|l|l.id==target).unwrap();
+        for m in &mut l.masks{m.set_occlusion(false);}
+        let mut legacy=off.clone();legacy.required_features.retain(|f|f!=FEATURE_OCCLUSION);
+        assert_eq!(gpu(&off,t0).pixels,gpu(&legacy,t0).pixels);
+        if let Some(path)=std::env::var_os("AF_OCCLUSION_FIXTURE"){std::fs::write(path,doc.serialize().unwrap()).unwrap();}
+    }
+
     fn mask() -> Mask {
         Mask {
             id: None,
@@ -387,6 +475,7 @@ mod tests {
             mode: "intersect".into(),
             opacity: 1.,
             feather: 0.,
+            feather_y: None,
             expansion: 0.,
         }
     }
@@ -471,6 +560,7 @@ mod tests {
             mode: "intersect".into(),
             opacity: 1.,
             feather: 0.,
+            feather_y: None,
             expansion: 0.,
         }];
         layer.tracks.push(Track {

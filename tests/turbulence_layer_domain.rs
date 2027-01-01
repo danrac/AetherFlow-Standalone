@@ -697,6 +697,7 @@ fn canonical_layer_transform_and_render_time_match_independent_domain() {
             mode: "intersect".into(),
             opacity: 1.0,
             feather: 0.0,
+            feather_y: None,
             expansion: 0.0,
         }];
         let mut effect = turbulence();
@@ -1022,6 +1023,7 @@ fn all_turbulence_layer_domain_documents_validate_without_gpu() {
             mode: "intersect".into(),
             opacity: 1.0,
             feather: 0.0,
+            feather_y: None,
             expansion: 0.0,
         }];
         let mut effect = turbulence();

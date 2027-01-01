@@ -89,6 +89,8 @@ fn lower_bound(limit: u32, predicate: impl Fn(u32) -> bool) -> u32 {
 }
 fn plan(doc: &Document, time: Time) -> Result<Vec<u8>> {
     doc.validate()?;
+    let production=crate::guide_layer::production(doc);
+    let doc=production.as_ref().unwrap_or(doc);
     if !supports(doc) {
         return Err(error(
             "UNSUPPORTED_FEATURE",
@@ -227,7 +229,7 @@ pub fn unsupported_reason(doc: &Document) -> Option<&'static str> {
                         ]
                         .contains(&e.kind.as_str())
                         || crate::gpu_effects::is_gpu_effect(&e.kind)
-                        || crate::render::is_gpu_particle_effect(&e.kind)
+                        || e.kind==crate::rain_glass::KIND || crate::render::is_gpu_particle_effect(&e.kind)
                         || crate::render::is_cpu_frame_worker_effect(e))
             })
     }) {
@@ -540,7 +542,7 @@ mod effect_support_tests {
             curve_emitter: None,
             emitter_source: None,
             particle_appearance: None,
-            particle_over_life: None,
+            particle_over_life: None, rain_inputs:Default::default(),
             params: Default::default(),
             kind: "invert".into(),
             enabled: false,

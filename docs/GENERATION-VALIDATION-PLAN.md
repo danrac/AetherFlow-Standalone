@@ -2,7 +2,7 @@
 
 ## Target and current evidence
 
-Actual host is an arm64 Mac mini `Mac16,10`, Apple M4, 10 GPU cores, 32 GB unified memory, Metal supported, macOS 26.5.2 (25F84). At audit start the system volume had about 34 GiB available. Read-only volume checks showed `/Volumes/FrameFusion_B` at 847 GiB available and `/Volumes/FrameFusion_C` at 865 GiB available (both 931 GiB reported capacity). `/Volumes/FrameFusion` reported 151 GiB available. No target volume was designated, write-tested, or performance-tested. No production assets, model installs, or existing configuration were used for these measurements.
+Actual host is an arm64 Mac mini `Mac16,10`, Apple M4, 10 GPU cores, 32 GB unified memory, Metal supported, macOS 26.5.2 (25F84). At audit start the system volume had about 34 GiB available. Read-only volume checks showed `<local path omitted>` at 847 GiB available and `<local path omitted>` at 865 GiB available (both 931 GiB reported capacity). `<local path omitted>` reported 151 GiB available. No target volume was designated, write-tested, or performance-tested. No production assets, model installs, or existing configuration were used for these measurements.
 
 | When and workload | Wall time | Memory evidence and scope |
 | --- | --- | --- |

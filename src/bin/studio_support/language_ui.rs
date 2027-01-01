@@ -79,6 +79,14 @@ impl Studio {
         self.captions.inference.runtime_check = None;
     }
 
+    pub(crate) fn caption_runtime_readiness(
+        &mut self,
+        ctx: &egui::Context,
+    ) -> Option<language::RuntimeStatus> {
+        self.ensure_caption_runtime_readiness(ctx);
+        self.captions.inference.runtime
+    }
+
     fn ensure_caption_runtime_readiness(&mut self, ctx: &egui::Context) {
         let state = &mut self.captions.inference;
         if state.runtime.is_none() && state.runtime_check.is_none() {

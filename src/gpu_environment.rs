@@ -268,7 +268,8 @@ fn pipelines(context: Arc<GpuContext>) -> Result<Arc<Pipelines>> {
 /// Decode an authored environment and compute its SH/reflection inputs on GPU.
 /// `environment::load_scene` remains the independent CPU/reference path.
 pub fn load_scene(doc: &Document) -> Result<GpuEnvironment> {
-    let Some(settings) = lighting::light(doc).environment else {
+    let passes = crate::scene_render_settings::effective(doc);
+    let Some(settings) = lighting::light(doc).environment.filter(|_| passes.environment_diffuse || passes.environment_reflections) else {
         return Ok(GpuEnvironment {
             coefficients: [[0.0; 3]; 9],
             reflection: None,
@@ -319,7 +320,7 @@ pub fn load_scene(doc: &Document) -> Result<GpuEnvironment> {
         ));
     }
     let pipeline = pipelines(context.clone())?;
-    let reflection_enabled = settings.reflections > 0.0;
+    let reflection_enabled = passes.environment_reflections && settings.reflections > 0.0;
     let reflection_width = if reflection_enabled {
         REFLECTION_WIDTH
     } else {
@@ -448,7 +449,7 @@ pub fn load_scene(doc: &Document) -> Result<GpuEnvironment> {
         .create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("GPU environment SH/reflection preprocessing"),
         });
-    {
+    if passes.environment_diffuse {
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
             label: Some("Project environment to 9-band SH"),
             timestamp_writes: None,
@@ -672,6 +673,23 @@ mod tests {
         });
         source.save(&path).unwrap();
         let doc = environment_fixture(&path);
+        let mut switches = doc.clone();
+        crate::editor::feature(&mut switches, "render-engine-properties.v1");
+        switches.composition_mut().render_engine.final_render.environment_diffuse = false;
+        let reflection_only = load_scene(&switches).unwrap();
+        assert_eq!(reflection_only.coefficients, [[0.;3];9]);
+        assert!(reflection_only.reflection.is_some());
+        switches.composition_mut().render_engine.final_render.environment_reflections = false;
+        let both_off = load_scene(&switches).unwrap();
+        assert_eq!(both_off.coefficients, [[0.;3];9]);
+        assert!(both_off.reflection.is_none());
+        switches.composition_mut().render_engine.final_render.environment_diffuse = true;
+        let diffuse_only = load_scene(&switches).unwrap();
+        assert!(diffuse_only.coefficients.iter().flatten().any(|v|v.abs()>0.001));
+        assert!(diffuse_only.reflection.is_none());
+        let legacy_preview = crate::scene_render_settings::preview(|| load_scene(&switches)).unwrap();
+        assert!(legacy_preview.reflection.is_some());
+        assert_eq!(diffuse_only.coefficients, legacy_preview.coefficients);
         let actual = load_scene(&doc).unwrap();
         let (expected_coefficients, expected_reflection) = environment::load_scene(&doc).unwrap();
         let coefficient_error = actual

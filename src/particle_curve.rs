@@ -2,7 +2,7 @@
 //! project model; workers receive only the resolved particle positions.
 
 use crate::{
-    document::{Document, Effect, Layer, ParticleCurveDistribution, Time},
+    document::{Document, Effect, Layer, ParticleCurveDistribution, PathGeometryV1, Time},
     particle_core::{ParticleError, ParticleState},
     path_geometry::{ArcLengthTable, Path},
 };
@@ -25,6 +25,8 @@ struct BindingFingerprint<'a> {
     composition: (&'a str, u32, u32, Time),
     curve: &'a crate::document::ParticleCurveEmitter,
     geometry: &'a crate::document::PathGeometryV1,
+    #[serde(skip_serializing_if="Option::is_none")]
+    instance_modifiers: Option<&'a [crate::shape_contents::Modifier]>,
     ancestry: Vec<LayerBinding<'a>>,
 }
 
@@ -93,6 +95,7 @@ pub fn binding_fingerprint_sha256(
         ),
         curve: binding,
         geometry,
+        instance_modifiers:source.path_style.as_ref().and_then(|s|s.instance_geometry_modifiers.as_deref()),
         ancestry,
     };
     let bytes = serde_json::to_vec(&input)
@@ -164,9 +167,6 @@ pub fn states_at(
         .find(|item| item.id == source_id)
         .and_then(|item| item.path_geometry.as_ref())
         .ok_or_else(|| "Curve emitter source has no path geometry".to_owned())?;
-    let local_path = path_item
-        .as_path()
-        .map_err(|_| "Curve emitter path geometry is invalid".to_owned())?;
 
     if let Some(reference) = effect
         .simulation_bake
@@ -239,7 +239,7 @@ pub fn states_at(
         doc,
         target_layer_id,
         binding,
-        &local_path,
+        path_item,
         &system,
         frame.particles,
         time,
@@ -253,7 +253,7 @@ fn apply_binding_to_states(
     doc: &Document,
     target_layer_id: &str,
     binding: &crate::document::ParticleCurveEmitter,
-    local_path: &Path,
+    geometry: &PathGeometryV1,
     system: &crate::particle_core::ParticleSystem,
     states: Vec<ParticleState>,
     query_time: Time,
@@ -269,7 +269,11 @@ fn apply_binding_to_states(
     // Keep only the most recently used table. Particle states are sorted by
     // birth time, so this reuses the table across a burst while bounding the
     // cache to one (potentially subdivided) path.
-    let mut cached_table: Option<(crate::parenting::Matrix, ArcLengthTable)> = None;
+    let animated=crate::shape_contents::effective_modifiers(geometry,source).iter().any(|m|m.enabled&&!m.tracks.is_empty());
+    let evaluate_path=|time|crate::shape_contents::instance_path_at(geometry,source,time)
+        .map_err(|_|"Curve emitter path geometry is invalid".to_owned());
+    let static_path=if animated{None}else{Some(evaluate_path(query_time)?.ok_or_else(||"Curve emitter Shape path was completely trimmed".to_owned())?)};
+    let mut cached_table: Option<(crate::parenting::Matrix, Option<Time>, ArcLengthTable)> = None;
     let mut measurements = 0usize;
     if states.is_empty() {
         // Report a degenerate authored source even when the current query has
@@ -280,7 +284,9 @@ fn apply_binding_to_states(
             crate::parenting::world(doc, source, query_time)
                 .map_err(|_| "Curve emitter source transform is invalid".to_owned())?,
         );
-        let path = transform_path(local_path, matrix)?;
+        let sampled=if let Some(p)=&static_path{Some(p.clone())}else{evaluate_path(query_time)?};
+        let Some(sampled)=sampled else{return Ok(vec![])};
+        let path = transform_path(&sampled, matrix)?;
         ArcLengthTable::measure(&path, ARC_TOLERANCE)
             .map_err(|error| format!("Curve emitter path is unavailable: {error}"))?;
         measurements = 1;
@@ -299,18 +305,21 @@ fn apply_binding_to_states(
         );
         if cached_table
             .as_ref()
-            .is_none_or(|(cached_matrix, _)| *cached_matrix != matrix)
+            .is_none_or(|(cached_matrix,cached_time,_)| *cached_matrix != matrix || *cached_time!=animated.then_some(state.birth_time))
         {
             if measurements >= MAX_PATH_MEASUREMENTS_PER_QUERY {
                 return Err("Curve emitter path-measurement budget exceeded".into());
             }
-            let path = transform_path(local_path, matrix)?;
+            let sampled=if let Some(p)=&static_path{Some(p.clone())}else{evaluate_path(state.birth_time)?};
+            // A fully trimmed animated source emits nothing at that birth.
+            let Some(sampled)=sampled else{cached_table=None;continue;};
+            let path = transform_path(&sampled, matrix)?;
             let table = ArcLengthTable::measure(&path, ARC_TOLERANCE)
                 .map_err(|error| format!("Curve emitter path is unavailable: {error}"))?;
-            cached_table = Some((matrix, table));
+            cached_table = Some((matrix, animated.then_some(state.birth_time), table));
             measurements += 1;
         }
-        let table = &cached_table.as_ref().expect("table inserted above").1;
+        let table = &cached_table.as_ref().expect("table inserted above").2;
         let progress = match binding.distribution {
             ParticleCurveDistribution::Even => {
                 let count = system
@@ -439,14 +448,11 @@ pub fn build_bake_cancellable(
         .and_then(|id| doc.assets.iter().find(|asset| asset.id == id))
         .and_then(|asset| asset.path_geometry.as_ref())
         .ok_or_else(|| "Curve emitter source has no path geometry".to_owned())?;
-    let local_path = geometry
-        .as_path()
-        .map_err(|_| "Curve emitter path geometry is invalid".to_owned())?;
     states = apply_binding_to_states(
         doc,
         target_layer_id,
         binding,
-        &local_path,
+        geometry,
         &system,
         states,
         range_start,
@@ -487,7 +493,7 @@ pub fn build_bake_cancellable(
     Ok((bake, binding_fingerprint))
 }
 
-fn transform_path(path: &Path, matrix: crate::parenting::Matrix) -> Result<Path, String> {
+pub(crate) fn transform_path(path: &Path, matrix: crate::parenting::Matrix) -> Result<Path, String> {
     let mut result = path.clone();
     for cubic in &mut result.cubics {
         cubic.p0 = crate::parenting::point(matrix, cubic.p0);
@@ -559,6 +565,7 @@ mod tests {
         doc.assets.push(ProjectItem {
             path_geometry: Some(PathGeometryV1 {
                 version: 1,
+                geometry_modifiers: vec![],
                 closed: false,
                 points: vec![
                     [0.0, 0.0],

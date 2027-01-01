@@ -1,0 +1,39 @@
+{
+  "format": "aetherflow.agent",
+  "schemaVersion": 1,
+  "id": "design-brief-interpreter",
+  "version": "1.0.0",
+  "name": "Design Brief Interpreter (Experimental)",
+  "description": "Read-only brief interpretation with curated design context e7dc88e77c752586e4f9642f32aee0e55cd12dd34542ac59130e123f8cf05a08",
+  "role": "Design Brief Interpreter",
+  "model": "qwen2.5-coder:7b",
+  "tools": [
+    "composition.inspect",
+    "layer.inspect",
+    "text.bounds"
+  ],
+  "permissions": {
+    "rename": false,
+    "geometry": false,
+    "compositionSettings": false,
+    "createCompositions": false,
+    "textAssets": false,
+    "lowerThirds": false
+  },
+  "inputTypes": [
+    "compositionRef",
+    "layerRef",
+    "assetRef",
+    "data"
+  ],
+  "outputTypes": [
+    "compositionRef",
+    "text",
+    "data"
+  ],
+  "maxSteps": 8,
+  "maxRecoveries": 2,
+  "timeoutSeconds": 300,
+  "approval": "always",
+  "validation": "latestScratch"
+}

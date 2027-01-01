@@ -36,15 +36,155 @@ impl VideoSettings {
             && [12, 24].contains(&self.fps)
     }
 }
+/// Authored image-model selection. Missing selection keeps the existing application default.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ImageWorkflow {
+    Flux2Klein,
+    LegacyPackage,
+    ZImageTurbo,
+}
+#[derive(Clone, Copy, Debug)]
+pub struct ResolutionLimits {
+    pub min_side: u32,
+    pub max_side: u32,
+    pub multiple: u32,
+    pub max_pixels: u64,
+    pub fixed: Option<(u32, u32)>,
+    pub allowed_shapes: &'static [(u32, u32)],
+}
+impl ResolutionLimits {
+    pub fn accepts(self, width: u32, height: u32) -> bool {
+        if let Some(shape) = self.fixed {
+            return (width, height) == shape;
+        }
+        if !self.allowed_shapes.is_empty() {
+            return self.allowed_shapes.contains(&(width, height));
+        }
+        (self.min_side..=self.max_side).contains(&width)
+            && (self.min_side..=self.max_side).contains(&height)
+            && width.is_multiple_of(self.multiple)
+            && height.is_multiple_of(self.multiple)
+            && u64::from(width) * u64::from(height) <= self.max_pixels
+    }
+    pub fn description(self) -> String {
+        if let Some((width, height)) = self.fixed {
+            return format!("This workflow is fixed at {width} × {height} pixels.");
+        }
+        if !self.allowed_shapes.is_empty() {
+            return "This legacy package supports only 128 × 128 and 512 × 512 pixels.".into();
+        }
+        format!(
+            "Each side: {}–{} pixels, multiples of {}. Maximum {} pixels total.",
+            self.min_side, self.max_side, self.multiple, self.max_pixels
+        )
+    }
+}
+#[derive(Clone, Copy, Debug)]
+pub struct ImageProvider {
+    pub id: ImageWorkflow,
+    pub label: &'static str,
+    pub blocked_reason: Option<&'static str>,
+    pub resolutions: &'static [(u32, u32)],
+}
+pub const IMAGE_PROVIDERS: [ImageProvider; 3] = [
+    ImageProvider { id: ImageWorkflow::Flux2Klein, label: "FLUX.2 Klein 4B · MLX Metal", blocked_reason: None, resolutions: &[(128, 128), (512, 512)] },
+    ImageProvider { id: ImageWorkflow::LegacyPackage, label: "Legacy Image Generator package", blocked_reason: None, resolutions: &[(128, 128), (512, 512)] },
+    ImageProvider { id: ImageWorkflow::ZImageTurbo, label: "Z-Image Turbo · unavailable", blocked_reason: Some("Z-Image Turbo has no accepted standalone GPU image workflow. Installing model files alone does not enable generation."), resolutions: &[] },
+];
+pub fn effective_image_workflow(settings: &Settings) -> R<ImageWorkflow> {
+    if let Some(workflow) = settings.image_workflow {
+        return Ok(workflow);
+    }
+    Ok(match crate::runtime_locations::selected_image_provider()? {
+        crate::runtime_locations::ImageProvider::Flux2Klein => ImageWorkflow::Flux2Klein,
+        crate::runtime_locations::ImageProvider::LegacySelectedPackage => {
+            ImageWorkflow::LegacyPackage
+        }
+    })
+}
+pub fn image_resolution_limits(workflow: ImageWorkflow) -> ResolutionLimits {
+    ResolutionLimits {
+        min_side: 128,
+        max_side: 1024,
+        multiple: 16,
+        max_pixels: 1_048_576,
+        fixed: None,
+        allowed_shapes: if workflow == ImageWorkflow::LegacyPackage {
+            &[(128, 128), (512, 512)]
+        } else {
+            &[]
+        },
+    }
+}
+pub fn image_shape_ready(settings: &Settings) -> bool {
+    effective_image_workflow(settings).is_ok_and(|workflow| {
+        workflow != ImageWorkflow::ZImageTurbo
+            && image_resolution_limits(workflow).accepts(settings.width, settings.height)
+    })
+}
+pub fn image_workflow_ready(workflow: ImageWorkflow) -> R<()> {
+    let provider = match workflow {
+        ImageWorkflow::Flux2Klein => crate::runtime_locations::ImageProvider::Flux2Klein,
+        ImageWorkflow::LegacyPackage => {
+            crate::runtime_locations::ImageProvider::LegacySelectedPackage
+        }
+        ImageWorkflow::ZImageTurbo => {
+            return Err(IMAGE_PROVIDERS[2].blocked_reason.unwrap().into())
+        }
+    };
+    let resolved = crate::runtime_locations::resolve_image_provider_for(provider)?;
+    if let crate::runtime_locations::ResolvedImageProvider::LegacySelectedPackage {
+        package_root,
+        ..
+    } = resolved
+    {
+        if !operation_available(&package_root, "image_generate") {
+            return Err("The selected legacy package has no accepted GPU image operation.".into());
+        }
+    }
+    Ok(())
+}
+pub fn video_resolution_limits(workflow: VideoWorkflow) -> ResolutionLimits {
+    ResolutionLimits {
+        min_side: 128,
+        max_side: 832,
+        multiple: if workflow == VideoWorkflow::WanFast {
+            32
+        } else {
+            16
+        },
+        max_pixels: 832 * 480,
+        fixed: if workflow == VideoWorkflow::OneToAll13bV1 {
+            Some((384, 512))
+        } else {
+            None
+        },
+        allowed_shapes: &[],
+    }
+}
+fn bounded_video_frame_limit(workflow: VideoWorkflow, width: u32, height: u32) -> Option<u32> {
+    if !video_resolution_limits(workflow).accepts(width, height) {
+        return None;
+    }
+    let pixels = u64::from(width) * u64::from(height);
+    let (small, medium) = if workflow == VideoWorkflow::WanFast {
+        (416 * 256, 640 * 384)
+    } else {
+        (416 * 240, 640 * 368)
+    };
+    Some(if pixels <= small {
+        65
+    } else if pixels <= medium {
+        49
+    } else {
+        33
+    })
+}
 /// The quality presets and workload caps are mirrored by the offline worker.
 pub const WAN_RESOLUTIONS: [(u32, u32); 3] = [(416, 240), (640, 368), (832, 480)];
 pub fn wan_frame_limit(width: u32, height: u32) -> Option<u32> {
-    match (width, height) {
-        (128, 128) | (416, 240) => Some(65),
-        (640, 368) => Some(49),
-        (832, 480) => Some(33),
-        _ => None,
-    }
+    bounded_video_frame_limit(VideoWorkflow::WanLegacy, width, height)
 }
 pub fn wan_settings_ready(settings: &Settings) -> bool {
     settings.valid()
@@ -199,12 +339,7 @@ pub fn video_frame_limit_for(
     height: u32,
 ) -> Option<u32> {
     match video_provider(kind, settings)?.id {
-        VideoWorkflow::WanFast => match (width, height) {
-            (416, 256) => Some(65),
-            (640, 384) => Some(49),
-            (832, 480) => Some(33),
-            _ => None,
-        },
+        VideoWorkflow::WanFast => bounded_video_frame_limit(VideoWorkflow::WanFast, width, height),
         VideoWorkflow::WanLegacy => wan_frame_limit(width, height),
         VideoWorkflow::OneToAll13bV1 => ((width, height) == (384, 512)).then_some(25),
     }
@@ -435,6 +570,8 @@ pub struct Settings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub video_workflow: Option<VideoWorkflow>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_workflow: Option<ImageWorkflow>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub motion: Option<MotionSettings>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reference_subject_bbox: Option<[f64; 4]>,
@@ -455,6 +592,7 @@ impl Default for Settings {
             versions: vec![],
             video: None,
             video_workflow: None,
+            image_workflow: None,
             motion: None,
             reference_subject_bbox: None,
             reference_pose_mode: ReferencePoseMode::Automatic,
@@ -478,12 +616,10 @@ impl Settings {
                 .as_ref()
                 .is_none_or(ImportedReferencePose::valid)
             && self.prompt.len() <= 4096
-            && self.width >= 128
-            && self.height >= 128
-            && self.width <= 1024
-            && self.height <= 1024
-            && self.width.is_multiple_of(16)
-            && self.height.is_multiple_of(16)
+            // Authored values may be temporarily outside a model's launch envelope.
+            // Keep typed dimensions in the project; backend admission reports the limit.
+            && (1..=4096).contains(&self.width)
+            && (1..=4096).contains(&self.height)
             && self.versions.len() <= 64
             && self.versions.iter().all(|v| {
                 !v.asset.is_empty()
@@ -549,11 +685,11 @@ const FLUX_NODE_ADAPTERS: [(&str, &[u8]); 3] = [
     ),
 ];
 const FLUX_NODE_NETWORK_PROFILE: &str = "(version 1) (allow default) (deny network*)";
-const FLUX_NODE_SHAPES: [(u32, u32); 2] = [(128, 128), (512, 512)];
+
 pub(crate) const QUALIFIED_FLUX_NODE_SOURCE_DIGESTS: [(&str, &str); 4] = [
     (
         "flux_node_worker.py",
-        "91d9e7180fc29a8894531e5befacaf579e9d318b11d2259fb241747ff433b489",
+        "6cbe46c147077cc41048b6fbd50a145efd78842129daa7ce35463e008151438a",
     ),
     (
         "storyboard_flux.py",
@@ -948,12 +1084,12 @@ impl Job {
                     return Err("The bound MFLUX virtual environment is unavailable".into());
                 }
                 crate::runtime_locations::validate_flux_job_binding(&model_root, venv_root)?;
-                if !FLUX_NODE_SHAPES.contains(&(
+                if !image_resolution_limits(ImageWorkflow::Flux2Klein).accepts(
                     request["width"].as_u64().unwrap_or_default() as u32,
                     request["height"].as_u64().unwrap_or_default() as u32,
-                )) {
+                ) {
                     return Err(
-                        "FLUX supports only its explicitly qualified 128×128 and 512×512 shapes"
+                        "FLUX dimensions must be 128–1024 pixels per side, multiples of 16, at most 1,048,576 pixels"
                             .into(),
                     );
                 }
@@ -1219,6 +1355,7 @@ pub fn workflow_prompt(doc: &Document, workflow: &str, node: &str) -> R<String> 
         .iter()
         .find(|n| n.id == node)
         .ok_or("Generator missing")?;
+    if n.muted{return Err("Generator node is muted".into());}
     let s = n.generation.as_ref().ok_or("Not a generator")?;
     if !is_video_kind(&n.kind) {
         return Ok(s.prompt.clone());
@@ -1231,6 +1368,7 @@ pub fn workflow_prompt(doc: &Document, workflow: &str, node: &str) -> R<String> 
         .iter()
         .find(|n| n.id == link.node)
         .ok_or("Text source missing")?;
+    if source.muted{return Err("Text conditioning source is muted".into());}
     if link.port != "Text" || !wf::source_has_port(source, "Text") {
         return Err("Connect an editable Text source to the Text input".into());
     }
@@ -1304,6 +1442,7 @@ pub fn workflow_original_inputs(
         .iter()
         .find(|n| n.id == node)
         .ok_or("Generator missing")?;
+    if generator.muted{return Err("Generator node is muted".into());}
     let settings = generator
         .generation
         .as_ref()
@@ -1334,6 +1473,7 @@ pub fn workflow_original_inputs(
             .iter()
             .find(|n| n.id == link.node)
             .ok_or("Original input node missing")?;
+        if source.muted{return Err("Original conditioning source is muted".into());}
         if source.kind != "object"
             || source.object_layer.is_some()
             || source.instance != wf::Instance::default()
@@ -1408,6 +1548,7 @@ pub fn workflow_settings(doc: &Document, workflow: &str, node: &str) -> R<Settin
         .iter()
         .find(|n| n.id == node)
         .ok_or("Generator missing")?;
+    if n.muted{return Err("Generator node is muted".into());}
     let mut settings = n.generation.clone().ok_or("Not a generator")?;
     settings.prompt = workflow_prompt(doc, workflow, node)?;
     if is_video_kind(&n.kind) {
@@ -1485,7 +1626,25 @@ pub fn start(kind: &str, settings: &Settings, directory: &Path) -> R<Job> {
         return Err("Image conditioning requires FastMetal WAN".into());
     }
     if kind == "image_generate" {
-        return match crate::runtime_locations::resolve_image_provider()? {
+        let workflow = effective_image_workflow(settings)?;
+        if !settings.valid()
+            || !image_resolution_limits(workflow).accepts(settings.width, settings.height)
+        {
+            return Err(format!(
+                "Image dimensions are unsupported by this model. {}",
+                image_resolution_limits(workflow).description()
+            ));
+        }
+        let provider = match workflow {
+            ImageWorkflow::Flux2Klein => crate::runtime_locations::ImageProvider::Flux2Klein,
+            ImageWorkflow::LegacyPackage => {
+                crate::runtime_locations::ImageProvider::LegacySelectedPackage
+            }
+            ImageWorkflow::ZImageTurbo => {
+                return Err(IMAGE_PROVIDERS[2].blocked_reason.unwrap().into())
+            }
+        };
+        return match crate::runtime_locations::resolve_image_provider_for(provider)? {
             crate::runtime_locations::ResolvedImageProvider::LegacySelectedPackage {
                 package_root,
                 ..
@@ -1693,9 +1852,10 @@ fn start_flux_node(
     if !settings.valid() || settings.prompt.trim().is_empty() {
         return Err("Enter a prompt and valid image dimensions".into());
     }
-    if !FLUX_NODE_SHAPES.contains(&(settings.width, settings.height)) {
+    if !image_resolution_limits(ImageWorkflow::Flux2Klein).accepts(settings.width, settings.height)
+    {
         return Err(
-            "FLUX supports only its explicitly qualified 128×128 and 512×512 shapes".into(),
+            "FLUX dimensions must be 128–1024 pixels per side, multiples of 16, at most 1,048,576 pixels".into(),
         );
     }
     if directory.exists() || directory.is_symlink() {
@@ -1720,6 +1880,14 @@ pub fn start_in_package(root: &Path, kind: &str, settings: &Settings, directory:
         || !["image_generate", "hdri_generate"].contains(&kind)
     {
         return Err("Enter a prompt and valid image dimensions".into());
+    }
+    if kind == "hdri_generate"
+        && (!(128..=1024).contains(&settings.width)
+            || !(128..=1024).contains(&settings.height)
+            || !settings.width.is_multiple_of(16)
+            || !settings.height.is_multiple_of(16))
+    {
+        return Err("HDRI dimensions must be 128–1024 pixels per side, multiples of 16".into());
     }
     let (worker, models) = package(root)?;
     let manifest = read_package_manifest(root)?;
@@ -1806,6 +1974,7 @@ pub fn accept(
     editor::feature(&mut next, "project-items.v1");
     editor::feature(&mut next, "media-sources.v1");
     wf::store(&mut next, &book)?;
+    crate::project_folders::organize_workflow_items(doc,&mut next)?;
     next.validate().map_err(|e| e.to_string())?;
     Ok(next)
 }
@@ -1949,6 +2118,7 @@ mod admission_v3_tests {
             versions: vec![],
             video: None,
             video_workflow: None,
+            image_workflow: None,
             motion: None,
             reference_subject_bbox: None,
             reference_pose_mode: ReferencePoseMode::Automatic,
@@ -2124,7 +2294,8 @@ wait "$child"
         assert_eq!(settings, original);
         settings.height = 384;
         assert!(video_settings_ready("wan_fast_video_generate", &settings));
-        assert!(!video_settings_ready("wan_video_generate", &settings));
+        // Both backends support these aligned custom dimensions; their clip caps still differ.
+        assert!(video_settings_ready("wan_video_generate", &settings));
         settings.video.as_mut().unwrap().frames = 53;
         assert!(!video_settings_ready("wan_fast_video_generate", &settings));
         assert!(!video_settings_ready("image_generate", &settings));
@@ -2145,6 +2316,7 @@ wait "$child"
                 fps: 24,
             }),
             video_workflow: Some(VideoWorkflow::OneToAll13bV1),
+            image_workflow: None,
             motion: Some(MotionSettings {
                 start_frame: 127,
                 end_frame: 184,

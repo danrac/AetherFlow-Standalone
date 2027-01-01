@@ -1,4 +1,4 @@
-"""Plan a vertical storyboard and optionally illustrate it offline on FrameFusion_C."""
+"""Plan a vertical storyboard and optionally illustrate it offline on the configured local model library."""
 import argparse
 import fcntl
 import io
@@ -53,7 +53,7 @@ def read_references(paths, staging):
 
 def illustrate(stage, result, ref_paths):
     if not PYTHON.is_file() or PYTHON.parent.parent.resolve() != PYTHON.parent.parent:
-        raise ValueError("The FrameFusion_C FLUX runtime is missing")
+        raise ValueError("The the configured local model library FLUX runtime is missing")
     rows, paths = [], {}
     for index, shot in enumerate(result["shots"], 1):
         path = stage / f"{shot['id']}.png"
@@ -85,10 +85,10 @@ def run_local_worker(filename, request, stage):
 
 def build(destination, prompt, references, draw):
     if destination.exists() or destination.is_symlink() or not destination.is_relative_to(PILOT):
-        raise ValueError("Choose a new storyboard folder under the FrameFusion_C Sugi & Nawa pilot")
+        raise ValueError("Choose a new storyboard folder under the the configured local model library Sugi & Nawa pilot")
     parent = destination.parent
     if parent.resolve(strict=True) != parent or parent.stat().st_dev != VOLUME.stat().st_dev:
-        raise ValueError("Choose an existing folder on FrameFusion_C")
+        raise ValueError("Choose an existing folder on the configured local model library")
     if not prompt.strip() or len(prompt.encode()) > 4000:
         raise ValueError("Enter a storyboard prompt of up to 4,000 bytes")
     with tempfile.TemporaryDirectory(prefix=".storyboard-", dir=parent) as temp:

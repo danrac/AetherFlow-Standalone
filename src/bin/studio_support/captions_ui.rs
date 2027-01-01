@@ -78,7 +78,7 @@ pub(super) fn publish(
     for cue in &track.cues {
         let mut draft = track.style.clone();
         draft.source = None;
-        draft.content = track.layout.text(&cue.text);
+        draft.set_content(track.layout.text(&cue.text));
         let existing = track
             .published
             .get(&cue.id)
@@ -165,6 +165,72 @@ pub(super) fn publish(
     Ok(doc)
 }
 impl Studio {
+    pub(super) fn active_story_caption_approval(
+        &self,
+        composition: &str,
+    ) -> Option<&super::creative_assistant::ApprovedArtifact> {
+        self.creative_assistant.contexts.iter().find_map(|context| {
+            context.bookmark.as_ref().filter(|bookmark| {
+                bookmark.composition_id == composition && bookmark.story.is_some()
+            })
+        })
+    }
+
+    fn export_saved_srt(
+        &self,
+        snapshot: &aetherflow_headless::session::Snapshot,
+        track: &Track,
+    ) -> Result<Option<std::path::PathBuf>, String> {
+        use aetherflow_headless::agents::story_captions;
+        let composition = snapshot.document.composition();
+        let current = || {
+            !self.inspector_field_dirty
+                && self.session.session_id() == snapshot.session_id
+                && self.session.revision() == snapshot.revision
+                && self.session.document().composition().id == composition.id
+        };
+        if !current() {
+            return Err("Finish the current edit and reopen the export for the active composition.".into());
+        }
+        let srt = if let Some(approval) = self.active_story_caption_approval(&composition.id) {
+            let story = approval.story.as_ref().ok_or("The saved story approval is missing.")?;
+            approval.composition(&snapshot.document)
+                .ok_or("The active cut changed since approval. Restore or approve the current cut before exporting.")?;
+            if !track.cues.is_empty() && !story.cues.is_empty() {
+                return Err("This cut has both approved story captions and a separate saved caption track. Review the two sets before exporting a sidecar.".into());
+            }
+            if story.cues.is_empty() && !track.cues.is_empty() && !story_captions::has_native_layers(composition) {
+                captions::srt(&track.cues)
+            } else {
+                story_captions::approved_srt(&snapshot.document, &story.cues)?
+            }
+        } else {
+            if story_captions::has_native_layers(composition) {
+                return Err("Open the conversation with the approved cut before exporting its captions.".into());
+            }
+            if track.cues.is_empty() {
+                return Err("No saved captions to export.".into());
+            }
+            captions::srt(&track.cues)
+        };
+        let Some(path) = self.file_dialog()
+            .add_filter("Subtitles", &["srt"])
+            .set_file_name("captions.srt")
+            .save_file()
+        else {
+            return Ok(None);
+        };
+        if !current() {
+            return Err("The active composition changed. Review it before exporting again.".into());
+        }
+        if !path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("srt")) {
+            return Err("Choose a filename ending in .srt.".into());
+        }
+        storage::atomic_write_new(&path, srt.as_bytes())
+            .map_err(|error| format!("Choose an unused SRT filename. {error}"))?;
+        Ok(Some(path))
+    }
+
     pub(super) fn captions_ui(&mut self, ctx: &egui::Context) {
         self.poll_caption_language(ctx);
         if !self.captions.open {
@@ -176,7 +242,15 @@ impl Studio {
             let context=(snap.session_id,snap.revision,snap.document.composition().id.clone());
             if self.captions.context.as_ref()!=Some(&context){self.captions.context=Some(context);self.captions.source=captions::srt(&track.cues);self.captions.style=track.style.clone();self.captions.layout=track.layout.clone();self.captions.replace_manual=false;}
             self.caption_language_controls(ui,&track);
-            ui.label(format!("{} · {} captions",snap.document.composition().name,track.cues.len()));
+            let composition = snap.document.composition();
+            let approval = self.active_story_caption_approval(&composition.id)
+                .and_then(|bookmark| bookmark.story.as_ref());
+            let story_caption_count = approval.map_or(0, |story| story.cues.len());
+            let has_story_layers = aetherflow_headless::agents::story_captions::has_native_layers(composition);
+            if story_caption_count > 0 || has_story_layers {
+                ui.small("Approved story captions are editable on the timeline. Export saved SRT uses the active cut’s verified cues.");
+            }
+            ui.label(format!("{} · {} saved track cues", composition.name, track.cues.len()));
             ui.small("Plain-text SRT · composition-relative timing · up to 64 non-overlapping cues");
             if ui.button("Import SRT…").clicked(){if let Some(path)=self.file_dialog().add_filter("Subtitles",&["srt"]).pick_file(){
                 let result=(||->Result<Vec<captions::Cue>,String>{use std::io::Read;let mut text=String::new();std::fs::File::open(path).map_err(|e|e.to_string())?.take(1_048_577).read_to_string(&mut text).map_err(|e|e.to_string())?;captions::parse_srt(&text)})();
@@ -205,9 +279,16 @@ impl Studio {
                         match result{Ok(doc)=>self.replace_project(doc),Err(e)=>self.status=e}
                     },Err(e)=>self.status=e}
                 }
-                if ui.add_enabled(!track.cues.is_empty(),egui::Button::new("Export saved SRT…")).clicked(){if let Some(path)=self.file_dialog().add_filter("Subtitles",&["srt"]).set_file_name("captions.srt").save_file(){
-                    self.status=match std::fs::write(path,captions::srt(&track.cues)){Ok(())=>"Saved caption data exported".into(),Err(e)=>e.to_string()};
-                }}
+                if ui.add_enabled(
+                    !track.cues.is_empty() || story_caption_count > 0 || has_story_layers,
+                    egui::Button::new("Export saved SRT…"),
+                ).clicked() {
+                    match self.export_saved_srt(&snap, &track) {
+                        Ok(Some(path)) => self.status = format!("Caption sidecar exported to {}", path.display()),
+                        Ok(None) => {}
+                        Err(error) => self.status = error,
+                    }
+                }
             });
             ui.small("Publishing is one undoable edit. Existing keys and manual changes are protected by default. Font panel edits stay available after publication. Language analysis is offline and requires the separate language package.");
             ui.label(&self.status);

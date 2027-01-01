@@ -9,6 +9,8 @@ use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 pub const EXT: &str = "org.aetherflow.node-graphs";
+pub const MAX_COMPILED_NODES: usize = 256;
+pub const EXPANDED_GRAPH_FEATURE: &str = "expanded-node-graph-capacity.v1";
 const GPU_NODE_CACHE_BUDGET_BYTES: u64 = 512 * 1024 * 1024;
 // A node can be evaluating while its cached inputs are still live. Reserve
 // room for the output plus two pass-local RGBA32F surfaces before starting a
@@ -81,6 +83,10 @@ pub fn preflight_composition_input_at(
             target_composition,
             "target composition not found",
         ));
+    }
+    if crate::glb_import::has_assembly(doc,source){
+        return Err(error("UNSUPPORTED_FEATURE",source,
+            "Add the 3D assembly to the Timeline; a single Item Input cannot represent its editable scene children"));
     }
     let parent = target_composition;
     if !doc.compositions.iter().any(|c| c.id == source) {
@@ -854,6 +860,10 @@ pub fn store(doc: &mut Document, graph: &Graph) {
 /// Store a graph against its canonical composition ID without changing the
 /// document's active composition.
 pub fn store_for_composition(doc: &mut Document, composition: &str, graph: &Graph) {
+    if graph.nodes.len()>32 {crate::editor::feature(doc,EXPANDED_GRAPH_FEATURE);}
+    if graph.nodes.iter().any(|n|n.kind=="composite" && crate::document::expanded_blend_mode(&n.mode)) {
+        crate::editor::feature(doc, crate::document::EXPANDED_BLEND_FEATURE);
+    }
     if graph
         .nodes
         .iter()
@@ -865,6 +875,7 @@ pub fn store_for_composition(doc: &mut Document, composition: &str, graph: &Grap
     if graph.nodes.iter().any(|n| n.maps.is_some()) {
         crate::editor::feature(doc, "texture-maps.v1");
     }
+    if graph.nodes.iter().any(|n|n.maps.as_ref().is_some_and(|m|m.relief.is_some())){crate::editor::feature(doc,crate::texture_maps::RELIEF_FEATURE);}
     if graph
         .nodes
         .iter()
@@ -1213,6 +1224,7 @@ pub fn validate(doc: &Document) -> Result<()> {
         {
             return Err(error("MISSING_FEATURE", id, "texture-maps.v1 required"));
         }
+        if graph.nodes.iter().any(|n|n.maps.as_ref().is_some_and(|m|m.relief.is_some()))&&!doc.required_features.iter().any(|f|f==crate::texture_maps::RELIEF_FEATURE){return Err(error("MISSING_FEATURE",id,"texture-maps-multiscale-relief.v1 required"));}
         if graph.nodes.iter().any(|node| {
             node.kind == "layer_input"
                 || (!node.layer_inputs.is_empty() && node.kind == "composition_stack")
@@ -1242,9 +1254,10 @@ pub fn validate(doc: &Document) -> Result<()> {
                 "Timeline Stack requires composition-stack.v1",
             ));
         }
-        if graph.nodes.len() > 32 {
-            return Err(error("LIMIT_EXCEEDED", id, "graph node budget exceeded"));
+        if graph.nodes.len() > MAX_COMPILED_NODES {
+            return Err(error("LIMIT_EXCEEDED", id, "Compiled graph exceeds 256 node records; split it into smaller live texture compositions"));
         }
+        if graph.nodes.len()>32&&!doc.required_features.iter().any(|f|f==EXPANDED_GRAPH_FEATURE){return Err(error("MISSING_FEATURE",id,"Expanded node graph requires expanded-node-graph-capacity.v1"));}
         let mut ids = BTreeSet::new();
         for n in &graph.nodes {
             if n.id.is_empty()
@@ -1446,6 +1459,9 @@ pub fn validate(doc: &Document) -> Result<()> {
                     &n.id,
                     "Curve and alpha-weighted particle emitters require a layer source",
                 ));
+            }
+            if n.kind == "composite" && crate::document::expanded_blend_mode(&n.mode) && !doc.required_features.iter().any(|f|f == crate::document::EXPANDED_BLEND_FEATURE) {
+                return Err(error("MISSING_FEATURE", &n.id, "expanded-blend-modes.v1 required"));
             }
             if n.kind == "composite" && !crate::document::BLEND_MODES.contains(&n.mode.as_str()) {
                 return Err(error("INVALID_GRAPH", &n.id, "invalid composite mode"));
@@ -2083,6 +2099,24 @@ pub fn new_node(graph: &Graph, kind: &str) -> Node {
         ],
     }
 }
+// Count connected nodes once even if several consumers share a cached input.
+// Validation still checks the complete graph, including disconnected nodes.
+fn cpu_reachable_node_count(graph: &Graph, root: &str) -> usize {
+    let mut pending = vec![root];
+    let mut seen = BTreeSet::new();
+    while let Some(id) = pending.pop() {
+        if !seen.insert(id) {
+            continue;
+        }
+        if let Some(node) = graph.nodes.iter().find(|node| node.id == id) {
+            pending.extend(node.source.as_deref());
+            pending.extend(node.secondary.as_deref());
+            pending.extend(node.layer_inputs.iter().map(|binding| binding.node_id.as_str()));
+        }
+    }
+    seen.len()
+}
+
 pub(crate) fn render_cancelable(
     doc: &Document,
     time: Time,
@@ -2092,11 +2126,12 @@ pub(crate) fn render_cancelable(
     render::check_cancelled(cancelled)?;
     let graph = get(doc).unwrap();
     let composition = doc.composition();
-    // The CPU reference evaluator materializes a full Image for every cached
-    // graph node. Keep its historical working-set bound here, where it applies
-    // to an actual CPU allocation, rather than rejecting otherwise valid
-    // documents before the resident GPU renderer can apply its own admission.
-    let cpu_working_pixels = (graph.nodes.len() as u128)
+    // The CPU reference evaluator materializes a full Image for each cached
+    // node reachable from this output, not for disconnected branches. Keep the
+    // same historical pixel bound (and conservatively count all linked inputs)
+    // so unused material map ports cannot consume an imaginary CPU allocation.
+    let output = graph.nodes.iter().find(|n| n.kind == "output").unwrap();
+    let cpu_working_pixels = (cpu_reachable_node_count(&graph, &output.id) as u128)
         .saturating_mul(composition.width as u128)
         .saturating_mul(composition.height as u128);
     if cpu_working_pixels > 16_777_216 {
@@ -2106,7 +2141,6 @@ pub(crate) fn render_cancelable(
             "CPU reference graph image budget exceeded",
         ));
     }
-    let output = graph.nodes.iter().find(|n| n.kind == "output").unwrap();
     let mut cache = BTreeMap::new();
     let image = node(doc, &graph, &output.id, time, depth, &mut cache, cancelled)?;
     render::check_cancelled(cancelled)?;
@@ -2344,7 +2378,7 @@ pub(crate) fn canonical_preview_document(doc: &Document) -> Result<Option<Docume
         .filter(|layer| {
             layer.camera.is_none()
                 && layer.light.is_none()
-                && layer.kind != "null"
+                && (layer.kind != "null" || crate::mograph3d::generator(layer))
                 && source_output(doc, &layer.id).is_some()
         })
         .collect::<Vec<_>>();
@@ -2357,7 +2391,7 @@ pub(crate) fn canonical_preview_document(doc: &Document) -> Result<Option<Docume
                 }
                 effect.kind == "roto_brush"
                     || (!crate::gpu_effects::is_gpu_effect(&effect.kind)
-                        && !render::is_gpu_particle_effect(&effect.kind))
+                        && effect.kind!=crate::rain_glass::KIND && !render::is_gpu_particle_effect(&effect.kind))
                     || (render::is_gpu_particle_effect(&effect.kind)
                         && (effect.curve_emitter.is_some() || effect.emitter_source.is_some()))
             })
@@ -2383,6 +2417,7 @@ pub(crate) fn canonical_preview_document(doc: &Document) -> Result<Option<Docume
 }
 
 fn target_can_render_unbound_stack(doc: &Document) -> bool {
+    if doc.composition().layers.iter().any(crate::mograph3d::generator){return false;}
     if crate::motion_blur::active(doc) {
         return false;
     }
@@ -2402,7 +2437,7 @@ fn target_can_render_unbound_stack(doc: &Document) -> bool {
                 }
                 effect.kind != "roto_brush"
                     && (crate::gpu_effects::is_gpu_effect(&effect.kind)
-                        || (render::is_gpu_particle_effect(&effect.kind)
+                        || effect.kind==crate::rain_glass::KIND || (render::is_gpu_particle_effect(&effect.kind)
                             && effect.curve_emitter.is_none()
                             && effect.emitter_source.is_none()))
             })
@@ -2773,13 +2808,35 @@ fn gpu_node(
             false
         };
         if !terminal_wave {
-            let output = apply_gpu_chain_with_job_cse(
-                frame,
-                &ordered,
-                inputs,
-                cache,
-                turbulence_domain.as_ref(),
-            )?;
+            let output = if ordered.len()<=crate::gpu_effects::MAX_NATIVE_EFFECT_BATCH {
+                // Legacy paths retain the exact original dispatch.
+                apply_gpu_chain_with_job_cse(frame,&ordered,inputs,cache,turbulence_domain.as_ref())?
+            } else {
+                // Keep the actual effect backend's existing batch limit.
+                // The same resolved order, source clock, target and precision
+                // are retained; no CPU image readback or extra quantization.
+                let mut resident=frame.clone();
+                for chunk in ordered.chunks(crate::gpu_effects::MAX_NATIVE_EFFECT_BATCH) {
+                    render::check_cancelled(inputs.cancelled)?;
+                    let fits=|cse:&crate::gpu_frame_cse::BoundedFrameCse<crate::gpu_frame::GpuFrame>|{
+                        let mut textures=BTreeMap::new();
+                        for value in cache.values(){add_gpu_node_textures(value,&mut textures);}
+                        cse.for_each_frame(|f|add_gpu_frame_texture(f,&mut textures));
+                        add_gpu_frame_texture(&resident,&mut textures);
+                        let live=textures.values().copied().fold(0u64,u64::saturating_add);
+                        let largest=textures.values().copied().max().unwrap_or(0);
+                        live.saturating_add(largest.saturating_mul(GPU_NODE_TRANSIENT_SURFACES))<=GPU_NODE_CACHE_BUDGET_BYTES
+                    };
+                    {
+                        let mut cse=inputs.frame_cse.borrow_mut();
+                        if !fits(&cse){cse.clear();}
+                        if !fits(&cse){return Err(error("LIMIT_EXCEEDED",id,"Long graph effect chain exceeds resident graph working-set budget"))}
+                    }
+                    crate::profile_capture::count("GPU expanded graph effect chunks",1);
+                    resident=apply_gpu_chain_with_job_cse(&resident,chunk,inputs,cache,turbulence_domain.as_ref())?;
+                }
+                resident
+            };
             match &mut value {
                 GpuNodeValue::Image(frame) => *frame = output,
                 GpuNodeValue::LayerContribution { frame, .. } => *frame = output,
@@ -3167,6 +3224,9 @@ fn gpu_node(
                     GpuNodeValue::Image(resize_to_target(frame, target, cancelled)?)
                 }
             } else {
+                if doc.composition().layers.iter().any(|l|crate::mograph3d::generator(l) && crate::evaluate::layer_enabled(l,time)){
+                    return Err(error("GPU_UNSUPPORTED",&node.id,"A shared 3D MoGraph scene requires an unbound Timeline Stack or a mesh Object Input"));
+                }
                 let mut contributions = BTreeMap::new();
                 let mut consumed_nodes = Vec::with_capacity(node.layer_inputs.len());
                 for binding in &node.layer_inputs {
@@ -3236,6 +3296,11 @@ fn gpu_node(
                     }
                     let frame = if let Some(frame) = contributions.get(layer_id) {
                         frame.clone()
+                    } else if crate::mograph::source(layer).is_some() {
+                        // Resolve the complete generated group at its canonical stack slot.
+                        render::at_time_gpu_layer_subset_prevalidated_cancelable(
+                            doc, std::slice::from_ref(&layer.id), time, depth, cancelled,
+                        )?
                     } else {
                         render::gpu_layer_frame_with_matte_target_depth(
                             doc, layer, time, depth, target, cancelled,
@@ -3269,7 +3334,8 @@ fn gpu_node(
                 .iter()
                 .find(|layer| layer.id == layer_id)
                 .ok_or_else(|| error("MISSING_OBJECT", layer_id, "input layer was removed"))?;
-            if !crate::evaluate::layer_active(layer, time) {
+            if !crate::evaluate::layer_active(layer, time)
+                && !(crate::mograph3d::generator(layer) && crate::evaluate::layer_enabled(layer,time)) {
                 let frame = crate::gpu_compositor::GpuCanvas::new(
                     target.extent[0],
                     target.extent[1],
@@ -3298,7 +3364,12 @@ fn gpu_node(
                 // layer. Render only its geometry while resolving camera and
                 // lighting from the owning composition. This preserves the
                 // graph's image-source contract without a CPU raster bridge.
-                let rendered = if node.kind == "source" && layer.scene_3d && layer.matte.is_none() {
+                let rendered = if node.kind == "source" && crate::mograph::source(layer).is_some() {
+                    // Only the resolved group crosses into the image graph.
+                    render::at_time_gpu_layer_subset_prevalidated_cancelable(
+                        doc, std::slice::from_ref(&layer.id), time, depth, cancelled,
+                    ).map(Some)
+                } else if node.kind == "source" && layer.scene_3d && layer.matte.is_none() {
                     crate::scene3d::render_gpu_frame_depth_cancelable(
                         doc,
                         &[layer],
@@ -3382,7 +3453,10 @@ fn gpu_node(
                 render::reject_cpu_frame_worker(effect)?;
                 if effect.enabled {
                     let target_effect = scale_effect_to_target(effect.clone(), target, time);
-                    if render::is_gpu_particle_effect(&effect.kind) {
+                    if effect.kind==crate::rain_glass::KIND{
+                        let frame=match &mut value{GpuNodeValue::Image(f)=>f,GpuNodeValue::LayerContribution{frame,..}=>frame};
+                        *frame=crate::rain_glass::render(doc,&target_effect,frame,time,target,inputs.depth,cancelled)?;
+                    }else if render::is_gpu_particle_effect(&effect.kind) {
                         let shader =
                             render::gpu_particle_shader(&effect.kind)?.ok_or_else(|| {
                                 error(
@@ -3658,6 +3732,12 @@ fn resize_to_target(
 /// project object remains immutable; axis-specific offsets use their exact
 /// axis ratio and scalar radii use the target's documented geometric-mean
 /// pixel spacing for odd extents.
+/// Internal transport controls only, never valid in a saved project. Voronoi
+/// validates authored pixel controls first, then scales for the render target.
+pub(crate) const VORONOI_PREVIEW_SCALES: [&str;3] = [
+    "__afs_voronoi_preview_scale", "__afs_voronoi_preview_scale_x", "__afs_voronoi_preview_scale_y",
+];
+
 pub(crate) fn scale_effect_to_target(
     effect: crate::document::Effect,
     target: render::RenderTarget,
@@ -3698,6 +3778,16 @@ pub(crate) fn scale_effect_to_target(
     let axis_scale = target.axis_pixel_control_scale();
     let manifest_id = crate::plugin_api::external_replacement_for_legacy_effect(&effect.kind)
         .unwrap_or(&effect.kind);
+    if manifest_id == "com.aetherflow.builtin.voronoi-noise"
+        && crate::plugin_api::external_effect_is_enabled(manifest_id)
+    {
+        // Do not validate or clamp downsampled pixel values against authored
+        // minima. The GPU validates the unchanged authored schema first.
+        for (key,value) in VORONOI_PREVIEW_SCALES.into_iter().zip([scale,axis_scale[0],axis_scale[1]]) {
+            effect.params.insert(key.into(),value);
+        }
+        return effect;
+    }
     let manifest = crate::plugin_api::bundled_manifest(manifest_id)
         .cloned()
         .or_else(|| crate::plugin_api::external_effect_manifest(manifest_id))

@@ -126,18 +126,6 @@ impl Studio {
     }
 
     pub(super) fn legacy_node_editor(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            ui.selectable_value(
-                &mut self.authoring.nodes.composition,
-                false,
-                "Layer Effects",
-            );
-            ui.selectable_value(
-                &mut self.authoring.nodes.composition,
-                true,
-                "Composition Graph",
-            );
-        });
         if self.authoring.nodes.composition {
             self.composition_nodes(ui);
             return;

@@ -495,6 +495,8 @@ impl Studio {
                 self.chroma.pick = !self.chroma.pick;
                 self.chroma.key.clear();
             }
+            let bg=view_navigation::source_background(self.session.document(),None);
+            view_navigation::backdrop_button(ui,&mut self.viewer_checker,bg);
             egui::ComboBox::from_id_salt("key-diagnostic")
                 .selected_text(if self.chroma.mode.is_empty() {
                     "Final result"
@@ -533,9 +535,9 @@ impl Studio {
             ui.available_size().max(Vec2::splat(1.)),
             egui::Sense::click(),
         );
-        self.chroma
+        let navigating=self.chroma
             .navigation
-            .interact(ui, viewport, alpha::Tool::Select);
+            .interact_for(ui, viewport, alpha::Tool::Select,"chroma",view_navigation::HandTap::None);
         let texture = self.chroma.texture.unwrap();
         let size = Vec2::new(input.width() as f32, input.height() as f32);
         let fit = (viewport.width() / size.x).min(viewport.height() / size.y);
@@ -543,15 +545,15 @@ impl Studio {
             viewport.center() + self.chroma.navigation.pan,
             size * fit * self.chroma.navigation.zoom,
         );
-        ui.painter()
-            .with_clip_rect(viewport.intersect(ui.clip_rect()))
-            .image(
+        let painter=ui.painter().with_clip_rect(viewport.intersect(ui.clip_rect()));
+        view_navigation::paint_backdrop(&painter,target,view_navigation::backdrop(self.viewer_checker,view_navigation::source_background(self.session.document(),None)));
+        painter.image(
                 texture,
                 target,
                 Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1., 1.)),
                 Color32::WHITE,
             );
-        if self.gpu_device_lost.is_none()
+        if !navigating && self.gpu_device_lost.is_none()
             && self.chroma.pick
             && self.chroma.pending.is_none()
             && response.clicked()

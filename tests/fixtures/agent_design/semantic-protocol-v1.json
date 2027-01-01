@@ -1,0 +1,30 @@
+{
+  "format": "aetherflow.semantic-comparison-protocol",
+  "version": 1,
+  "fixture": "heldout.json",
+  "fixtureSha256": "a35a3fe5de0c9d67f7b6296054993ce446859d50981374f83c8f86922b4b093d",
+  "review": "heldout-review-v1.json",
+  "reviewSha256": "1b703a1eddd60d554854020927072e848f99586fe846e8d471fc9610bd013e4e",
+  "conditions": [
+    "design-brief-interpreter@1.2.0",
+    "design-brief-interpreter@1.3.0"
+  ],
+  "order": "alternate condition order per case",
+  "primary": "exact four-field report agreement on all 40 original labels",
+  "secondary": [
+    "Rust-valid completion",
+    "per-field matches",
+    "per-family matches",
+    "confusion matrices",
+    "clarification balanced accuracy",
+    "sensitivity excluding preflagged 25 and 30",
+    "read-only invariants"
+  ],
+  "promotion": "No edit permissions or autonomous routing promotion in this experiment, irrespective of score",
+  "threshold": {
+    "exactRequired": 40,
+    "validReportsRequired": 40,
+    "mutationsAllowed": 0
+  },
+  "interpretation": "Development-reviewed prototype evaluation; once observed these cases are regression evidence, not fresh held-out evidence. No post-result prompt tuning in this cohort."
+}

@@ -1054,6 +1054,7 @@ mod tests {
     fn native_exact_prefix_parallel_lookup_matches_serial_selector() {
         let cancelled = || false;
         let byte_source = crate::gpu_media::DecodedRaster {
+            source_color: None,
             width: 7,
             height: 1,
             channels: 4,
@@ -1117,6 +1118,7 @@ mod tests {
 
         let float_alpha = [0.0f32, f32::from_bits(1), 0.25, 0.5, 0.25, 0.0, 1.0];
         let float_source = crate::gpu_media::DecodedRaster {
+            source_color: None,
             width: float_alpha.len() as u32,
             height: 1,
             channels: 4,
@@ -1165,6 +1167,7 @@ mod tests {
         );
 
         let zero_source = crate::gpu_media::DecodedRaster {
+            source_color: None,
             width: 2,
             height: 1,
             channels: 4,

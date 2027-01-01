@@ -1,0 +1,489 @@
+{
+  "format": "aetherflow.agent-brief-evaluation",
+  "version": 1,
+  "split": "frozen-heldout-prototype",
+  "scope": "Semantic report only; does not establish visual quality or native edit success",
+  "humanApproved": false,
+  "cases": [
+    {
+      "id": "held-brief-01",
+      "brief": "Keep the supplied speaker-caption rig and prepare alternate presenters without shrinking its glyphs.",
+      "expected": {
+        "intent": "lower_third",
+        "operation": "adapt",
+        "execution": "read_only",
+        "needsClarification": false
+      },
+      "reviewStatus": "independently-agent-authored; human evaluation review pending",
+      "family": "lower_third"
+    },
+    {
+      "id": "held-brief-02",
+      "brief": "Construct a new two-line guest identification strap with its own backing plate.",
+      "expected": {
+        "intent": "lower_third",
+        "operation": "create",
+        "execution": "read_only",
+        "needsClarification": false
+      },
+      "reviewStatus": "independently-agent-authored; human evaluation review pending",
+      "family": "lower_third"
+    },
+    {
+      "id": "held-brief-03",
+      "brief": "Change only the existing interview caption accent to the supplied brand swatch.",
+      "expected": {
+        "intent": "lower_third",
+        "operation": "recolor",
+        "execution": "read_only",
+        "needsClarification": false
+      },
+      "reviewStatus": "independently-agent-authored; human evaluation review pending",
+      "family": "lower_third"
+    },
+    {
+      "id": "held-brief-04",
+      "brief": "Bring the existing speaker name strap in from the side, changing its entrance timing.",
+      "expected": {
+        "intent": "lower_third",
+        "operation": "animate",
+        "execution": "read_only",
+        "needsClarification": false
+      },
+      "reviewStatus": "independently-agent-authored; human evaluation review pending",
+      "family": "lower_third"
+    },
+    {
+      "id": "held-brief-05",
+      "brief": "Explain what an interview chyron represents in this brief.",
+      "expected": {
+        "intent": "lower_third",
+        "operation": "interpret",
+        "execution": "read_only",
+        "needsClarification": false
+      },
+      "reviewStatus": "independently-agent-authored; human evaluation review pending",
+      "family": "lower_third"
+    },
+    {
+      "id": "held-brief-06",
+      "brief": "Prepare regional names from the attached supers template while retaining its typography.",
+      "expected": {
+        "intent": "lower_third",
+        "operation": "adapt",
+        "execution": "read_only",
+        "needsClarification": false
+      },
+      "reviewStatus": "independently-agent-authored; human evaluation review pending",
+      "family": "lower_third"
+    },
+    {
+      "id": "held-brief-07",
+      "brief": "Create a new speaker-name graphic from empty layers rather than modifying the approved rig.",
+      "expected": {
+        "intent": "lower_third",
+        "operation": "create",
+        "execution": "read_only",
+        "needsClarification": false
+      },
+      "reviewStatus": "independently-agent-authored; human evaluation review pending",
+      "family": "lower_third"
+    },
+    {
+      "id": "held-brief-08",
+      "brief": "Restyle only the plate color of the existing presenter identification graphic.",
+      "expected": {
+        "intent": "lower_third",
+        "operation": "recolor",
+        "execution": "read_only",
+        "needsClarification": false
+      },
+      "reviewStatus": "independently-agent-authored; human evaluation review pending",
+      "family": "lower_third"
+    },
+    {
+      "id": "held-brief-09",
+      "brief": "A station logo remains small in the corner of the documentary. Explain its role.",
+      "expected": {
+        "intent": "logo_bug",
+        "operation": "interpret",
+        "execution": "read_only",
+        "needsClarification": false
+      },
+      "reviewStatus": "independently-agent-authored; human evaluation review pending",
+      "family": "logo_bug"
+    },
+    {
+      "id": "held-brief-10",
+      "brief": "Create a new corner network-ident mark, not a score display.",
+      "expected": {
+        "intent": "logo_bug",
+        "operation": "create",
+        "execution": "read_only",
+        "needsClarification": false
+      },
+      "reviewStatus": "independently-agent-authored; human evaluation review pending",
+      "family": "logo_bug"
+    },
+    {
+      "id": "held-brief-11",
+      "brief": "Change only the palette of the existing corner station ident.",
+      "expected": {
+        "intent": "logo_bug",
+        "operation": "recolor",
+        "execution": "read_only",
+        "needsClarification": false
+      },
+      "reviewStatus": "independently-agent-authored; human evaluation review pending",
+      "family": "logo_bug"
+    },
+    {
+      "id": "held-brief-12",
+      "brief": "Animate the corner channel-ident mark with a small entrance.",
+      "expected": {
+        "intent": "logo_bug",
+        "operation": "animate",
+        "execution": "read_only",
+        "needsClarification": false
+      },
+      "reviewStatus": "independently-agent-authored; human evaluation review pending",
+      "family": "logo_bug"
+    },
+    {
+      "id": "held-brief-13",
+      "brief": "Interpret a permanent corner broadcaster mark that must not obscure captions.",
+      "expected": {
+        "intent": "logo_bug",
+        "operation": "interpret",
+        "execution": "read_only",
+        "needsClarification": false
+      },
+      "reviewStatus": "independently-agent-authored; human evaluation review pending",
+      "family": "logo_bug"
+    },
+    {
+      "id": "held-brief-14",
+      "brief": "Adapt the supplied corner logo mark to the revised station identity.",
+      "expected": {
+        "intent": "logo_bug",
+        "operation": "adapt",
+        "execution": "read_only",
+        "needsClarification": false
+      },
+      "reviewStatus": "independently-agent-authored; human evaluation review pending",
+      "family": "logo_bug"
+    },
+    {
+      "id": "held-brief-15",
+      "brief": "Build a small broadcaster identification logo in the upper corner from scratch.",
+      "expected": {
+        "intent": "logo_bug",
+        "operation": "create",
+        "execution": "read_only",
+        "needsClarification": false
+      },
+      "reviewStatus": "independently-agent-authored; human evaluation review pending",
+      "family": "logo_bug"
+    },
+    {
+      "id": "held-brief-16",
+      "brief": "Explain the tiny channel identity mark held over the whole news report.",
+      "expected": {
+        "intent": "logo_bug",
+        "operation": "interpret",
+        "execution": "read_only",
+        "needsClarification": false
+      },
+      "reviewStatus": "independently-agent-authored; human evaluation review pending",
+      "family": "logo_bug"
+    },
+    {
+      "id": "held-brief-17",
+      "brief": "Interpret the small sponsorship disclosure held at the bottom for the full segment.",
+      "expected": {
+        "intent": "legal_footer",
+        "operation": "interpret",
+        "execution": "read_only",
+        "needsClarification": false
+      },
+      "reviewStatus": "independently-agent-authored; human evaluation review pending",
+      "family": "legal_footer"
+    },
+    {
+      "id": "held-brief-18",
+      "brief": "Create a small disclaimer footer with the exact supplied wording.",
+      "expected": {
+        "intent": "legal_footer",
+        "operation": "create",
+        "execution": "read_only",
+        "needsClarification": false
+      },
+      "reviewStatus": "independently-agent-authored; human evaluation review pending",
+      "family": "legal_footer"
+    },
+    {
+      "id": "held-brief-19",
+      "brief": "Change only the color of the existing programme disclosure footer.",
+      "expected": {
+        "intent": "legal_footer",
+        "operation": "recolor",
+        "execution": "read_only",
+        "needsClarification": false
+      },
+      "reviewStatus": "independently-agent-authored; human evaluation review pending",
+      "family": "legal_footer"
+    },
+    {
+      "id": "held-brief-20",
+      "brief": "Animate the visibility of the existing sponsorship disclaimer at the requested times.",
+      "expected": {
+        "intent": "legal_footer",
+        "operation": "animate",
+        "execution": "read_only",
+        "needsClarification": false
+      },
+      "reviewStatus": "independently-agent-authored; human evaluation review pending",
+      "family": "legal_footer"
+    },
+    {
+      "id": "held-brief-21",
+      "brief": "Adapt the supplied disclosure-footer template for the translated wording.",
+      "expected": {
+        "intent": "legal_footer",
+        "operation": "adapt",
+        "execution": "read_only",
+        "needsClarification": false
+      },
+      "reviewStatus": "independently-agent-authored; human evaluation review pending",
+      "family": "legal_footer"
+    },
+    {
+      "id": "held-brief-22",
+      "brief": "Explain the persistent accessibility disclosure line rather than a closing card.",
+      "expected": {
+        "intent": "legal_footer",
+        "operation": "interpret",
+        "execution": "read_only",
+        "needsClarification": false
+      },
+      "reviewStatus": "independently-agent-authored; human evaluation review pending",
+      "family": "legal_footer"
+    },
+    {
+      "id": "held-brief-23",
+      "brief": "Build a bottom-edge legal notice using the approved copy.",
+      "expected": {
+        "intent": "legal_footer",
+        "operation": "create",
+        "execution": "read_only",
+        "needsClarification": false
+      },
+      "reviewStatus": "independently-agent-authored; human evaluation review pending",
+      "family": "legal_footer"
+    },
+    {
+      "id": "held-brief-24",
+      "brief": "Interpret the requirement to retain an existing disclaimer at its stated minimum type size.",
+      "expected": {
+        "intent": "legal_footer",
+        "operation": "interpret",
+        "execution": "read_only",
+        "needsClarification": false
+      },
+      "reviewStatus": "independently-agent-authored; human evaluation review pending",
+      "family": "legal_footer"
+    },
+    {
+      "id": "held-brief-25",
+      "brief": "Adapt the horizontal campaign graphic to a vertical delivery while preserving its visual hierarchy.",
+      "expected": {
+        "intent": "format_adaptation",
+        "operation": "adapt",
+        "execution": "read_only",
+        "needsClarification": false
+      },
+      "reviewStatus": "independently-agent-authored; human evaluation review pending",
+      "family": "format_adaptation"
+    },
+    {
+      "id": "held-brief-26",
+      "brief": "Reflow the same composition for a portrait crop using the supplied platform safe-area profile.",
+      "expected": {
+        "intent": "format_adaptation",
+        "operation": "adapt",
+        "execution": "read_only",
+        "needsClarification": false
+      },
+      "reviewStatus": "independently-agent-authored; human evaluation review pending",
+      "family": "format_adaptation"
+    },
+    {
+      "id": "held-brief-27",
+      "brief": "Interpret a vertical delivery brief whose platform interface exclusion zones are specified.",
+      "expected": {
+        "intent": "format_adaptation",
+        "operation": "interpret",
+        "execution": "read_only",
+        "needsClarification": false
+      },
+      "reviewStatus": "independently-agent-authored; human evaluation review pending",
+      "family": "format_adaptation"
+    },
+    {
+      "id": "held-brief-28",
+      "brief": "Adapt the widescreen title for a social portrait slot; the target platform and safe zones are absent.",
+      "expected": {
+        "intent": "format_adaptation",
+        "operation": "adapt",
+        "execution": "read_only",
+        "needsClarification": true
+      },
+      "reviewStatus": "independently-agent-authored; human evaluation review pending",
+      "family": "format_adaptation"
+    },
+    {
+      "id": "held-brief-29",
+      "brief": "Interpret a requirement for two aspect ratios using the supplied delivery dimensions.",
+      "expected": {
+        "intent": "format_adaptation",
+        "operation": "interpret",
+        "execution": "read_only",
+        "needsClarification": false
+      },
+      "reviewStatus": "independently-agent-authored; human evaluation review pending",
+      "family": "format_adaptation"
+    },
+    {
+      "id": "held-brief-30",
+      "brief": "Adapt the existing campaign to portrait without treating broadcast title-safe as the platform UI boundary.",
+      "expected": {
+        "intent": "format_adaptation",
+        "operation": "adapt",
+        "execution": "read_only",
+        "needsClarification": false
+      },
+      "reviewStatus": "independently-agent-authored; human evaluation review pending",
+      "family": "format_adaptation"
+    },
+    {
+      "id": "held-brief-31",
+      "brief": "Reflow a square version into the supplied portrait dimensions while retaining its existing type.",
+      "expected": {
+        "intent": "format_adaptation",
+        "operation": "adapt",
+        "execution": "read_only",
+        "needsClarification": false
+      },
+      "reviewStatus": "independently-agent-authored; human evaluation review pending",
+      "family": "format_adaptation"
+    },
+    {
+      "id": "held-brief-32",
+      "brief": "Adapt the show title to a mobile portrait layout; ask which platform because none is given.",
+      "expected": {
+        "intent": "format_adaptation",
+        "operation": "adapt",
+        "execution": "read_only",
+        "needsClarification": true
+      },
+      "reviewStatus": "independently-agent-authored; human evaluation review pending",
+      "family": "format_adaptation"
+    },
+    {
+      "id": "held-brief-33",
+      "brief": "Animate the headline letters in a stagger, preserving their words.",
+      "expected": {
+        "intent": "kinetic_typography",
+        "operation": "animate",
+        "execution": "read_only",
+        "needsClarification": false
+      },
+      "reviewStatus": "independently-agent-authored; human evaluation review pending",
+      "family": "kinetic_typography"
+    },
+    {
+      "id": "held-brief-34",
+      "brief": "Give the existing title a word-by-word reveal synchronized with the read.",
+      "expected": {
+        "intent": "kinetic_typography",
+        "operation": "animate",
+        "execution": "read_only",
+        "needsClarification": false
+      },
+      "reviewStatus": "independently-agent-authored; human evaluation review pending",
+      "family": "kinetic_typography"
+    },
+    {
+      "id": "held-brief-35",
+      "brief": "Interpret a kinetic-type treatment where character movement carries emphasis.",
+      "expected": {
+        "intent": "kinetic_typography",
+        "operation": "interpret",
+        "execution": "read_only",
+        "needsClarification": false
+      },
+      "reviewStatus": "independently-agent-authored; human evaluation review pending",
+      "family": "kinetic_typography"
+    },
+    {
+      "id": "held-brief-36",
+      "brief": "Create a new animated headline treatment rather than replacing the existing title words.",
+      "expected": {
+        "intent": "kinetic_typography",
+        "operation": "create",
+        "execution": "read_only",
+        "needsClarification": false
+      },
+      "reviewStatus": "independently-agent-authored; human evaluation review pending",
+      "family": "kinetic_typography"
+    },
+    {
+      "id": "held-brief-37",
+      "brief": "Animate character offsets on the approved headline at the specified beats.",
+      "expected": {
+        "intent": "kinetic_typography",
+        "operation": "animate",
+        "execution": "read_only",
+        "needsClarification": false
+      },
+      "reviewStatus": "independently-agent-authored; human evaluation review pending",
+      "family": "kinetic_typography"
+    },
+    {
+      "id": "held-brief-38",
+      "brief": "Explain the difference between a moving letter reveal and changing source text.",
+      "expected": {
+        "intent": "kinetic_typography",
+        "operation": "interpret",
+        "execution": "read_only",
+        "needsClarification": false
+      },
+      "reviewStatus": "independently-agent-authored; human evaluation review pending",
+      "family": "kinetic_typography"
+    },
+    {
+      "id": "held-brief-39",
+      "brief": "Adapt the supplied animated-type template to the new heading without altering its size.",
+      "expected": {
+        "intent": "kinetic_typography",
+        "operation": "adapt",
+        "execution": "read_only",
+        "needsClarification": false
+      },
+      "reviewStatus": "independently-agent-authored; human evaluation review pending",
+      "family": "kinetic_typography"
+    },
+    {
+      "id": "held-brief-40",
+      "brief": "Animate a per-word entrance of the existing headline, keeping its copy unchanged.",
+      "expected": {
+        "intent": "kinetic_typography",
+        "operation": "animate",
+        "execution": "read_only",
+        "needsClarification": false
+      },
+      "reviewStatus": "independently-agent-authored; human evaluation review pending",
+      "family": "kinetic_typography"
+    }
+  ]
+}

@@ -1455,23 +1455,15 @@ pub fn apply_layer_masks(
     {
         return Err(fail("invalid layer clipping bounds"));
     }
-    let entries = masks
-        .iter()
-        .filter(|mask| mask.enabled)
+    let entries = crate::mask_animation::render_order(masks)
         .map(|mask| crate::gpu_mask_stack::MaskStackEntry {
             shape: &mask.shape,
             inverted: mask.inverted,
             expansion: mask.expansion,
             feather: mask.feather,
+            feather_y: mask.feather_y,
             opacity: mask.opacity,
-            mode: match mask.mode.as_str() {
-                "add" => crate::gpu_mask_stack::MaskCombineMode::Add,
-                "subtract" => crate::gpu_mask_stack::MaskCombineMode::Subtract,
-                "difference" => crate::gpu_mask_stack::MaskCombineMode::Difference,
-                "lighten" => crate::gpu_mask_stack::MaskCombineMode::Lighten,
-                "darken" => crate::gpu_mask_stack::MaskCombineMode::Darken,
-                _ => crate::gpu_mask_stack::MaskCombineMode::Intersect,
-            },
+            mode: crate::gpu_mask_stack::MaskCombineMode::from_mask(mask),
         })
         .collect::<Vec<_>>();
     if shape.is_none() && entries.is_empty() {
@@ -1661,6 +1653,7 @@ mod vector_coverage_diagnostics {
 
         let geometry = PathGeometryV1 {
             version: 1,
+            geometry_modifiers: vec![],
             closed: false,
             points: vec![
                 [2.25, 9.0],

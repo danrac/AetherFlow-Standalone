@@ -72,7 +72,7 @@ See [storage evidence](STORAGE-LOCATIONS.md) for exact scope and exclusions.
 
 Open **Window → Runtime Manager**. The visible **Library folder** row accepts an
 existing directory through Set/Enter or Browse. The current test profile uses
-`/Volumes/FrameFusion_C/AetherFlow-Local-AI`, outside both source checkouts and
+`<local path omitted>`, outside both source checkouts and
 signed app bundles. Selecting a path does not copy, install, bind or activate
 models. Expand Model locations for explicit binding, verification and provider
 selection. Technical paths and diagnostics remain in Details.

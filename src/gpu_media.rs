@@ -24,10 +24,15 @@ const MAX_SOURCE_BYTES: u64 = 128 * 1024 * 1024;
 const MAX_FRAME_BYTES: u64 = 512 * 1024 * 1024;
 const VIDEO_TRANSFER_FLAG_SHIFT: u32 = 15;
 const VIDEO_PRIMARIES_FLAG_SHIFT: u32 = 18;
+// Explicit host-interpreted SDR Rec.709 transfer. Preserve original
+// 0–7 tags and all packed ABI fields; one unused high flag is independent.
+const EXPLICIT_REC709_TRANSFER_FLAG:u32=1<<31;
+pub(crate) const EXPLICIT_REC709_TRANSFER:u8=8;
 
 fn video_color_metadata_flag_bits(transfer: u8, primaries: u8) -> u32 {
-    (u32::from(transfer) << VIDEO_TRANSFER_FLAG_SHIFT)
+    (u32::from(transfer & 7) << VIDEO_TRANSFER_FLAG_SHIFT)
         | (u32::from(primaries) << VIDEO_PRIMARIES_FLAG_SHIFT)
+        | if transfer==EXPLICIT_REC709_TRANSFER{EXPLICIT_REC709_TRANSFER_FLAG}else{0}
 }
 
 /// Decoder output in its packed channel representation. `bytes` retains the
@@ -35,6 +40,7 @@ fn video_color_metadata_flag_bits(transfer: u8, primaries: u8) -> u32 {
 /// channel swizzle, or premultiplication repair has been applied.
 #[derive(Debug, Clone)]
 pub struct DecodedRaster {
+    pub source_color: Option<crate::source_color::Transform>,
     pub width: u32,
     pub height: u32,
     pub channels: u32,
@@ -89,7 +95,7 @@ pub struct DecodedVideoPlanes {
     /// 4–5 PQ/HLG and BT.2020 linear are admitted only for explicit 32-bit HDR
     /// color output; 6 BT.709 linear remains the legacy identity path; 7 is refused.
     pub source_transfer: u8,
-    /// RGB primaries: 0 unknown, 1 BT.709, 2 BT.2020, 7 other tagged.
+    /// RGB primaries: 0 unknown, 1 BT.709, 2 BT.2020, 3 Display P3 D65, 7 other tagged.
     pub source_primaries: u8,
     pub bytes: Arc<[u8]>,
 }
@@ -165,8 +171,8 @@ impl DecodedVideoPlanes {
                 && u64::from(self.alpha_stride) < u64::from(self.width) * bytes_per_sample)
             || !matches!(self.matrix, 0..=2)
             || self.chroma_location > 5
-            || self.source_transfer > 7
-            || !matches!(self.source_primaries, 0..=2 | 7)
+            || self.source_transfer > EXPLICIT_REC709_TRANSFER
+            || !matches!(self.source_primaries, 0..=3 | 7)
             || (self.planar_rgb
                 && (self.subsample_x != 1 || self.subsample_y != 1 || self.interleaved_chroma))
             || expected != self.bytes.len() as u64
@@ -231,6 +237,7 @@ impl DecodedRaster {
             channels,
             sample_bits: bits_per_channel,
             transfer_srgb,
+            source_color: None,
             source_transfer: 0,
             source_primaries: 0,
             channel_order: ChannelOrder::Native,
@@ -287,6 +294,7 @@ impl DecodedRaster {
             channels,
             sample_bits,
             transfer_srgb,
+            source_color: None,
             source_transfer: 0,
             source_primaries: 0,
             channel_order,
@@ -296,10 +304,11 @@ impl DecodedRaster {
     }
 }
 
-const CONVERT_WGSL: &str = r#"
+const CONVERT_WGSL: &str = concat!(include_str!("source_color.wgsl"), r#"
 struct Params {
     source: vec4<u32>, // width, height, channels, bits per channel
     output: vec4<u32>, // width, height, transfer_srgb, reserved
+    profile: ProfileParams,
 }
 @group(0) @binding(0) var<storage, read> source_bytes: array<u32>;
 @group(0) @binding(1) var target_image: texture_storage_2d<rgba32float, write>;
@@ -371,7 +380,20 @@ fn hlg_eotf_working(encoded: vec3<f32>) -> vec3<f32> {
     let display_scale = (1000.0 / 203.0) * pow(luminance, 0.2);
     return bt2020_to_linear709(scene * display_scale);
 }
+fn rec709_to_linear_explicit(value:f32)->f32{let x=clamp(value,0.0,1.0);if x<0.081{return x/4.5;}return pow((x+0.099)/1.099,1.0/0.45);}
 fn video_color_to_working(encoded: vec3<f32>, transfer: u32, primaries: u32) -> vec3<f32> {
+    if transfer==8u{return vec3<f32>(rec709_to_linear_explicit(encoded.x),rec709_to_linear_explicit(encoded.y),rec709_to_linear_explicit(encoded.z));}
+    if transfer == 3u && primaries == 3u {
+        // Tagged Display P3 SDR. Decode the shared sRGB transfer in the
+        // source primaries, then transform into signed scene-linear 709.
+        let signal=clamp(encoded,vec3<f32>(0.0),vec3<f32>(1.0));
+        let rgb=vec3<f32>(srgb_to_linear(signal.x),srgb_to_linear(signal.y),srgb_to_linear(signal.z));
+        return vec3<f32>(
+             1.224940176*rgb.x - 0.224940176*rgb.y,
+            -0.042056955*rgb.x + 1.042056955*rgb.y,
+            -0.019637554*rgb.x - 0.078636046*rgb.y + 1.098273600*rgb.z);
+    }
+
     if (transfer == 4u) {
         let linear2020 = vec3<f32>(pq_eotf_working(encoded.x), pq_eotf_working(encoded.y), pq_eotf_working(encoded.z));
         return bt2020_to_linear709(linear2020);
@@ -460,9 +482,14 @@ fn convert_pixel(raw: vec4<f32>) -> vec4<f32> {
     if ((params.output.w & 128u) != 0u) {
         return vec4<f32>(red, green, blue, alpha);
     }
-    let transfer = (params.output.w >> 8u) & 7u;
+    if ((params.output.w & 16384u) != 0u) {
+        let working = profile_to_working(vec3<f32>(red, green, blue), params.profile);
+        if !profile_finite(working) { atomicOr(&validation, 1u); return vec4<f32>(0.0); }
+        return vec4<f32>(working * alpha, alpha);
+    }
+    let transfer = select((params.output.w >> 8u) & 7u,8u,(params.output.w & 2147483648u)!=0u);
     let primaries = (params.output.w >> 11u) & 7u;
-    if (transfer == 4u || transfer == 5u || (transfer == 6u && primaries == 2u)) {
+    if (transfer == 8u || transfer == 4u || transfer == 5u || (transfer == 6u && primaries == 2u) || (transfer == 3u && primaries == 3u)) {
         let working = video_color_to_working(vec3<f32>(red, green, blue), transfer, primaries);
         return vec4<f32>(working * alpha, alpha);
     }
@@ -646,7 +673,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let bottom = mix(c, d, fraction.x);
     textureStore(target_image, vec2<i32>(gid.xy), mix(top, bottom, fraction.y));
 }
-"#;
+"#);
 
 const VIDEO_PLANES_WGSL: &str = r#"
 struct Params {
@@ -855,7 +882,20 @@ fn hlg_eotf_working(encoded: vec3<f32>) -> vec3<f32> {
     let display_scale = (1000.0 / 203.0) * pow(luminance, 0.2);
     return bt2020_to_linear709(scene * display_scale);
 }
+fn rec709_to_linear_explicit(value:f32)->f32{let x=clamp(value,0.0,1.0);if x<0.081{return x/4.5;}return pow((x+0.099)/1.099,1.0/0.45);}
 fn video_color_to_working(encoded: vec3<f32>, transfer: u32, primaries: u32) -> vec3<f32> {
+    if transfer==8u{return vec3<f32>(rec709_to_linear_explicit(encoded.x),rec709_to_linear_explicit(encoded.y),rec709_to_linear_explicit(encoded.z));}
+    if transfer == 3u && primaries == 3u {
+        // Tagged Display P3 SDR. Decode the shared sRGB transfer in the
+        // source primaries, then transform into signed scene-linear 709.
+        let signal=clamp(encoded,vec3<f32>(0.0),vec3<f32>(1.0));
+        let rgb=vec3<f32>(srgb_to_linear(signal.x),srgb_to_linear(signal.y),srgb_to_linear(signal.z));
+        return vec3<f32>(
+             1.224940176*rgb.x - 0.224940176*rgb.y,
+            -0.042056955*rgb.x + 1.042056955*rgb.y,
+            -0.019637554*rgb.x - 0.078636046*rgb.y + 1.098273600*rgb.z);
+    }
+
     if transfer == 4u {
         let linear2020 = vec3<f32>(pq_eotf_working(encoded.x), pq_eotf_working(encoded.y), pq_eotf_working(encoded.z));
         return bt2020_to_linear709(linear2020);
@@ -867,11 +907,11 @@ fn video_color_to_working(encoded: vec3<f32>, transfer: u32, primaries: u32) -> 
     }
     return vec3<f32>(srgb_to_linear(encoded.x), srgb_to_linear(encoded.y), srgb_to_linear(encoded.z));
 }
-fn video_transfer() -> u32 { return (params.plane_layout.z >> 15u) & 7u; }
+fn video_transfer() -> u32 { return select((params.plane_layout.z >> 15u) & 7u,8u,(params.plane_layout.z & 2147483648u)!=0u); }
 fn video_primaries() -> u32 { return (params.plane_layout.z >> 18u) & 7u; }
 fn uses_extended_video_color() -> bool {
     let transfer = video_transfer();
-    return transfer == 4u || transfer == 5u || (transfer == 6u && video_primaries() == 2u);
+    return transfer == 8u || transfer == 4u || transfer == 5u || (transfer == 6u && video_primaries() == 2u) || (transfer == 3u && video_primaries() == 3u);
 }
 fn ffmpeg_8_1_aarch64_709_limited_rgb(y_code: i32, u_code: i32, v_code: i32) -> vec3<f32> {
     // FFmpeg 8.1's AArch64 swscale NEON path uses signed saturating
@@ -1206,7 +1246,7 @@ fn runtime(context: Arc<GpuContext>) -> Result<std::sync::MutexGuard<'static, Op
                     ty: wgpu::BindingType::Buffer {
                         ty: wgpu::BufferBindingType::Uniform,
                         has_dynamic_offset: false,
-                        min_binding_size: wgpu::BufferSize::new(32),
+                        min_binding_size: wgpu::BufferSize::new(176),
                     },
                     count: None,
                 },
@@ -1428,7 +1468,7 @@ fn video_plane_geometry_words(pixel_aspect: f64, filter_word_offset: Option<u32>
 }
 
 fn validate_packed_color_tags(raster: &DecodedRaster) -> Result<()> {
-    if raster.source_transfer > 7 || !matches!(raster.source_primaries, 0 | 1 | 2 | 7) {
+    if raster.source_transfer > EXPLICIT_REC709_TRANSFER || !matches!(raster.source_primaries, 0 | 1 | 2 | 3 | 7) {
         return Err(error(
             "UNSUPPORTED_MEDIA_FORMAT",
             "gpu-media.video",
@@ -1447,8 +1487,13 @@ fn reject_unsupported_packed_color_transfer(
     if numeric_data || analysis_data {
         return Ok(());
     }
+    if raster.source_primaries==3{
+        return if raster.source_transfer==3&&raster.transfer_srgb{Ok(())}
+        else{Err(error("GPU_UNSUPPORTED","gpu-media.video","tagged Display P3 packed RGB requires explicit sRGB transfer"))};
+    }
     match raster.source_transfer {
         0..=3 => Ok(()),
+        EXPLICIT_REC709_TRANSFER if raster.source_primaries==1&&raster.transfer_srgb=>Ok(()),
         4 | 5 if raster.source_primaries == 2 => Ok(()),
         4 | 5 => Err(error(
             "GPU_UNSUPPORTED",
@@ -1490,11 +1535,11 @@ fn reject_hdr_legacy_thumbnail(
     if !legacy_thumbnail || numeric_data || analysis_data {
         return Ok(());
     }
-    if matches!(transfer, 4 | 5) || (transfer == 6 && primaries == 2) {
+    if matches!(transfer, 4 | 5) || (transfer == 6 && primaries == 2) || primaries == 3 {
         return Err(error(
             "GPU_UNSUPPORTED",
             "gpu-media.video",
-            "legacy thumbnail sampling is unsupported for extended BT.2020 color",
+            "legacy thumbnail sampling is unsupported for extended BT.2020 or Display P3 color",
         ));
     }
     Ok(())
@@ -1511,12 +1556,12 @@ fn require_hdr_working_mode(
     if numeric_data || analysis_data {
         return Ok(());
     }
-    let needs_extended_mode = matches!(transfer, 4 | 5) || (transfer == 6 && primaries == 2);
+    let needs_extended_mode = matches!(transfer, 4 | 5) || (transfer == 6 && primaries == 2) || primaries == 3;
     if needs_extended_mode && (depth != 32 || !hdr) {
         return Err(error(
             "GPU_UNSUPPORTED",
             "gpu-media.video",
-            "BT.2020 HDR/linear color requires explicit 32-bit HDR working precision",
+            "BT.2020 HDR/linear or Display P3 color requires explicit 32-bit HDR working precision",
         ));
     }
     Ok(())
@@ -2346,12 +2391,15 @@ pub(crate) fn upload_decoded_with_thumbnail_policy_rotation_cancelable(
     info[7] |= (rotation_code << 4)
         | ((numeric_data as u32) << 6)
         | ((analysis_data as u32) << 7)
-        | (u32::from(decoded.source_transfer) << 8)
-        | (u32::from(decoded.source_primaries) << 11);
-    let uniform_bytes = info
+        | (u32::from(decoded.source_transfer & 7) << 8)
+        | (u32::from(decoded.source_primaries) << 11)
+        | if decoded.source_transfer==EXPLICIT_REC709_TRANSFER{EXPLICIT_REC709_TRANSFER_FLAG}else{0}
+        | ((decoded.source_color.is_some() && !numeric_data && !analysis_data) as u32) << 14;
+    let mut uniform_bytes = info
         .into_iter()
         .flat_map(u32::to_le_bytes)
         .collect::<Vec<_>>();
+    uniform_bytes.extend(crate::source_color::uniform_bytes(decoded.source_color));
     let uniform = context
         .device
         .create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -2754,7 +2802,7 @@ pub fn upload_static_legacy_thumbnail_cached(
         depth,
         hdr,
         false,
-        true,
+        decoded.source_color.is_none(),
     )
 }
 
@@ -2805,7 +2853,7 @@ fn upload_decoded_cached_with_policy(
         "static".to_owned()
     };
     let key = format!(
-        "{cache_key}:{target_width}x{target_height}:{time_key}:depth={depth}:hdr={}:legacy_thumbnail={}:src={}x{}:{}:{}:{}:{}:{}:tf{}:pr{}:device={device_identity:x}",
+        "{cache_key}:{target_width}x{target_height}:{time_key}:depth={depth}:hdr={}:legacy_thumbnail={}:src={}x{}:{}:{}:{}:{}:{}:tf{}:pr{}:profile={}:device={device_identity:x}",
         hdr as u8,
         legacy_thumbnail as u8,
         decoded.width,
@@ -2816,7 +2864,8 @@ fn upload_decoded_cached_with_policy(
         decoded.channel_order as u8,
         decoded.alpha_mode as u8,
         decoded.source_transfer,
-        decoded.source_primaries
+        decoded.source_primaries,
+        decoded.source_color.map(|p| p.key()).unwrap_or_default()
     );
     let cache = FRAME_CACHE.get_or_init(|| Mutex::new(Vec::new()));
     {
@@ -2970,7 +3019,13 @@ fn reject_unsupported_color_transfer(
     if numeric_data || analysis_data {
         return Ok(());
     }
+    if planes.source_primaries==3{
+        return if planes.source_transfer==3&&(planes.planar_rgb||planes.matrix==1){Ok(())}
+        else{Err(error("GPU_UNSUPPORTED","gpu-media.video","tagged Display P3 video requires explicit sRGB transfer and BT.709 matrix for YUV"))};
+    }
     match planes.source_transfer {
+        EXPLICIT_REC709_TRANSFER if planes.source_primaries==1=>Ok(()),
+        EXPLICIT_REC709_TRANSFER=>Err(error("GPU_UNSUPPORTED","gpu-media.video","Explicit Rec.709 transfer requires D65 Rec.709 source primaries")),
         4 | 5 if planes.source_primaries == 2 && (planes.planar_rgb || planes.matrix == 2) => Ok(()),
         4 | 5 => Err(error(
             "GPU_UNSUPPORTED",
@@ -4589,6 +4644,7 @@ mod tests {
     #[test]
     fn packed_color_transfer_policy_preserves_numeric_and_legacy_routes() {
         let raster = |transfer: u8, primaries: u8| DecodedRaster {
+            source_color: None,
             width: 1,
             height: 1,
             channels: 3,
@@ -4644,7 +4700,7 @@ mod tests {
                 ..raster(0, 0)
             },
             DecodedRaster {
-                source_primaries: 3,
+                source_primaries: 4,
                 ..raster(0, 0)
             },
         ] {
@@ -6083,8 +6139,8 @@ mod tests {
         const EXPECTED_SHA256: &str =
             "6acef594f4be515e96350e3d0e76a956e71a8dbdc981a90bd4513807e3f04cb0";
         const EXPECTED_BYTES: u64 = 17_795_714;
-        let path =
-            std::path::Path::new("/Volumes/FrameFusion/TrainingFootageCollection/IMG_7394.MOV");
+        let local_media=std::env::var_os("AFS_REVIEW_HDR_VIDEO").expect("Explicit authorized HDR media fixture");
+        let path=std::path::Path::new(&local_media);
         let metadata = std::fs::metadata(path).map_err(fail)?;
         assert_eq!(
             metadata.len(),
@@ -6222,6 +6278,7 @@ mod tests {
         let hits = video_frame_cache_hits_for_test();
         for (transfer, primaries) in [(4, 1), (5, 1), (6, 0), (6, 2), (6, 7), (7, 1)] {
             let raster = DecodedRaster {
+                source_color: None,
                 width: 1,
                 height: 1,
                 channels: 3,
@@ -6264,6 +6321,7 @@ mod tests {
         // A well-tagged BT.2020 HDR packed tuple is still rejected before cache
         // access when the caller requests an integer or non-HDR working mode.
         let mut valid_hdr = DecodedRaster {
+            source_color: None,
             width: 1,
             height: 1,
             channels: 3,
@@ -6414,6 +6472,7 @@ mod tests {
         use std::sync::atomic::{AtomicBool, Ordering};
 
         let raster = DecodedRaster {
+            source_color: None,
             width: 1,
             height: 1,
             channels: 4,
@@ -6615,11 +6674,11 @@ mod tests {
     #[test]
     fn source_primaries_metadata_accepts_only_defined_codes() {
         let mut source = planes(2, 2, 2, 2, 1, 1, 8, true);
-        for code in [0, 1, 2, 7] {
+        for code in [0, 1, 2, 3, 7] {
             source.source_primaries = code;
             source.validate().unwrap();
         }
-        for code in [3, 4, 5, 6, 8, u8::MAX] {
+        for code in [4, 5, 6, 8, u8::MAX] {
             source.source_primaries = code;
             assert!(
                 source.validate().is_err(),

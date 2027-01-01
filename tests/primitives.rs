@@ -10,6 +10,7 @@ use aetherflow_headless::{
 fn closed_primitives_have_finite_outward_nondegenerate_faces() {
     for kind in ["cube", "sphere", "cylinder"] {
         let p = Primitive {
+            geometry: None,
             source: None,
             version: 1,
             kind: kind.into(),
@@ -47,6 +48,7 @@ fn closed_primitives_have_finite_outward_nondegenerate_faces() {
             .all(|v| v.is_finite() && v.abs() <= 1.00001));
     }
     assert!(primitives::geometry(&Primitive {
+            geometry: None,
         source: None,
         version: 1,
         kind: "sphere".into(),
@@ -146,6 +148,7 @@ fn analytic_normals_preserve_caps_and_nonuniform_scale() {
     let basis = [[2., 0., 0.], [0., 3., 0.], [0., 0., 4.]];
     for kind in ["sphere", "cylinder", "cube"] {
         let p = Primitive {
+            geometry: None,
             source: None,
             version: 1,
             kind: kind.into(),
@@ -236,4 +239,30 @@ fn smooth_material_command_persists_and_undoes_without_changing_geometry() {
         .is_err());
     assert_eq!(session.snapshot().document, next);
     assert_eq!(session.revision(), revision);
+}
+
+#[test]
+fn native_planar_decal_is_exactly_two_uv_triangles_and_feature_gated() {
+    let p=Primitive{version:1,kind:"plane".into(),segments:32,geometry:None,source:None};
+    let mesh=primitives::geometry(&p).unwrap();
+    assert_eq!(mesh.0,vec![[-1.,-1.,0.],[1.,-1.,0.],[1.,1.,0.],[-1.,1.,0.]]);
+    assert_eq!(mesh.1,vec![[0,1,2],[0,2,3]]);
+    let uvs=primitives::texture_coordinates(&p).unwrap();
+    assert_eq!(*uvs,vec![Some([[0.,0.],[1.,0.],[1.,1.]]),Some([[0.,0.],[1.,1.],[0.,1.]])]);
+    let normals=primitives::shading_normals(&p,&mesh,[[1.,0.,0.],[0.,1.,0.],[0.,0.,1.]]);
+    assert!(normals.iter().flatten().all(|n|*n==[0.,0.,1.]));
+    let mut old=p.clone();old.segments=16;assert!(old.validate().is_err());
+    let mut s=Session::new(editor::blank()).unwrap();let before=s.snapshot().document;
+    s.apply(s.revision(),&[Command::AddPrimitive{kind:"plane".into()}]).unwrap();
+    let d=s.snapshot().document;assert!(d.required_features.iter().any(|f|f==primitives::PLANAR_DECAL_FEATURE));
+    let item=d.assets.iter().find(|a|primitives::is_plane(a)).unwrap();assert!(item.path.is_none());
+    let layer=d.composition().layers.iter().find(|l|l.source.as_deref()==Some(item.id.as_str())).unwrap();assert!(layer.scene_3d);
+    let actual=aetherflow_headless::document::Document::parse(&d.serialize().unwrap()).unwrap();assert_eq!(actual,d);
+    let mut bad=d.clone();bad.required_features.retain(|f|f!=primitives::PLANAR_DECAL_FEATURE);assert!(bad.validate().is_err());
+    let mut surface=aetherflow_headless::lighting::surface(&d,&layer.id).unwrap();surface.maps.displacement=0.02;
+    assert!(aetherflow_headless::lighting::set(&mut d.clone(),&layer.id,surface,Default::default()).is_err());
+    let mut surface=aetherflow_headless::lighting::surface(&d,&layer.id).unwrap();surface.transmission=0.5;
+    assert!(aetherflow_headless::lighting::set(&mut d.clone(),&layer.id,surface,Default::default()).is_err());
+    s.undo(s.revision()).unwrap();assert_eq!(s.snapshot().document,before);
+    s.redo(s.revision()).unwrap();assert_eq!(s.snapshot().document,d);
 }

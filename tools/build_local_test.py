@@ -42,6 +42,10 @@ APP = OUT / APP_NAME
 PKG = OUT / "AetherFlow Studio Local Test.pkg"
 PACKAGE_ID = "org.aetherflow.studio.localtest.installer"
 BUNDLE_ID = "org.aetherflow.studio.localtest"
+REMOVABLE_VOLUME_USAGE_DESCRIPTION = (
+    "AetherFlow needs access to external drives to open and save your projects and media, "
+    "load configured local AI models and plug-ins, and use your chosen workspace."
+)
 MARKER = "LOCAL-TEST-BUILD.json"
 CAPTION_PAYLOAD_LIMIT = 350 * 1024 * 1024
 CAPTION_ENTRY_LIMIT = 512
@@ -595,6 +599,26 @@ def validate_movie_helper(path: Path) -> Path:
     return candidate.resolve()
 
 
+def require_camera_helper(staging: Path) -> dict:
+    """Fail closed for tracking-enabled packages, including bespoke reviews.
+
+    Run after staging and again after signing. The runtime and entitlements
+    use the normal installer verifier; the current-source attestation is
+    independently checked by the regular staging contract.
+    """
+    helper = staging / "Contents/Helpers/AetherFlowCameraSandbox.app"
+    attestation = staging / "Contents/Resources/camera-sandbox-provenance.json"
+    try:
+        verify_bundle_attestation(helper, ROOT, "camera",
+                                  "Contents/MacOS/afs-camera-sandbox", attestation)
+        result = verify_camera_sandbox_helper_if_present(staging)
+    except (OSError, ValueError) as error:
+        raise SystemExit(f"Tracking-enabled build has no verified current Camera helper: {error}") from error
+    if not result:
+        raise SystemExit("Tracking-enabled build requires the signed strict Camera sandbox helper")
+    return result
+
+
 def stage_app(
     roto_helper_app: Path | None = None,
     camera_helper_app: Path | None = None,
@@ -607,12 +631,15 @@ def stage_app(
     manifest_output: Path | None = None,
     movie_helper_app: Path | None = None,
     template_app: Path | None = None,
+    require_camera: bool = False,
 ) -> dict:
     if sys.platform != "darwin":
         raise SystemExit("The local macOS test app can only be staged on macOS")
     movie_helper = validate_movie_helper(movie_helper_app) if movie_helper_app is not None else None
     manifest_path, fresh_manifest = resolve_manifest_output(manifest_output)
     verify_requested_helper(roto_helper_app, "roto", "afs-roto-sandbox")
+    if require_camera and camera_helper_app is None:
+        raise SystemExit("Tracking-enabled build requires --camera-helper-app")
     verify_requested_helper(camera_helper_app, "camera", "afs-camera-sandbox")
     profile = prepare_local_test_profile(profile_root)
     base = template_app or OUT.parent / "prototype" / f"AetherFlow External Effects {VERSION} Sandboxed Test.app"
@@ -670,6 +697,7 @@ def stage_app(
             CFBundleDisplayName=app_name.removesuffix(".app"),
             CFBundleShortVersionString=VERSION,
             CFBundleVersion=VERSION.replace(".", ""),
+            NSRemovableVolumesUsageDescription=REMOVABLE_VOLUME_USAGE_DESCRIPTION,
         )
         info.write_bytes(plistlib.dumps(plist))
         (staging / "Contents/PkgInfo").write_bytes(b"APPLAETH")
@@ -707,6 +735,8 @@ def stage_app(
         camera = verify_camera_sandbox_helper_if_present(staging)
         if roto_included and not roto:
             raise ValueError("Requested Roto sandbox helper was not present after staging")
+        if require_camera:
+            require_camera_helper(staging)
         if camera_included and not camera:
             raise ValueError("Requested Camera sandbox helper was not present after staging")
 
@@ -830,6 +860,8 @@ def main() -> None:
         action="store_true",
         help="include the existing verified offline caption runtime as an optional Install source",
     )
+    parser.add_argument("--require-camera-helper", action="store_true",
+                        help="tracking-enabled review: fail unless exact strict Camera helper verifies")
     parser.add_argument(
         "--require-sandbox-helpers", action="store_true",
         help="fail unless both strict Camera and Roto helper artifacts are supplied and verified",
@@ -839,6 +871,8 @@ def main() -> None:
         parser.error("--fresh-gpu-profile and --gpu-test-id are mutually exclusive")
     if args.require_sandbox_helpers and (args.roto_helper_app is None or args.camera_helper_app is None):
         parser.error("--require-sandbox-helpers requires both --roto-helper-app and --camera-helper-app")
+    if args.require_camera_helper and args.camera_helper_app is None:
+        parser.error("--require-camera-helper requires --camera-helper-app")
     movie_helper = None
     if args.movie_helper is not None:
         try:
@@ -880,6 +914,7 @@ def main() -> None:
         manifest_path if fresh_manifest else None,
         movie_helper_app=movie_helper,
         template_app=args.template_app,
+        require_camera=args.require_camera_helper or args.require_sandbox_helpers,
     )
     if args.pkg:
         build_pkg()

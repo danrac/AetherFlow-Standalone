@@ -502,6 +502,9 @@ impl Studio {
     }
 
     pub(super) fn composition_nodes(&mut self, ui: &mut egui::Ui) {
+        self.composition_nodes_with_inspector(ui,None,false);
+    }
+    pub(super) fn composition_nodes_with_inspector(&mut self,ui:&mut egui::Ui,mut inspector:Option<&mut egui::Ui>,scoped:bool){
         let snapshot = self.session.snapshot();
         let mut doc = snapshot.document;
         let mut g = graph::get(&doc).unwrap_or_default();
@@ -747,6 +750,12 @@ impl Studio {
         ui.ctx()
             .data_mut(|data| data.insert_temp(navigation_id, navigation.clone()));
         let drag_id = egui::Id::new(("composition-layer-list-drag", session_id, &composition_id));
+        if let Some(layer)=doc.composition().layers.iter().find(|l|l.id==self.selected){
+            if aetherflow_headless::mograph::source(layer).is_none(){
+                self.mograph_controls(ui,&doc,layer);
+            }
+            if self.session.revision()!=revision{return;}
+        }
         ui.label("Composition layers · timeline order");
         let mut layer_drag = ui
             .ctx()
@@ -1198,6 +1207,8 @@ impl Studio {
         // drawn. Keep the read-only graph snapshot used by effect-input
         // histograms outside that borrow.
         let graph_input_snapshot = g.clone();
+        if !scoped||inspector.is_some(){
+        let ui=inspector.as_deref_mut().unwrap_or(ui);
         if let Some(selected) = &self.authoring.nodes.graph_selected {
             if let Some(n) = g.nodes.iter_mut().find(|n| &n.id == selected) {
                 ui.horizontal_wrapped(|ui| {
@@ -1760,6 +1771,7 @@ impl Studio {
                 });
             }
         }
+        }
         if let Some((node_id, processing_mode, layer)) = input_mode_edit {
             let disconnect_contribution = processing_mode == Some(false);
             if let Some(node) = g.nodes.iter_mut().find(|node| node.id == node_id) {
@@ -1824,6 +1836,8 @@ impl Studio {
             }
         }
         let mut source_layer_edit = None;
+        if !scoped||inspector.is_some(){
+        let ui=inspector.as_deref_mut().unwrap_or(ui);
         if let Some(selected) = self.authoring.nodes.graph_selected.as_deref() {
             let source_binding = g
                 .nodes
@@ -1862,6 +1876,7 @@ impl Studio {
                 );
             }
         }
+        }
         let position_map: std::collections::BTreeMap<_, _> = g
             .nodes
             .iter()
@@ -1880,7 +1895,7 @@ impl Studio {
         let layer_port_count = doc.composition().layer_order.len();
         let all_bounds = graph_bounds(&g, &position_map, layer_port_count);
         let mut frame_target = None;
-        let mut fit_graph = false;
+        let mut fit_graph = std::mem::take(&mut self.authoring.nodes.workflows.composition_fit_requested);
         let view_id = egui::Id::new(("composition-graph-scene", session_id, &composition_id));
         let current_zoom = ui.ctx().data(|data| {
             data.get_temp::<GraphSceneView>(view_id)
@@ -1945,12 +1960,10 @@ impl Studio {
             }
             ui.ctx()
                 .data_mut(|data| data.insert_temp(find_query_id, find_query.clone()));
-            if ui
-                .add_enabled(!g.nodes.is_empty(), egui::Button::new("Fit graph"))
-                .on_hover_text("Fit every graph node in view")
-                .clicked()
-            {
-                fit_graph = true;
+            if !scoped{
+                let r=ui.add_enabled_ui(!g.nodes.is_empty(),|ui|icons::button(ui,icons::Icon::Fit,false,"Frame All · fit every graph node")).inner;
+                #[cfg(test)] ui.ctx().data_mut(|d|d.insert_temp(egui::Id::new("composition-native-frame-all-test"),r.rect));
+                if r.clicked(){fit_graph=true;}
             }
             let selected_exists = self
                 .authoring
@@ -2228,6 +2241,10 @@ impl Studio {
                                     if left { r.left() } else { r.right() },
                                     r.top() + y,
                                 );
+                                #[cfg(test)] {
+                                    let global=ui.ctx().layer_transform_to_global(ui.layer_id()).map_or(point,|t|t*point);
+                                    ui.ctx().data_mut(|d|d.insert_temp(egui::Id::new(("native-comp-port-test",n.id.as_str(),left)),global));
+                                }
                                 ui.painter().circle_filled(point, 5., Color32::LIGHT_BLUE);
                                 ui.painter().text(
                                     point + egui::vec2(if left { 9. } else { -9. }, 0.),

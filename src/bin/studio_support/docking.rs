@@ -25,10 +25,16 @@ impl Default for Node {
                     b: Box::new(Self::Split {
                         vertical: false,
                         ratio: 0.62,
-                        a: Box::new(Self::Stack(vec!["Node Editor".into()])),
+                        a: Box::new(Self::Split {
+                            vertical: true,
+                            ratio: 0.54,
+                            a: Box::new(Self::Stack(vec!["Node Editor".into()])),
+                            b: Box::new(Self::Stack(vec!["Creative Assistant".into()])),
+                        }),
                         b: Box::new(Self::Stack(vec![
                             "Preview".into(),
                             "Properties".into(),
+                            "Alignment".into(),
                             "Font".into(),
                             "Effects".into(),
                             "Item viewer".into(),
@@ -99,6 +105,26 @@ impl Node {
         }
     }
 }
+#[cfg(test)]
+#[test]
+fn fresh_workspace_places_creative_assistant_directly_below_node_editor() {
+    fn check(node:&Node)->bool {
+        match node {
+            Node::Split{vertical,a,b,..} => {
+                (*vertical && matches!(a.as_ref(),Node::Stack(panels) if panels==&["Node Editor"])
+                    && matches!(b.as_ref(),Node::Stack(panels) if panels==&["Creative Assistant"]))
+                    || check(a) || check(b)
+            }
+            Node::Stack(_) => false,
+        }
+    }
+    let default=Node::default();
+    assert!(check(&default));
+    assert!(default.contains("Composition") && default.contains("Timeline"));
+    let restored:Node=serde_json::from_value(serde_json::to_value(&default).unwrap()).unwrap();
+    assert!(check(&restored));
+}
+
 fn drop_edge(rect: Rect, pos: egui::Pos2) -> u8 {
     let x = (pos.x - rect.left()) / rect.width();
     let y = (pos.y - rect.top()) / rect.height();
@@ -160,6 +186,7 @@ impl Studio {
             self.ux.maximized_panel = None;
         }
         let mut tree = self.ux.prefs.dock_tree.take().unwrap_or_default();
+        self.shader_open |= tree.contains("Shaders") || self.ux.prefs.docks.contains_key("Shaders") || self.ux.prefs.floating.contains_key("Shaders");
         if !tree.contains("Render Queue") && !self.ux.prefs.docks.contains_key("Render Queue") {
             tree.insert("Timeline", "Render Queue".into(), 4);
         }
@@ -168,6 +195,20 @@ impl Studio {
         }
         if !tree.contains("History") && !self.ux.prefs.docks.contains_key("History") {
             tree.insert("Properties", "History".into(), 4);
+        }
+        if self.ux.prefs.alignment && !tree.contains("Alignment")
+            && !self.ux.prefs.docks.contains_key("Alignment")
+            && !self.ux.prefs.floating.contains_key("Alignment")
+        {
+            tree.insert("Properties", "Alignment".into(), 4);
+        }
+        // The initial default tree already contains Creative Assistant.
+        // A saved custom layout without it is a deliberate absence; only
+        // an explicit open action may add it back.
+        if !tree.contains("Creative Assistant")
+            && !self.ux.prefs.docks.contains_key("Creative Assistant")
+            && !self.ux.prefs.floating.contains_key("Creative Assistant"){
+            self.creative_assistant.open=false;
         }
         // Migrate layouts saved by versions that had a second, space-consuming
         // Node Canvas Viewer. Its preview now lives in the Composition panel.
@@ -191,6 +232,7 @@ impl Studio {
         self.dock_node(
             ui,
             ctx,
+            ui.id().with(("dock-tree", self.workspace_generation)),
             &mut tree,
             rect,
             doc,
@@ -314,6 +356,7 @@ impl Studio {
         &mut self,
         ui: &mut egui::Ui,
         ctx: &egui::Context,
+        id: egui::Id,
         node: &mut Node,
         rect: Rect,
         doc: &Document,
@@ -335,11 +378,31 @@ impl Studio {
                 let show_a = shown(a);
                 let show_b = shown(b);
                 if !show_a {
-                    self.dock_node(ui, ctx, b, rect, doc, frames, visible, targets);
+                    self.dock_node(
+                        ui,
+                        ctx,
+                        id.with("b"),
+                        b,
+                        rect,
+                        doc,
+                        frames,
+                        visible,
+                        targets,
+                    );
                     return;
                 }
                 if !show_b {
-                    self.dock_node(ui, ctx, a, rect, doc, frames, visible, targets);
+                    self.dock_node(
+                        ui,
+                        ctx,
+                        id.with("a"),
+                        a,
+                        rect,
+                        doc,
+                        frames,
+                        visible,
+                        targets,
+                    );
                     return;
                 }
                 *ratio = ratio.clamp(0.12, 0.88);
@@ -367,12 +430,10 @@ impl Studio {
                 let response = ui
                     .interact(
                         handle,
-                        egui::Id::new((
-                            "dock_divider",
-                            rect.left().to_bits(),
-                            rect.top().to_bits(),
-                            *vertical,
-                        )),
+                        // Split identity follows its tree path, not geometry:
+                        // nested same-axis splits can share an origin, and
+                        // resizing must keep the active divider's ID stable.
+                        id.with("divider"),
                         egui::Sense::drag(),
                     )
                     .on_hover_cursor(if *vertical {
@@ -389,8 +450,8 @@ impl Studio {
                 }
                 ui.painter()
                     .rect_filled(handle, 0., Color32::from_rgb(17, 19, 25));
-                self.dock_node(ui, ctx, a, ra, doc, frames, visible, targets);
-                self.dock_node(ui, ctx, b, rb, doc, frames, visible, targets);
+                self.dock_node(ui, ctx, id.with("a"), a, ra, doc, frames, visible, targets);
+                self.dock_node(ui, ctx, id.with("b"), b, rb, doc, frames, visible, targets);
             }
         }
     }
@@ -567,6 +628,11 @@ impl Studio {
                     if name == "Render Queue" {
                         self.alpha.queue_open = false;
                     }
+                    if name=="Scopes" {self.scopes.open=false;self.scopes.stop();}
+                    if name == "Profiler" {
+                        self.profiler.open = false;
+                        self.profiler.stop();
+                    }
                     if name == "Chroma Key" {
                         self.chroma.clear_gpu_preview();
                         self.clear_chroma_preview_gpu();
@@ -602,12 +668,19 @@ impl Studio {
                 );
             });
             if !collapsed {
+                if self.composition_tab_suspended()
+                    && matches!(name.as_str(),"Node Editor"|"Shaders"|"Tracking"|"Chroma Key"|"Preview"|"Font"|"Effects"|"Creative Assistant"|"Alignment")
+                {
+                    child.weak("Open a composition from Project to use this panel.");
+                }else{
                 match name.as_str() {
                     "Project" => self.project_contents(&mut child, doc),
+                    "Creative Assistant" => self.creative_assistant_contents(&mut child),
                     "Timeline" => self.timeline_panel(&mut child, ctx, doc),
                     "Composition" => self.composition_contents(&mut child, ctx, doc),
                     "Item viewer" => self.item_viewer(&mut child, ctx),
                     "Node Editor" => self.node_editor(&mut child),
+                    "Shaders" => self.shader_panel(&mut child),
                     "Tracking" => self.tracking_panel(&mut child, ctx),
                     "Chroma Key" => self.chroma_panel(&mut child, ctx),
                     "Preview" => self.preview_transport(&mut child),
@@ -616,13 +689,17 @@ impl Studio {
                             .id_salt(("dock_scroll", &name))
                             .show(&mut child, |ui| match name.as_str() {
                                 "Properties" => self.inspector_ui(ui),
+                                "Alignment" => self.alignment_panel(ui),
                                 "Font" => self.font_panel(ui),
                                 "History" => self.history_panel(ui),
+                                "Profiler" => self.profiler_panel(ui),
+                                "Scopes" => self.scopes_panel(ui),
                                 "Render Queue" => self.queue_contents(ui, ctx),
                                 "Effects" => self.effects_controls(ui),
                                 _ => (),
                             });
                     }
+                }
                 }
             }
             if self.ux.selected_panel == name {
@@ -645,6 +722,17 @@ impl Studio {
             .dock_active_tabs
             .insert("timeline-render-queue".into(), "Render Queue".into());
         self.ux.prefs.collapsed_panels.remove("Render Queue");
+    }
+
+    pub(super) fn ensure_creative_assistant_dock(&mut self){
+        const NAME:&str="Creative Assistant";
+        self.creative_assistant.open=true;
+        self.ux.prefs.hidden_panels.remove(NAME);
+        if self.ux.prefs.docks.contains_key(NAME)||self.ux.prefs.floating.contains_key(NAME){return;}
+        let Some(tree)=self.ux.prefs.dock_tree.as_mut()else{return;};
+        if tree.contains(NAME){return;}
+        if tree.insert("Node Editor",NAME.into(),3)||tree.insert("Properties",NAME.into(),4){return;}
+        self.dock_panel_edge(NAME,"right");
     }
 
     pub(super) fn dock_panel_edge(&mut self, name: &str, edge: &str) {
@@ -672,6 +760,116 @@ impl Studio {
 }
 #[cfg(test)]
 mod tests {
+    fn collect_text(shape: &egui::Shape, text: &mut Vec<String>) {
+        match shape {
+            egui::Shape::Text(t) => text.push(t.galley.text().to_owned()),
+            egui::Shape::Vec(children) => {
+                for child in children {
+                    collect_text(child, text);
+                }
+            }
+            _ => (),
+        }
+    }
+    #[test]
+    fn initial_assistant_dock_visible_but_saved_custom_absence_requires_explicit_open(){
+        use super::*;
+        let(tx,_)=mpsc::sync_channel(1);let(_,rx)=mpsc::sync_channel(1);
+        let mut s=Studio::from_parts(tx,rx,std::env::temp_dir());s.ux.prefs=Default::default();
+        assert!(s.creative_assistant.open);assert!(Node::default().contains("Creative Assistant"));
+        let saved=Node::default().remove("Creative Assistant").unwrap();
+        s.ux.prefs.dock_tree=Some(saved);
+        let doc=s.session.document().clone();let ctx=egui::Context::default();
+        let _=ctx.run_ui(egui::RawInput{screen_rect:Some(Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1200.,800.))),..Default::default()},|ui|s.docked_workspace(ui,&ctx,&doc,12));
+        assert!(!s.creative_assistant.open);
+        assert!(!s.ux.prefs.dock_tree.as_ref().unwrap().contains("Creative Assistant"));
+        assert!(s.ux.prefs.dock_tree.as_ref().unwrap().contains("Composition"));
+        s.ensure_creative_assistant_dock();assert!(s.creative_assistant.open);
+        assert!(s.ux.prefs.dock_tree.as_ref().unwrap().contains("Creative Assistant"));
+        assert!(s.ux.prefs.dock_tree.as_ref().unwrap().contains("Composition"));
+        assert_eq!(s.session.document(),&doc);
+    }
+    #[test]
+    fn nested_same_axis_dividers_do_not_emit_duplicate_widget_id_errors() {
+        use super::*;
+        let (tx, _) = mpsc::sync_channel(1);
+        let (_, rx) = mpsc::sync_channel(1);
+        let mut s = Studio::from_parts(tx, rx, std::env::temp_dir());
+        s.creative_assistant.open = true;
+        s.authoring.nodes.open = true;
+        s.ux.prefs = Default::default();
+        let allowed = ["Properties", "Creative Assistant", "Node Editor"];
+        for (_, name, _) in s.panel_visibility() {
+            if !allowed.contains(&name.as_str()) {
+                s.ux.prefs.hidden_panels.insert(name);
+            }
+        }
+        s.ux.prefs.dock_tree = Some(Node::Split {
+            vertical: false,
+            ratio: 0.65,
+            a: Box::new(Node::Split {
+                vertical: false,
+                ratio: 0.12,
+                a: Box::new(Node::Stack(vec![
+                    "Properties".into(),
+                    "Preview".into(),
+                    "History".into(),
+                ])),
+                b: Box::new(Node::Stack(vec!["Creative Assistant".into()])),
+            }),
+            b: Box::new(Node::Stack(vec!["Node Editor".into()])),
+        });
+        let ctx = egui::Context::default();
+        ctx.options_mut(|options| options.warn_on_id_clash = true);
+        // Initialize the existing workflow/Viewer through its normal UI before
+        // capturing the document baseline, as in the user's already-open graph.
+        let mut warm = ctx.run_ui(egui::RawInput::default(), |ui| s.node_editor(ui));
+        warm.textures_delta.clear();
+        let before = s.session.snapshot().document;
+        let tree = serde_json::to_value(&s.ux.prefs.dock_tree).unwrap();
+        for size in [egui::vec2(1424., 1332.), egui::vec2(1100., 800.)] {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, size)),
+                    ..Default::default()
+                },
+                |ui| {
+                    let doc = s.session.snapshot().document;
+                    s.docked_workspace(ui, &ctx, &doc, 96);
+                },
+            );
+            output.textures_delta.clear();
+            let mut text = vec![];
+            for shape in &output.shapes {
+                collect_text(&shape.shape, &mut text);
+            }
+            let errors: Vec<_> = text
+                .iter()
+                .filter(|t| t.contains("use of widget ID") || t.contains("Double use of"))
+                .collect();
+            assert!(errors.is_empty(), "Native egui ID diagnostics: {errors:?}");
+            assert_eq!(s.session.snapshot().document, before);
+            assert_eq!(serde_json::to_value(&s.ux.prefs.dock_tree).unwrap(), tree);
+            for name in allowed {
+                assert!(s.ux.panel_regions.contains_key(name), "Missing body {name}");
+            }
+        }
+    }
+    #[test]
+    fn assistant_accepts_all_ordinary_stack_edges_and_invalid_insert_is_unchanged() {
+        use super::*;
+        for edge in 0..5 {
+            let tree = Node::default();
+            let mut tree = tree.remove("Creative Assistant").unwrap();
+            assert!(tree.insert("Composition", "Creative Assistant".into(), edge));
+            let value = serde_json::to_value(&tree).unwrap();
+            let restored: Node = serde_json::from_value(value.clone()).unwrap();
+            assert!(restored.contains("Composition") && restored.contains("Creative Assistant"));
+            let mut restored = restored;
+            assert!(!restored.insert("missing target", "Creative Assistant".into(), edge));
+            assert_eq!(serde_json::to_value(&restored).unwrap(), value);
+        }
+    }
     #[test]
     fn tilde_maximize_restores_without_rewriting_workspace() {
         use super::*;

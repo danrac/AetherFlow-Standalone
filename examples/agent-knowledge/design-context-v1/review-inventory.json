@@ -1,0 +1,169 @@
+{
+  "sourceArchiveSha256": "44f01a95df04e8f4008d081f0d19e2d1b16740fae1bd68f5d9140479b6b740a1",
+  "terms": [
+    {
+      "id": "bug",
+      "disposition": "included-in-initial-pack",
+      "sourceFileSha256": "860b93faa6fd0bcc9af2279baa04fa334a3f0aaf30c254fc0805e85c5ed463d9",
+      "humanApproved": false
+    },
+    {
+      "id": "lower_third",
+      "disposition": "included-in-initial-pack",
+      "sourceFileSha256": "860b93faa6fd0bcc9af2279baa04fa334a3f0aaf30c254fc0805e85c5ed463d9",
+      "humanApproved": false
+    },
+    {
+      "id": "title_card",
+      "disposition": "included-in-initial-pack",
+      "sourceFileSha256": "860b93faa6fd0bcc9af2279baa04fa334a3f0aaf30c254fc0805e85c5ed463d9",
+      "humanApproved": false
+    },
+    {
+      "id": "internal_card",
+      "disposition": "deferred-context-reference",
+      "sourceFileSha256": "860b93faa6fd0bcc9af2279baa04fa334a3f0aaf30c254fc0805e85c5ed463d9",
+      "humanApproved": false
+    },
+    {
+      "id": "end_card",
+      "disposition": "included-in-initial-pack",
+      "sourceFileSha256": "860b93faa6fd0bcc9af2279baa04fa334a3f0aaf30c254fc0805e85c5ed463d9",
+      "humanApproved": false
+    },
+    {
+      "id": "social_vertical_spot",
+      "disposition": "included-in-initial-pack",
+      "sourceFileSha256": "860b93faa6fd0bcc9af2279baa04fa334a3f0aaf30c254fc0805e85c5ed463d9",
+      "humanApproved": false
+    },
+    {
+      "id": "split_screen_layout",
+      "disposition": "included-in-initial-pack",
+      "sourceFileSha256": "860b93faa6fd0bcc9af2279baa04fa334a3f0aaf30c254fc0805e85c5ed463d9",
+      "humanApproved": false
+    },
+    {
+      "id": "countdown",
+      "disposition": "deferred-context-reference",
+      "sourceFileSha256": "860b93faa6fd0bcc9af2279baa04fa334a3f0aaf30c254fc0805e85c5ed463d9",
+      "humanApproved": false
+    },
+    {
+      "id": "infographic",
+      "disposition": "deferred-context-reference",
+      "sourceFileSha256": "860b93faa6fd0bcc9af2279baa04fa334a3f0aaf30c254fc0805e85c5ed463d9",
+      "humanApproved": false
+    },
+    {
+      "id": "hud_overlay",
+      "disposition": "deferred-context-reference",
+      "sourceFileSha256": "860b93faa6fd0bcc9af2279baa04fa334a3f0aaf30c254fc0805e85c5ed463d9",
+      "humanApproved": false
+    },
+    {
+      "id": "news_ticker",
+      "disposition": "deferred-context-reference",
+      "sourceFileSha256": "860b93faa6fd0bcc9af2279baa04fa334a3f0aaf30c254fc0805e85c5ed463d9",
+      "humanApproved": false
+    },
+    {
+      "id": "kinetic_typography",
+      "disposition": "included-in-initial-pack",
+      "sourceFileSha256": "860b93faa6fd0bcc9af2279baa04fa334a3f0aaf30c254fc0805e85c5ed463d9",
+      "humanApproved": false
+    },
+    {
+      "id": "legal_compliance",
+      "disposition": "included-in-initial-pack",
+      "sourceFileSha256": "860b93faa6fd0bcc9af2279baa04fa334a3f0aaf30c254fc0805e85c5ed463d9",
+      "humanApproved": false
+    },
+    {
+      "id": "bumper_sting",
+      "disposition": "deferred-context-reference",
+      "sourceFileSha256": "860b93faa6fd0bcc9af2279baa04fa334a3f0aaf30c254fc0805e85c5ed463d9",
+      "humanApproved": false
+    },
+    {
+      "id": "promo_campaign_spot",
+      "disposition": "deferred-context-reference",
+      "sourceFileSha256": "860b93faa6fd0bcc9af2279baa04fa334a3f0aaf30c254fc0805e85c5ed463d9",
+      "humanApproved": false
+    },
+    {
+      "id": "ui_product_demo",
+      "disposition": "deferred-context-reference",
+      "sourceFileSha256": "860b93faa6fd0bcc9af2279baa04fa334a3f0aaf30c254fc0805e85c5ed463d9",
+      "humanApproved": false
+    },
+    {
+      "id": "edit_ops_handoff",
+      "disposition": "deferred-context-reference",
+      "sourceFileSha256": "860b93faa6fd0bcc9af2279baa04fa334a3f0aaf30c254fc0805e85c5ed463d9",
+      "humanApproved": false
+    },
+    {
+      "id": "live_brand_graphics",
+      "disposition": "deferred-context-reference",
+      "sourceFileSha256": "860b93faa6fd0bcc9af2279baa04fa334a3f0aaf30c254fc0805e85c5ed463d9",
+      "humanApproved": false
+    },
+    {
+      "id": "tutorial_explainer_board",
+      "disposition": "deferred-context-reference",
+      "sourceFileSha256": "860b93faa6fd0bcc9af2279baa04fa334a3f0aaf30c254fc0805e85c5ed463d9",
+      "humanApproved": false
+    }
+  ],
+  "profiles": [
+    {
+      "id": "news_modern",
+      "disposition": "optional-preference-reference; excluded-from-template-restyling",
+      "sourceFileSha256": "a81d185a522596cffb12e2d28848378cd9b510ee90f636dafa4297a207ded027",
+      "humanApproved": false
+    },
+    {
+      "id": "news_broadcast",
+      "disposition": "optional-preference-reference; excluded-from-template-restyling",
+      "sourceFileSha256": "a81d185a522596cffb12e2d28848378cd9b510ee90f636dafa4297a207ded027",
+      "humanApproved": false
+    },
+    {
+      "id": "kids_playful",
+      "disposition": "optional-preference-reference; excluded-from-template-restyling",
+      "sourceFileSha256": "a81d185a522596cffb12e2d28848378cd9b510ee90f636dafa4297a207ded027",
+      "humanApproved": false
+    },
+    {
+      "id": "luxury_serif",
+      "disposition": "optional-preference-reference; excluded-from-template-restyling",
+      "sourceFileSha256": "a81d185a522596cffb12e2d28848378cd9b510ee90f636dafa4297a207ded027",
+      "humanApproved": false
+    },
+    {
+      "id": "modern_minimal",
+      "disposition": "optional-preference-reference; excluded-from-template-restyling",
+      "sourceFileSha256": "a81d185a522596cffb12e2d28848378cd9b510ee90f636dafa4297a207ded027",
+      "humanApproved": false
+    },
+    {
+      "id": "tech_editorial",
+      "disposition": "optional-preference-reference; excluded-from-template-restyling",
+      "sourceFileSha256": "a81d185a522596cffb12e2d28848378cd9b510ee90f636dafa4297a207ded027",
+      "humanApproved": false
+    },
+    {
+      "id": "bold_impact",
+      "disposition": "optional-preference-reference; excluded-from-template-restyling",
+      "sourceFileSha256": "a81d185a522596cffb12e2d28848378cd9b510ee90f636dafa4297a207ded027",
+      "humanApproved": false
+    },
+    {
+      "id": "generic_broadcast",
+      "disposition": "optional-preference-reference; excluded-from-template-restyling",
+      "sourceFileSha256": "a81d185a522596cffb12e2d28848378cd9b510ee90f636dafa4297a207ded027",
+      "humanApproved": false
+    }
+  ]
+}

@@ -5,6 +5,7 @@ use aetherflow_headless::{document::*, editor, render, session::Command};
 fn straight_open_geometry() -> PathGeometryV1 {
     PathGeometryV1 {
         version: 1,
+        geometry_modifiers: vec![],
         closed: false,
         points: vec![
             [2., 16.],
@@ -223,6 +224,7 @@ fn self_crossing_taper_uses_union_of_all_local_stroke_branches() {
     let cd = line([4., 28.], [28., 4.]);
     let geometry = PathGeometryV1 {
         version: 1,
+        geometry_modifiers: vec![],
         closed: false,
         points: vec![
             ab[0], ab[0], ab[1], ab[3], ab[2], bc[1], bc[3], bc[2], cd[1], cd[3], cd[2], cd[3],
@@ -301,6 +303,7 @@ fn ordinary_1080p_path_raster_stays_under_the_complexity_budget() {
     doc.assets.push(ProjectItem {
         path_geometry: Some(PathGeometryV1 {
             version: 1,
+            geometry_modifiers: vec![],
             closed: false,
             points: vec![
                 [0., 540.],
@@ -359,6 +362,7 @@ fn excessive_taper_pixel_segment_work_fails_with_a_bounded_error() {
     doc.assets.push(ProjectItem {
         path_geometry: Some(PathGeometryV1 {
             version: 1,
+            geometry_modifiers: vec![],
             closed: false,
             points,
         }),

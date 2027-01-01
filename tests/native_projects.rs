@@ -160,11 +160,7 @@ fn movie_project_metadata_survives_h264_prores_and_audio_mix() {
         .unwrap();
     provenance::attach(&mut d, &project, true);
     let expected = provenance::get(&d).unwrap();
-    for codec in [
-        movie::Codec::H264,
-        movie::Codec::Prores422,
-        movie::Codec::Prores4444,
-    ] {
+    for codec in movie::Codec::ALL {
         let path = root.join(format!("{}.{}", codec.label(), codec.extension()));
         let result = movie::video_only(
             &d,
@@ -177,7 +173,13 @@ fn movie_project_metadata_survives_h264_prores_and_audio_mix() {
         )
         .unwrap();
         assert!(result.status.starts_with("complete"), "{}", result.status);
-        assert_eq!(provenance::from_render(&path).unwrap(), expected);
+        let actual=provenance::from_render(&path).unwrap();
+        assert!(actual.same_legacy(&expected));
+        let details=actual.details.as_ref().expect("XML or explicit sidecar");
+        let expected_details=expected.details.as_ref().unwrap();
+        assert_eq!(details.document_id,expected_details.document_id);
+        assert_eq!(details.saved_sha256,expected_details.saved_sha256);
+        assert_eq!((details.first_frame,details.last_frame),(Some(0),Some(1)));
         eprintln!(
             "{}: embedded project locator survived encoding and audio mix",
             codec.label()
@@ -215,5 +217,98 @@ fn mov_import_over_old_size_limit_and_between_source_frames() {
     let frame = media::raster(&item, Time::new(1, 100).unwrap()).unwrap();
     assert_eq!((frame.width, frame.height), (192, 128));
     assert!(frame.rgba.iter().any(|v| *v != 0));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn versioned_xml_project_origin_roundtrips_native_stills_and_imported_media() {
+    use aetherflow_headless::{provenance, export, media, render};
+    let root=temp();
+    let path=root.join("Original & É.afp");
+    let mut original=editor::new_project();
+    original.composition_mut().width=8;
+    original.composition_mut().height=8;
+    original.composition_mut().name="R&D – É".into();
+    storage::SaveTarget::new(path.clone()).unwrap().save(&original,storage::Fault::None).unwrap();
+    let mut render_doc=original.clone();
+    provenance::attach(&mut render_doc,&path,true);
+    provenance::update_range(&mut render_doc,0,0);
+    let origin=provenance::get(&render_doc).unwrap();
+    let details=origin.details.as_ref().unwrap();
+    assert_eq!(details.composition_name,"R&D – É");
+    assert_eq!(details.document_id,original.document_id);
+    let xml=origin.xml().unwrap().unwrap();
+    assert!(xml.contains("&amp;") && xml.contains("&#xC9;"));
+    assert_eq!(provenance::Origin::from_xml(&xml).unwrap(),origin);
+    assert!(provenance::Origin::from_xml(&format!("<!DOCTYPE x [<!ENTITY test SYSTEM 'file:///etc/passwd'>]>{xml}")).is_err());
+    assert!(provenance::Origin::from_xml(&xml.replace("</af:Version>","</af:Version><af:Version>2</af:Version>")).is_err());
+    let legacy:serde_json::Value=serde_json::from_str(&origin.legacy_json().unwrap()).unwrap();
+    assert!(legacy.get("details").is_none());
+    assert_eq!(legacy["project_path"],origin.project_path);
+
+    let frame=render::at_frame(&render_doc,0).unwrap();
+    for format in export::ImageFormat::ALL {
+        let tagged=export::image_bytes(&frame,format,Some(&origin)).unwrap();
+        let plain=export::image_bytes(&frame,format,None).unwrap();
+        let file=root.join(format!("test-{}.{}",format.id(),format.extension()));
+        std::fs::write(&file,&tagged).unwrap();
+        assert_eq!(provenance::from_render(&file).unwrap(),origin);
+        // Metadata must not change source pixels for any supported still
+        // format; decode using its own codec, not PNG for every integer format.
+        let read_format=match format {
+            export::ImageFormat::Exr32 => image::ImageFormat::OpenExr,
+            export::ImageFormat::Tiff8 | export::ImageFormat::Tiff16 => image::ImageFormat::Tiff,
+            export::ImageFormat::Png8 | export::ImageFormat::Png16 => image::ImageFormat::Png,
+        };
+        let a=image::load_from_memory_with_format(&plain,read_format).unwrap();
+        let b=image::load_from_memory_with_format(&tagged,read_format).unwrap();
+        assert_eq!(a,b);
+        let imported=media::import(&file,&root.join("managed"),"imported".into()).unwrap();
+        assert_eq!(provenance::from_render(std::path::Path::new(imported.path.as_ref().unwrap())).unwrap(),origin);
+    }
+    let (opened,_)=provenance::open_verified_project(&origin,&path,false).unwrap();
+    assert_eq!(opened.document_id,original.document_id);
+    // Another project with the same default composition ID must not be opened.
+    let wrong=root.join("different.afp");
+    storage::SaveTarget::new(wrong.clone()).unwrap().save(&editor::new_project(),storage::Fault::None).unwrap();
+    assert!(provenance::open_verified_project(&origin,&wrong,false).is_err());
+    let moved=root.join("Relinked.afp");
+    std::fs::copy(&path,&moved).unwrap();
+    assert!(provenance::open_verified_project(&origin,&moved,false).is_ok());
+    let mut changed=original.clone();
+    changed.composition_mut().name="Renamed original composition".into();
+    storage::SaveTarget::new(moved.clone()).unwrap().save(&changed,storage::Fault::None).unwrap();
+    // New unique project ID allows an artist to return to a legitimately
+    // updated saved project, without treating a different project as itself.
+    assert!(provenance::open_verified_project(&origin,&moved,false).is_ok());
+
+    let old_origin:provenance::Origin=serde_json::from_str(&origin.legacy_json().unwrap()).unwrap();
+    assert!(provenance::open_verified_project(&old_origin,&path,false).is_err());
+    assert!(provenance::open_verified_project(&old_origin,&path,true).is_ok());
+    provenance::attach(&mut render_doc,&path,false);
+    assert!(provenance::get(&render_doc).is_none());
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn sequence_reference_embeds_render_range_on_each_frame_and_writes_movie_packet() {
+    use aetherflow_headless::{provenance,export};
+    let root=temp();
+    let path=root.join("Source.afp");
+    let mut doc=editor::new_project();
+    doc.composition_mut().width=8;
+    doc.composition_mut().height=8;
+    storage::SaveTarget::new(path.clone()).unwrap().save(&doc,storage::Fault::None).unwrap();
+    provenance::attach(&mut doc,&path,true);
+    let output=root.join("sequence");
+    let report=export::sequence_reference(&doc,0,&output,0,1,&std::sync::atomic::AtomicBool::new(false),|_|{}).unwrap();
+    assert_eq!(report.completed_frames,2);
+    let first=provenance::from_render(&output.join("frame-000000.png")).unwrap();
+    let second=provenance::from_render(&output.join("frame-000001.png")).unwrap();
+    assert_eq!(first,second);
+    assert_eq!(first.details.as_ref().unwrap().first_frame,Some(0));
+    assert_eq!(first.details.as_ref().unwrap().last_frame,Some(1));
+    let packet=provenance::read_xml_file(&output.join(provenance::SEQUENCE_XMP)).unwrap();
+    assert_eq!(provenance::Origin::from_xml(&packet).unwrap(),first);
     std::fs::remove_dir_all(root).unwrap();
 }

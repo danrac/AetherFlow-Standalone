@@ -1,4 +1,108 @@
 use super::*;
+pub(super) struct ViewerChrome {
+    pub clock: Rect,
+    pub range: Rect,
+    /// Existing inspection controls, dedicated full-width lower toolbar.
+    pub left: Rect,
+    /// Transport controls centered in the whole panel, not the residual tool lane.
+    pub right: Rect,
+    pub ruler: Rect,
+    pub content: Rect,
+}
+pub(super) fn viewer_chrome(ui: &egui::Ui) -> ViewerChrome {
+    viewer_chrome_rect(ui.available_rect_before_wrap().intersect(ui.clip_rect()))
+}
+fn viewer_chrome_rect(available: Rect) -> ViewerChrome {
+    let bottom = available.bottom();
+    let transport_top = (bottom - 82.).max(available.top());
+    let transport_end = (transport_top + 26.).min(bottom);
+    let tools_end = (transport_end + 30.).min(bottom);
+    let center_width = available.width().max(0.).min(110.);
+    let center_left = available.center().x-center_width*0.5;
+    let center_right = available.center().x+center_width*0.5;
+    let cell = |l,r,t,b| Rect::from_min_max(egui::pos2(l,t),egui::pos2(r,b));
+    ViewerChrome {
+        clock:cell(available.left(),center_left,transport_top,transport_end),
+        right:cell(center_left,center_right,transport_top,transport_end),
+        range:cell(center_right,available.right(),transport_top,transport_end),
+        left:cell(available.left(),available.right(),transport_end,tools_end),
+        ruler:cell(available.left(),available.right(),tools_end,bottom),
+        content:cell(available.left(),available.right(),available.top(),transport_top),
+    }
+}
+pub(super) fn chrome_cell(parent: &mut egui::Ui, id: &str, rect: Rect, rtl: bool) -> egui::Ui {
+    let layout = if rtl { egui::Layout::right_to_left(egui::Align::Center) }
+        else { egui::Layout::left_to_right(egui::Align::Center) };
+    let mut ui = parent.new_child(egui::UiBuilder::new().id_salt(id).max_rect(rect).layout(layout));
+    ui.set_clip_rect(rect);
+    ui.painter().rect_filled(rect, 0., ui.visuals().panel_fill);
+    ui
+}
+pub(super) fn inline_viewer_tools(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
+    // Reserve a thin physical lane under the button row. Floating scroll bars
+    // expand over controls on hover and steal clicks in narrow viewer docks.
+    ui.scope(|ui| {
+        let scroll = &mut ui.spacing_mut().scroll;
+        scroll.floating = false;
+        scroll.bar_width = 3.;
+        scroll.bar_inner_margin = 1.;
+        scroll.bar_outer_margin = 1.;
+        scroll.handle_min_length = 12.;
+        scroll.content_margin = egui::Margin::ZERO;
+        egui::ScrollArea::horizontal()
+            .id_salt("viewer-inline-tools")
+            .auto_shrink([false, true])
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
+            .max_height(29.)
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 1.5;
+                    add(ui);
+                });
+            });
+    });
+
+}
+pub(super) fn source_display_buttons(ui: &mut egui::Ui, rulers: &mut bool, thirds: &mut bool) {
+    if icons::viewer_tool_button(ui, icons::Icon::Ruler, *rulers, "Rulers").clicked() { *rulers = !*rulers; }
+    if icons::viewer_tool_button(ui, icons::Icon::Guides, *thirds, "Rule-of-thirds guides").clicked() { *thirds = !*thirds; }
+}
+pub(super) fn viewer_timecode(frame:i64,fps:f64)->String {
+    let fps=fps.round().max(1.) as i64;
+    let seconds=frame.max(0)/fps;
+    format!("{:02}:{:02}:{:02}:{:02}",seconds/3600,seconds/60%60,seconds%60,frame.max(0)%fps)
+}
+pub(super) fn viewer_clock(ui: &mut egui::Ui, frame: i64, fps: f64) -> egui::Response {
+    let timecode=viewer_timecode(frame,fps);
+    let label=format!("{timecode}  {frame}");
+    let width=ui.available_width().max(0.);
+    let shown=if width<105. {timecode} else {label.clone()};
+    ui.add_sized([width,21.],egui::Label::new(egui::RichText::new(shown).monospace()).truncate())
+        .on_hover_text(format!("Current {label}"))
+}
+pub(super) fn viewer_range(ui:&mut egui::Ui,first:i64,last:i64,fps:f64) {
+    let a=viewer_timecode(first,fps);let b=viewer_timecode(last,fps);
+    let full=format!("In {a} · Out {b}");
+    let width=ui.available_width().max(0.);
+    let shown=if width<165. {format!("{first}–{last}")}else{full.clone()};
+    ui.add_sized([width,21.],egui::Label::new(egui::RichText::new(shown).monospace()).truncate())
+        .on_hover_text(format!("{full} (inclusive frames {first}–{last})"));
+}
+pub(super) fn viewer_playback_buttons(ui: &mut egui::Ui, playing: bool, label: &str) -> Option<u8> {
+    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+        ui.spacing_mut().item_spacing.x = 1.5;
+        ui.add_space(((ui.available_width()-106.)*0.5).max(0.));
+        playback_buttons_with_size(ui, playing, label, true)
+    }).inner
+}
+pub(super) fn viewer_thirds(ui: &egui::Ui, viewport: Rect, image: Rect, enabled: bool, stroke: egui::Stroke) {
+    if !enabled { return; }
+    let paint = ui.painter().with_clip_rect(viewport.intersect(ui.clip_rect()));
+    for fraction in [1. / 3., 2. / 3.] {
+        paint.vline(image.left() + image.width() * fraction, image.y_range(), stroke);
+        paint.hline(image.x_range(), image.top() + image.height() * fraction, stroke);
+    }
+}
 pub(super) fn consume_playback_space(ctx: &egui::Context) -> bool {
     ctx.input_mut(|input| {
         let mut pressed = false;
@@ -22,8 +126,11 @@ pub(super) fn consume_playback_space(ctx: &egui::Context) -> bool {
 }
 
 pub(super) fn playback_buttons(ui: &mut egui::Ui, playing: bool, play_label: &str) -> Option<u8> {
+    playback_buttons_with_size(ui, playing, play_label, false)
+}
+fn playback_buttons_with_size(ui: &mut egui::Ui, playing: bool, play_label: &str, compact: bool) -> Option<u8> {
     let mut selected = None;
-    for (icon, label, action) in [
+    let buttons = [
         (icons::Icon::FirstFrame, "First frame", 0),
         (icons::Icon::PreviousFrame, "Previous frame", 1),
         (
@@ -37,8 +144,14 @@ pub(super) fn playback_buttons(ui: &mut egui::Ui, playing: bool, play_label: &st
         ),
         (icons::Icon::NextFrame, "Next frame", 3),
         (icons::Icon::LastFrame, "Last frame", 4),
-    ] {
-        if icons::button(ui, icon, action == 2 && playing, label).clicked() {
+    ];
+    for i in 0..buttons.len() {
+        let (icon, label, action) = buttons[if ui.layout().prefer_right_to_left() { buttons.len() - 1 - i } else { i }];
+        let button = if compact { icons::viewer_tool_button } else { icons::button };
+        let response=button(ui, icon, action == 2 && playing, label);
+        #[cfg(test)]
+        ui.data_mut(|d|d.insert_temp(egui::Id::new(("viewer-transport-button",label)),response.rect));
+        if response.clicked() {
             selected = Some(action);
         }
     }
@@ -64,7 +177,7 @@ impl Studio {
                 } else if self.playing {
                     "Pause preview"
                 } else {
-                    "Play cached frames and fill cache"
+                    "Play in real time (may skip uncached frames)"
                 };
                 if let Some(action) = playback_buttons(ui, self.playing, play_label) {
                     self.transport_action(action, frames);
@@ -112,7 +225,7 @@ impl Studio {
     }
     pub(super) fn transport_action(&mut self, action: u8, frames: i64) {
         if action == 2 {
-            self.toggle_cache_then_play();
+            self.toggle_realtime_preview();
         } else {
             self.playing = false;
             self.cache_intent = preview::CacheIntent::Idle;
@@ -125,7 +238,36 @@ impl Studio {
             };
         }
     }
+    pub(super) fn toggle_realtime_preview(&mut self) {
+        if self.playing {
+            self.playing=false;
+            self.cache_intent=preview::CacheIntent::Idle;
+            self.status="Playback paused".into();
+        } else {
+            let (first,last)=timeline_layout::work_area(self.session.document());
+            self.frame=self.frame.clamp(first,last);
+            self.play_frame=self.frame;
+            self.play_start=Instant::now();
+            self.cache_intent=preview::CacheIntent::Idle;
+            self.playing=true;
+            self.status="Real-time preview · uncached frames may be skipped".into();
+        }
+    }
     pub(super) fn toggle_cache_then_play(&mut self) {
+        // Eligible 3D preview must use the interactive transport
+        // route, including Active Camera. Space's authored cache-fill route
+        // otherwise disables the adaptive scheduler and renders Full.
+        // Explicit RAM-preview controls keep their existing cache behavior.
+        let adaptive_live_3d=!self.alpha.item_view && !self.smart_viewer_is_node()
+            && render::adaptive_native_3d_supported(self.session.document());
+        if self.editor_view().is_some() || adaptive_live_3d || self.viewport_layout_for_document(self.session.document()) {
+            if self.cache_intent!=preview::CacheIntent::Idle{
+                self.cache_intent=preview::CacheIntent::Idle;
+                self.playing=false;self.preview_cache.warming=false;
+                self.status="Playback and active cache fill stopped".into();
+            }else{self.toggle_realtime_preview();}
+            return;
+        }
         match self.cache_intent {
             preview::CacheIntent::SpaceFillAndPlay { .. } => {
                 self.cache_intent = preview::CacheIntent::Idle;
@@ -206,6 +348,16 @@ impl Studio {
     }
 
     pub(super) fn toggle_ram_preview(&mut self, doc: &Document) {
+        if self.viewport_layout_for_document(doc){
+            self.status="Switch to Shaded for authored RAM preview · Layout supports live playback".into();
+            return;
+        }
+        // Editor camera previews deliberately bypass the composition cache.
+        // Waiting on its fill frontier would hold the playhead indefinitely.
+        if self.editor_view().is_some(){
+            self.toggle_realtime_preview();
+            return;
+        }
         let fill_range = match self.cache_intent {
             preview::CacheIntent::SpaceFillAndPlay { first, last }
             | preview::CacheIntent::RamFillAndPlay { first, last } => Some((first, last)),
@@ -262,54 +414,67 @@ impl Studio {
         egui::Panel::bottom("timeline-icon-toolbar")
             .exact_size(29.)
             .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    self.time_field(ui, doc, editor::timeline_frames(doc).unwrap_or(1));
-                    ui.separator();
-                    if icons::button(ui, icons::Icon::Graph, self.authoring.graph, "Graph Editor")
-                        .clicked()
-                    {
-                        self.authoring.graph = !self.authoring.graph;
-                    }
-                    if icons::button(
-                        ui,
-                        icons::Icon::MotionBlur,
-                        doc.composition().motion_blur.enabled,
-                        "Global Motion Blur",
-                    )
-                    .clicked()
-                    {
-                        let mut d = self.session.snapshot().document;
-                        d.composition_mut().motion_blur.enabled =
-                            !d.composition().motion_blur.enabled;
-                        editor::feature(&mut d, "motion-blur.v1");
-                        self.replace_project(d);
-                    }
-                    if icons::button(
-                        ui,
-                        icons::Icon::Dimensions,
-                        self.ux.prefs.combined_dimensions,
-                        "Combined X/Y controls",
-                    )
-                    .clicked()
-                    {
-                        self.ux.prefs.combined_dimensions = !self.ux.prefs.combined_dimensions;
-                    }
-                    if icons::button(
-                        ui,
-                        icons::Icon::Modes,
-                        self.ux.show_modes,
-                        "Show Mode, Track Matte, and Parent & Link columns",
-                    )
-                    .clicked()
-                    {
-                        self.ux.show_modes = !self.ux.show_modes;
-                    }
-                    ui.separator();
-                    ui.small(format!("{} cached", self.preview_cache.frame_count()))
-                        .on_hover_text(
-                            "Preview frames cache automatically · Edit → Purge All Caches",
-                        );
-                });
+                egui::ScrollArea::horizontal()
+                    .id_salt("timeline-toolbar-single-row")
+                    .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            self.time_field(ui, doc, editor::timeline_frames(doc).unwrap_or(1));
+                            ui.separator();
+                            if icons::button(
+                                ui,
+                                icons::Icon::Graph,
+                                self.authoring.graph,
+                                "Graph Editor",
+                            )
+                            .clicked()
+                            {
+                                self.authoring.graph = !self.authoring.graph;
+                            }
+                            if icons::button(
+                                ui,
+                                icons::Icon::MotionBlur,
+                                doc.composition().motion_blur.enabled,
+                                "Global Motion Blur",
+                            )
+                            .clicked()
+                            {
+                                let mut d = self.session.snapshot().document;
+                                d.composition_mut().motion_blur.enabled =
+                                    !d.composition().motion_blur.enabled;
+                                editor::feature(&mut d, "motion-blur.v1");
+                                self.replace_project(d);
+                            }
+                            if icons::button(
+                                ui,
+                                icons::Icon::Dimensions,
+                                self.ux.prefs.combined_dimensions,
+                                "Combined X/Y controls",
+                            )
+                            .clicked()
+                            {
+                                self.ux.prefs.combined_dimensions =
+                                    !self.ux.prefs.combined_dimensions;
+                            }
+                            if icons::button(
+                                ui,
+                                icons::Icon::Modes,
+                                self.ux.show_modes,
+                                "Show Mode, Track Matte, and Parent & Link columns",
+                            )
+                            .clicked()
+                            {
+                                self.ux.show_modes = !self.ux.show_modes;
+                            }
+                            ui.separator();
+                            self.timeline_zoom_controls(ui, doc);
+                            ui.separator();
+                            ui.small(format!("{} cached", self.preview_cache.frame_count()))
+                                .on_hover_text(
+                                    "Preview frames cache automatically · Edit → Purge All Caches",
+                                );
+                        })
+                    });
             });
     }
 }
@@ -344,5 +509,55 @@ mod ram_completion_tests {
         );
         assert_eq!(studio.play_frame, 4);
         assert!(studio.playing);
+    }
+}
+
+#[cfg(test)]
+mod viewer_scroll_tests {
+    use super::*;
+    #[test]
+    fn narrow_viewer_scrollbar_does_not_cover_or_block_buttons() {
+        let ctx=egui::Context::default();
+        let mut button=Rect::NOTHING;
+        let mut clip=Rect::NOTHING;
+        let mut clicked=false;
+        let mut paint=|events:Vec<egui::Event>| {
+            let mut out=ctx.run_ui(egui::RawInput{screen_rect:Some(Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(240.,140.))),events,..Default::default()},|root|{
+                egui::CentralPanel::default().show(root,|ui|{
+                    let chrome=viewer_chrome(ui);
+                    let mut cell=chrome_cell(ui,"test-tools",chrome.left,false);
+                    inline_viewer_tools(&mut cell,|ui|{
+                        assert!(!ui.spacing().scroll.floating);
+                        assert_eq!(ui.spacing().scroll.bar_width,3.);
+                        let r=ui.add_sized([55.,21.],egui::Button::new("First"));
+                        button=r.rect;clip=ui.clip_rect();clicked|=r.clicked();
+                        for _ in 0..15 {ui.add_sized([55.,21.],egui::Button::new("More"));}
+                    });
+                });
+            });
+            out.textures_delta.clear();
+            (button,clip,clicked)
+        };
+        let (r,_,_)=paint(vec![]);
+        let pos=r.center();
+        paint(vec![egui::Event::PointerMoved(pos)]);
+        let click=|pressed|egui::Event::PointerButton{pos,button:egui::PointerButton::Primary,pressed,modifiers:Default::default()};
+        paint(vec![click(true)]);
+        let (r,clip,clicked)=paint(vec![click(false)]);
+        assert!(clip.contains_rect(r),"the button must remain fully inside its content clip, not covered by the bar: {r:?} {clip:?}");
+        assert!(clicked,"hovering the scrollable toolbar must not intercept button input");
+    }
+}
+
+#[cfg(test)]
+mod revised_viewer_transport_tests {
+    use super::*;
+    #[test]
+    fn transport_is_centered_in_entire_viewer_at_narrow_and_wide_widths(){
+        for width in [180.,240.,450.,900.] {let available=Rect::from_min_size(egui::pos2(37.,14.),egui::vec2(width,320.));let c=viewer_chrome_rect(available);
+            assert_eq!(c.right.center().x,available.center().x);assert_eq!(c.clock.right(),c.right.left());assert_eq!(c.range.left(),c.right.right());
+            assert_eq!(c.left.width(),width);assert_eq!(c.content.bottom(),c.right.top());assert_eq!(c.right.bottom(),c.left.top());assert_eq!(c.left.bottom(),c.ruler.top());
+        }
+        assert_eq!(viewer_timecode(143,24.),"00:00:05:23");assert_eq!(viewer_timecode(1800,29.97),"00:01:00:00");
     }
 }

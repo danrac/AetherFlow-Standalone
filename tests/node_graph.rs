@@ -225,6 +225,7 @@ fn canonical_preview_reduces_animated_effect_matte_opacity_and_blend_without_mut
             mode: "intersect".into(),
             opacity: 1.0,
             feather: 0.0,
+            feather_y: None,
             expansion: 0.0,
         }];
 
@@ -266,6 +267,7 @@ fn canonical_preview_reduces_animated_effect_matte_opacity_and_blend_without_mut
             mode: "intersect".into(),
             opacity: 1.0,
             feather: 0.0,
+            feather_y: None,
             expansion: 0.0,
         }];
         let mut effect = aetherflow_headless::effects::default_effect(COLOR_GAIN);
@@ -667,6 +669,7 @@ fn canonical_preview_nested_target_oracle(
         mode: "intersect".into(),
         opacity: 1.0,
         feather: 0.0,
+        feather_y: None,
         expansion: 0.0,
     }];
     let mut gain = aetherflow_headless::effects::default_effect(COLOR_GAIN);
@@ -2065,6 +2068,7 @@ fn object_input_capability_tracks_bound_layer_type() {
         .unwrap()
         .camera = Some(aetherflow_headless::document::Camera {
         zoom: 1.,
+        depth_of_field:None,
         projection_offset: [0., 0.],
     });
     assert_eq!(graph::source_output(&d, layer_id), None);
@@ -3988,4 +3992,47 @@ fn color_link_reduces_the_guide_and_preserves_primary_alpha() {
             );
         }
     }
+}
+
+#[test]
+fn cpu_graph_budget_charges_connected_images_not_disconnected_branches() {
+    let mut doc = editor::blank();
+    let composition = doc.composition_mut();
+    composition.width = 1024;
+    composition.height = 1024;
+    let layer = &mut composition.layers[0];
+    layer.source = None;
+    layer.size = [1024.0, 1024.0];
+    layer.position = [0.0, 0.0];
+    layer.color_linear = [0.2, 0.4, 0.5, 1.0];
+    layer.tracks.clear();
+    let mut image_graph = Graph::default();
+    let mut source = graph::new_node(&image_graph, "source");
+    source.layer = Some(layer.id.clone());
+    let source_id = source.id.clone();
+    image_graph.nodes.push(source);
+    let mut previous = source_id.clone();
+    // Sixteen distinct connected full-size intermediates would exceed the
+    // original 16M-pixel bound, but these remain disconnected from output.
+    for _ in 0..16 {
+        let mut pass = graph::new_node(&image_graph, "passthrough");
+        pass.source = Some(previous);
+        previous = pass.id.clone();
+        image_graph.nodes.push(pass);
+    }
+    let mut output = graph::new_node(&image_graph, "output");
+    output.source = Some(source_id);
+    image_graph.nodes.push(output);
+    image_graph.enabled = true;
+    graph::store(&mut doc, &image_graph);
+    doc.validate().unwrap();
+    let frame = render::at_frame(&doc, 0).unwrap();
+    assert_eq!((frame.width, frame.height), (1024, 1024));
+    // Connecting exactly the same branch now consumes the actual CPU budget.
+    image_graph.nodes.last_mut().unwrap().source = Some(previous);
+    graph::store(&mut doc, &image_graph);
+    doc.validate().unwrap();
+    let error = render::at_frame(&doc, 0).unwrap_err();
+    assert_eq!(error.code, "LIMIT_EXCEEDED");
+    assert!(error.message.contains("CPU reference graph image budget"));
 }

@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "policy": "Give briefs and authorized inputs to the agent; do not supply design coordinates, palettes, typography, curves or completed templates. Use identical tools and briefs when comparing models.",
+  "briefs": [
+    {"id":"infographic","brief":"Create a professional ten-second animated infographic in a 1920 × 1080 composition at 30 frames per second. Communicate annual revenue growth of a fictional company: 2023 $2 million, 2024 $3.5 million, 2025 $5 million, 2026 $8 million. Use a modern editorial design aesthetic, clear hierarchy, restrained typography, animated graphical elements and intentional motion timing. Develop the visual treatment independently. Keep appropriate elements editable."},
+    {"id":"kinetic","brief":"Create an expressive animated headline using native editable text and supported word-level or character-level animation. Choose its treatment and choreography independently."},
+    {"id":"broadcast","brief":"Create a coordinated title card, lower-third, channel bug and end card with a consistent original visual identity."},
+    {"id":"product3d","brief":"Construct and animate a simple original product presentation using native geometry, camera, lighting and materials."},
+    {"id":"adaptation","brief":"Adapt the supplied landscape composition for vertical delivery. Preserve hierarchy and content; respect the host-declared exclusion zones."},
+    {"id":"revision","brief":"Inspect the supplied composition and improve its typography, spacing, alignment or animation while preserving host-protected authored properties."},
+    {"id":"reference","brief":"Create an original composition informed by the supplied artist-approved reference. Explain the useful principles; develop a different composition rather than reproducing its layout."},
+    {"id":"mixed","brief":"Create an original composition combining the supplied approved footage, editable graphics, native typography, supported effects and synchronized animation."}
+  ],
+  "humanReviewCriteria":["brief adherence","information accuracy","visual hierarchy","typography","composition","alignment","spacing","contrast","colour consistency","animation timing","motion quality","legibility","visual continuity","native editability","project integrity","successful rendering"],
+  "failureClasses":["missing native functionality","missing agent capability","incorrect capability documentation","context limit","model reasoning","visual reasoning","rendering","orchestration","authorization","resource exhaustion"],
+  "metrics":["tool calls","failed operations","unsupported probes","retries","context tokens","inference time","rendering time","memory usage","completion","human interventions"],
+  "unknownMetricPolicy":"Record null and a reason when telemetry is unavailable. Human scores remain null until actual human review. Sampled frames do not certify continuous motion."
+}

@@ -120,6 +120,7 @@ mod explicit_stroke_effect_regression_tests {
         doc.assets.push(crate::document::ProjectItem {
             path_geometry: Some(crate::document::PathGeometryV1 {
                 version: 1,
+                geometry_modifiers: vec![],
                 closed: true,
                 points: vec![
                     [8.0, 8.0],
@@ -358,6 +359,7 @@ fn update_gpu_vector_frame_cache_stats(update: impl FnOnce(&mut GpuVectorFrameCa
 /// Clear imported SVG/PDF/AI source frames and reject any in-flight publication.
 /// Called with the other media caches during project teardown.
 pub fn purge_gpu_vector_frame_cache() {
+    crate::text_animation::purge();
     GPU_VECTOR_FRAME_CACHE_GENERATION.fetch_add(1, Ordering::SeqCst);
     if let Some(cache) = GPU_VECTOR_FRAME_CACHE.get() {
         if let Ok(mut cache) = cache.lock() {
@@ -378,11 +380,13 @@ pub struct RenderTarget {
 }
 
 impl RenderTarget {
+    pub const PREVIEW_DIVISORS: [u32;3] = [1, 2, 4];
+
     pub fn for_composition(
         composition: &crate::document::Composition,
         divisor: u32,
     ) -> Result<Self> {
-        if ![1, 2, 4].contains(&divisor) || composition.width == 0 || composition.height == 0 {
+        if !Self::PREVIEW_DIVISORS.contains(&divisor) || composition.width == 0 || composition.height == 0 {
             return Err(error(
                 "INVALID_VALUE",
                 "render-target",
@@ -459,7 +463,7 @@ pub(crate) fn layer_requires_authored_extent(
     doc: &Document,
     layer: &crate::document::Layer,
 ) -> bool {
-    layer.scene_3d
+    crate::render_3d_image::for_layer(doc,&doc.composition().id,&layer.id).is_some() || layer.scene_3d
         || layer.source.as_deref().is_some_and(|source| {
             doc.assets
                 .iter()
@@ -865,6 +869,7 @@ pub(crate) fn render_layer_contribution_at_depth_cancelable<'doc>(
     depth: usize,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<LayerContribution<'doc>> {
+    crate::project_color::refuse_unqualified(doc,"render_layer_contribution_at_depth_cancelable")?;
     doc.validate()?;
     check_cancelled(cancelled)?;
     if depth >= 8 {
@@ -979,6 +984,7 @@ pub(crate) fn composite_layer_contributions_at_depth_cancelable(
     depth: usize,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<Image> {
+    crate::project_color::refuse_unqualified(doc,"composite_layer_contributions_at_depth_cancelable")?;
     doc.validate()?;
     check_cancelled(cancelled)?;
     if depth >= 8 {
@@ -1149,6 +1155,25 @@ pub fn at_time_cancelable(
     at_time_inner_cancelable(doc, time, 0, cancelled)
 }
 
+// A render-scoped witness for the exact immutable Document already validated
+// by the native GPU entry. This is not a cache or a revision guess. Internal
+// clones/expanded/solo views are different addresses and must validate again.
+// The borrow stays alive throughout this synchronous scope; no pointer is
+// dereferenced, and RAII restores a nested caller even during unwinding.
+thread_local! {
+    static VALIDATED_MATERIAL_SOURCE: std::cell::Cell<Option<*const Document>> =
+        const {std::cell::Cell::new(None)};
+}
+fn with_validated_material_source<T>(doc:&Document,work:impl FnOnce()->T)->T{
+    struct Restore(Option<*const Document>);
+    impl Drop for Restore{fn drop(&mut self){VALIDATED_MATERIAL_SOURCE.with(|s|s.set(self.0));}}
+    let _restore=Restore(VALIDATED_MATERIAL_SOURCE.with(|s|s.replace(Some(doc as *const Document))));
+    work()
+}
+pub(crate) fn material_source_validated_here(doc:&Document)->bool{
+    VALIDATED_MATERIAL_SOURCE.with(|s|s.get()==Some(doc as *const Document))
+}
+
 /// Render a supported composition directly to a resident GPU frame.
 ///
 /// This entry point is intentionally strict: unsupported layer families return
@@ -1159,9 +1184,146 @@ pub fn at_time_gpu_cancelable(
     time: Time,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<crate::gpu_frame::GpuFrame> {
-    at_time_gpu_depth_cancelable(doc, time, 0, cancelled)
+    crate::missing_effects::require_available(doc)?;
+    crate::gpu_scene::with_native_atlas_pressure_retry(doc,time,crate::gpu_scene::AtlasDemandRequest::Final,cancelled,||at_time_gpu_depth_cancelable(doc,time,0,cancelled))
 }
 
+/// Region Render is an editor-only native full-resolution Preview request.
+/// It uses authored Preview passes (not the adaptive proxy) and retains
+/// original camera/ray/texture coordinates. It never enters whole-frame
+/// atmosphere/scene-stage/preview caches or any export path.
+pub fn at_time_gpu_preview_region_cancelable(
+    doc:&Document,time:Time,region:crate::region_render::RegionRect,cancelled:&dyn Fn()->bool
+)->Result<crate::gpu_frame::GpuFrame>{
+    doc.validate()?;
+    crate::missing_effects::require_available(doc)?;
+    // Same clean production scene as ordinary Preview, including the
+    // original camera, complete geometry/lights/materials and ROI halo.
+    // Guide overlays are separate editor-only compositing after native ROI.
+    let production=crate::guide_layer::production(doc);let scene=production.as_ref().unwrap_or(doc);
+    let frame=crate::gpu_scene::with_native_atlas_pressure_retry(scene,time,crate::gpu_scene::AtlasDemandRequest::PreviewRegion(region.pixels()),cancelled,||with_validated_material_source(scene,||crate::scene_render_settings::preview(||native_region_inner(scene,time,region,cancelled))))?;
+    crate::guide_layer::overlay_region(doc,time,region,&frame,cancelled)
+}
+/// Final-setting native ROI oracle, separate from actual export/RAM.
+pub fn at_time_gpu_region_cancelable(
+    doc:&Document,time:Time,region:crate::region_render::RegionRect,cancelled:&dyn Fn()->bool
+)->Result<crate::gpu_frame::GpuFrame>{
+    doc.validate()?;
+    crate::missing_effects::require_available(doc)?;
+    let production=crate::guide_layer::production(doc);let doc=production.as_ref().unwrap_or(doc);
+    crate::gpu_scene::with_native_atlas_pressure_retry(doc,time,crate::gpu_scene::AtlasDemandRequest::FinalRegion(region.pixels()),cancelled,||with_validated_material_source(doc,||native_region_inner(doc,time,region,cancelled)))
+}
+fn native_region_inner(
+    doc:&Document,time:Time,region:crate::region_render::RegionRect,cancelled:&dyn Fn()->bool
+)->Result<crate::gpu_frame::GpuFrame>{
+    use crate::region_render::{native_layer,tail_overlay,unsupported};
+    check_cancelled(cancelled)?;
+    let solo=evaluate::solo_render_scope(doc);let doc=solo.as_ref().unwrap_or(doc);
+    let c=doc.composition();region.check(c.width,c.height)?;
+    if crate::caustic_scope::effective(doc){return Err(unsupported("Water Caustics requires the complete native composition, Region not qualified"));}
+    let time=time.validated()?;
+    if time.num<0||!time.compare(c.duration).is_lt(){return Err(error("TIME_OUT_OF_RANGE","time","composition range is [0,duration)"));}
+    if crate::project_color::active(doc){return Err(unsupported("This explicit project-color pipeline is not region-qualified"));}
+    if crate::motion_blur::active(doc){return Err(unsupported("Region does not support motion blur"));}
+    if crate::scene_render_settings::layout_requested(doc)||crate::scene_render_settings::wireframe_requested(doc)||viewport_projection(doc).is_some(){return Err(unsupported("Use the original Shaded composition camera for Region Render"));}
+    if crate::scene_render_settings::effective_lens(doc,time)?.radius!=0.{return Err(unsupported("Region does not support depth of field"));}
+    let passes=crate::scene_render_settings::effective(doc);
+    if passes.wavefront_diffuse_gi||passes.wavefront_banded_residency{return Err(unsupported("Active wavefront/banded GI is not region-qualified; settings were not changed"));}
+    if crate::node_graph::active(doc)||crate::render_3d_image::has_binding(doc){return Err(unsupported("Region does not support a full composition node/effect stage"));}
+    if crate::modifiers::active(doc){
+        let expanded=crate::modifiers::expand(doc,time)?;check_cancelled(cancelled)?;
+        if crate::modifiers::active(&expanded){return Err(unsupported("Native modifier expansion did not resolve"));}
+        return native_region_inner(&expanded,time,region,cancelled);
+    }
+    // Plan the same layer boundaries as the ordinary full native compositor:
+    // cameras and global scene lights/nulls never split a group; every
+    // ordinary layer does, even if inactive. Preflight *all* visible stages
+    // before any GPU work, so unknown operators do not publish partial ROIs.
+    enum Stage<'a>{Scene(Vec<&'a crate::document::Layer>),Overlay(&'a crate::document::Layer)}
+    let mut stages=Vec::new();
+    let mut group=Vec::new();
+    for id in &c.layer_order{
+        let layer=c.layers.iter().find(|l|&l.id==id).ok_or_else(||unsupported("Invalid layer order"))?;
+        if layer.camera.is_some()||layer.scene_3d&&(layer.light.is_some()||(layer.kind=="null"&&!crate::mograph3d::generator(layer))){continue;}
+        let active=evaluate::layer_active(layer,time)||(crate::mograph3d::generator(layer)&&evaluate::layer_enabled(layer,time));
+        if layer.scene_3d&&!active{continue;}
+        if layer.scene_3d&&layer.blend=="normal"&&crate::gpu_scene::eligible_with_background(doc,&[layer]){
+            if !native_layer(doc,layer){return Err(unsupported("Region requires native 3D geometry and material-local sources"));}
+            group.push(layer);continue;
+        }
+        if !group.is_empty(){stages.push(Stage::Scene(std::mem::take(&mut group)));}
+        if !active||layer.light.is_some()||layer.kind=="null"{continue;}
+        // Match the canonical adjustment no-op: no enabled effects means
+        // no pixel operation, but its layer still separates 3D groups.
+        if layer.kind=="adjustment"&&layer.effects.iter().all(|e|!e.enabled){continue;}
+        if !tail_overlay(doc,layer){return Err(unsupported("Region supports independent ordinary 2D image, text and flat solid stages only; enabled adjustment effects, nested, masks and nonnative 3D stages are not qualified"));}
+        stages.push(Stage::Overlay(layer));
+    }
+    if !group.is_empty(){stages.push(Stage::Scene(group));}
+    let scene_count=stages.iter().filter(|s|matches!(s,Stage::Scene(_))).count();
+    if scene_count==0{return Err(unsupported("No eligible native 3D geometry in this frame"));}
+    // Only the legacy screen-refraction branch samples previous composited
+    // pixels. Native closed rays always retain full scene geometry, independently
+    // of ROI. Worst-case screen displacement <= 8px, bilinear +1, denoise +4.
+    // Conservatively charge 16px per scene boundary; walk backward and shrink
+    // before each group so every contributing prior pixel is actually rendered.
+    let reads_backdrop=doc.required_features.iter().any(|f|f=="screen-refraction.v1")&&passes.background_transmission;
+    let grow:u32=if reads_backdrop{16}else{0};
+    let requested=region.pixels();
+    let work_for=|remaining:usize|region.grow(c.width,c.height,grow.saturating_mul(remaining as u32));
+    if requested!=[0,0,c.width,c.height] && (0..scene_count).any(|n|work_for(n).pixels()==[0,0,c.width,c.height]){
+        return Err(unsupported("Screen refraction and filter dependencies expand a native stage to the entire composition; no region published"));
+    }
+    let depth=crate::precision::depth(doc)as u8;let hdr=crate::precision::hdr(doc);
+    // Retain the ordinary full-domain transparent backdrop binding. For
+    // screen refraction only, populate its exact required previous ROI using
+    // a native copy at its original origin (no full raster shading).
+    let transparent=crate::gpu_compositor::GpuCanvas::new(c.width,c.height,time,depth,hdr)?.finish()?;
+    let mut remaining=scene_count;
+    let mut current=work_for(remaining);
+    let [w,h]=current.extent();
+    let mut canvas=crate::gpu_compositor::GpuCanvas::new(w,h,time,depth,hdr)?;
+    let mut contributed=false;
+    for stage in stages{
+        check_cancelled(cancelled)?;
+        match stage{
+            Stage::Scene(layers)=>{
+                remaining-=1;
+                let next=work_for(remaining);
+                let previous=canvas.finish()?;
+                let background=if reads_backdrop&&contributed{
+                    crate::region_render::sparse_background(&transparent,&previous,current,cancelled)?
+                }else{transparent.clone()};
+                let frame=crate::scene3d::render_region_gpu_frame(doc,&layers,time,&background,next,cancelled)?;
+                let previous=if current==next{previous}else{
+                    crate::region_render::subregion(&previous,current,next,cancelled)?
+                };
+                canvas=crate::gpu_compositor::GpuCanvas::from_resident_frame(previous);
+                canvas.blend_frame(&frame,"normal",cancelled)?;
+                current=next;contributed=true;
+                crate::profile_capture::count("Region native ordered 3D stages",1);
+            }
+            Stage::Overlay(layer)=>{
+                if !blend_simple_affine_layer_at(doc,layer,time,&mut canvas,Some(current),cancelled)?{
+                    // Existing native text rendering has domain-local antialiasing
+                    // and layout; retain its full-domain isolated source, never
+                    // a full-composition or full native 3D render/crop fallback.
+                    let text=layer.source.as_ref().and_then(|id|doc.assets.iter().find(|a|&a.id==id)).is_some_and(|a|a.kind=="text");
+                    if !text{return Err(unsupported("This 2D overlay has no qualified native region route"));}
+                    let full=gpu_layer_frame_depth(doc,layer,time,0,RenderTarget::full(c),cancelled)?
+                        .ok_or_else(||unsupported("Native text overlay is unavailable"))?;
+                    let roi=crate::region_render::text_crop(&full,current,cancelled)?;
+                    canvas.blend_frame(&roi,&layer.blend,cancelled)?;
+                }
+                contributed=true;
+                crate::profile_capture::count("Region native ordered 2D stages",1);
+            }
+        }
+    }
+    debug_assert_eq!(current,region);
+    check_cancelled(cancelled)?;
+    canvas.finish()
+}
 /// Render a composition at a real reduced pixel extent for Studio preview.
 /// Source documents and authored coordinates remain unchanged. Supported
 /// nested compositions receive the same target divisor during traversal.
@@ -1172,7 +1334,31 @@ pub fn at_time_gpu_preview_cancelable(
     cancelled: &dyn Fn() -> bool,
 ) -> Result<crate::gpu_frame::GpuFrame> {
     doc.validate()?;
-    at_time_gpu_preview_depth_inner_cancelable(doc, time, 0, divisor, cancelled)
+    crate::missing_effects::require_available(doc)?;
+    crate::gpu_scene::with_native_atlas_pressure_retry(doc,time,crate::gpu_scene::AtlasDemandRequest::Preview(divisor),cancelled,||with_validated_material_source(doc,||crate::scene_render_settings::preview(|| at_time_gpu_preview_depth_inner_cancelable(doc,time,0,divisor,cancelled))))
+}
+
+/// Explicit artist/assistant interactive preview. No silent full-raster/box
+/// fallback and no change to ordinary authored Preview or Final. Use exactly
+/// the existing native Auto projected raster with the authored Preview pass
+/// settings (only raster scale differs). Refuse nonqualified scenes before
+/// dispatch; the actual projected route checks the same production/solo scope.
+pub fn at_time_gpu_interactive_preview_cancelable(doc:&Document,time:Time,divisor:u32,cancelled:&dyn Fn()->bool)->Result<crate::gpu_frame::GpuFrame>{
+    check_cancelled(cancelled)?;doc.validate()?;crate::missing_effects::require_available(doc)?;
+    if crate::caustic_scope::effective(doc){return Err(error("UNSUPPORTED_INTERACTIVE_PREVIEW","composition","Water Caustics uses ordinary native preview, not the adaptive projected route"));}
+    if !matches!(divisor,2|4){return Err(error("INVALID_ARGUMENTS","divisor","Interactive native preview uses Half (2) or Quarter (4)"));}
+    let production=crate::guide_layer::production(doc);let clean=production.as_ref().unwrap_or(doc);
+    let solo=evaluate::solo_render_scope(clean);let eligible=solo.as_ref().unwrap_or(clean);
+    if crate::project_color::active(eligible)||!adaptive_native_3d_supported(eligible){return Err(error("UNSUPPORTED_INTERACTIVE_PREVIEW","composition","Native reduced interactive projection is unavailable for this scene; request an exact ordinary preview explicitly"));}
+    let mut work=clean.clone();request_adaptive_native_viewport(&mut work);work.validate()?;
+    let target=RenderTarget::for_composition(work.composition(),divisor)?;
+    // An explicit Interactive render may reuse the bounded exact geometry
+    // BVH across render workers and light-only edits; per-frame material,
+    // light packets and ray shading remain freshly evaluated. The tree
+    // witness compares every world-position bit and never caches radiance.
+    let frame=crate::scene_stage_cache::with_shared_bvh(true,||crate::gpu_scene::with_native_atlas_pressure_retry(&work,time,crate::gpu_scene::AtlasDemandRequest::Interactive(divisor),cancelled,||with_validated_material_source(&work,||crate::scene_render_settings::preview(||at_time_gpu_preview_depth_inner_cancelable_live(&work,time,0,divisor,cancelled)))))?;
+    if [frame.width(),frame.height()]!=target.extent{return Err(error("RENDER_FAILED","preview","Interactive native projection returned unexpected raster extent"));}
+    Ok(frame)
 }
 
 /// Render a nested composition into the same preview domain as its parent.
@@ -1180,6 +1366,29 @@ pub fn at_time_gpu_preview_cancelable(
 /// traversal keeps the normal recursion bound while avoiding a full-size
 /// intermediate for supported graph and canonical-stack compositions.
 fn at_time_gpu_preview_depth_inner_cancelable(
+    doc: &Document,
+    time: Time,
+    nesting_depth: usize,
+    divisor: u32,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<crate::gpu_frame::GpuFrame> {
+    let production=crate::guide_layer::production(doc);
+    let doc=production.as_ref().unwrap_or(doc);
+    if crate::project_color::active(doc){
+        if crate::caustic_scope::effective(doc){return Err(error("CAUSTIC_PROTOTYPE_REFUSED","composition","Water Caustics not qualified with alternate project color pipeline"));}
+        let target=RenderTarget::for_composition(doc.composition(),divisor)?;
+        let frame=crate::project_color::render_gpu(doc,time,nesting_depth,cancelled)?;
+        return crate::gpu_resample::resize_box(&frame,target.extent[0],target.extent[1],cancelled);
+    }
+    check_cancelled(cancelled)?;
+    let live=||at_time_gpu_preview_depth_inner_cancelable_live(doc,time,nesting_depth,divisor,cancelled);
+    if crate::caustic_scope::active(){return live();}
+    if crate::caustic_scope::effective(doc){return crate::caustic_scope::with_authored(doc,time,nesting_depth,live);}
+    if crate::render_3d_image::has_binding(doc)||crate::gpu_local_raster::explicit_diagnostic()||crate::gpu_local_raster::forced_refusal()||nesting_depth>=8||!matches!(divisor,2|4|8){return live()}
+    crate::atmos_cache::cached_frame(doc,time,divisor,live)
+}
+
+fn at_time_gpu_preview_depth_inner_cancelable_live(
     doc: &Document,
     time: Time,
     nesting_depth: usize,
@@ -1204,6 +1413,41 @@ fn at_time_gpu_preview_depth_inner_cancelable(
     if target.divisor == 1 {
         return at_time_gpu_depth_inner_cancelable(doc, time, nesting_depth, cancelled);
     }
+    // Only a disposable Auto viewport work-copy asks for the true reduced
+    // native projection. Manual preview and authored/final behavior retain
+    // their exact established full/box-resampled path. Projected documents
+    // keep original world-space camera size/focal via viewport_projection.
+    if doc.extensions.get(ADAPTIVE_NATIVE_VIEWPORT).and_then(|v|v.as_str())==Some(doc.composition().id.as_str()) {
+        if adaptive_native_3d_supported(doc) {
+            crate::profile_capture::count("3D adaptive native reduced projection requests",1);
+            let projected=viewport_projected_document(doc,[0.,0.],1./target.divisor as f64,target.extent)?;
+            let cap=match doc.extensions.get(ORDERED_GPU_BINS_DIAGNOSTIC){
+                Some(v)=>v.as_u64().and_then(|n|u32::try_from(n).ok()),
+                // Actual Auto reduced previews opt into qualified fully-front
+                // GPU source-face projection; noneligible groups keep CPU
+                // packets and omit the GPU bin dispatch entirely.
+                None=>Some(0x80000000),
+            };
+            // viewport_projected_document validates its exact immutable result
+            // before returning it. Scope that witness to this borrowed draw;
+            // solo/expanded clones still require their own full validation.
+            let draw=||with_validated_material_source(&projected,||with_ordered_gpu_bins(cap,||at_time_gpu_depth_inner_cancelable(&projected,time,nesting_depth,cancelled)));
+            let result=draw();
+            // A default local-source resource/ABI refusal must not leave
+            // old world normals in a retained local template. Replan the
+            // entire same reduced native GPU frame with legacy world keys.
+            // Forced diagnostics never hide failure, cancellation/device
+            // errors are not retried, no software/CPU pixel fallback.
+            if !crate::gpu_local_raster::explicit_diagnostic()
+                && result.as_ref().is_err_and(|e|e.code==crate::gpu_local_raster::UNAVAILABLE){
+                check_cancelled(cancelled)?;
+                crate::profile_capture::count("3D local instance compatibility fallback",1);
+                return crate::gpu_local_raster::diagnostic(false,draw);
+            }
+            return result;
+        }
+        crate::profile_capture::count("Adaptive full-render compatibility fallback",1);
+    }
     if crate::motion_blur::active(doc) {
         at_time_gpu_motion_blur_target(doc, time, nesting_depth, target, cancelled)
     } else if crate::node_graph::active(doc) {
@@ -1212,10 +1456,9 @@ fn at_time_gpu_preview_depth_inner_cancelable(
         && !doc.composition().layers.iter().any(|layer| {
             layer.scene_3d
                 && layer.visible
-                && evaluate::layer_active(layer, time)
+                && (evaluate::layer_active(layer, time) || (crate::mograph3d::generator(layer) && evaluate::layer_enabled(layer,time)))
                 && layer.camera.is_none()
                 && layer.light.is_none()
-                && layer.kind != "null"
         })
     {
         // Modifier expansion is scalar geometry work. Expand the immutable
@@ -1254,7 +1497,56 @@ fn at_time_gpu_preview_depth_inner_cancelable(
     }
 }
 
+/// Render mask coverage independently of the color backdrop, preserving the
+/// adjustment's own authored layer-space transform, including parent and
+/// time-evaluated mask tracks. All coverage remains GPU resident.
+fn adjustment_mask_coverage(
+    doc: &Document,
+    layer: &crate::document::Layer,
+    time: Time,
+    target: RenderTarget,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<crate::gpu_frame::GpuFrame> {
+    let world = crate::parenting::world(doc, layer, time)?;
+    let target_world = scale_world_for_target(world, target);
+    let masks = crate::mask_animation::evaluated_masks(layer, time)?;
+    let scale = target.pixel_control_scale();
+    let entries: Vec<_> = crate::mask_animation::render_order(&masks).map(|mask|
+        crate::gpu_mask_stack::MaskStackEntry {
+            shape: &mask.shape,
+            inverted: mask.inverted,
+            expansion: mask.expansion * scale,
+            feather: if mask.feather_y.is_some() {mask.feather*target.axis_pixel_control_scale()[0]} else {mask.feather*scale},
+            feather_y: mask.feather_y.map(|v|v*target.axis_pixel_control_scale()[1]),
+            opacity: mask.opacity,
+            mode: crate::gpu_mask_stack::MaskCombineMode::from_mask(mask),
+        }).collect();
+    // Generate a white full-target template; the ordered mask stack itself
+    // rasterizes the adjustment's transformed rectangular footprint. This
+    // avoids squaring the footprint's antialiased edge coverage.
+    let white = crate::gpu_compositor::solid_color_source_frame(
+        [1.;4], 1., time, 32, crate::precision::hdr(doc), cancelled)?;
+    let coverage_template = crate::gpu_compositor::render_source_layer_frame(
+        &white,
+        crate::gpu_compositor::SourceLayerRenderParams {
+            width: target.extent[0],
+            height: target.extent[1],
+            inverse: [1.,0.,0.,1.,0.,0.],
+            local_size: target.extent.map(f64::from),
+            opacity: 1.,
+            time,
+            depth: 32,
+            hdr: crate::precision::hdr(doc),
+            cancelled,
+        },
+    )?;
+    crate::gpu_mask_stack::apply_ordered_mask_stack(
+        &coverage_template, None, layer.size, target_world, &entries, cancelled,
+    )
+}
+
 fn apply_adjustment(
+    doc: &Document,
     canvas: &mut crate::gpu_compositor::GpuCanvas,
     layer: &crate::document::Layer,
     time: Time,
@@ -1281,7 +1573,10 @@ fn apply_adjustment(
         cancelled,
     )?
     .0;
-    let result = if opacity >= 1. {
+    let result = if layer.masks.iter().any(|m| m.enabled) {
+        let mask = adjustment_mask_coverage(doc, layer, time, target, cancelled)?;
+        crate::gpu_graph_ops::mix_masked_adjustment(&backdrop, &adjusted, &mask, opacity as f32, cancelled)?
+    } else if opacity >= 1. {
         adjusted
     } else {
         crate::gpu_graph_ops::mix_adjustment(&backdrop, &adjusted, opacity as f32, cancelled)?
@@ -1297,7 +1592,7 @@ pub(crate) fn at_time_gpu_depth_cancelable(
     cancelled: &dyn Fn() -> bool,
 ) -> Result<crate::gpu_frame::GpuFrame> {
     doc.validate()?;
-    at_time_gpu_depth_inner_cancelable(doc, time, nesting_depth, cancelled)
+    with_validated_material_source(doc,||at_time_gpu_depth_inner_cancelable(doc, time, nesting_depth, cancelled))
 }
 
 /// Render a prevalidated internal document whose active composition may be
@@ -1305,6 +1600,24 @@ pub(crate) fn at_time_gpu_depth_cancelable(
 /// This keeps the same strict GPU-only execution path while avoiding a second
 /// whole-document validation that rejects those temporary internal views.
 fn at_time_gpu_depth_inner_cancelable(
+    doc: &Document,
+    time: Time,
+    nesting_depth: usize,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<crate::gpu_frame::GpuFrame> {
+    let production=crate::guide_layer::production(doc);
+    let doc=production.as_ref().unwrap_or(doc);
+    if crate::project_color::active(doc){if crate::caustic_scope::effective(doc){return Err(error("CAUSTIC_PROTOTYPE_REFUSED","composition","Water Caustics not qualified with alternate project color pipeline"));}return crate::project_color::render_gpu(doc,time,nesting_depth,cancelled);}
+    check_cancelled(cancelled)?;
+    let live=||at_time_gpu_depth_inner_cancelable_live(doc,time,nesting_depth,cancelled);
+    if crate::caustic_scope::active(){return live();}
+    if crate::caustic_scope::effective(doc){return crate::caustic_scope::with_authored(doc,time,nesting_depth,live);}
+    if nesting_depth>=8{return live()}
+    if crate::render_3d_image::has_binding(doc){return live()}
+    crate::atmos_cache::cached_frame(doc,time,1,live)
+}
+
+fn at_time_gpu_depth_inner_cancelable_live(
     doc: &Document,
     time: Time,
     nesting_depth: usize,
@@ -1373,10 +1686,10 @@ fn at_time_gpu_depth_inner_cancelable(
         if layer.camera.is_some() {
             continue;
         }
-        if layer.scene_3d && (layer.light.is_some() || layer.kind == "null") {
+        if layer.scene_3d && (layer.light.is_some() || (layer.kind == "null" && !crate::mograph3d::generator(layer))) {
             continue;
         }
-        let layer_active = evaluate::layer_active(layer, time);
+        let layer_active = evaluate::layer_active(layer, time) || (crate::mograph3d::generator(layer) && evaluate::layer_enabled(layer,time));
         if layer.scene_3d && !layer_active {
             continue;
         }
@@ -1405,6 +1718,7 @@ fn at_time_gpu_depth_inner_cancelable(
         }
         if layer.kind == "adjustment" {
             apply_adjustment(
+                doc,
                 &mut canvas,
                 layer,
                 time,
@@ -1481,11 +1795,18 @@ fn blend_simple_affine_layer(
     canvas: &mut crate::gpu_compositor::GpuCanvas,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<bool> {
+    blend_simple_affine_layer_at(doc,layer,time,canvas,None,cancelled)
+}
+fn blend_simple_affine_layer_at(
+    doc:&Document,layer:&crate::document::Layer,time:Time,canvas:&mut crate::gpu_compositor::GpuCanvas,
+    region:Option<crate::region_render::RegionRect>,cancelled:&dyn Fn()->bool
+)->Result<bool>{
     #[cfg(test)]
     if std::env::var_os("AFS_AFFINE_BENCH_ROUTE").as_deref() == Some(std::ffi::OsStr::new("legacy"))
     {
         return Ok(false);
     }
+    if crate::render_3d_image::for_layer(doc,&doc.composition().id,&layer.id).is_some(){return Ok(false);}
     if layer.scene_3d
         || layer.camera.is_some()
         || layer.light.is_some()
@@ -1566,8 +1887,7 @@ fn blend_simple_affine_layer(
         ) {
             return Ok(false);
         }
-        let path = std::path::Path::new(path);
-        let (decoded, key) = crate::media::decode_gpu_source_with_key_cancelable(path, cancelled)?;
+        let (decoded, key) = crate::source_color::decode_for_item(doc, asset, cancelled)?;
         (
             crate::gpu_media::upload_static_legacy_thumbnail_cached(
                 &key,
@@ -1586,14 +1906,7 @@ fn blend_simple_affine_layer(
             "render canceled before affine blend",
         ));
     }
-    canvas.blend_affine_frame(
-        &source,
-        inverse,
-        local_size,
-        blend_opacity,
-        &layer.blend,
-        cancelled,
-    )?;
+    canvas.blend_affine_frame_at(&source,inverse,local_size,blend_opacity,&layer.blend,region,cancelled)?;
     #[cfg(test)]
     AFFINE_BLEND_ROUTE_LAYERS.with(|layers| layers.borrow_mut().push(layer.id.clone()));
     Ok(true)
@@ -1625,7 +1938,7 @@ fn at_time_gpu_layer_subset_motion_blur(
     }
     let context = crate::gpu_context::shared()
         .map_err(|message| error("GPU_UNAVAILABLE", "motion-blur", &message))?;
-    let mut average = crate::gpu_compositor::GpuFrameAverager::new(
+    let mut average = crate::gpu_sample_accum::Shutter::new(
         context,
         composition.width,
         composition.height,
@@ -1649,7 +1962,7 @@ fn at_time_gpu_layer_subset_motion_blur(
         average.push(&frame, cancelled)?;
     }
     check_cancelled(cancelled)?;
-    average.finish()
+    average.finish(cancelled)
 }
 
 /// Render selected layers from a fully validated document while retaining its
@@ -1685,6 +1998,7 @@ pub(crate) fn at_time_gpu_layer_subset_prevalidated_cancelable(
     nesting_depth: usize,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<crate::gpu_frame::GpuFrame> {
+    crate::project_color::refuse_unqualified(doc,"at_time_gpu_layer_subset_prevalidated_cancelable")?;
     check_cancelled(cancelled)?;
     if nesting_depth >= 8 {
         return Err(error("LIMIT_EXCEEDED", "composition", "nesting limit"));
@@ -1736,7 +2050,7 @@ pub(crate) fn at_time_gpu_layer_subset_prevalidated_cancelable(
             cancelled,
         );
     }
-    if selected.iter().any(|layer| !layer.modifiers.is_empty()) {
+    if selected.iter().any(|layer| !layer.modifiers.is_empty() && !crate::mograph3d::generator(layer)) {
         let (expanded, provenance) = crate::modifiers::expand_with_provenance(doc, time)?;
         let mut expanded_ids = Vec::new();
         for id in layer_ids {
@@ -1784,10 +2098,10 @@ pub(crate) fn at_time_gpu_layer_subset_prevalidated_cancelable(
         if layer.camera.is_some() {
             continue;
         }
-        if layer.scene_3d && (layer.light.is_some() || layer.kind == "null") {
+        if layer.scene_3d && (layer.light.is_some() || (layer.kind == "null" && !crate::mograph3d::generator(layer))) {
             continue;
         }
-        let layer_active = evaluate::layer_active(layer, time);
+        let layer_active = evaluate::layer_active(layer, time) || (crate::mograph3d::generator(layer) && evaluate::layer_enabled(layer,time));
         if layer.scene_3d && !layer_active {
             continue;
         }
@@ -1816,6 +2130,7 @@ pub(crate) fn at_time_gpu_layer_subset_prevalidated_cancelable(
         }
         if layer.kind == "adjustment" {
             apply_adjustment(
+                doc,
                 &mut canvas,
                 layer,
                 time,
@@ -3136,7 +3451,7 @@ fn at_time_gpu_motion_blur_target(
             layer.render_time = Some(time);
         }
     }
-    let mut average = crate::gpu_compositor::GpuFrameAverager::new(
+    let mut average = crate::gpu_sample_accum::Shutter::new(
         crate::gpu_context::shared()
             .map_err(|message| error("GPU_UNAVAILABLE", "motion-blur", &message))?,
         target.extent[0],
@@ -3161,7 +3476,7 @@ fn at_time_gpu_motion_blur_target(
         average.push(&frame, cancelled)?;
     }
     check_cancelled(cancelled)?;
-    average.finish()
+    average.finish(cancelled)
 }
 
 pub(crate) fn at_time_inner(doc: &Document, time: Time, depth: usize) -> Result<Image> {
@@ -3173,6 +3488,13 @@ pub(crate) fn at_time_inner_cancelable(
     depth: usize,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<Image> {
+    let production=crate::guide_layer::production(doc);
+    let doc=production.as_ref().unwrap_or(doc);
+    if crate::caustic_scope::effective(doc){return Err(error("GPU_REQUIRED","Water Caustics","Render authored Water Caustics with the resident native GPU renderer"));}
+    if crate::project_color::active(doc){return crate::project_color::render_cpu(doc,time,depth,cancelled);}
+    if doc.composition().layers.iter().any(crate::text_animation::dynamic) {
+        return Err(error("GPU_REQUIRED","Source Text","Render dynamic text using resident outlined text renderer"));
+    }
     if doc
         .composition()
         .layers
@@ -3184,6 +3506,16 @@ pub(crate) fn at_time_inner_cancelable(
             "adjustment layer",
             "Render adjustment layers with the resident GPU compositor",
         ));
+    }
+    if doc.composition().layers.iter().any(|layer| layer.edge_feather > 0.0) {
+        return Err(error(
+            "GPU_REQUIRED",
+            "shape edge feather",
+            "Render shape edge feather with the resident GPU compositor",
+        ));
+    }
+    if doc.composition().layers.iter().any(|l|l.effects.iter().any(|e|e.enabled && e.kind==crate::volume_instance::KIND)){
+        return Err(error("GPU_REQUIRED","density_instance","Use the resident GPU compositor to render a shared density field"));
     }
     CPU_REFERENCE_RENDER_CALLS.fetch_add(1, Ordering::Relaxed);
     check_cancelled(cancelled)?;
@@ -3229,6 +3561,7 @@ struct ParticleSpriteAtlasRequest<'a> {
 }
 
 pub(crate) fn is_gpu_particle_effect(effect_kind: &str) -> bool {
+    if matches!(effect_kind,"particles3d"|"density3d") {return true;}
     let package_id = crate::plugin_api::external_replacement_for_legacy_effect(effect_kind)
         .unwrap_or(effect_kind);
     crate::plugin_api::external_effect_manifest(package_id)
@@ -3279,6 +3612,7 @@ pub(crate) struct GpuParticleShader {
 }
 
 pub(crate) fn gpu_particle_shader(effect_kind: &str) -> Result<Option<GpuParticleShader>> {
+    if matches!(effect_kind,"particles3d"|"density3d") {return Ok(Some(GpuParticleShader{source:crate::particles3d::SHADER.into(),supports_pixel_center_clip_v1:false}));}
     let Some(package_id) = gpu_particle_package_id(effect_kind) else {
         return Ok(None);
     };
@@ -3350,6 +3684,23 @@ pub(crate) fn render_gpu_particle_effect(
     check_cancelled(cancelled)?;
     let evaluated = crate::effects::animated(effect, image.time);
     let version = crate::effects::particle_system_version(effect);
+    if effect.kind=="density3d" {
+        let now=std::time::Instant::now();
+        let ctx=crate::gpu_frame::GpuFrame::upload_image(image,crate::precision::depth(doc) as u8,crate::precision::hdr(doc))?;
+        *image=crate::volume::render(doc,&evaluated,&ctx,cancelled)?.readback_image()?;
+        let size=image.width as u64*image.height as u64*16;
+        return Ok(crate::gpu_particles::ParticleGpuReport{effect_id:effect.kind.clone(),effect_passes:1,precision_passes:0,particle_count:0,upload_bytes:size,readback_bytes:size,elapsed_ms:now.elapsed().as_secs_f64()*1000.,adapter:format!("{:?}",ctx.context().adapter_info)});
+    }
+    if effect.kind=="particles3d" {
+        let depth=crate::precision::depth(doc) as u8;
+        let frame=crate::gpu_frame::GpuFrame::upload_image(image,depth,crate::precision::hdr(doc))?;
+        let draw=crate::particles3d::prepare(doc,&evaluated,image.time,cancelled)?;
+        let (output,mut report)=crate::gpu_particles::draw_3d(&frame,draw,depth,cancelled)?;
+        *image=output.readback_image()?;
+        report.readback_bytes=image.width as u64*image.height as u64*16;
+        report.upload_bytes+=report.readback_bytes;
+        return Ok(report);
+    }
     let positions = if let Some(atlas) = particle_sprite_atlas {
         atlas.particle_positions.clone()
     } else if let Some(positions) = resolved_positions {
@@ -3591,6 +3942,11 @@ pub(crate) fn render_gpu_particle_effect_frame(
     let time = frame.time();
     let evaluated = crate::effects::animated(effect, time);
     let version = crate::effects::particle_system_version(effect);
+    if effect.kind=="density3d" {return crate::volume::render(doc,&evaluated,frame,cancelled);}
+    if effect.kind=="particles3d" {
+        let draw=crate::particles3d::prepare(doc,&evaluated,time,cancelled)?;
+        return Ok(crate::gpu_particles::draw_3d(frame,draw,crate::precision::depth(doc) as u8,cancelled)?.0);
+    }
     let samples = if let Some(samples) = resolved_samples {
         samples.to_vec()
     } else if version == 0 {
@@ -4399,6 +4755,7 @@ mod gpu_particle_routing_tests {
                 doc.assets.push(ProjectItem {
                     path_geometry: Some(PathGeometryV1 {
                         version: 1,
+                        geometry_modifiers: vec![],
                         closed: false,
                         points: vec![
                             [4.0, 18.0],
@@ -5206,10 +5563,7 @@ pub(crate) fn resolve_gpu_particle_sprite_inputs(
                 };
                 frame
             } else {
-                let (decoded, key) = crate::media::decode_gpu_source_with_key_cancelable(
-                    std::path::Path::new(path),
-                    cancelled,
-                )
+                let (decoded, key) = crate::source_color::decode_for_item(doc, item, cancelled)
                 .map_err(|failure| error("MEDIA_ERROR", &effect.kind, &failure.to_string()))?;
                 let pixel_count = u64::from(decoded.width) * u64::from(decoded.height);
                 if pixel_count == 0 || pixel_count > 1_048_576 {
@@ -5472,7 +5826,7 @@ fn at_time_unquantized_cancelable(
                 || l.effects.iter().any(|effect| {
                     effect.enabled
                         && (crate::gpu_effects::is_gpu_effect(&effect.kind)
-                            || is_gpu_particle_effect(&effect.kind))
+                            || effect.kind==crate::rain_glass::KIND || is_gpu_particle_effect(&effect.kind))
                 })
                 || (crate::precision::depth(doc) != 32 && !l.effects.is_empty()))
     }) {
@@ -5497,6 +5851,14 @@ fn at_time_unquantized_cancelable(
         if !evaluate::layer_active(l, t) {
             continue;
         } // No effect inputs exist in this slice.
+        if let Some(binding)=crate::render_3d_image::for_layer(doc,&c.id,&l.id) {
+            let image=crate::render_3d_image::live_cpu(doc,&binding,t,cancelled)?;
+            for (index,(dst,src)) in pixels.iter_mut().zip(image.pixels).enumerate(){
+                if index.is_multiple_of(16_384){check_cancelled(cancelled)?;}
+                blend_pixel(dst,src,&l.blend);crate::precision::pixel(doc,dst);
+            }
+            continue;
+        }
         let source_time = evaluate::source_time(l, t)?;
         let (p, o) = evaluate::layer_values(l, t)?;
         let tr = evaluate::transform(l, t)?;
@@ -5511,8 +5873,7 @@ fn at_time_unquantized_cancelable(
             if !source_time.compare(source.duration).is_lt() {
                 continue;
             }
-            let mut child = doc.clone();
-            child.active_composition = Some(source.id.clone());
+            let child=crate::project_color::child_document(doc,&source.id);
             Some(at_time_inner_cancelable(
                 &child,
                 source_time,
@@ -5526,8 +5887,13 @@ fn at_time_unquantized_cancelable(
             .source
             .as_ref()
             .and_then(|id| doc.assets.iter().find(|a| &a.id == id));
-        let path_geometry = source.and_then(|item| item.path_geometry.as_ref());
-        let path_style = if path_geometry.is_some() {
+        let authored_path_geometry = source.and_then(|item| item.path_geometry.as_ref());
+        let evaluated_geometry = authored_path_geometry
+            .map(|g|crate::shape_contents::instance_geometry_at(g,l,l.render_time.unwrap_or(t)))
+            .transpose()?
+            .flatten();
+        let path_geometry = evaluated_geometry.as_deref();
+        let path_style = if authored_path_geometry.is_some() {
             Some(evaluate::path_style(l, t)?.ok_or_else(|| {
                 error(
                     "INVALID_DOCUMENT",
@@ -5548,8 +5914,10 @@ fn at_time_unquantized_cancelable(
         let roto = crate::roto::layer_matte(doc, l, t, false)?;
         let object = evaluate::object_transform(l, t)?;
         let raster = source
-            .filter(|s| s.kind != "solid")
-            .map(|s| crate::media::raster_object(s, source_time, object.as_ref()))
+            .filter(|s| !matches!(s.kind.as_str(), "solid" | "shape"))
+            .map(|s| if s.kind=="video"&&crate::video_input_color::explicit(doc,&s.id){Err(error("GPU_REQUIRED",&s.id,"Explicit raw video interpretation requires native GPU source conversion"))}else if crate::footage_time::frame_mix(doc,l) {
+                crate::footage_time::reference_frame_mix(s,source_time)
+            }else{crate::source_color::reference_raster(doc,s,source_time,object.as_ref())})
             .transpose()?;
         let a = (color[3] * o) as f32;
         let src = [
@@ -5620,22 +5988,43 @@ fn at_time_unquantized_cancelable(
             cancelled,
         );
         check_cancelled(cancelled)?;
-        let path_render = if let (Some(geometry), Some(style)) = (path_geometry, path_style) {
-            let masks = crate::vector_coverage::path_masks_cancelable(
-                geometry,
-                &style,
-                coverage_world,
-                xmax - xmin,
-                ymax - ymin,
-                cancelled,
-            );
-            let Some(masks) = masks else {
-                check_cancelled(cancelled)?;
-                return Err(error(
-                    "LIMIT_EXCEEDED",
-                    &l.id,
-                    "path stroke exceeded raster complexity or allocation limits",
-                ));
+        let path_render = if let Some(style) = path_style {
+            let masks = if let Some(geometry) = path_geometry {
+                let masks = if !geometry.closed && style.fill_enabled
+                    && source.is_some_and(|item| item.kind == "shape")
+                {
+                    let fill_geometry = crate::shape_contents::fill_geometry(geometry);
+                    let mut fill_style = style.clone();
+                    fill_style.stroke.enabled = false;
+                    let mut stroke_style = style.clone();
+                    stroke_style.fill_enabled = false;
+                    crate::vector_coverage::path_masks_cancelable(
+                        &fill_geometry, &fill_style, coverage_world, xmax - xmin,
+                        ymax - ymin, cancelled,
+                    ).and_then(|(fill, _)| {
+                        crate::vector_coverage::path_masks_cancelable(
+                            geometry, &stroke_style, coverage_world, xmax - xmin,
+                            ymax - ymin, cancelled,
+                        ).map(|(_, stroke)| (fill, stroke))
+                    })
+                } else {
+                    crate::vector_coverage::path_masks_cancelable(
+                        geometry, &style, coverage_world, xmax - xmin, ymax - ymin, cancelled,
+                    )
+                };
+                let Some(masks) = masks else {
+                    check_cancelled(cancelled)?;
+                    return Err(error(
+                        "LIMIT_EXCEEDED",
+                        &l.id,
+                        "path stroke exceeded raster complexity or allocation limits",
+                    ));
+                };
+                masks
+            } else {
+                // A fully trimmed Shape still owns the path render route; it
+                // must not fall back to its bounding rectangle.
+                (None, None)
             };
             Some((style, masks))
         } else {
@@ -5821,6 +6210,30 @@ fn at_time_unquantized_cancelable(
         pixels,
     })
 }
+
+// These five modes are defined on the normalized overlap only. The source/
+// backdrop nonoverlap terms keep their original linear HDR RGB.
+fn expanded_blend(s: f32, d: f32, mode: &str) -> f32 {
+    let s = s.clamp(0.,1.);
+    let d = d.clamp(0.,1.);
+    match mode {
+        "soft-light" if s <= 0.5 => d - (1. - 2.*s)*d*(1.-d),
+        "soft-light" => {
+            let curve = if d <= 0.25 { ((16.*d-12.)*d+4.)*d } else { d.sqrt() };
+            d + (2.*s-1.)*(curve-d)
+        }
+        "hard-light" if s <= 0.5 => 2.*s*d,
+        "hard-light" => 1. - 2.*(1.-s)*(1.-d),
+        "color-dodge" if d <= 0. => 0.,
+        "color-dodge" if s >= 1. => 1.,
+        "color-dodge" => (d/(1.-s)).min(1.),
+        "color-burn" if d >= 1. => 1.,
+        "color-burn" if s <= 0. => 0.,
+        "color-burn" => 1. - ((1.-d)/s).min(1.),
+        "exclusion" => s+d-2.*s*d,
+        _ => unreachable!("unknown expanded blend"),
+    }
+}
 pub(crate) fn blend_pixel(dst: &mut [f32; 4], src: [f32; 4], mode: &str) {
     let a = src[3];
     let b = dst[3];
@@ -5848,6 +6261,7 @@ pub(crate) fn blend_pixel(dst: &mut [f32; 4], src: [f32; 4], mode: &str) {
             "difference" => (d - s).abs(),
             "darken" => s.min(d),
             "lighten" => s.max(d),
+            mode if crate::document::expanded_blend_mode(mode) => expanded_blend(s,d,mode),
             _ => s,
         };
         dst[i] = src[i] * (1. - b) + dst[i] * (1. - a) + a * b * mixed;
@@ -5906,6 +6320,7 @@ fn matte_layer_cancelable_with_override(
         )?;
         return Ok(contribution.image.clone());
     }
+    if let Some(binding)=crate::render_3d_image::for_layer(doc,&doc.composition().id,&layer.id){return crate::render_3d_image::live_cpu(doc,&binding,time,cancelled);}
     if layer.kind == "null" || layer.light.is_some() {
         let c = doc.composition();
         return Ok(Image {
@@ -6037,7 +6452,7 @@ fn matte_layer_cancelable_with_override(
                                     "particle sprite image is missing",
                                 )
                             })?;
-                        let raster = crate::media::raster_object(item, image.time, None)?;
+                        let raster = crate::source_color::reference_raster(doc, item, image.time, None)?;
                         let sprite_pixels = (raster.width as usize)
                             .checked_mul(raster.height as usize)
                             .filter(|count| (1..=1024 * 1024).contains(count))
@@ -6342,7 +6757,7 @@ fn extended_composite_cancelable_with_override(
     contributions: Option<&BTreeMap<&str, &LayerContribution<'_>>>,
 ) -> Result<Image> {
     check_cancelled(cancelled)?;
-    if contributions.is_none_or(BTreeMap::is_empty) && crate::gpu_chroma::eligible(doc) {
+    if !crate::render_3d_image::active(doc)&&contributions.is_none_or(BTreeMap::is_empty) && crate::gpu_chroma::eligible(doc) {
         if let Ok(image) = crate::gpu_chroma::composite(doc, time, depth) {
             check_cancelled(cancelled)?;
             return Ok(image);
@@ -6377,7 +6792,7 @@ fn extended_composite_cancelable_with_override(
                 || layer.effects.iter().any(|effect| {
                     effect.enabled
                         && (crate::gpu_effects::is_gpu_effect(&effect.kind)
-                            || is_gpu_particle_effect(&effect.kind))
+                            || effect.kind==crate::rain_glass::KIND || is_gpu_particle_effect(&effect.kind))
                 }))
                 || !layer
                     .source
@@ -6459,7 +6874,7 @@ fn extended_gpu_composite_cancelable_with_override(
                 || layer.effects.iter().any(|effect| {
                     effect.enabled
                         && (crate::gpu_effects::is_gpu_effect(&effect.kind)
-                            || is_gpu_particle_effect(&effect.kind))
+                            || effect.kind==crate::rain_glass::KIND || is_gpu_particle_effect(&effect.kind))
                 }))
                 || !layer.source.as_ref().is_some_and(|id| {
                     doc.assets
@@ -6497,6 +6912,7 @@ fn extended_gpu_composite_cancelable_with_override(
         }
         if layer.kind == "adjustment" {
             apply_adjustment(
+                doc,
                 canvas.as_mut().expect("GPU canvas exists"),
                 layer,
                 time,
@@ -6858,7 +7274,7 @@ pub(crate) fn effect_uses_layer_space(effect: &crate::document::Effect) -> bool 
     is_turbulence_noise_effect(effect) || crate::effects::uses_layer_space(&effect.kind)
 }
 
-fn gpu_layer_frame_depth(
+pub(crate) fn gpu_layer_frame_depth(
     doc: &Document,
     layer: &crate::document::Layer,
     time: Time,
@@ -6878,6 +7294,13 @@ fn gpu_layer_frame_depth_inner(
     cancelled: &dyn Fn() -> bool,
     mut terminal_canvas: Option<&mut crate::gpu_compositor::GpuCanvas>,
 ) -> Result<(Option<crate::gpu_frame::GpuFrame>, bool)> {
+    if let Some(binding)=crate::render_3d_image::for_layer(doc,&doc.composition().id,&layer.id){
+        let frame=crate::render_3d_image::live_gpu(doc,&binding,time,target.extent,cancelled)?;return Ok((Some(frame),false));
+    }
+    if layer.effects.iter().any(|e|e.enabled && e.kind==crate::volume_instance::KIND){
+        let frame=crate::volume_instance::render(doc,layer,time,target.extent,cancelled)?;
+        return Ok((Some(frame),false));
+    }
     if layer.scene_3d
         || layer.camera.is_some()
         || layer.light.is_some()
@@ -6890,7 +7313,7 @@ fn gpu_layer_frame_depth_inner(
     if enabled.any(|effect| {
         effect.kind != "roto_brush"
             && !crate::gpu_effects::is_gpu_effect(&effect.kind)
-            && !is_gpu_particle_effect(&effect.kind)
+            && effect.kind!=crate::rain_glass::KIND && !is_gpu_particle_effect(&effect.kind)
     }) {
         return Ok((None, false));
     }
@@ -6905,7 +7328,12 @@ fn gpu_layer_frame_depth_inner(
         .source
         .as_deref()
         .and_then(|source_id| doc.compositions.iter().find(|comp| comp.id == source_id));
-    let vector_geometry = asset.and_then(|asset| asset.path_geometry.as_ref());
+    let authored_vector_geometry = asset.and_then(|asset| asset.path_geometry.as_ref());
+    let evaluated_vector_geometry = authored_vector_geometry
+        .map(|g|crate::shape_contents::instance_geometry_at(g,layer,layer.render_time.unwrap_or(time)))
+        .transpose()?
+        .flatten();
+    let vector_geometry = evaluated_vector_geometry.as_deref();
     let outlined_text_path = asset.and_then(|asset| {
         if asset.kind != "text"
             || asset.path_geometry.is_some()
@@ -6953,7 +7381,7 @@ fn gpu_layer_frame_depth_inner(
         nested.is_none() && asset.map_or(layer.kind == "solid", |asset| asset.kind == "solid");
     let path = if solid
         || nested.is_some()
-        || vector_geometry.is_some()
+        || authored_vector_geometry.is_some()
         || outlined_text_path.is_some()
         || imported_vector_path.is_some()
         || native_vector_artwork_path.is_some()
@@ -7005,9 +7433,13 @@ fn gpu_layer_frame_depth_inner(
     let source_time = evaluate::source_time(layer, effect_time)?;
     let depth = crate::precision::depth(doc) as u8;
     let hdr = crate::precision::hdr(doc);
-    let world = crate::parenting::world(doc, layer, effect_time)?;
+    let dynamic_text=crate::text_animation::outline_at(doc,layer,effect_time,cancelled)?;
+    let mut world = crate::parenting::world(doc, layer, effect_time)?;
+    if let Some(outline)=dynamic_text.as_ref() {
+        world=crate::parenting::multiply(world,[1.,0.,0.,1.,outline.offset[0],outline.offset[1]]);
+    }
     let inverse = crate::parenting::inverse(world)?;
-    let direct_target = vector_geometry.is_none() && (nested.is_none() || target.divisor > 1);
+    let direct_target = authored_vector_geometry.is_none() && (nested.is_none() || target.divisor > 1);
     let output_extent = if direct_target {
         target.extent
     } else {
@@ -7030,14 +7462,15 @@ fn gpu_layer_frame_depth_inner(
     };
     // The resident source is prepared before the GPU effect chain below, so
     // start from raw authored source values rather than CPU-evaluated pixels.
-    let (size, color) = evaluate::source_material(doc, layer);
+    let (mut size, color) = evaluate::source_material(doc, layer);
+    if let Some(outline)=dynamic_text.as_ref(){size=outline.size;}
     let turbulence_domain = layer
         .effects
         .iter()
         .any(|effect| effect.enabled && effect_uses_layer_space(effect))
         .then(|| turbulence_domain_from_inverse(inverse, size, effect_target));
     let opacity = evaluate::layer_values(layer, effect_time)?.1;
-    let mut frame = if let Some(geometry) = vector_geometry {
+    let mut frame = if authored_vector_geometry.is_some() {
         let style = evaluate::path_style(layer, effect_time)?.ok_or_else(|| {
             error(
                 "INVALID_DOCUMENT",
@@ -7054,9 +7487,13 @@ fn gpu_layer_frame_depth_inner(
         )?
         .finish()?;
         let mut path_layer = template.clone();
-        if style.fill_enabled {
+        if let Some(geometry) = vector_geometry.filter(|geometry| {
+            style.fill_enabled
+                && (geometry.closed || asset.is_some_and(|item| item.kind == "shape"))
+        }) {
+            let fill_geometry = crate::shape_contents::fill_geometry(geometry);
             let coverage =
-                crate::gpu_vector::path_fill_coverage(&template, geometry, world, cancelled)?;
+                crate::gpu_vector::path_fill_coverage(&template, &fill_geometry, world, cancelled)?;
             let fill = crate::gpu_vector::paint_coverage(
                 &template,
                 &coverage,
@@ -7071,7 +7508,7 @@ fn gpu_layer_frame_depth_inner(
             path_layer =
                 crate::gpu_graph_ops::composite(&path_layer, &fill, "normal", 32, hdr, cancelled)?;
         }
-        if style.stroke.enabled {
+        if let Some(geometry) = vector_geometry.filter(|_| style.stroke.enabled && style.stroke.width > 0.) {
             let coverage = crate::gpu_vector::path_stroke_coverage(
                 &template, geometry, &style, world, cancelled,
             )?;
@@ -7135,8 +7572,7 @@ fn gpu_layer_frame_depth_inner(
             if nesting_depth >= 8 {
                 return Err(error("LIMIT_EXCEEDED", "composition", "nesting limit"));
             }
-            let mut child = doc.clone();
-            child.active_composition = Some(child_composition.id.clone());
+            let child=crate::project_color::child_document(doc,&child_composition.id);
             let nested_terminal_eligible = nested_graph_wave_sink_enabled()
                 && terminal_canvas.as_deref().is_some_and(|canvas| {
                     let (material_size, _) = evaluate::source_material(doc, layer);
@@ -7201,6 +7637,8 @@ fn gpu_layer_frame_depth_inner(
                 target.divisor,
                 cancelled,
             )?)
+        } else if let Some(outline)=dynamic_text.as_ref() {
+            std::sync::Arc::new(crate::text_animation::resident_outline(outline,source_time,depth,hdr,cancelled)?)
         } else if let Some(path) = outlined_text_path {
             let bytes = read_bounded_outlined_svg(std::path::Path::new(path), &layer.id)?;
             std::sync::Arc::new(crate::gpu_svg::render_outlined_svg(
@@ -7231,11 +7669,11 @@ fn gpu_layer_frame_depth_inner(
         } else if let Some(path) = path {
             let path = std::path::Path::new(path);
             if asset.is_some_and(|asset| asset.kind == "video") {
-                let (decoded, key) = crate::media::decode_gpu_video_source_with_key_cancelable(
-                    path,
-                    source_time,
-                    cancelled,
-                )?;
+                if crate::footage_time::frame_mix(doc,layer){
+                    if asset.is_some_and(|a|crate::video_input_color::explicit(doc,&a.id)){return Err(error("UNSUPPORTED_SOURCE_COLOR",&layer.id,"Frame Mix with explicit raw video interpretation is not yet qualified"));}
+                    crate::footage_time::gpu_frame_mix(path,source_time,depth,hdr,cancelled)?
+                }else{
+                let (decoded,key)=crate::video_input_color::decode_for_item(doc,asset.expect("video source"),source_time,cancelled)?;
                 crate::gpu_media::upload_video_frame_cached(
                     &key,
                     &decoded,
@@ -7246,9 +7684,10 @@ fn gpu_layer_frame_depth_inner(
                     hdr,
                     cancelled,
                 )?
+                }
             } else {
-                let (decoded, key) =
-                    crate::media::decode_gpu_source_with_key_cancelable(path, cancelled)?;
+                let item = asset.ok_or_else(|| error("INVALID_REFERENCE", &layer.id, "image source item missing"))?;
+                let (decoded, key) = crate::source_color::decode_for_item(doc, item, cancelled)?;
                 crate::gpu_media::upload_static_legacy_thumbnail_cached(
                     &key,
                     &decoded,
@@ -7279,11 +7718,22 @@ fn gpu_layer_frame_depth_inner(
                     && asset.primitive.is_none()
                     && asset.path.is_none()
             });
+        // A feather extends outside the original shape bounds. The flat
+        // premultiplied source has to cover that region before the edge mask.
+        let feathered_shape = layer.edge_feather > 0.0;
         let source_params = crate::gpu_compositor::SourceLayerRenderParams {
             width: target.extent[0],
             height: target.extent[1],
-            inverse,
-            local_size: size,
+            inverse: if feathered_shape {
+                [1., 0., 0., 1., 0., 0.]
+            } else {
+                inverse
+            },
+            local_size: if feathered_shape {
+                [doc.composition().width as f64, doc.composition().height as f64]
+            } else {
+                size
+            },
             opacity: if solid { 1.0 } else { opacity },
             time: effect_time,
             depth,
@@ -7296,7 +7746,7 @@ fn gpu_layer_frame_depth_inner(
                 [u32; 2],
                 [u32; 2],
                 crate::gpu_compositor::SourceLayerRenderParams<'_>,
-            ) -> Result<crate::gpu_frame::GpuFrame> = if solid_shape_fringe {
+            ) -> Result<crate::gpu_frame::GpuFrame> = if solid_shape_fringe && !feathered_shape {
                 crate::gpu_compositor::render_solid_shape_source_layer_frame_on_target
             } else {
                 crate::gpu_compositor::render_source_layer_frame_on_target
@@ -7341,30 +7791,35 @@ fn gpu_layer_frame_depth_inner(
         }
     }
     if layer.shape.is_some() || layer.masks.iter().any(|mask| mask.enabled) {
-        let evaluated_masks = layer
+        let mut evaluated_masks = layer
             .tracks
             .iter()
             .any(|track| crate::mask_animation::address(&track.property).is_some())
             .then(|| crate::mask_animation::evaluated_masks(layer, time))
             .transpose()?;
+        // Dynamic glyph outlines have a transient cropped origin. Keep mask
+        // vertices in the original authored text layer frame while rasterizing
+        // against the actual transient glyph bounds (including wider glyphs).
+        // A local edit or animation must never mutate the saved mask points.
+        if let Some(outline)=dynamic_text.as_ref(){
+            let masks=evaluated_masks.get_or_insert_with(||layer.masks.clone());
+            for mask in masks {for point in &mut mask.shape.points {point[0]-=outline.offset[0];point[1]-=outline.offset[1];}}
+        }
         let masks = evaluated_masks.as_deref().unwrap_or(&layer.masks);
-        let entries = masks
-            .iter()
-            .filter(|mask| mask.enabled)
+        let entries = crate::mask_animation::render_order(masks)
             .map(|mask| crate::gpu_mask_stack::MaskStackEntry {
                 shape: &mask.shape,
                 inverted: mask.inverted,
-                expansion: mask.expansion,
-                feather: mask.feather,
+                expansion: if direct_target {mask.expansion*target.pixel_control_scale()} else {mask.expansion},
+                feather: if direct_target {mask.feather*target.axis_pixel_control_scale()[0]} else {mask.feather},
+                feather_y: if direct_target && target.divisor>1 {
+                    // Linked and unlinked feather values are both authored
+                    // composition pixels. Explicitly scale each reduced axis
+                    // (odd image extents need not share identical spacing).
+                    Some(mask.feather_y.unwrap_or(mask.feather)*target.axis_pixel_control_scale()[1])
+                } else {mask.feather_y},
                 opacity: mask.opacity,
-                mode: match mask.mode.as_str() {
-                    "add" => crate::gpu_mask_stack::MaskCombineMode::Add,
-                    "subtract" => crate::gpu_mask_stack::MaskCombineMode::Subtract,
-                    "difference" => crate::gpu_mask_stack::MaskCombineMode::Difference,
-                    "lighten" => crate::gpu_mask_stack::MaskCombineMode::Lighten,
-                    "darken" => crate::gpu_mask_stack::MaskCombineMode::Darken,
-                    _ => crate::gpu_mask_stack::MaskCombineMode::Intersect,
-                },
+                mode: crate::gpu_mask_stack::MaskCombineMode::from_mask(mask),
             })
             .collect::<Vec<_>>();
         let mask_path_style = vector_geometry
@@ -7380,25 +7835,45 @@ fn gpu_layer_frame_depth_inner(
             .transpose()?;
         let mask_position = evaluate::layer_values(layer, effect_time)?.0;
         let mask_local_transform = evaluate::transform(layer, effect_time)?;
-        let crop = gpu_layer_mask_crop_rect(GpuLayerMaskCropContext {
+        let mut crop = gpu_layer_mask_crop_rect(GpuLayerMaskCropContext {
             geometry: vector_geometry,
             style: mask_path_style.as_ref(),
             size,
             world,
             position: mask_position,
             local_transform: &mask_local_transform,
-            parented: crate::parenting::link(doc, &layer.id).is_some(),
+            // The dynamic text world includes the glyph crop offset even for
+            // unparented text. Use it for crop containment, not base position.
+            parented: dynamic_text.is_some() || crate::parenting::link(doc, &layer.id).is_some(),
             direct_target,
             target,
             canvas: target.extent,
         })?;
-        frame = crate::gpu_mask_stack::apply_ordered_mask_stack_in_crop(
+        let shape_feather = if direct_target {
+            layer.edge_feather * target.pixel_control_scale()
+        } else {
+            layer.edge_feather
+        };
+        if shape_feather > 0.0 {
+            // Three box stages at 4x cover at most 1.5 times the
+            // requested radius in output pixels.
+            let pad = (shape_feather * 1.5).ceil() as u32 + 2;
+            crop = [
+                crop[0].saturating_sub(pad),
+                crop[1].saturating_sub(pad),
+                crop[2].saturating_add(pad).min(frame.width()),
+                crop[3].saturating_add(pad).min(frame.height()),
+            ];
+        }
+        frame = crate::gpu_mask_stack::apply_ordered_mask_stack_in_crop_with_source_bounds(
             &frame,
             layer.shape.as_ref(),
             size,
             target_world,
             &entries,
             crop,
+            shape_feather,
+            crate::text_animation::dynamic(layer),
             cancelled,
         )?;
     }
@@ -7444,7 +7919,7 @@ fn gpu_layer_frame_depth_inner(
                     )?;
                 }
             }
-        } else if is_gpu_particle_effect(&effect.kind) {
+        } else if effect.kind==crate::rain_glass::KIND || is_gpu_particle_effect(&effect.kind) {
             if !effects.is_empty() {
                 frame = crate::gpu_effects::apply_chain_frame_with_turbulence_domain(
                     &frame,
@@ -7456,6 +7931,10 @@ fn gpu_layer_frame_depth_inner(
                 )?
                 .0;
                 effects.clear();
+            }
+            if effect.kind==crate::rain_glass::KIND{
+                frame=crate::rain_glass::render(doc,effect,&frame,time,effect_target,nesting_depth,cancelled)?;
+                continue;
             }
             let shader = gpu_particle_shader(&effect.kind)?.ok_or_else(|| {
                 error(
@@ -7738,7 +8217,7 @@ fn gpu_isolated_scene_matte_source(
         if effect.kind == "roto_brush" {
             return Ok(None);
         }
-        if !is_gpu_particle_effect(&effect.kind) && !crate::gpu_effects::is_gpu_effect(&effect.kind)
+        if effect.kind!=crate::rain_glass::KIND && !is_gpu_particle_effect(&effect.kind) && !crate::gpu_effects::is_gpu_effect(&effect.kind)
         {
             return Ok(None);
         }
@@ -7798,7 +8277,7 @@ fn gpu_isolated_scene_matte_source(
             RenderTarget::full(composition),
             effect_time,
         );
-        if is_gpu_particle_effect(&effect.kind) {
+        if effect.kind==crate::rain_glass::KIND || is_gpu_particle_effect(&effect.kind) {
             if !effects.is_empty() {
                 frame = crate::gpu_effects::apply_chain_frame(
                     &frame,
@@ -7809,6 +8288,10 @@ fn gpu_isolated_scene_matte_source(
                 )?
                 .0;
                 effects.clear();
+            }
+            if effect.kind==crate::rain_glass::KIND{
+                frame=crate::rain_glass::render(doc,&effect,&frame,time,RenderTarget::full(composition),nesting_depth,cancelled)?;
+                continue;
             }
             let shader = gpu_particle_shader(&effect.kind)?.ok_or_else(|| {
                 error(
@@ -7916,16 +8399,7 @@ pub fn png_bytes_with_origin(
         if image.role.is_color() {
             encoder.set_source_srgb(png::SrgbRenderingIntent::RelativeColorimetric);
         }
-        if let Some(origin) = origin {
-            origin.validate()?;
-            encoder
-                .add_itxt_chunk(
-                    crate::provenance::PNG_KEY.into(),
-                    serde_json::to_string(origin)
-                        .map_err(|e| error("PNG_METADATA", "origin", &e.to_string()))?,
-                )
-                .map_err(|e| error("PNG_METADATA", "origin", &e.to_string()))?;
-        }
+        crate::export::add_origin(&mut encoder,origin)?;
         let mut writer = encoder
             .write_header()
             .map_err(|e| error("PNG_ERROR", "header", &e.to_string()))?;
@@ -8031,14 +8505,153 @@ pub fn viewport_cancelable(
         check_cancelled(cancelled)?;
         return viewport_cancelable(&expanded, time, origin, scale, size, cancelled);
     }
+    if composition_requires_authored_mask_sampling(doc) {
+        let full=at_time_inner_cancelable(doc,time,0,cancelled)?;
+        let mut pixels=Vec::with_capacity(size[0] as usize*size[1] as usize);
+        for y in 0..size[1] {
+            check_cancelled(cancelled)?;
+            for x in 0..size[0] {
+                let sx=origin[0]+(x as f64+0.5)/scale;
+                let sy=origin[1]+(y as f64+0.5)/scale;
+                pixels.push(if sx>=0. && sy>=0. && sx<f64::from(full.width) && sy<f64::from(full.height) {
+                    full.pixels[sy.floor() as usize*full.width as usize+sx.floor() as usize]
+                } else {[0.;4]});
+            }
+        }
+        return Ok(Image{role:ImageRole::Color,width:size[0],height:size[1],time,pixels});
+    }
     let d = viewport_projected_document(doc, origin, scale, size)?;
     at_time_inner_cancelable(&d, time, 0, cancelled)
 }
 
-/// GPU renderer counterpart to [`viewport_cancelable`]. It applies the same
-/// projected composition transform before evaluating layers, so spatial
-/// effects and vector/raster sources are rerendered at the requested viewport
-/// scale rather than enlarged from a full-frame preview.
+const ORDERED_GPU_BINS_DIAGNOSTIC:&str="org.aetherflow.ordered-gpu-bins-diagnostic";
+thread_local! {static ORDERED_GPU_BINS:std::cell::Cell<Option<u32>>=const{std::cell::Cell::new(None)};}
+pub(crate) fn ordered_gpu_bins_this_preview()->Option<u32>{ORDERED_GPU_BINS.with(|s|s.get().map(|v|v&0x7fffffff))}
+pub(crate) fn gpu_projected_this_preview()->bool{ORDERED_GPU_BINS.with(|s|s.get().is_some_and(|v|v&0x80000000!=0))}
+/// Explicit experimental GPU screen-record projection only for eligible
+/// true adaptive previews. Manual and Final paths ignore the marker.
+pub fn request_gpu_projected_preview(doc:&mut Document){
+    request_ordered_gpu_bins_preview(doc,0x80000000);
+}
+/// Explicit exact CPU-projection oracle for reduced diagnostic comparisons.
+pub fn request_cpu_projected_preview(doc:&mut Document){
+    request_adaptive_native_viewport(doc);
+    doc.extensions.insert(ORDERED_GPU_BINS_DIAGNOSTIC.into(),serde_json::Value::Null);
+}
+pub(crate) fn with_ordered_gpu_bins<T>(cap:Option<u32>,render:impl FnOnce()->T)->T{
+    struct Guard(Option<u32>);
+    impl Drop for Guard{fn drop(&mut self){ORDERED_GPU_BINS.with(|s|s.set(self.0));}}
+    let _guard=Guard(ORDERED_GPU_BINS.with(|s|s.replace(cap)));
+    render()
+}
+/// Internal diagnostic for real GPU ordered bins in the eligible reduced
+/// preview route. Zero selects the automatically bounded tile capacity.
+/// Authored/manual/final rendering does not enter this execution scope.
+pub fn request_ordered_gpu_bins_preview(doc:&mut Document,cap:u32){
+    request_adaptive_native_viewport(doc);
+    doc.extensions.insert(ORDERED_GPU_BINS_DIAGNOSTIC.into(),serde_json::json!(cap));
+}
+const ADAPTIVE_NATIVE_VIEWPORT:&str="org.aetherflow.adaptive-native-viewport";
+
+/// Scoped, explicitly experimental native renderer diagnostic. This is
+/// not a project feature, UI option or preference. Final,
+/// Full/unsupported paths retain the old renderer.
+#[doc(hidden)]
+pub fn with_local_instance_projection_diagnostic<T>(f:impl FnOnce()->T)->T {
+    crate::gpu_local_raster::diagnostic(true,f)
+}
+/// Exact existing world-baked raster reference for matched preview tests.
+#[doc(hidden)]
+pub fn with_legacy_world_projection_diagnostic<T>(f:impl FnOnce()->T)->T{
+    crate::gpu_local_raster::diagnostic(false,f)
+}
+/// Native regression only: force the local producer to refuse, exercise
+/// the ordinary default whole-frame legacy GPU retry.
+#[doc(hidden)]
+pub fn with_local_instance_refusal_diagnostic<T>(f:impl FnOnce()->T)->T{
+    crate::gpu_local_raster::refusal_diagnostic(f)
+}
+/// Mark a disposable renderer work-copy only; ignored by final rendering.
+/// Host opt-in on a disposable render copy: reuse a previously qualified
+/// background-independent native 3D contribution across 2D compositor edits.
+/// Default renders remain unchanged until this route is qualified.
+pub fn request_resident_scene_stage_cache(doc:&mut Document){crate::scene_stage_cache::request(doc);}
+/// Host preview enrollment only, after the UI selects parked full shaded
+/// Composition quality. The worker still certifies exact reachable sources
+/// and falls back to its ordinary native renderer when uncertain.
+pub fn configure_resident_scene_stage_preview(doc:&mut Document,enabled:bool)->bool{
+    crate::scene_stage_cache::configure_preview_request(doc,enabled)
+}
+
+
+pub fn request_adaptive_native_viewport(doc:&mut Document) {
+    let composition=doc.composition().id.clone();
+    doc.extensions.insert(ADAPTIVE_NATIVE_VIEWPORT.into(),serde_json::Value::String(composition));
+}
+
+/// Conservative admission for a true reduced 3D raster. Canvas-wide
+/// adjustments, feather, motion blur, active graph/modifier and specialized
+/// atmosphere/refractive effect routes still require their established
+/// full-render fallback. Ordinary 2D layer transforms, alpha and layer
+/// effects are evaluated by the native projected viewport renderer.
+/// Spatial mask controls are authored composition pixels, not viewport pixels.
+/// A viewport projection changes the raster domain without changing these
+/// values. Use the authored frame for filtered masks (including animated
+/// controls and nested compositions), rather than making feather narrow when
+/// an idle, zoomed detail view is drawn over the playback frame.
+fn layer_has_authored_mask_filter(layer: &crate::document::Layer) -> bool {
+    layer.masks.iter().filter(|m|m.enabled).any(|mask| {
+        mask.feather_axes().iter().any(|v|*v!=0.) || mask.expansion!=0.
+            || mask.id.as_deref().is_some_and(|id|layer.tracks.iter().any(|track|
+                matches!(crate::mask_animation::address(&track.property),
+                    Some((target,"feather"|"featherY"|"expansion")) if target==id)))
+    })
+}
+pub fn composition_requires_authored_mask_sampling(doc:&Document)->bool {
+    if crate::render_3d_image::has_binding(doc){return true;}
+    // A composition graph can use contributions from outside its canonical
+    // layer stack. Be conservative there, without penalizing ordinary
+    // compositions merely because an unrelated project item has a mask.
+    if crate::node_graph::active(doc) {
+        return doc.compositions.iter().any(|comp|comp.layers.iter().any(layer_has_authored_mask_filter));
+    }
+    let mut visited=std::collections::BTreeSet::new();
+    let mut pending=vec![doc.composition().id.as_str()];
+    while let Some(id)=pending.pop() {
+        if !visited.insert(id){continue;}
+        let Some(comp)=doc.compositions.iter().find(|c|c.id==id) else {continue;};
+        if comp.layers.iter().any(layer_has_authored_mask_filter){return true;}
+        if crate::node_graph::get_for_composition(doc,id).is_some_and(|g|g.enabled)
+            && doc.compositions.iter().any(|c|c.layers.iter().any(layer_has_authored_mask_filter)) {
+            return true;
+        }
+        pending.extend(comp.layers.iter().filter_map(|l|l.source.as_deref()).filter(|source|
+            doc.compositions.iter().any(|c|c.id==*source)));
+    }
+    false
+}
+// Keep the adjustment in the ordered layer stack: a no-op adjustment may
+// still delimit shared 3D groups. Only its actual pass is mathematically inert.
+// A zero opacity without any authored opacity-changing channel is static;
+// conservatively retain the full-size fallback for all animated variants.
+fn adaptive_adjustment_is_noop(layer:&crate::document::Layer)->bool {
+    layer.kind=="adjustment" && (!layer.effects.iter().any(|effect|effect.enabled)
+        || (layer.opacity<=0. && !layer.tracks.iter().any(|track|track.property=="opacity")
+            && !layer.expressions.contains_key("opacity") && layer.animation_nodes.is_empty()))
+}
+pub fn adaptive_native_3d_supported(doc:&Document)->bool {
+    let layers=&doc.composition().layers;
+    layers.iter().any(|l|l.visible && l.scene_3d && l.camera.is_none() && l.light.is_none() && (l.kind!="null" || crate::mograph3d::generator(l)))
+        && !crate::motion_blur::active(doc) && !crate::node_graph::active(doc) && !crate::modifiers::active(doc)
+        && !composition_requires_authored_mask_sampling(doc)
+        && !layers.iter().any(|l|l.visible && ((l.kind=="adjustment" && !adaptive_adjustment_is_noop(l)) || l.edge_feather>0.
+            || l.effects.iter().any(|e|e.enabled && matches!(e.kind.as_str(),"particles3d"|"density3d"|"density_instance"|"rain_glass"))))
+}
+
+/// GPU renderer counterpart to [`viewport_cancelable`]. Unfiltered geometry
+/// is projected into the requested viewport pixel grid. Authored-pixel mask
+/// filters, adjustment layers and shape feather instead preserve the
+/// authored GPU frame and sample that frame into the viewport.
 pub fn viewport_gpu_cancelable(
     doc: &Document,
     time: Time,
@@ -8048,18 +8661,27 @@ pub fn viewport_gpu_cancelable(
     cancelled: &dyn Fn() -> bool,
 ) -> Result<crate::gpu_frame::GpuFrame> {
     check_cancelled(cancelled)?;
+    // Direct viewport workers otherwise bypass the ordinary Preview wrapper.
+    let _frame_admission=crate::native_render_admission::enter(doc,cancelled)?;
     doc.validate()?;
     validate_viewport(origin, scale, size)?;
+    if crate::project_color::active(doc){
+        let frame=crate::project_color::render_gpu(doc,time,0,cancelled)?;
+        let mut canvas=crate::gpu_compositor::GpuCanvas::new(size[0],size[1],time,32,true)?;
+        canvas.blend_affine_frame(&frame,[1./scale,0.,0.,1./scale,origin[0],origin[1]],
+            [f64::from(frame.width()),f64::from(frame.height())],1.,"normal",cancelled)?;
+        return canvas.finish();
+    }
     if crate::modifiers::active(doc) {
         let expanded = crate::modifiers::expand(doc, time)?;
         check_cancelled(cancelled)?;
         return viewport_gpu_cancelable(&expanded, time, origin, scale, size, cancelled);
     }
-    if doc
+    if composition_requires_authored_mask_sampling(doc) || doc
         .composition()
         .layers
         .iter()
-        .any(|layer| layer.kind == "adjustment")
+        .any(|layer| layer.kind == "adjustment" || layer.edge_feather > 0.0)
     {
         let full = at_time_gpu_depth_cancelable(doc, time, 0, cancelled)?;
         let mut canvas = crate::gpu_compositor::GpuCanvas::new(
@@ -8781,6 +9403,105 @@ mod cancellation_tests {
     }
 
     #[test]
+    #[ignore = "requires a native GPU"]
+    fn gpu_shape_edge_feather_crosses_the_native_shape_boundary() {
+        let mut doc = crate::editor::blank();
+        crate::editor::feature(&mut doc, "shape-masks.v1");
+        let comp = doc.composition_mut();
+        comp.width = 84;
+        comp.height = 64;
+        let layer = &mut comp.layers[0];
+        layer.position = [20., 14.];
+        layer.size = [40., 36.];
+        layer.color_linear = [0.6, 0.25, 0.1, 1.0];
+        layer.shape = Some(crate::document::Shape {
+            kind: "ellipse".into(),
+            points: vec![[0., 0.], [40., 36.]],
+        });
+        let id = layer.id.clone();
+        let mut session = crate::session::Session::new(doc).unwrap();
+        let time = Time::new(0, 1).unwrap();
+        let render = |d: &Document| {
+            at_time_gpu_cancelable(d, time, &|| false)
+                .unwrap().readback_image().unwrap()
+        };
+        let hard = render(session.document());
+        let command = |amount| crate::session::Command::Property {
+            layer: id.clone(),
+            property: "edgeFeather".into(),
+            value: serde_json::json!(amount),
+        };
+        for invalid in [-1., 501.] {
+            assert!(session.apply(session.revision(), &[command(invalid)]).is_err());
+        }
+        session.apply(session.revision(), &[command(8.)]).unwrap();
+        let doc = session.document();
+        assert_eq!(doc.composition().layers[0].edge_feather, 8.);
+        assert!(doc.required_features.iter().any(|f| f == "shape-edge-feather.v1"));
+        assert_eq!(at_time(doc, time).unwrap_err().code, "GPU_REQUIRED");
+        let soft = render(doc);
+        let pixel = |im: &Image, x: usize, y: usize| im.pixels[y * 84 + x];
+        assert!(pixel(&hard, 19, 31)[3] < 0.001);
+        let hard_values = [16, 18, 19, 20, 21, 23].map(|x| pixel(&hard, x, 31)[3]);
+        assert!(hard_values[5] > 0.98, "hard: {hard_values:?}");
+        let values = [16, 18, 19, 20, 21, 23].map(|x| pixel(&soft, x, 31)[3]);
+        assert!(values.windows(2).all(|pair| pair[0] < pair[1]), "{values:?}");
+        assert!(values[2] > 0.15 && values[3] < 0.85, "hard: {hard_values:?}, soft: {values:?}");
+        assert!(pixel(&soft, 40, 31)[3] > 0.999);
+        assert!(pixel(&soft, 5, 31)[3] < 0.001);
+        let p = pixel(&soft, 19, 31);
+        assert!((p[0] / p[3] - 0.6).abs() < 0.003);
+        assert!(serde_json::from_slice::<Document>(&doc.serialize().unwrap()).unwrap()
+            .validate().is_ok());
+    }
+
+    #[test]
+    #[ignore = "requires a native GPU"]
+    fn gpu_shape_edge_feather_keeps_authored_width_across_quality_and_zoom() {
+        let mut doc = crate::editor::blank();
+        let comp = doc.composition_mut();
+        comp.width = 193;
+        comp.height = 147;
+        let layer = &mut comp.layers[0];
+        layer.position = [51., 18.];
+        layer.size = [68., 90.];
+        layer.color_linear = [0.6, 0.25, 0.1, 1.0];
+        layer.shape = Some(crate::document::Shape {
+            kind: "rectangle".into(),
+            points: vec![[0., 0.], [68., 90.]],
+        });
+        layer.edge_feather = 24.;
+        crate::editor::feature(&mut doc, "shape-masks.v1");
+        crate::editor::feature(&mut doc, "shape-edge-feather.v1");
+        let mut native = doc.clone();
+        crate::editor::materialize_sources(&mut native).unwrap();
+        let time = Time::new(0, 1).unwrap();
+        let alpha = |im: &Image, x: usize, y: usize| {
+            im.pixels[y * im.width as usize + x][3]
+        };
+        let full = at_time_gpu_cancelable(&native, time, &|| false).unwrap();
+        let sample = |image: &Image| {
+            (9..18).map(|x| alpha(image, x, 16)).collect::<Vec<_>>()
+        };
+        let quarter = at_time_gpu_preview_cancelable(&native, time, 4, &|| false).unwrap();
+        let reference = crate::gpu_resample::resize_box(
+            &full, quarter.width(), quarter.height(), &|| false
+        ).unwrap().readback_image().unwrap();
+        let reference = sample(&reference);
+        let actual = sample(&quarter.readback_image().unwrap());
+        let errors = reference.iter().zip(actual.iter()).map(|(a,b)| (a-b).abs());
+        assert!(errors.fold(0.0_f32, f32::max) <= 0.04, "Full downsampled: {reference:?}; Quarter: {actual:?}");
+        let viewport = viewport_gpu_cancelable(
+            &native, time, [0., 0.], 2., [386, 294], &|| false
+        ).unwrap().readback_image().unwrap();
+        let full = full.readback_image().unwrap();
+        let authored = alpha(&full, 39, 62);
+        assert!(authored > 0.05 && authored < 0.3, "{authored}");
+        let zoomed = alpha(&viewport, 79, 125);
+        assert!((authored-zoomed).abs() <= 0.03, "{authored} vs {zoomed}");
+    }
+
+    #[test]
     #[ignore = "requires a native GPU; invoked by GPU validation"]
     fn gpu_layer_mask_stack_matches_cpu_sampling() {
         let mut doc = crate::editor::blank();
@@ -8803,6 +9524,7 @@ mod cancellation_tests {
             mode: "intersect".into(),
             opacity: 0.75,
             feather: 0.5,
+            feather_y: None,
             expansion: 0.5,
         }];
         doc.validate().unwrap();
@@ -9236,6 +9958,7 @@ mod cancellation_tests {
             mode: "intersect".into(),
             opacity: 0.72,
             feather: 0.0,
+            feather_y: None,
             expansion: 0.0,
         });
         crate::editor::feature(&mut shaped_masked, "shape-masks.v1");
@@ -10308,6 +11031,7 @@ mod native_project_artwork_route_tests {
             mode: "intersect".into(),
             opacity: 1.0,
             feather: 0.0,
+            feather_y: None,
             expansion: 0.0,
         }];
         let mut exposure = crate::effects::default_effect("studio.aetherflow.exposure");
@@ -10676,3 +11400,8 @@ mod native_project_artwork_route_tests {
         Ok(())
     }
 }
+
+#[cfg(afs_scene_stage_diagnostic)]
+pub fn scene_stage_diagnostic_cpu(){crate::scene_stage_cache::diagnostic_cpu();}
+#[cfg(afs_scene_stage_diagnostic)]
+pub fn scene_stage_diagnostic_gpu(){crate::scene_stage_cache::diagnostic_gpu();}

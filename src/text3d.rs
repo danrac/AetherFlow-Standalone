@@ -54,12 +54,30 @@ impl Extrusion {
         Ok(())
     }
 }
+/// Existing files omitted this field and must continue to render their exact
+/// original adaptive inset. New authoring explicitly persists Regularized.
+#[derive(Clone,Copy,Debug,PartialEq,Eq,Serialize,Deserialize)]
+#[serde(rename_all="camelCase")]
+pub enum AdaptiveTransition { Legacy, Regularized }
+pub const TRANSITION_FEATURE:&str="text-bevel-transition.v1";
+#[derive(Clone,Copy,Debug,PartialEq,Eq,Serialize,Deserialize)]
+#[serde(rename_all="camelCase")]
+pub enum TransitionOutcome { Regularized, LegacyFallback }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Bevel {
     pub width: f64,
     pub depth: f64,
     pub segments: u32,
+    /// Interpolated analytic profile normals; legacy faces remain faceted.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub smooth: bool,
+    /// Opt-in local inset widths. Strict uniform width remains the default.
+    #[serde(default,skip_serializing_if="std::ops::Not::not")]
+    pub adaptive: bool,
+    /// Native adaptive inner-width transition; absent means historical exact geometry.
+    #[serde(default,rename="adaptiveTransition",skip_serializing_if="Option::is_none")]
+    pub adaptive_transition: Option<AdaptiveTransition>,
     /// Cubic cross-section: [axial fraction, outward fraction], endpoints 0 and 1.
     pub controls: [[f64; 2]; 2],
 }
@@ -69,12 +87,23 @@ impl Default for Bevel {
             width: 1.,
             depth: 1.,
             segments: 6,
+            smooth: false,
+            adaptive: false,
+            adaptive_transition: None,
             controls: [[0.33, 0.33], [0.67, 0.67]],
         }
     }
 }
 impl Bevel {
+    /// Artist-facing new bevel defaults, separate from the legacy structural
+    /// Default used by existing project serde and native strict fixtures.
+    pub fn authored_default(extrusion_depth:f64)->Self{
+        Self{depth:1f64.min(extrusion_depth*0.5),smooth:true,adaptive:true,
+            adaptive_transition:Some(AdaptiveTransition::Regularized),..Self::default()}
+    }
+    pub fn regularized_transition(&self)->bool{self.adaptive&&self.adaptive_transition==Some(AdaptiveTransition::Regularized)}
     pub fn validate(&self, depth: f64) -> Result<()> {
+        if self.adaptive_transition.is_some()&&!self.adaptive{return Err(fail("Adaptive transition requires adaptive inward bevel"));}
         if !self.width.is_finite()
             || !(0.01..=100.).contains(&self.width)
             || !self.depth.is_finite()
@@ -121,10 +150,31 @@ impl Region {
 fn fail(message: &str) -> crate::Error {
     error("TEXT_GEOMETRY_ERROR", "extrusion", message)
 }
+/// Measured effective perpendicular width in original text source pixels.
+/// Not a requested value and not a screen-space approximation. A local miter
+/// or narrow feature can limit only some vertices; report the actual range.
+#[derive(Clone,Debug,Serialize,Deserialize,PartialEq)]
+#[serde(rename_all="camelCase")]
+pub struct BevelReport {
+    pub requested_width_px:f64,pub minimum_width_px:f64,pub maximum_width_px:f64,
+    pub mean_width_px:f64,pub limited_vertices:usize,pub contour_vertices:usize,
+    /// Only explicit regularized requests carry this result; legacy reports remain exact.
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub transition_outcome:Option<TransitionOutcome>,
+}
+impl BevelReport{
+    pub(crate) fn new(requested:f64)->Self{Self{requested_width_px:requested,minimum_width_px:requested,maximum_width_px:0.,mean_width_px:0.,limited_vertices:0,contour_vertices:0,transition_outcome:None}}
+    pub(crate) fn observe(&mut self,a:f64,b:f64){let old=self.contour_vertices;self.contour_vertices+=1;self.minimum_width_px=self.minimum_width_px.min(a.min(b));self.maximum_width_px=self.maximum_width_px.max(a.max(b));self.mean_width_px=(self.mean_width_px*old as f64+(a+b)*0.5)/self.contour_vertices as f64;if a.min(b)<self.requested_width_px-1e-5{self.limited_vertices+=1;}}
+    pub(crate) fn merge(&mut self,other:Self){let count=self.contour_vertices+other.contour_vertices;if count==0{return;}self.mean_width_px=(self.mean_width_px*self.contour_vertices as f64+other.mean_width_px*other.contour_vertices as f64)/count as f64;self.contour_vertices=count;self.limited_vertices+=other.limited_vertices;self.minimum_width_px=self.minimum_width_px.min(other.minimum_width_px);self.maximum_width_px=self.maximum_width_px.max(other.maximum_width_px);}
+}
 pub struct Geometry {
     pub mesh: MeshGeometry,
     pub side_start: usize,
     pub regions: Vec<Region>,
+    corner_uvs: OnceLock<Arc<crate::media::CornerUvs>>,
+    /// Optional analytic bevel normals, aligned to all emitted faces.
+    pub profile_normals: Option<Vec<[[f64; 3]; 3]>>,
+    pub bevel_report: Option<BevelReport>,
 }
 type Cache = Mutex<Vec<(Vec<u8>, Vec<u8>, Arc<Geometry>)>>;
 static CACHE: OnceLock<Cache> = OnceLock::new();
@@ -133,7 +183,7 @@ pub fn purge() {
         c.lock().unwrap().clear();
     }
 }
-pub fn set(doc: &Document, id: &str, value: Option<Extrusion>) -> Result<Document> {
+pub fn set(doc: &Document, id: &str, mut value: Option<Extrusion>) -> Result<Document> {
     let mut next = doc.clone();
     if value.is_some() {
         next = crate::scene3d::toggle(&next, &[id.into()], true)?;
@@ -144,11 +194,27 @@ pub fn set(doc: &Document, id: &str, value: Option<Extrusion>) -> Result<Documen
         .iter_mut()
         .find(|l| l.id == id)
         .ok_or_else(|| fail("Text layer not found"))?;
+    // A newly enabled adaptive bevel defaults to the improved certified
+    // profile. Editing an existing legacy adaptive bevel does not migrate it.
+    // An API artist may explicitly request Legacy. Older explicit strict
+    // (adaptive=false) requests are not silently converted.
+    if let Some(b)=value.as_mut().and_then(|v|v.bevel.as_mut()){
+        if b.adaptive&&b.adaptive_transition.is_none(){
+            let old=layer.extrusion.as_ref().and_then(|v|v.bevel.as_ref()).filter(|x|x.adaptive);
+            if let Some(old)=old{b.adaptive_transition=old.adaptive_transition;}else{b.adaptive_transition=Some(AdaptiveTransition::Regularized);}
+        }
+    }
     let beveled = value.as_ref().is_some_and(|v| v.bevel.is_some());
+    let smooth = value.as_ref().and_then(|v|v.bevel.as_ref()).is_some_and(|b|b.smooth);
+    let adaptive = value.as_ref().and_then(|v|v.bevel.as_ref()).is_some_and(|b|b.adaptive);
+    let transition=value.as_ref().and_then(|v|v.bevel.as_ref()).is_some_and(|b|b.adaptive_transition.is_some());
     layer.extrusion = value;
     if beveled {
         crate::editor::feature(&mut next, "text-bevel.v1");
     }
+    if smooth { crate::editor::feature(&mut next,"text-bevel-smooth.v1"); }
+    if adaptive {crate::editor::feature(&mut next,"text-bevel-adaptive.v1");}
+    if transition {crate::editor::feature(&mut next,TRANSITION_FEATURE);}
     crate::editor::feature(&mut next, "text-extrusion.v1");
     next.validate()?;
     // A bad/missing outline is rejected before the artist commits extrusion.
@@ -178,6 +244,11 @@ pub fn validate_layer(doc: &Document, layer: &Layer) -> Result<()> {
         if e.bevel.is_some() && !doc.required_features.iter().any(|f| f == "text-bevel.v1") {
             return Err(fail("Bevel requires text-bevel.v1"));
         }
+        if e.bevel.as_ref().is_some_and(|b| b.smooth) && !doc.required_features.iter().any(|f| f=="text-bevel-smooth.v1") {
+            return Err(fail("Smooth bevel requires text-bevel-smooth.v1"));
+        }
+        if e.bevel.as_ref().is_some_and(|b|b.adaptive)&&!doc.required_features.iter().any(|f|f=="text-bevel-adaptive.v1"){return Err(fail("Adaptive bevel requires text-bevel-adaptive.v1"));}
+        if e.bevel.as_ref().is_some_and(|b|b.adaptive_transition.is_some())&&!doc.required_features.iter().any(|f|f==TRANSITION_FEATURE){return Err(fail("Explicit adaptive transition requires text-bevel-transition.v1"));}
         if layer.shape.is_some()
             || !layer.masks.is_empty()
             || layer
@@ -507,7 +578,25 @@ pub fn from_svg(bytes: &[u8], depth: f64) -> Result<Geometry> {
         },
     )
 }
-pub fn from_svg_settings(bytes: &[u8], settings: &Extrusion) -> Result<Geometry> {
+pub fn from_svg_settings(bytes:&[u8],settings:&Extrusion)->Result<Geometry>{
+    settings.validate()?;
+    if settings.bevel.as_ref().is_some_and(Bevel::regularized_transition){
+        match build_svg_settings(bytes,settings){
+            Ok(g)=>Ok(g),
+            Err(_)=>{
+                // Entire glyph path tessellation / geometry budget can reject a
+                // different regularized inset even after ring certification.
+                // Retry the exact native legacy route with fresh buffers only;
+                // if that also fails, propagate the actual safety refusal.
+                let mut legacy=settings.clone();legacy.bevel.as_mut().unwrap().adaptive_transition=None;
+                let mut g=build_svg_settings(bytes,&legacy)?;
+                if let Some(r)=&mut g.bevel_report{r.transition_outcome=Some(TransitionOutcome::LegacyFallback);}
+                Ok(g)
+            }
+        }
+    }else{build_svg_settings(bytes,settings)}
+}
+fn build_svg_settings(bytes:&[u8],settings:&Extrusion)->Result<Geometry>{
     settings.validate()?;
     if bytes.len() > 2_097_152 {
         return Err(fail("Text outline exceeds 2 MiB"));
@@ -518,16 +607,20 @@ pub fn from_svg_settings(bytes: &[u8], settings: &Extrusion) -> Result<Geometry>
     let mut caps = (vec![], vec![]);
     let mut sides = (vec![], vec![]);
     let mut bevels = (vec![], vec![]);
+    let mut bevel_normals = vec![];
+    let mut bevel_report=None;
     fn walk(
         group: &resvg::usvg::Group,
         settings: &Extrusion,
         caps: &mut MeshGeometry,
         sides: &mut MeshGeometry,
         bevels: &mut MeshGeometry,
+        bevel_normals: &mut Vec<[[f64;3];3]>,
+        bevel_report:&mut Option<BevelReport>,
     ) -> Result<()> {
         for node in group.children() {
             match node {
-                resvg::usvg::Node::Group(g) => walk(g, settings, caps, sides, bevels)?,
+                resvg::usvg::Node::Group(g) => walk(g, settings, caps, sides, bevels,bevel_normals,bevel_report)?,
                 resvg::usvg::Node::Path(p) => {
                     if let Some(fill) = p.fill() {
                         let path = p
@@ -545,6 +638,8 @@ pub fn from_svg_settings(bytes: &[u8], settings: &Extrusion) -> Result<Geometry>
                                 caps,
                                 sides,
                                 bevels,
+                                bevel_normals,
+                                bevel_report,
                             )?;
                         } else {
                             tessellate(
@@ -566,7 +661,7 @@ pub fn from_svg_settings(bytes: &[u8], settings: &Extrusion) -> Result<Geometry>
         }
         Ok(())
     }
-    walk(tree.root(), settings, &mut caps, &mut sides, &mut bevels)?;
+    walk(tree.root(), settings, &mut caps, &mut sides, &mut bevels, &mut bevel_normals,&mut bevel_report)?;
     if caps.1.len() + sides.1.len() + bevels.1.len() > 65536 {
         return Err(fail("Text exceeds 65536 triangles"));
     }
@@ -592,10 +687,25 @@ pub fn from_svg_settings(bytes: &[u8], settings: &Extrusion) -> Result<Geometry>
     caps.0.extend(bevels.0);
     caps.1
         .extend(bevels.1.into_iter().map(|f| f.map(|i| i + offset)));
+    let profile_normals=if settings.bevel.as_ref().is_some_and(|b|b.smooth) {
+        let nflat=regions.iter().position(|r|*r==Region::Bevel).unwrap_or(regions.len());
+        assert_eq!(bevel_normals.len(),caps.1.len()-nflat);
+        let mut normals:Vec<_>=caps.1[..nflat].iter().map(|f|{
+            let v=f.map(|i|caps.0[i].map(f64::from));
+            let a:[f64;3]=std::array::from_fn(|i|v[1][i]-v[0][i]);
+            let b:[f64;3]=std::array::from_fn(|i|v[2][i]-v[0][i]);
+            [[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]];3]
+        }).collect();
+        normals.extend(bevel_normals);
+        Some(normals)
+    }else{None};
     Ok(Geometry {
         mesh: caps,
         side_start,
         regions,
+        corner_uvs: OnceLock::new(),
+        profile_normals,
+        bevel_report,
     })
 }
 
@@ -606,6 +716,9 @@ pub fn surfaces(doc: &Document, layer: &Layer) -> ([crate::lighting::Surface; 4]
         .as_ref()
         .and_then(|id| crate::text::source(doc, id))
         .unwrap_or_default();
+    if crate::scene_render_settings::layout_active(doc) && crate::scene_render_settings::layout_geometry(doc,layer) {
+        return (std::array::from_fn(|_|crate::lighting::layout_surface(None)),text.color[3] as f64/255.);
+    }
     let linear = |byte: u8| {
         let v = byte as f64 / 255.;
         if v <= 0.04045 {
@@ -635,8 +748,65 @@ pub fn surfaces(doc: &Document, layer: &Layer) -> ([crate::lighting::Surface; 4]
         .enumerate()
     {
         if let Some(material) = id.as_ref().and_then(|id| library.get(id)) {
-            surfaces[i] = material.surface.clone();
+            surfaces[i] = material
+                .resolved(doc)
+                .unwrap_or_else(|_| material.surface.clone());
         }
     }
     (surfaces, text.color[3] as f64 / 255.)
+}
+
+/// Stable source-space UVs for derived editable text geometry. Front/back
+/// share planar letter-space mapping; sides/bevels use dominant-axis projection
+/// from the native triangle normal. No baked mesh asset or font conversion is
+/// needed; changing the editable source regenerates both geometry and UVs.
+pub fn texture_coordinates(doc: &Document, layer: &Layer) -> Result<Arc<crate::media::CornerUvs>> {
+    let g = geometry(doc, layer)?;
+    Ok(g.corner_uvs
+        .get_or_init(|| {
+            let mut lo = [f64::INFINITY; 3];
+            let mut hi = [f64::NEG_INFINITY; 3];
+            for v in &g.mesh.0 {
+                for i in 0..3 {
+                    lo[i] = lo[i].min(v[i] as f64);
+                    hi[i] = hi[i].max(v[i] as f64);
+                }
+            }
+            let extent: [f64; 3] = std::array::from_fn(|i| (hi[i] - lo[i]).max(1e-9));
+            let result = g
+                .mesh
+                .1
+                .iter()
+                .enumerate()
+                .map(|(i, face)| {
+                    let points = face.map(|j| g.mesh.0[j].map(f64::from));
+                    let edge1: [f64; 3] = std::array::from_fn(|k| points[1][k] - points[0][k]);
+                    let edge2: [f64; 3] = std::array::from_fn(|k| points[2][k] - points[0][k]);
+                    let normal = [
+                        edge1[1] * edge2[2] - edge1[2] * edge2[1],
+                        edge1[2] * edge2[0] - edge1[0] * edge2[2],
+                        edge1[0] * edge2[1] - edge1[1] * edge2[0],
+                    ];
+                    let drop_axis = match g.regions[i] {
+                        Region::Front | Region::Back => 2,
+                        _ => (0..3)
+                            .max_by(|a, b| normal[*a].abs().total_cmp(&normal[*b].abs()))
+                            .unwrap(),
+                    };
+                    let axes = match drop_axis {
+                        0 => [1, 2],
+                        1 => [0, 2],
+                        _ => [0, 1],
+                    };
+                    Some(points.map(|p| {
+                        [
+                            (p[axes[0]] - lo[axes[0]]) / extent[axes[0]],
+                            1. - (p[axes[1]] - lo[axes[1]]) / extent[axes[1]],
+                        ]
+                    }))
+                })
+                .collect::<Vec<_>>();
+            Arc::new(result)
+        })
+        .clone())
 }

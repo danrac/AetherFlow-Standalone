@@ -6,24 +6,24 @@ no new model download, dependency upgrade, release or Git publication occurred.
 ## Current stores and independence
 
 The active Standalone checkout, builds and test apps are at
-`/Volumes/FrameFusion_C/AetherFlow-Standalone`. The common user model library is
-`/Volumes/FrameFusion_C/AetherFlow-Local-AI`, with `models`, `runtime`, `cache`,
+`<local path omitted>`. The common user model library is
+`<local path omitted>`, with `models`, `runtime`, `cache`,
 `pilots`, `cep-shared-models` and `app-support-models` layouts. It lives outside
-source checkouts and signed app bundles. Keep FrameFusion_C mounted while using
+source checkouts and signed app bundles. Keep the configured local model library mounted while using
 its data; moving files frees disk space, not the Mac's 32 GiB unified memory.
 The volume is APFS, UUID `17D16EC6-8446-4B3F-BB28-82681D999D4C`.
 
 | Relocated internal root | Current physical target |
 | --- | --- |
-| Main CEP source checkout | `/Volumes/FrameFusion_C/AetherFlow_CEP_Source` |
-| Installed CEP source checkout | `/Volumes/FrameFusion_C/AetherFlow_CEP_Installed_Source` |
-| Hugging Face hub | `/Volumes/FrameFusion_C/AetherFlow-Local-AI/cache/imported-huggingface-hub` |
-| Torch hub | `/Volumes/FrameFusion_C/AetherFlow-Local-AI/cache/imported-torch-hub` |
-| HDRI prompt weights | `/Volumes/FrameFusion_C/AetherFlow-Local-AI/models/aetherflow__hdri-prompt-generation` |
-| Person-matting CoreML cache | `/Volumes/FrameFusion_C/AetherFlow-Local-AI/cache/person-matting/coreml-cache` |
-| Ollama model store | `/Volumes/FrameFusion_C/AetherFlow-Local-AI/models/ollama-library` |
-| Extracted native-plugin package | `/Volumes/FrameFusion_C/AetherFlow-Local-AI/cache/imported-native-plugin-update/aetherflow-native-plugins_macos_plugin-aetherflow-native-plugins-macos-v0.1.311_extracted` |
-| Legacy Silero VAD assets | `/Volumes/FrameFusion_C/AetherFlow-Local-AI/models/imported-silero-vad-assets` |
+| Main CEP source checkout | `<local path omitted>` |
+| Installed CEP source checkout | `<local path omitted>` |
+| Hugging Face hub | `<local path omitted>` |
+| Torch hub | `<local path omitted>` |
+| HDRI prompt weights | `<local path omitted>` |
+| Person-matting CoreML cache | `<local path omitted>` |
+| Ollama model store | `<local path omitted>` |
+| Extracted native-plugin package | `<local path omitted>` |
+| Legacy Silero VAD assets | `<local path omitted>` |
 
 All nine old root paths are direct compatibility symlinks to those verified
 targets. Hugging Face and Ollama authentication/configuration siblings remain

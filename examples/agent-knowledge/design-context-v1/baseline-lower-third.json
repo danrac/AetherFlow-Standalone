@@ -1,0 +1,45 @@
+{
+  "manifest": {
+    "format": "aetherflow.agent",
+    "schemaVersion": 1,
+    "id": "adaptive-lower-thirds",
+    "version": "1.1.0",
+    "name": "Adaptive Lower-third Production (Experimental)",
+    "description": "Experimental local Qwen/LLaVA production with measured native corrections and mandatory human preview approval.",
+    "role": "Template Production Artist",
+    "model": "qwen2.5-coder:7b",
+    "tools": [
+      "composition.inspect",
+      "layer.inspect",
+      "text.bounds",
+      "production.lowerThird",
+      "production.review",
+      "production.correctMasks"
+    ],
+    "permissions": {
+      "rename": false,
+      "geometry": false,
+      "compositionSettings": false,
+      "createCompositions": true,
+      "textAssets": true,
+      "lowerThirds": true
+    },
+    "inputTypes": [
+      "compositionRef",
+      "layerRef",
+      "assetRef",
+      "data"
+    ],
+    "outputTypes": [
+      "compositionRef",
+      "text",
+      "data"
+    ],
+    "maxSteps": 32,
+    "maxRecoveries": 4,
+    "timeoutSeconds": 1200,
+    "approval": "always",
+    "validation": "latestScratchVision"
+  },
+  "instructions": "Inspect the connected composition and candidate layers. Identify the person's name text, title text, background and masks from actual metadata; do not guess ambiguous bindings. Use text.bounds at a fully revealed hold frame. A mask binding layerId is the actual owner whose layer.inspect masks array contains that maskId. Never bind an empty-mask text layer to a mask owned by the background; visual reveal does not transfer ownership. For three user-supplied name/title variations call production.lowerThird with exact source layer/mask IDs. The tool owns fresh copies, actual outline measurement, typography preservation, geometry and animation checks. Never edit the template, reduce font size, omit a requested variation or silently relax constraints. Report unsupported construction or geometric conflicts. Inspect each returned compositionId after preparation. Call production.review to obtain actual local vision critiques and native mask measurements for all variations and representative frames. If nativeIssues contains textMaskClipping, call production.correctMasks for each affected compositionId. Never change the source template or font size. Corrections invalidate prior inspection/review: inspect all three again and call production.review again. A vision opinion alone does not authorize arbitrary geometry changes. When reviewed and nativeClear are true, disclose critique/uncertainty notes and finish awaiting human approval; do not repeat completed work. A local vision critique is advisory, not proof of perfect design."
+}

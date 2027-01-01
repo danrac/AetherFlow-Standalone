@@ -18,7 +18,7 @@ pub struct State {
     pending_cancel: Option<Arc<AtomicBool>>,
     shown: Option<(Key, View, egui::TextureId)>,
     failed: Option<(Key, View)>,
-    spatial_effect_scope: Option<((u64, u64), bool)>,
+    spatial_effect_scope: Option<((u64, u64, String), bool)>,
 }
 impl State {
     pub(super) fn cancel_pending(&mut self) {
@@ -39,13 +39,14 @@ impl State {
     }
 
     fn has_spatial_effects(&mut self, doc: &Document, scope: (u64, u64)) -> bool {
-        if let Some((cached_scope, has_spatial)) = self.spatial_effect_scope {
-            if cached_scope == scope {
-                return has_spatial;
+        let identity=(scope.0,scope.1,doc.composition().id.clone());
+        if let Some((cached_scope, has_spatial)) = &self.spatial_effect_scope {
+            if cached_scope == &identity {
+                return *has_spatial;
             }
         }
         let has_spatial = document_has_spatial_effects(doc);
-        self.spatial_effect_scope = Some((scope, has_spatial));
+        self.spatial_effect_scope = Some((identity, has_spatial));
         has_spatial
     }
 }
@@ -58,11 +59,16 @@ fn effect_needs_authored_sampling(effect: &aetherflow_headless::document::Effect
 /// detail when any composition layer or graph/workflow effect needs authored
 /// pixel coordinates; this also covers nested compositions and workflow nodes.
 fn document_has_spatial_effects(doc: &Document) -> bool {
+    if aetherflow_headless::render::composition_requires_authored_mask_sampling(doc) {return true;}
     let composition_or_graph = doc.compositions.iter().any(|composition| {
         composition
             .layers
             .iter()
-            .any(|layer| layer.effects.iter().any(effect_needs_authored_sampling))
+            .any(|layer| {
+                // Shape feather is authored in composition pixels. Geometry
+                // projection at display density does not change its radius.
+                layer.edge_feather > 0.0 || layer.effects.iter().any(effect_needs_authored_sampling)
+            })
             || aetherflow_headless::node_graph::get_for_composition(doc, &composition.id)
                 .is_some_and(|graph| {
                     graph.enabled
@@ -101,7 +107,7 @@ fn detail_overlay_matches(
 
 impl Studio {
     pub(super) fn detail_preview_is_suppressed(&mut self, doc: &Document) -> bool {
-        !detail_render_allowed(
+        self.viewport_layout_for_document(doc) || !detail_render_allowed(
             self.playing,
             self.timeline_scrub,
             self.detail
@@ -132,6 +138,7 @@ impl Studio {
         }
         let snapshot = self.session.snapshot();
         let doc = &snapshot.document;
+        if self.viewport_layout_for_document(doc){self.suppress_detail_preview();return;}
         let scope = (snapshot.session_id, snapshot.revision);
         if !detail_render_allowed(
             self.playing,
@@ -210,9 +217,13 @@ impl Studio {
                 let min = origin + egui::vec2(v.origin[0] as f32, v.origin[1] as f32) * scale;
                 let size =
                     egui::vec2(v.size[0] as f32, v.size[1] as f32) * (scale / v.scale as f32);
-                ui.painter().with_clip_rect(canvas).image(
+                let target=Rect::from_min_size(min,size);
+                let full=Rect::from_min_size(origin,egui::vec2(doc.composition().width as f32,doc.composition().height as f32)*scale);
+                let painter=ui.painter().with_clip_rect(canvas.intersect(target));
+                view_navigation::paint_backdrop(&painter,full,view_navigation::backdrop(self.viewer_checker,project_properties::background(doc)));
+                painter.image(
                     *texture,
-                    Rect::from_min_size(min, size),
+                    target,
                     Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1., 1.)),
                     Color32::WHITE,
                 );
@@ -254,13 +265,9 @@ impl Studio {
                         &cancelled,
                     )
                     .map_err(|e| e.to_string())?;
-                    let bg = project_properties::background(&d)
-                        .map(|rgb| rgb.map(|v| linear(v as f64 / 255.) as f32));
-                    aetherflow_headless::gpu_display::prepare_viewport_frame(
-                        &frame,
-                        [view.origin[0] as f32, view.origin[1] as f32],
-                        view.scale as f32,
-                        bg,
+                    aetherflow_headless::gpu_display::prepare_viewer_sized_with_tone(
+                        &frame, frame.width(),frame.height(),
+                        aetherflow_headless::color_finishing::proof(&d,&d.composition().id),aetherflow_headless::color_finishing::display_tone(&d),
                         &cancelled,
                     )
                     .map(Arc::new)
@@ -293,6 +300,43 @@ mod tests {
         let mut doc = editor::blank();
         doc.composition_mut().layers[0].effects.push(effect);
         doc
+    }
+
+    #[test]
+    fn filtered_mask_detail_guard_tracks_active_comp_and_animated_base_zero() {
+        let mut doc=editor::blank();
+        for feature in ["shape-masks.v1","mask-feather-axes.v1","mask-identities.v1","animated-masks.v1"]{
+            editor::feature(&mut doc,feature);
+        }
+        let original=doc.composition().id.clone();
+        let mut other=doc.composition().clone();
+        other.id="unfiltered".into();other.layers[0].id="unfiltered-solid".into();
+        other.layer_order=vec![other.layers[0].id.clone()];
+        doc.compositions.push(other);
+        let layer=&mut doc.composition_mut().layers[0];
+        layer.masks=serde_json::from_value(serde_json::json!([
+            {"id":"fade","shape":{"kind":"rectangle","points":[[10.,10.],[100.,100.]]},
+                "mode":"add","enabled":true,"inverted":false,"feather":0.,"featherY":0.}
+        ])).unwrap();
+        layer.tracks=serde_json::from_value(serde_json::json!([
+            {"property":"mask/fade/featherY","interpolation":"linear","keys":[
+            {"time":Time::new(0,1).unwrap(),"value":0.},{"time":Time::new(1,1).unwrap(),"value":10.}]}
+        ])).unwrap();
+        assert!(document_has_spatial_effects(&doc));
+        let mut state=State::default();
+        assert!(state.has_spatial_effects(&doc,(1,2)));
+        doc.active_composition=Some("unfiltered".into());
+        assert!(!state.has_spatial_effects(&doc,(1,2)),"active comp is part of detail eligibility cache");
+        doc.active_composition=Some(original);
+        doc.composition_mut().layers[0].masks[0].enabled=false;
+        assert!(!state.has_spatial_effects(&doc,(1,3)),"disabled mask must not block detail");
+        doc.composition_mut().layers[0].masks[0].enabled=true;
+        doc.composition_mut().layers[0].tracks.clear();
+        assert!(!state.has_spatial_effects(&doc,(1,4)),"zero-width unfiltered path keeps detail");
+        doc.composition_mut().layers[0].masks[0].feather_y=Some(8.);
+        assert!(state.has_spatial_effects(&doc,(1,5)));
+        assert!(!detail_render_allowed(false,false,state.has_spatial_effects(&doc,(1,5))));
+        assert!(!detail_render_allowed(true,false,state.has_spatial_effects(&doc,(1,5))));
     }
 
     fn call_detail_preview(studio: &mut Studio, doc: &Document) -> bool {
@@ -698,6 +742,22 @@ mod tests {
             key,
             test_view([2.0, 3.0], 1.5, [960, 540]),
         ));
+    }
+
+    #[test]
+    fn feathered_shape_uses_authored_preview_in_both_paused_and_playing_views() {
+        let mut doc = editor::blank();
+        let layer = &mut doc.composition_mut().layers[0];
+        layer.shape = Some(aetherflow_headless::document::Shape {
+            kind: "ellipse".into(),
+            points: vec![[0., 0.], [100., 100.]],
+        });
+        assert!(!document_has_spatial_effects(&doc));
+        doc.composition_mut().layers[0].edge_feather = 25.;
+        let requires_authored_sampling = document_has_spatial_effects(&doc);
+        assert!(requires_authored_sampling);
+        assert!(!detail_render_allowed(false, false, requires_authored_sampling));
+        assert!(!detail_render_allowed(true, false, requires_authored_sampling));
     }
 
     #[test]

@@ -1,5 +1,27 @@
 use super::*;
 pub(super) const COMMANDS: &[(&str, &str, &str)] = &[
+    ("time_zoom_in", "Timeline · Zoom in in time", "="),
+    ("time_zoom_out", "Timeline · Zoom out in time", "-"),
+    (
+        "time_zoom_fit",
+        "Timeline · Fit composition duration",
+        "Shift+;",
+    ),
+    (
+        "time_zoom_toggle",
+        "Timeline · Toggle frame-level zoom",
+        ";",
+    ),
+    (
+        "time_center_playhead",
+        "Timeline · Center playhead in time view",
+        "D",
+    ),
+    (
+        "time_toggle_modes_columns",
+        "Timeline · Show Mode, Track Matte, Parent & Link",
+        "F4",
+    ),
     ("time_start", "Timeline · First frame", "Home"),
     ("time_end", "Timeline · Last frame", "End"),
     ("time_previous", "Timeline · Previous frame", "PageUp"),
@@ -14,6 +36,12 @@ pub(super) const COMMANDS: &[(&str, &str, &str)] = &[
         "Timeline · Forward ten frames",
         "Shift+PageDown",
     ),
+    ("time_shift_layer_earlier", "Timeline · Move selected layers earlier 1 frame", "Alt+PageUp"),
+    ("time_shift_layer_later", "Timeline · Move selected layers later 1 frame", "Alt+PageDown"),
+    ("time_shift_layer_earlier_ten", "Timeline · Move selected layers earlier 10 frames", "Alt+Shift+PageUp"),
+    ("time_shift_layer_later_ten", "Timeline · Move selected layers later 10 frames", "Alt+Shift+PageDown"),
+    ("time_stack_select_edge_up", "Timeline · Select top layer", "Shift+Home"),
+    ("time_stack_select_edge_down", "Timeline · Select bottom layer", "Shift+End"),
     ("time_layer_in", "Timeline · Go to selected layer in", "I"),
     ("time_layer_out", "Timeline · Go to selected layer out", "O"),
     (
@@ -145,6 +173,10 @@ pub(super) const COMMANDS: &[(&str, &str, &str)] = &[
             "Alt+Shift+A"
         },
     ),
+    ("time_ease", "Keys · Easy Ease", "F9"),
+    ("time_ease_in", "Keys · Easy Ease In", "Shift+F9"),
+    ("time_ease_out", "Keys · Easy Ease Out",
+        if cfg!(target_os = "macos") { "Command+Shift+F9" } else { "Ctrl+Shift+F9" }),
     ("time_graph", "Timeline · Toggle Graph Editor", "Shift+F3"),
     ("time_deselect", "Timeline · Deselect layers and keys", "F2"),
     (
@@ -225,6 +257,7 @@ pub(super) const COMMANDS: &[(&str, &str, &str)] = &[
         },
     ),
 ];
+pub(super)fn new_command(id:&str)->bool{id.starts_with("layer_")||id.starts_with("time_shift_layer_")||matches!(id,"time_stack_select_edge_up"|"time_stack_select_edge_down")}
 pub(super) fn binding(text: &str) -> Option<(egui::Key, bool, bool, bool, bool)> {
     let mut shift = false;
     let mut alt = false;
@@ -266,15 +299,32 @@ pub(super) fn binding(text: &str) -> Option<(egui::Key, bool, bool, bool, bool)>
             && !matches!(
                 key,
                 egui::Key::ArrowUp | egui::Key::ArrowDown | egui::Key::Space
-            ))
+            ) && !(shift && !alt && matches!(key,egui::Key::F9|egui::Key::F|egui::Key::G|egui::Key::H))
+              && key!=egui::Key::Y && !(shift&&alt&&key==egui::Key::T))
     {
         return None;
     }
-    Some((key, shift, alt, primary, mac_control))
+    Some((canonical_key(key, shift), shift, alt, primary, mac_control))
 }
+
+fn canonical_key(key: egui::Key, shift: bool) -> egui::Key {
+    match (shift, key) {
+        (true, egui::Key::Colon) => egui::Key::Semicolon,
+        (true, egui::Key::Questionmark) => egui::Key::Slash,
+        _ => key,
+    }
+}
+
 pub(super) fn matches(text: &str, key: egui::Key, m: egui::Modifiers) -> bool {
     let mac_control = cfg!(target_os = "macos") && m.ctrl;
-    binding(text) == Some((key, m.shift, m.alt, m.command, mac_control))
+    binding(text)
+        == Some((
+            canonical_key(key, m.shift),
+            m.shift,
+            m.alt,
+            m.command,
+            mac_control,
+        ))
 }
 impl Studio {
     pub(super) fn timeline_command(&mut self, action: &str) {
@@ -284,6 +334,50 @@ impl Studio {
         ) {
             return;
         }
+        if matches!(
+            action,
+            "time_zoom_in"
+                | "time_zoom_out"
+                | "time_zoom_fit"
+                | "time_zoom_toggle"
+                | "time_center_playhead"
+                | "time_toggle_modes_columns"
+        ) {
+            if self.ux.hover_panel != "Timeline" {
+                return;
+            }
+            let doc = self.session.snapshot().document;
+            self.sync_timeline_view_context(&doc);
+            let frames = editor::timeline_frames(&doc).unwrap_or(1).max(1) as f64;
+            let zoom = self.time_view.zoom.max(1.);
+            match action {
+                "time_zoom_in" => self.set_timeline_zoom(&doc, zoom * 1.5),
+                "time_zoom_out" => self.set_timeline_zoom(&doc, zoom / 1.5),
+                "time_zoom_fit" => self.set_timeline_zoom(&doc, 1.),
+                "time_zoom_toggle" => {
+                    if zoom > 1. {
+                        self.set_timeline_zoom(&doc, 1.);
+                    } else {
+                        self.set_timeline_zoom(&doc, frames);
+                        self.time_view.start = (self.frame as f64).clamp(0., frames - 1.);
+                    }
+                }
+                "time_center_playhead" => {
+                    let (_, span) = self.timeline_view(&doc);
+                    self.time_view.start = (self.frame as f64 - span / 2.).clamp(0., frames - span);
+                }
+                "time_toggle_modes_columns" => self.ux.show_modes = !self.ux.show_modes,
+                _ => unreachable!(),
+            }
+            return;
+        }
+        if action.starts_with("time_ease")
+            && (self.ux.hover_panel != "Timeline" || self.dialog_open()
+                || self.authoring.selected_keys.is_empty())
+        {
+            return;
+        }
+        if action.starts_with("time_shift_layer_")&&(self.ux.hover_panel!="Timeline"||self.clip_drag.is_some()||self.key_drag.is_some()){return;}
         if !self.flush_fields() {
             return;
         }
@@ -299,12 +393,12 @@ impl Studio {
                 let up = a.ends_with("_up");
                 let order = &doc.composition().layer_order;
                 if a.contains("_select_") || a.contains("_extend_") {
-                    let next = match order.iter().position(|id| id == &self.selected) {
+                    let next = if a.contains("_edge_"){if up{order.len().saturating_sub(1)}else{0}}else{match order.iter().position(|id| id == &self.selected) {
                         Some(i) if up => (i + 1).min(order.len().saturating_sub(1)),
                         Some(i) => i.saturating_sub(1),
                         None if up => 0,
                         None => order.len().saturating_sub(1),
-                    };
+                    }};
                     if let Some(id) = order.get(next) {
                         self.select_with_modifiers(
                             id,
@@ -326,19 +420,37 @@ impl Studio {
                             }
                         });
                         if &value != order {
-                            self.apply(vec![Command::LayerOrder { value }]);
+                            let mut next=doc.clone();next.composition_mut().layer_order=value;let comp=next.composition().id.clone();
+                            match aetherflow_headless::workflows::sync_timeline_input_order(&next,&comp){Ok(next)=>self.replace_project(next),Err(error)=>self.status=error}
                         }
                     } else {
                         self.move_selected_layers(up);
                     }
                 }
             }
-            "time_graph" => self.authoring.graph = !self.authoring.graph,
+            "time_ease" | "time_ease_in" | "time_ease_out" => {
+                if self.ux.hover_panel == "Timeline" && !self.dialog_open() {
+                    use key_selection::KeyEaseAction;
+                    self.ease_selected_keys(match action {
+                        "time_ease_in" => KeyEaseAction::EaseIn,
+                        "time_ease_out" => KeyEaseAction::EaseOut,
+                        _ => KeyEaseAction::EasyEase,
+                    });
+                }
+            }
+            "time_graph" => {
+                self.authoring.graph=!self.authoring.graph;
+                if !self.authoring.graph{self.deselect_graph_handles();}
+            }
             "time_deselect" => {
                 self.deselect_layers();
                 self.authoring.selected_keys.clear();
+                self.deselect_graph_handles();
             }
-            "time_deselect_keys" => self.authoring.selected_keys.clear(),
+            "time_deselect_keys" => {
+                self.authoring.selected_keys.clear();
+                self.deselect_graph_handles();
+            }
             a if a.starts_with("time_keys_") && !self.authoring.selected_keys.is_empty() => {
                 let step = if a.ends_with("_ten") { 10 } else { 1 };
                 self.shift_selected_keys(if a.contains("earlier") { -step } else { step }, None);
@@ -420,7 +532,7 @@ impl Studio {
                     self.set_work_area(&doc, a.min(self.frame), self.frame);
                 }
             }
-            "time_move_in" | "time_move_out" | "time_trim_in" | "time_trim_out" => {
+            a if a.starts_with("time_shift_layer_") || matches!(a,"time_move_in" | "time_move_out" | "time_trim_in" | "time_trim_out") => {
                 let result = (|| -> Result<Document, String> {
                     let mut next = doc.clone();
                     for id in &ids {
@@ -435,6 +547,7 @@ impl Studio {
                         let delta = match action {
                             "time_move_in" => self.frame - a,
                             "time_move_out" => self.frame + 1 - b,
+                            a if a.starts_with("time_shift_layer_")=>{let n=if a.ends_with("_ten"){10}else{1};if a.contains("earlier"){-n}else{n}},
                             _ => 0,
                         };
                         let (first, end) = match action {

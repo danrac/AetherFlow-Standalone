@@ -88,3 +88,39 @@ dirty local source tree
 contains work not present in that remote baseline, and the staged app is a
 separate artifact with its own recorded source boundary. See the audit before
 making availability or release-readiness claims.
+
+## Agent control reconciliation (2026-12-14 development source)
+
+The historical sections above describe their named snapshots. The current local
+agent/control inventory, source boundary, completed Human Review Packet
+reconciliation and capability gaps are recorded in
+Agentic creative control audit (internal report not distributed).
+Native agents already use scoped `capabilities::dispatch` grants, scratch journals
+and the bounded `capabilities::live` Client/Host queue. Studio remains the live
+Session owner. Semantic intent drafts, model reasoning, advisory vision and
+trusted command authorization are distinct systems.
+
+The first audit milestone introduced a read-only headless MCP adapter. That
+historical limitation is superseded by the live creative-control continuation
+below and its actual benchmark evidence. The private `afs-bridge` remains an
+independent headless construction/testing interface.
+
+## Optional creative control continuation
+
+The current MCP/live-control vertical slice builds on the existing native
+Client/Host queue and scoped dispatcher. `capabilities::control` is the typed
+transport-neutral boundary; `capabilities::ipc` forwards requests to Studio's sole
+Session owner. `mcp` adapts stdio JSON-RPC and returns actual revision-tagged GPU
+PNG content. Native `creative::Operation` composes the existing Commands rather
+than implementing document semantics in the adapter. Host Grants pin authoring,
+source/font/output scope and preservation criteria. Immutable previews are
+revalidated against owner revision before accepting their results.
+
+`agents::Run` now has an explicit optional creative-plan artifact and general
+`design.review` support alongside the specialized production workflow. The same
+native snapshot request returns images to external clients or supplies the
+existing enrolled local vision provider. Semantic report runs cannot enable the
+creative planning mode. Plans and critiques confer no execution authority.
+Knowledge/reference retrieval is local and bounded; artist approval and digests
+are host inputs, never model-assigned permissions. Current evidence, coverage and
+limitations: implementation report (internal report not distributed).

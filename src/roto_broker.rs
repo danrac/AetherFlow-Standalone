@@ -40,7 +40,7 @@ pub struct HelperCapability {
     pub fallback_disabled: bool,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[cfg(target_os = "macos")]
 struct GpuProbeResult {
@@ -747,8 +747,20 @@ fn read_seed_stream<R: Read>(
     token: &str,
     expected: &[(u32, u32, u32)],
     seed_ordinal: u32,
-    mut gate: Option<SeedGate>,
+    gate: Option<SeedGate>,
     control: &mpsc::Sender<WriterControl>,
+) -> io::Result<ValidatedResponse> {
+    read_seed_stream_with(reader, token, expected, seed_ordinal, gate, |attempt, retry| {
+        control.send(WriterControl::SeedDecision { attempt, retry })
+            .map_err(|_| io::Error::other("seed control writer stopped"))
+    })
+}
+
+#[cfg(any(unix, test))]
+fn read_seed_stream_with<R: Read>(
+    reader: &mut R, token: &str, expected: &[(u32, u32, u32)],
+    seed_ordinal: u32, mut gate: Option<SeedGate>,
+    mut decision: impl FnMut(u32, bool) -> io::Result<()>,
 ) -> io::Result<ValidatedResponse> {
     let mut attempt = 0;
     let mut accepted = false;
@@ -808,9 +820,7 @@ fn read_seed_stream<R: Read>(
         if retry && attempt != 0 {
             return Err(invalid("seed retry exhausted"));
         }
-        control
-            .send(WriterControl::SeedDecision { attempt, retry })
-            .map_err(|_| io::Error::other("seed control writer stopped"))?;
+        decision(attempt, retry)?;
         accepted = !retry;
         attempt += 1;
     }
@@ -868,6 +878,16 @@ fn check_trailing_nonblocking(stream: &mut std::process::ChildStdout) -> io::Res
 /// payloads are crossing a pipe, and every terminal path reaps the process
 /// group before joining pipe workers.
 #[cfg(target_os = "macos")]
+fn enrolled_roto_app_path() -> io::Result<PathBuf> {
+    let executable = std::env::current_exe()?;
+    let contents = executable
+        .parent()
+        .and_then(Path::parent)
+        .ok_or_else(|| io::Error::other("Studio executable is outside its app bundle"))?;
+    Ok(contents.join("Helpers/AetherFlowRotoSandbox.app"))
+}
+
+#[cfg(target_os = "macos")]
 fn verified_roto_helper() -> io::Result<PathBuf> {
     fn check(command: &mut Command) -> io::Result<std::process::Output> {
         crate::plugin_api::run_bounded_output(command)
@@ -882,12 +902,7 @@ fn verified_roto_helper() -> io::Result<PathBuf> {
         crate::plugin_api::validate_entitlements_output(&result.stdout, expected)
             .map_err(|_| io::Error::other("Roto sandbox entitlements are invalid"))
     }
-    let executable = std::env::current_exe()?;
-    let contents = executable
-        .parent()
-        .and_then(Path::parent)
-        .ok_or_else(|| io::Error::other("Studio executable is outside its app bundle"))?;
-    let app = contents.join("Helpers/AetherFlowRotoSandbox.app");
+    let app = enrolled_roto_app_path()?;
     let app_contents = app.join("Contents");
     let helper = app_contents.join("MacOS/afs-roto-sandbox");
     let worker = app_contents.join("Resources/afs-roto/afs-roto");
@@ -929,6 +944,75 @@ fn verified_roto_helper() -> io::Result<PathBuf> {
         ],
     )?;
     Ok(helper)
+}
+
+/// One successful device probe for a single, already-verified enrollment in
+/// this process. This is not an attestation cache. Every caller must first
+/// revalidate the current signed bundle, entitlements and manifests.
+#[cfg(any(target_os = "macos", all(test, unix)))]
+struct VerifiedProbeCache<K, T>(std::sync::Mutex<Option<(K, T, Instant)>>);
+
+#[cfg(any(target_os = "macos", all(test, unix)))]
+impl<K: PartialEq, T: Clone> VerifiedProbeCache<K, T> {
+    const fn new() -> Self { Self(std::sync::Mutex::new(None)) }
+
+    fn after_verified(&self, key: K, ttl: Duration,
+        run: impl FnOnce() -> io::Result<T>) -> io::Result<(T, bool)>
+    {
+        let mut slot = self.0.lock().map_err(|_| io::Error::other("Roto MPS probe lock unavailable"))?;
+        if let Some((previous, result, at)) = slot.as_ref() {
+            if previous == &key && at.elapsed() < ttl { return Ok((result.clone(), true)); }
+        }
+        // A failed or new enrollment cannot fall back to an older result.
+        *slot = None;
+        let result = run()?;
+        *slot = Some((key, result.clone(), Instant::now()));
+        Ok((result, false))
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[derive(PartialEq)]
+struct VerifiedProbeIdentity {
+    helper: PathBuf,
+    helper_hash: String,
+    worker_hash: String,
+    manifest_hash: String,
+    resource_seal_hash: String,
+    checkpoint_hash: String,
+}
+
+#[cfg(target_os = "macos")]
+static LOCAL_VERIFIED_MPS_PROBE: VerifiedProbeCache<VerifiedProbeIdentity, GpuProbeResult> =
+    VerifiedProbeCache::new();
+
+#[cfg(target_os = "macos")]
+fn run_verified_device_probe(helper: &Path) -> io::Result<GpuProbeResult> {
+    let began = Instant::now();
+    let result = (|| {
+        let output = crate::plugin_api::run_bounded_output(Command::new(helper).arg("--mps-probe"))
+            .map_err(|_| io::Error::other("Roto sandbox MPS probe timed out"))?;
+        let probe: GpuProbeResult = serde_json::from_slice(&output.stdout)
+            .map_err(|_| io::Error::other("Roto sandbox MPS probe returned invalid data"))?;
+        if !output.status.success()
+            || probe.protocol != 1
+            || probe.status != "pass"
+            || probe.backend != "mps"
+            || probe.device != "mps:0"
+            || probe.torch_version != "2.5.1"
+            || !probe.fallback_disabled
+            || probe.matmul_device != probe.device
+            || probe.conv_device != probe.device
+            || probe.position_resize_device != probe.device
+        {
+            return Err(io::Error::other(
+                "Roto sandbox could not verify MPS operators with CPU fallback disabled",
+            ));
+        }
+        Ok(probe)
+    })();
+    local_roto_stage("mps_probe_process", began.elapsed(), result.is_ok());
+    result
 }
 
 /// Performs the one-time UI capability probe off the UI thread. It binds the
@@ -997,6 +1081,14 @@ pub fn capability_status() -> io::Result<HelperCapability> {
         .map_err(|_| io::Error::other("Enrolled Roto model manifest is invalid"))?;
     let helper_hash = digest(&helper)?;
     let worker_hash = digest(&worker)?;
+    let verified_manifest_hash = if let Some((helper_pin, worker_pin, manifest_pin)) = LOCAL_COMBINED_ROTO_PINS {
+        let manifest_hash = digest(&manifest_path)?;
+        if helper_hash != helper_pin || worker_hash != worker_pin || manifest_hash != manifest_pin {
+            return Err(io::Error::other("Combined local Roto enrollment pin mismatch"));
+        }
+        Some(manifest_hash)
+    } else { None };
+
     let model_hash = if model.is_file() {
         digest(&model)?
     } else if manifest
@@ -1032,27 +1124,22 @@ pub fn capability_status() -> io::Result<HelperCapability> {
         ));
     }
     validate_enrolled_resources(&manifest, &expected_model, &worker_hash, &model_hash)?;
-    let probe_output =
-        crate::plugin_api::run_bounded_output(Command::new(&helper).arg("--mps-probe"))
-            .map_err(|_| io::Error::other("Roto sandbox MPS probe timed out"))?;
-    let probe: GpuProbeResult = serde_json::from_slice(&probe_output.stdout)
-        .map_err(|_| io::Error::other("Roto sandbox MPS probe returned invalid data"))?;
-    if !probe_output.status.success()
-        || probe.protocol != 1
-        || probe.status != "pass"
-        || probe.backend != "mps"
-        || probe.device != "mps:0"
-        || probe.torch_version != "2.5.1"
-        || !probe.fallback_disabled
-        || probe.matmul_device != probe.device
-        || probe.conv_device != probe.device
-        || probe.position_resize_device != probe.device
-    {
-        return Err(io::Error::other(
-            "Roto sandbox could not verify MPS operators with CPU fallback disabled",
-        ));
-    }
-    let _ = app; // retained as a layout validation above for the bundle parent.
+    let probe = if let Some(manifest_hash) = verified_manifest_hash {
+        let started = Instant::now();
+        let key = VerifiedProbeIdentity {
+            helper: helper.clone(), helper_hash: helper_hash.clone(), worker_hash,
+            manifest_hash, resource_seal_hash: digest(&contents.join("_CodeSignature/CodeResources"))?,
+            checkpoint_hash: model_hash,
+        };
+        let (probe, reused) = LOCAL_VERIFIED_MPS_PROBE.after_verified(
+            key, Duration::from_secs(90), || run_verified_device_probe(&helper),
+        )?;
+        if reused { local_roto_stage("mps_probe_reuse", started.elapsed(), true); }
+        probe
+    } else {
+        run_verified_device_probe(&helper)?
+    };
+    let _ = app;
     Ok(HelperCapability {
         bundle_identifier: "org.aetherflow.RotoSandbox".into(),
         helper_path: helper,
@@ -1118,22 +1205,38 @@ pub(crate) fn run_worker(
     cancel: Arc<AtomicBool>,
     seed_gate: Option<SeedGate>,
 ) -> io::Result<ValidatedResponse> {
-    let helper = verified_roto_helper()?;
-    let mut command = Command::new(helper);
-    let model = crate::runtime_locations::component_binding(
-        crate::runtime_locations::ComponentId::RotoSamSmall,
-    )
-    .map_err(io::Error::other)?;
-    let checkpoint = match model {
-        Some(path) => {
-            command.arg("--external-model");
-            Some(
-                crate::runtime_locations::verified_roto_model_file(&path)
-                    .map_err(io::Error::other)?,
-            )
+    if warm::enabled() {
+        let at=Instant::now();
+        let result=warm::try_run(warm::Job { token, seed_ordinal, reverse, band, refine_only,
+            frames, strokes, expected, cancel, seed_gate });
+        warm_receipt::record("broker",at.elapsed(),0,false,false,warm::job_outcome(result.as_ref().err()));
+        return result;
+    }
+    let expected_path = enrolled_roto_app_path()?.join("Contents/MacOS/afs-roto-sandbox");
+    // The bounded first read is only an I/O scheduling hint. Do not launch,
+    // send bytes or use that manifest as authority until signature/identity/
+    // entitlements pass and the signed transport is read again.
+    let candidate = expects_external_checkpoint(&expected_path)?;
+    let (helper, checkpoint) = std::thread::scope(|scope| {
+        let checking = scope.spawn(move || crate::roto_runtime::open_verified_broker_checkpoint(candidate));
+        let helper = verified_roto_helper()?;
+        let external = expects_external_checkpoint(&helper)?;
+        let checkpoint = if candidate == external && helper == expected_path {
+            checking.join()
+                .map_err(|_| io::Error::other("Roto checkpoint verification stopped"))?
+        } else {
+            return Err(invalid("Roto helper transport changed during verification"));
         }
-        None => None,
-    };
+        .map_err(io::Error::other)?;
+        Ok::<_, io::Error>((helper, checkpoint))
+    })?;
+    if cancel.load(Ordering::Acquire) {
+        return Err(io::Error::new(io::ErrorKind::Interrupted, "Roto launch cancelled"));
+    }
+    let mut command = Command::new(helper);
+    if checkpoint.is_some() {
+        command.arg("--external-model");
+    }
     run_child_with_checkpoint(
         &mut command,
         token,
@@ -1148,6 +1251,42 @@ pub(crate) fn run_worker(
         seed_gate,
         checkpoint,
     )
+}
+
+#[cfg(target_os = "macos")]
+fn expects_external_checkpoint(helper: &Path) -> io::Result<bool> {
+    let resources = helper
+        .parent()
+        .and_then(Path::parent)
+        .ok_or_else(|| invalid("invalid enrolled Roto helper layout"))?
+        .join("Resources");
+    let manifest_file = std::fs::File::open(resources.join("roto-sandbox-bundle.json"))?;
+    let mut bytes = Vec::new();
+    std::io::Read::take(manifest_file, 16_385).read_to_end(&mut bytes)?;
+    if bytes.len() > 16_384 {
+        return Err(invalid("invalid enrolled Roto helper manifest size"));
+    }
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&bytes).map_err(|_| invalid("invalid enrolled Roto helper manifest"))?;
+    checkpoint_transport(&manifest)
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn checkpoint_transport(manifest: &serde_json::Value) -> io::Result<bool> {
+    match (manifest["model_included"].as_bool(), manifest["external_model_transport"].as_str()) {
+        (Some(false), Some("stdio-checkpoint-v1")) => Ok(true),
+        (Some(true), _) | (None, None) => Ok(false),
+        _ => Err(invalid("invalid enrolled Roto checkpoint transport")),
+    }
+}
+
+#[test]
+fn model_free_roto_helper_requires_enrolled_checkpoint_transport() {
+    assert!(checkpoint_transport(&serde_json::json!({
+        "model_included": false, "external_model_transport": "stdio-checkpoint-v1"
+    })).unwrap());
+    assert!(!checkpoint_transport(&serde_json::json!({"model_included": true})).unwrap());
+    assert!(checkpoint_transport(&serde_json::json!({"model_included": false})).is_err());
 }
 
 #[cfg(all(unix, test))]
@@ -2785,5 +2924,104 @@ mod tests {
         let start = Instant::now();
         assert!(fixture_run(&mut command, Arc::new(AtomicBool::new(false))).is_err());
         assert!(start.elapsed() < Duration::from_secs(3));
+    }
+}
+
+
+// Unsigned v4 transport is compiled for validation but not routable from
+// run_worker until the packaging/attestation and live MPS gates are met.
+#[cfg(target_os = "macos")]
+#[allow(dead_code)]
+mod warm;
+
+
+#[cfg(target_os = "macos")]
+pub(crate) fn shutdown_warm_owner() {
+    warm::revoke();
+}
+
+// Lease revocation does not block the UI. The dedicated owner performs kill/reap.
+pub struct StudioRotoWarmLease(std::sync::Arc<std::sync::atomic::AtomicBool>);
+impl StudioRotoWarmLease {
+    pub fn is_live(&self) -> bool { !self.0.load(std::sync::atomic::Ordering::Acquire) }
+}
+impl Drop for StudioRotoWarmLease {
+    fn drop(&mut self) { self.0.store(true,std::sync::atomic::Ordering::Release); }
+}
+#[doc(hidden)]
+pub fn studio_roto_completed_budget_requires_handoff() -> bool {
+    #[cfg(target_os = "macos")]
+    { warm::completed_budget_requires_handoff() }
+    #[cfg(not(target_os = "macos"))]
+    { false }
+}
+
+pub fn prewarm_studio_roto() -> Option<StudioRotoWarmLease> {
+    #[cfg(target_os="macos")]
+    {
+        let stop=std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        if warm::prewarm(stop.clone()) { return Some(StudioRotoWarmLease(stop)); }
+    }
+    None
+}
+
+#[cfg(target_os="macos")]
+const LOCAL_COMBINED_ROTO_PINS: Option<(&str,&str,&str)>=Some(("33072259e2ace147dcb6fe93a6728f492e2a90c5ea1b0261bee31e6e9498271e","a53e009f016346f37860050268d0c5d867ef537b7e46f2b32d16ef2ba86154a5","74ddba53b142efb968fea8b8dac924583a9d41d4db9d4acb67f681b629949ab0"));
+
+#[cfg(target_os="macos")]
+mod warm_receipt;
+#[doc(hidden)]
+pub fn studio_roto_warm_event(first_view:bool,elapsed:std::time::Duration) {
+    #[cfg(target_os="macos")]
+    warm_receipt::record(if first_view {"first_view_draw"} else {"first_stroke_commit"},elapsed,0,false,false,"ok");
+    #[cfg(not(target_os="macos"))]
+    let _=(first_view,elapsed);
+}
+
+#[doc(hidden)]
+pub fn studio_roto_visible_timing(provisional:bool, elapsed:std::time::Duration) {
+    local_roto_stage(if provisional {"stroke_to_provisional_draw"} else {"stroke_to_exact_draw"},elapsed,true);
+}
+
+pub(crate) fn local_roto_stage(stage:&'static str,elapsed:std::time::Duration,ok:bool) {
+    #[cfg(target_os="macos")]
+    warm_receipt::record(stage,elapsed,0,false,false,if ok {"ok"} else {"error"});
+    #[cfg(not(target_os="macos"))]
+    let _=(stage,elapsed,ok);
+}
+
+#[cfg(all(test, unix))]
+mod verified_probe_cache_tests {
+    use super::*;
+
+    #[test]
+    fn probe_single_flight_for_identical_enrollment_and_rejects_changes() {
+        use std::sync::atomic::AtomicUsize;
+        let cache = VerifiedProbeCache::<u32, u32>::new();
+        let calls = AtomicUsize::new(0);
+        let verified_callers = std::sync::Barrier::new(2);
+        let begin = Instant::now();
+        let results = thread::scope(|scope| {
+            let run = || {
+                verified_callers.wait();
+                cache.after_verified(123, Duration::from_secs(30), || {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    thread::sleep(Duration::from_millis(150));
+                    Ok(99)
+                }).unwrap()
+            };
+            let a = scope.spawn(run);
+            let b = scope.spawn(run);
+            [a.join().unwrap(), b.join().unwrap()]
+        });
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(results.iter().filter(|result| result.1).count(), 1);
+        assert!(results.iter().all(|result| result.0 == 99));
+        eprintln!("two admitted callers, one 150ms device probe: {:?}", begin.elapsed());
+        let failure = cache.after_verified(234, Duration::from_secs(30), || Err(io::Error::other("probe failed")));
+        assert!(failure.is_err());
+        // The failed/mismatched request did not return, or keep, the old probe.
+        assert_eq!(cache.after_verified(123, Duration::from_secs(30), || Ok(17)).unwrap(), (17, false));
+        assert_eq!(cache.after_verified(123, Duration::ZERO, || Ok(18)).unwrap(), (18, false));
     }
 }

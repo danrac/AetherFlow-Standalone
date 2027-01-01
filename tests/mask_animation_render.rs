@@ -44,6 +44,7 @@ fn animated_document() -> aetherflow_headless::document::Document {
         mode: "intersect".into(),
         opacity: 1.0,
         feather: 0.0,
+        feather_y: None,
         expansion: 0.0,
     }];
     let key = |time, value| Key {
@@ -1038,5 +1039,172 @@ fn benchmark_hd_4k_fresh_mask_only_completion() {
             telemetry.coverage_cache_hits,
             telemetry.coverage_cache_misses,
         );
+    }
+}
+
+fn axis_feather_document() -> aetherflow_headless::document::Document {
+    let mut doc=editor::blank();
+    for feature in ["shape-masks.v1","mask-identities.v1","mask-feather-axes.v1"] {editor::feature(&mut doc,feature);}
+    let comp=doc.composition_mut();
+    comp.width=128;comp.height=128;comp.duration=Time::new(2,1).unwrap();
+    let layer=&mut comp.layers[0];
+    layer.position=[0.,0.];layer.size=[128.,128.];layer.color_linear=[0.2,0.7,0.9,1.];
+    layer.masks=vec![Mask {
+        id:Some("axes".into()),name:Some("XY Feather".into()),
+        shape:Shape{kind:"rectangle".into(),points:vec![[32.,32.],[96.,96.]]},
+        inverted:false,enabled:true,mode:"add".into(),opacity:1.,feather:8.,feather_y:Some(0.),expansion:0.,
+    }];
+    doc.validate().unwrap();
+    doc
+}
+
+#[test]
+fn independent_feather_cpu_oracle_spread_legacy_and_animation() {
+    let mut doc=axis_feather_document();
+    let t=Time::new(0,1).unwrap();
+    let alpha=|img:&render::Image,x:u32,y:u32|img.pixels[(y*img.width+x) as usize][3];
+    let horizontal=render::at_time(&doc,t).unwrap();
+    assert!(alpha(&horizontal,30,64)>0.1);
+    assert_eq!(alpha(&horizontal,64,30),0.);
+    doc.composition_mut().layers[0].masks[0].feather=0.;
+    doc.composition_mut().layers[0].masks[0].feather_y=Some(8.);
+    let vertical=render::at_time(&doc,t).unwrap();
+    assert!(alpha(&vertical,64,30)>0.1);
+    assert_eq!(alpha(&vertical,30,64),0.);
+    assert!((alpha(&horizontal,30,64)-alpha(&vertical,64,30)).abs()<0.005);
+    let layer=&mut doc.composition_mut().layers[0];
+    layer.masks[0].feather=8.;
+    let equal=render::at_time(&doc,t).unwrap();
+    let mut legacy=doc.clone();
+    legacy.composition_mut().layers[0].masks[0].feather_y=None;
+    legacy.required_features.retain(|f|f!="mask-feather-axes.v1");
+    assert_eq!(equal.pixels,render::at_time(&legacy,t).unwrap().pixels);
+    assert!(!String::from_utf8(legacy.serialize().unwrap()).unwrap().contains("featherY"));
+    editor::feature(&mut doc,"animated-masks.v1");
+    let layer=&mut doc.composition_mut().layers[0];
+    layer.tracks=serde_json::from_value(serde_json::json!([
+        {"property":"mask/axes/feather","interpolation":"linear","keys":[{"time":Time::new(0,1).unwrap(),"value":8.},{"time":Time::new(1,1).unwrap(),"value":0.}]},
+        {"property":"mask/axes/featherY","interpolation":"linear","keys":[{"time":Time::new(0,1).unwrap(),"value":0.},{"time":Time::new(1,1).unwrap(),"value":8.}]}
+    ])).unwrap();
+    doc.validate().unwrap();
+    let layer=&doc.composition().layers[0];
+    let sampled=aetherflow_headless::mask_animation::evaluated_masks(layer,Time::new(1,4).unwrap()).unwrap();
+    assert_eq!(sampled[0].feather_axes(),[6.,2.]);
+    let sampled=aetherflow_headless::mask_animation::evaluated_masks(layer,Time::new(3,4).unwrap()).unwrap();
+    assert_eq!(sampled[0].feather_axes(),[2.,6.]);
+    let reopened=aetherflow_headless::document::Document::parse(&doc.serialize().unwrap()).unwrap();
+    assert_eq!(reopened,doc);
+    assert_eq!(render::at_time(&reopened,t).unwrap().pixels,horizontal.pixels);
+    assert_eq!(render::at_time(&reopened,Time::new(1,1).unwrap()).unwrap().pixels,vertical.pixels);
+    let mut refused=doc.clone();
+    refused.required_features.retain(|f|f!="mask-feather-axes.v1");
+    assert!(refused.validate().is_err());
+}
+
+#[test]
+#[ignore = "requires a native GPU; asymmetric axes and transformed reduced preview"]
+fn native_gpu_independent_feather_full_proxy_and_cache_parity() {
+    let mut doc=axis_feather_document();
+    let t=Time::new(0,1).unwrap();
+    let full=|d:&aetherflow_headless::document::Document|render::at_time_gpu_cancelable(d,t,&||false).unwrap().readback_image().unwrap();
+    let alpha=|img:&render::Image,x:u32,y:u32|img.pixels[(y*img.width+x) as usize][3];
+    let horizontal=full(&doc);
+    assert!(alpha(&horizontal,30,64)>0.1);
+    assert_eq!(alpha(&horizontal,64,30),0.);
+    let mut vertical_doc=doc.clone();
+    vertical_doc.composition_mut().layers[0].masks[0].feather=0.;
+    vertical_doc.composition_mut().layers[0].masks[0].feather_y=Some(8.);
+    let vertical=full(&vertical_doc);
+    assert_eq!(alpha(&vertical,30,64),0.);
+    assert!(alpha(&vertical,64,30)>0.1);
+    assert_eq!(full(&doc).pixels,horizontal.pixels); // cache must distinguish X/Y
+    let mut equal=doc.clone();equal.composition_mut().layers[0].masks[0].feather_y=Some(8.);
+    let mut legacy=equal.clone();legacy.composition_mut().layers[0].masks[0].feather_y=None;
+    assert_eq!(full(&equal).pixels,full(&legacy).pixels);
+    // Rotated, translated path; feather direction remains composition axes.
+    editor::feature(&mut doc,"transform-2d.v1");
+    let layer=&mut doc.composition_mut().layers[0];
+    layer.position=[4.,3.];layer.transform.rotation=0.2;
+    let full_gpu=full(&doc);
+    let reference=render::at_time(&doc,t).unwrap();
+    for (i,(a,b)) in full_gpu.pixels.iter().zip(&reference.pixels).enumerate() {
+        assert!((a[3]-b[3]).abs()<0.016,"pixel {i}: {a:?} {b:?}");
+    }
+    let proxy=render::at_time_gpu_preview_cancelable(&doc,t,2,&||false).unwrap().readback_image().unwrap();
+    assert_eq!((proxy.width,proxy.height),(64,64));
+    // Native half-resolution coverage is sampled at distinct points; compare
+    // against a Full 2x2 box oracle with a bounded aggregate edge error.
+    let mut error=0.0;
+    for y in 0..64 {for x in 0..64 {
+        let expected=(alpha(&full_gpu,2*x,2*y)+alpha(&full_gpu,2*x+1,2*y)
+            +alpha(&full_gpu,2*x,2*y+1)+alpha(&full_gpu,2*x+1,2*y+1))*0.25;
+        error+=(alpha(&proxy,x,y)-expected).abs();
+    }}
+    assert!(error/4096.<0.012,"mean alpha proxy error {}",error/4096.);
+    if let Some(path)=std::env::var_os("AF_AXIS_FEATHER_FIXTURE") {
+        std::fs::write(path,doc.serialize().unwrap()).unwrap();
+    }
+}
+
+#[test]
+#[ignore = "native GPU; authored feather vs paused high-density crop, cold/warm and proxy"]
+fn native_gpu_mask_feather_parked_viewport_matches_playback_authored_samples() {
+    let mut doc=axis_feather_document();
+    editor::feature(&mut doc,"transform-2d.v1");
+    let layer=&mut doc.composition_mut().layers[0];
+    layer.position=[4.,3.];layer.transform.rotation=0.2;
+    let mut variants=Vec::new();
+    variants.push(doc.clone());
+    let mut vertical=doc.clone();
+    vertical.composition_mut().layers[0].masks[0].feather=0.;
+    vertical.composition_mut().layers[0].masks[0].feather_y=Some(8.);
+    variants.push(vertical);
+    let mut linked=doc.clone();linked.composition_mut().layers[0].masks[0].feather_y=None;
+    variants.push(linked.clone());
+    let mut equal=linked.clone();equal.composition_mut().layers[0].masks[0].feather_y=Some(8.);
+    variants.push(equal.clone());
+    let mut animated=doc.clone();editor::feature(&mut animated,"animated-masks.v1");
+    animated.composition_mut().layers[0].tracks=serde_json::from_value(serde_json::json!([
+        {"property":"mask/axes/feather","interpolation":"linear","keys":[{"time":Time::new(0,1).unwrap(),"value":8.},{"time":Time::new(1,1).unwrap(),"value":2.}]},
+        {"property":"mask/axes/featherY","interpolation":"linear","keys":[{"time":Time::new(0,1).unwrap(),"value":0.},{"time":Time::new(1,1).unwrap(),"value":8.}]}
+    ])).unwrap();
+    variants.push(animated);
+    for doc in variants {
+        let doc=aetherflow_headless::document::Document::parse(&doc.serialize().unwrap()).unwrap();
+        assert!(render::composition_requires_authored_mask_sampling(&doc));
+        for time in [Time::new(0,1).unwrap(),Time::new(1,2).unwrap(),Time::new(1,1).unwrap()]{
+            render::purge_gpu_vector_frame_cache();
+            let full=render::at_time_gpu_preview_cancelable(&doc,time,1,&||false).unwrap().readback_image().unwrap();
+            let partial=full.pixels.iter().filter(|p|p[3]>0.06&&p[3]<0.94).count();
+            assert!(partial>150,"authored filtered transition missing: {partial}");
+            // At odd zoom 3× each authored sample center maps to an exact
+            // viewport pixel center, even when a cropped region is requested.
+            let viewport=render::viewport_gpu_cancelable(&doc,time,[16.,12.],3.,[288,300],&||false).unwrap().readback_image().unwrap();
+            let warm=render::viewport_gpu_cancelable(&doc,time,[16.,12.],3.,[288,300],&||false).unwrap().readback_image().unwrap();
+            assert_eq!(viewport.pixels,warm.pixels);
+            let mut transition=0;
+            for y in 0..100 {for x in 0..96 {
+                let a=full.pixels[((y+12)*128+x+16) as usize];
+                let b=viewport.pixels[((y*3+1)*288+x*3+1) as usize];
+                if a[3]>0.06&&a[3]<0.94{transition+=1;}
+                for c in 0..4 {assert!((a[c]-b[c]).abs()<0.012,"paused shrank authored feather at ({x},{y}): {a:?} {b:?}");}
+            }}
+            assert!(transition>100);
+            let half=render::at_time_gpu_preview_cancelable(&doc,time,2,&||false).unwrap().readback_image().unwrap();
+            let mut error=0.;
+            for y in 0..64 {for x in 0..64 {
+                let base=(y*2*128+x*2) as usize;
+                let expected=(full.pixels[base][3]+full.pixels[base+1][3]+full.pixels[base+128][3]+full.pixels[base+129][3])*0.25;
+                error+=(half.pixels[(y*64+x) as usize][3]-expected).abs();
+            }}
+            assert!(error/4096.<0.012,"proxy alpha error {}",error/4096.);
+        }
+    }
+    // Legacy linked feather and explicitly equal axes now agree at Full and
+    // reduced targets, including odd partition dimensions.
+    for d in [&mut linked,&mut equal] {d.composition_mut().width=129;d.composition_mut().height=127;}
+    for quality in [1,2,4] {
+        let render=|d:&aetherflow_headless::document::Document|render::at_time_gpu_preview_cancelable(d,Time::new(0,1).unwrap(),quality,&||false).unwrap().readback_image().unwrap().pixels;
+        assert_eq!(render(&linked),render(&equal),"linked/explicit equal axes at q={quality}");
     }
 }

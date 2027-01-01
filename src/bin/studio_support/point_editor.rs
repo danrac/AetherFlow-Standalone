@@ -134,9 +134,12 @@ fn closest_path_segment(
 pub struct Drag {
     index: usize,
     origin: egui::Pos2,
+    // A playhead or transform change mid-gesture must never use a
+    // different affine inverse for the already sampled source points.
+    matrix: parenting::Matrix,
     points: Vec<[f64; 2]>,
     convert: bool,
-    moved: bool,
+    pub(super) moved: bool,
 }
 impl Studio {
     pub(super) fn point_editor_has_composition_target(&self) -> bool {
@@ -168,7 +171,7 @@ impl Studio {
             && self.pen.revision == self.session.revision()
     }
 
-    fn point_path_closed(&self) -> bool {
+    pub(super) fn point_path_closed(&self) -> bool {
         let Some((layer_id, mask)) = &self.pen.target else {
             return true;
         };
@@ -270,15 +273,55 @@ impl Studio {
         }
     }
 
+    pub(super) fn leave_mask_edit_with_canvas_selection(
+        &mut self, doc: &Document, rect: Rect, scale: f32, pos: egui::Pos2,
+    ) {
+        let local = (pos - rect.min) / scale;
+        let comp = doc.composition();
+        let hit = comp.layer_order.iter().rev().find_map(|id| {
+            let layer = comp.layers.iter().find(|l| &l.id == id)?;
+            (evaluate::layer_active(layer, self.time())
+                && self.hit_layer(doc, layer, [local.x.into(), local.y.into()]))
+                .then_some(id)
+        });
+        self.pen.target = None;
+        self.pen.mask_target_id = None;
+        self.pen.mask_sample_time = None;
+        self.pen.points.clear();
+        self.pen.vertices.clear();
+        self.pen.selected = None;
+        self.alpha.tool = alpha::Tool::Select;
+        if let Some(id) = hit {
+            self.select_layer(id);
+        } else {
+            self.deselect_layers();
+        }
+    }
+
+    pub(super) fn cancel_point_drag(&mut self){
+        if let Some(d)=self.pen.point_drag.take(){self.pen.points=d.points;}
+        self.pen.marquee=None;
+    }
     pub(super) fn point_tool_events(
         &mut self,
         ui: &mut egui::Ui,
-        _doc: &Document,
+        doc: &Document,
         rect: Rect,
         scale: f32,
         matrix: parenting::Matrix,
         events: &[egui::Event],
     ) {
+        if self.mask_transform_events(ui, doc, rect, scale, events) {
+            return;
+        }
+        if self.pen.point_drag.as_ref().is_some_and(|d|d.matrix!=matrix){
+            self.cancel_point_drag();
+            self.status="Path edit cancelled because the transform changed during the drag".into();
+            return;
+        }
+        let Ok(inverse)=parenting::inverse(matrix) else{
+            self.cancel_point_drag();self.status="Cannot edit path with a non-invertible transform".into();return;
+        };
         let ctx = ui.ctx();
         let screen = |p: [f64; 2]| {
             let p = parenting::point(matrix, p);
@@ -286,7 +329,7 @@ impl Studio {
         };
         let local = |p: egui::Pos2| {
             parenting::point(
-                parenting::inverse(matrix).unwrap(),
+                inverse,
                 [
                     ((p.x - rect.left()) / scale) as f64,
                     ((p.y - rect.top()) / scale) as f64,
@@ -302,8 +345,11 @@ impl Studio {
                     button: egui::PointerButton::Primary,
                     modifiers,
                 } if ui.clip_rect().contains(*pos)
-                    && rect.contains(*pos)
-                    && ctx.layer_id_at(*pos) == Some(ui.layer_id()) =>
+                    && ctx.layer_id_at(*pos) == Some(ui.layer_id())
+                    && (rect.contains(*pos)
+                        || self.pen.target.as_ref().is_some_and(|(_, mask)| mask.is_some())
+                        || (self.alpha.tool == alpha::Tool::Points
+                            && self.canvas_mask_path_at(doc, rect, scale, *pos).is_some())) =>
                 {
                     let anchor = (0..self.pen.points.len())
                         .step_by(3)
@@ -333,6 +379,7 @@ impl Studio {
                         self.pen.point_drag = Some(Drag {
                             index,
                             origin: *pos,
+                            matrix,
                             points: self.pen.points.clone(),
                             convert: self.alpha.tool == alpha::Tool::Tangent || modifiers.alt,
                             moved: false,
@@ -347,6 +394,25 @@ impl Studio {
                             self.insert_point_on_segment(segment, t);
                         }
                     } else if self.alpha.tool == alpha::Tool::Points {
+                        if !modifiers.shift && !self.pen.drawing {
+                            if let Some((layer, index)) = self.canvas_mask_path_at(doc, rect, scale, *pos) {
+                                if !self.pen.target.as_ref().is_some_and(|(id, mask)| {
+                                    id == &layer.id && *mask == Some(index)
+                                }) {
+                                    if self.select_pen_path(layer, Some(index)) {
+                                        self.pen.vertices.clear();
+                                        self.pen.selected = None;
+                                        if self.selected != layer.id {
+                                            self.select_layer(&layer.id);
+                                        }
+                                        self.playing = false;
+                                    }
+                                    // These handlers captured the old path's transform.
+                                    // Start a new gesture on the new path's next press.
+                                    return;
+                                }
+                            }
+                        }
                         if !modifiers.shift {
                             self.pen.vertices.clear();
                             self.pen.selected = None;
@@ -391,12 +457,21 @@ impl Studio {
                     }
                 }
                 egui::Event::PointerButton {
+                    pos,
                     pressed: false,
                     button: egui::PointerButton::Primary,
                     ..
                 } => {
-                    if let Some((a, b, _)) = self.pen.marquee.take() {
-                        let r = Rect::from_two_pos(a, b);
+                    if let Some((a, _, adding)) = self.pen.marquee.take() {
+                        if !adding && a.distance(*pos) < 3.
+                            && self.pen.target.as_ref().is_some_and(|(_, mask)| mask.is_some())
+                            && self.canvas_mask_path_at(doc, rect, scale, *pos).is_none()
+                            && ctx.layer_id_at(*pos) == Some(ui.layer_id())
+                        {
+                            self.leave_mask_edit_with_canvas_selection(doc, rect, scale, *pos);
+                            return;
+                        }
+                        let r = Rect::from_two_pos(a, *pos);
                         for i in (0..self.pen.points.len()).step_by(3) {
                             if r.contains(screen(self.pen.points[i])) {
                                 self.pen.vertices.insert(i / 3);

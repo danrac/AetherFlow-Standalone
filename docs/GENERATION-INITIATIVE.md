@@ -27,7 +27,7 @@ AetherFlow should generate, revise, and finish shots on the artist's Mac. The fi
 
 | Step | Deliverable | Exit gate |
 | --- | --- | --- |
-| 0. Review | Use FrameFusion_C for the pilot and stage an existing local research model | Confirm the production recipe and its terms. Identify a rights-cleared representative shot and approved style frames. |
+| 0. Review | Use the configured local model library for the pilot and stage an existing local research model | Confirm the production recipe and its terms. Identify a rights-cleared representative shot and approved style frames. |
 | 1. Local plumbing | Registry and approved package import, typed request/events, one-job scheduler, progress/cancel, and verified sequence round trip | Fake-worker contract tests, offline/network-denial check, invalid/missing package refusals, cancel and stale-result tests, existing project round trip. |
 | 2. Image pilot | One hardware-qualified conditioned still adapter and Sugi & Nawa workflow | Pass the hardware limits and artist comparison in the [validation plan](GENERATION-VALIDATION-PLAN.md). Compare Core ML with a single compatible MPS/MLX fallback candidate if the full conditioning path fails. |
 | 3. Short video pilots | Separate T2V, I2V and V2V/reference/masked capability profiles with narrow limits | Prove each actual backend and mode, with clip seam checks, timing, bounded decode/encode, cancellation, and memory/quality gates. |
@@ -36,7 +36,7 @@ AetherFlow should generate, revise, and finish shots on the artist's Mac. The fi
 
 ## Decisions outstanding
 
-- The local pilot stores models and cache on FrameFusion_C and refuses jobs below 10 GiB free. Set long-term quotas, backup policy, and unplug recovery before installing more model families.
+- The local pilot stores models and cache on the configured local model library and refuses jobs below 10 GiB free. Set long-term quotas, backup policy, and unplug recovery before installing more model families.
 - The first artist review uses a 24-frame excerpt from the approved Nawa tall toe-place sneak and scoped pose references. Choose the native Blender delivery plates, target line weight, failure examples, and a representative shot with holds and occlusion for model qualification.
 - Qualify one recipe down to revision, exact files, conversion and license for each component. Start with weights already on the Mac if they form a compatible and eligible recipe. Discovery in shared storage does not grant permission to import into Standalone or imply distribution rights.
 - Decide whether the first release needs alpha output and editable frame sequences, or whether an opaque review plate plus the sequence manifest is sufficient. Alpha and exact frame mapping are independent of model choice.

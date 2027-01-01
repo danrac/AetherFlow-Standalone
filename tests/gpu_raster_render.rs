@@ -666,6 +666,7 @@ fn gpu_timeline_renders_cubic_path_fill_then_stroke_resident() {
     doc.assets.push(ProjectItem {
         path_geometry: Some(PathGeometryV1 {
             version: 1,
+            geometry_modifiers: vec![],
             closed: true,
             points: vec![
                 [10.0, 38.0],
@@ -779,4 +780,196 @@ fn gpu_adjustment_affects_only_layers_below_and_respects_opacity() {
     let mut hidden = doc;
     hidden.composition_mut().layers[1].visible = false;
     check(&hidden, 1, [0.2, 0.4, 0.8, 1.]);
+}
+
+#[test]
+#[ignore = "requires a native GPU; invoked by GPU validation"]
+fn gpu_masked_adjustment_respects_transformed_coverage_order_and_proxy() {
+    let _lock = TEST_LOCK.lock().unwrap();
+    let invert = plugin_api::external_replacement_for_legacy_effect("invert").unwrap();
+    let registry = gpu_test_support::GpuRegistry::new(&[invert]);
+    registry.enable(&[invert]);
+    let mut doc = editor::blank();
+    for feature in ["adjustment-layers.v1", "masked-adjustment-layers.v1", "shape-masks.v1", "color-effects.v1"] {
+        editor::feature(&mut doc, feature);
+    }
+    let comp = doc.composition_mut();
+    comp.width = 64;
+    comp.height = 32;
+    let base = &mut comp.layers[0];
+    base.size = [64.,32.];
+    base.position = [0.,0.];
+    base.color_linear = [0.2,0.4,0.8,1.];
+    let mut adjustment = base.clone();
+    adjustment.id = "adjustment".into();
+    adjustment.kind = "adjustment".into();
+    adjustment.position = [8.,4.];
+    adjustment.size = [40.,24.];
+    adjustment.opacity = 0.5;
+    adjustment.effects = vec![effects::default_effect("invert")];
+    adjustment.masks = serde_json::from_value(serde_json::json!([
+        {"shape":{"kind":"rectangle","points":[[8,4],[24,20]]},"mode":"add","enabled":true,"inverted":false,"opacity":0.5},
+        {"shape":{"kind":"rectangle","points":[[16,8],[20,16]]},"mode":"subtract","enabled":true,"inverted":false}
+    ])).unwrap();
+    let mut foreground = base.clone();
+    foreground.id = "foreground".into();
+    foreground.size = [4.,4.];
+    foreground.position = [16.,8.];
+    foreground.color_linear = [1.,0.,0.,1.];
+    comp.layer_order.extend([adjustment.id.clone(), foreground.id.clone()]);
+    comp.layers.extend([adjustment, foreground]);
+    editor::materialize_sources(&mut doc).unwrap();
+    doc.validate().unwrap();
+    let doc = aetherflow_headless::document::Document::parse(&doc.serialize().unwrap()).unwrap();
+    let time = Time::new(0,1).unwrap();
+    let check = |doc: &aetherflow_headless::document::Document, divisor, x:u32, y:u32, expected:[f32;4]| {
+        let img = render::at_time_gpu_preview_cancelable(doc,time,divisor,&||false)
+            .unwrap().readback_image().unwrap();
+        assert_eq!((img.width,img.height),(64/divisor,32/divisor));
+        let actual = img.pixels[((y/divisor)*img.width+x/divisor) as usize];
+        for (a,b) in actual.iter().zip(expected) {
+            assert!((a-b).abs()<0.016,"pixel ({x},{y}) divisor {divisor}: {actual:?}, expected {expected:?}");
+        }
+    };
+    for divisor in [1,2] {
+        check(&doc,divisor,18,10,[1.,0.,0.,1.]);  // foreground untouched
+        check(&doc,divisor,20,20,[0.35,0.45,0.65,1.]); // opacity product
+        check(&doc,divisor,26,16,[0.2,0.4,0.8,1.]); // subtract hole
+        check(&doc,divisor,40,16,[0.2,0.4,0.8,1.]); // beyond mask
+        let mut reversed = doc.clone();
+        reversed.composition_mut().layers[1].masks[0].inverted = true;
+        reversed.composition_mut().layers[1].masks[1].enabled = false;
+        check(&reversed,divisor,20,20,[0.2,0.4,0.8,1.]);
+        check(&reversed,divisor,40,16,[0.35,0.45,0.65,1.]);
+        check(&reversed,divisor,54,16,[0.2,0.4,0.8,1.]); // inverted constrained to footprint
+        let mut unmasked = doc.clone();
+        unmasked.composition_mut().layers[1].masks.clear();
+        let mut disabled = doc.clone();
+        disabled.composition_mut().layers[1].masks.iter_mut().for_each(|m|m.enabled=false);
+        let read = |d| render::at_time_gpu_preview_cancelable(d,time,divisor,&||false)
+            .unwrap().readback_image().unwrap().pixels;
+        assert_eq!(read(&unmasked),read(&disabled));
+    }
+    // Reuse the same native fixture with a moving closed path and three
+    // independent mask controls. Interior samples are far from the edges.
+    let mut animated = doc.clone();
+    for feature in ["bezier-paths.v1", "mask-identities.v1", "animated-masks.v1"] {
+        editor::feature(&mut animated,feature);
+    }
+    let layer = &mut animated.composition_mut().layers[1];
+    layer.masks.truncate(1);
+    let path = |left:f64,right:f64| {
+        [[left,4.],[right,4.],[right,20.],[left,20.]].into_iter()
+            .flat_map(|p| [p,p,p]).collect::<Vec<_>>()
+    };
+    let first = path(4.,16.);
+    let last = path(24.,36.);
+    layer.masks[0].id = Some("move".into());
+    layer.masks[0].shape.kind = "bezier".into();
+    layer.masks[0].shape.points = first.clone();
+    let a = |points:Vec<[f64;2]>| points.into_iter().flatten().collect::<Vec<_>>();
+    let track = |leaf:&str, first:serde_json::Value,last:serde_json::Value| {
+        serde_json::json!({"property":format!("mask/move/{leaf}"),"interpolation":"linear","keys":[
+            {"time":Time::new(0,1).unwrap(),"value":first},
+            {"time":Time::new(1,1).unwrap(),"value":last}]})
+    };
+    layer.tracks=serde_json::from_value(serde_json::json!([
+        track("path",serde_json::json!(a(first)),serde_json::json!(a(last))),
+        track("opacity",serde_json::json!(0.25),serde_json::json!(0.75)),
+        track("feather",serde_json::json!(0.),serde_json::json!(1.)),
+        track("expansion",serde_json::json!(0.),serde_json::json!(1.))
+    ])).unwrap();
+    animated.validate().unwrap();
+    let animated = aetherflow_headless::document::Document::parse(&animated.serialize().unwrap()).unwrap();
+    // A parked viewport must sample the same authored masked-adjustment
+    // output, including animated feather and expansion, not a second blur.
+    for t in [Time::new(0,1).unwrap(),Time::new(1,2).unwrap(),Time::new(1,1).unwrap()] {
+        let full=render::at_time_gpu_preview_cancelable(&animated,t,1,&||false).unwrap().readback_image().unwrap();
+        let view=render::viewport_gpu_cancelable(&animated,t,[0.,0.],3.,[192,96],&||false).unwrap().readback_image().unwrap();
+        for y in 0..32 {for x in 0..64 {
+            let a=full.pixels[y*64+x];let b=view.pixels[(y*3+1)*192+x*3+1];
+            for c in 0..4{assert!((a[c]-b[c]).abs()<0.012,"masked adjustment viewport {a:?} {b:?}");}
+        }}
+    }
+    if let Some(path)=std::env::var_os("AF_PARKED_FEATHER_REVIEW_FIXTURE") {
+        let mut actual=aetherflow_headless::storage::open(std::path::Path::new(&path)).unwrap();
+        actual.active_composition=Some(actual.compositions.iter().find(|c|c.name=="09 Masked Adjustment Layers").unwrap().id.clone());
+        let t=Time::new(1,1).unwrap();
+        let full=render::at_time_gpu_preview_cancelable(&actual,t,1,&||false).unwrap().readback_image().unwrap();
+        let view=render::viewport_gpu_cancelable(&actual,t,[0.,0.],3.,[192,96],&||false).unwrap().readback_image().unwrap();
+        for y in 0..32 {for x in 0..64 {
+            let a=full.pixels[y*64+x];let b=view.pixels[(y*3+1)*192+x*3+1];
+            for c in 0..4{assert!((a[c]-b[c]).abs()<0.012,"actual Review12 adjustment viewport {a:?} {b:?}");}
+        }}
+    }
+    if let Some(path) = std::env::var_os("AF_MASKED_ADJUSTMENT_FIXTURE") {
+        std::fs::write(path,animated.serialize().unwrap()).unwrap();
+    }
+    for divisor in [1,2] {
+        let sample = |t, x:u32| {
+            let img=render::at_time_gpu_preview_cancelable(&animated,Time::new(t,1).unwrap(),divisor,&||false)
+                .unwrap().readback_image().unwrap();
+            img.pixels[((16/divisor)*img.width+x/divisor) as usize]
+        };
+        assert!((sample(0,18)[0]-0.275).abs()<0.016);
+        assert!((sample(0,38)[0]-0.2).abs()<0.016);
+        assert!((sample(1,18)[0]-0.2).abs()<0.016);
+        assert!((sample(1,38)[0]-0.425).abs()<0.016);
+    }
+}
+
+
+#[test]
+#[ignore = "requires native GPU; editable five-mode artist fixture"]
+fn gpu_expanded_blends_layer_fixture_and_legacy_parity() {
+    let _lock=TEST_LOCK.lock().unwrap();
+    let mut doc=editor::blank();
+    editor::feature(&mut doc,"blend-mattes.v1");
+    let comp=doc.composition_mut();
+    comp.width=640; comp.height=320;
+    let base=&mut comp.layers[0];
+    base.size=[640.,320.];base.position=[0.,0.];base.color_linear=[0.25,0.75,0.10,1.];
+    let base=base.clone();
+    let modes=["soft-light","hard-light","color-dodge","color-burn","exclusion"];
+    for (i,mode) in modes.iter().enumerate() {
+        let mut l=base.clone();
+        l.id=format!("expanded-blend-{i}");
+        l.name=mode.to_string();
+        l.position=[(i*128+16) as f64,40.];l.size=[96.,240.];
+        l.color_linear=[0.75,0.25,0.9,1.];l.opacity=0.7;
+        l.blend=mode.to_string();l.source=None;
+        comp.layer_order.push(l.id.clone());comp.layers.push(l);
+    }
+    // Older readers cannot silently substitute Normal for a new mode.
+    assert!(doc.validate().is_err());
+    editor::feature(&mut doc,aetherflow_headless::document::EXPANDED_BLEND_FEATURE);
+    editor::materialize_sources(&mut doc).unwrap();
+    doc.validate().unwrap();
+    let doc=aetherflow_headless::document::Document::parse(&doc.serialize().unwrap()).unwrap();
+    let t=Time::new(0,1).unwrap();
+    for divisor in [1,2] {
+        let img=render::at_time_gpu_preview_cancelable(&doc,t,divisor,&||false).unwrap().readback_image().unwrap();
+        let sample=|x:u32,y:u32|img.pixels[((y/divisor)*img.width+x/divisor) as usize];
+        let expected=[[0.3375,0.684375,0.20976],[0.5125,0.4875,0.604],[0.775,0.925,0.73],[0.075,0.225,0.03],[0.5125,0.6625,0.604]];
+        for (i,expected) in expected.iter().enumerate() {
+            let actual=sample((i*128+64) as u32,160);
+            for channel in 0..3 { assert!((actual[channel]-expected[channel]).abs()<0.016,"{}: {actual:?}",modes[i]); }
+            assert!((actual[3]-1.).abs()<0.001);
+        }
+        let exterior=sample(4,8);
+        for (actual,want) in exterior.iter().zip([0.25,0.75,0.10,1.]) {
+            assert!((actual-want).abs()<0.01);
+        }
+    }
+    let mut legacy=doc.clone();
+    for (i,l) in legacy.composition_mut().layers.iter_mut().skip(1).enumerate() {
+        l.blend=["multiply","screen","overlay","add","subtract"][i].into();
+    }
+    let read=|d:&aetherflow_headless::document::Document|render::at_time_gpu_preview_cancelable(d,t,1,&||false).unwrap().readback_image().unwrap().pixels;
+    let flagged=read(&legacy);
+    legacy.required_features.retain(|f|f!=aetherflow_headless::document::EXPANDED_BLEND_FEATURE);
+    assert_eq!(flagged,read(&legacy));
+    if let Some(path)=std::env::var_os("AF_EXPANDED_BLEND_FIXTURE") {
+        std::fs::write(path,doc.serialize().unwrap()).unwrap();
+    }
 }

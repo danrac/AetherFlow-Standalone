@@ -44,6 +44,8 @@ pub struct State {
     /// When enabled, Pen creates a reusable path source instead of a mask on
     /// the selected layer.
     pub new_shape: bool,
+    /// Dedicated Shape item rather than the legacy solid-backed Trim Path.
+    pub new_shape_dedicated: bool,
 }
 impl Studio {
     fn set_trim_path_closed(&mut self, layer_id: &str, closed: bool) {
@@ -140,7 +142,7 @@ impl Studio {
         if *style == before {
             return;
         }
-        if let Err(error) = document.validate() {
+        if let Err(error) = aetherflow_headless::shape_contents::isolate_layer_source(&mut document,layer_id,false).and_then(|_|document.validate()) {
             self.status = error.to_string();
             return;
         }
@@ -342,7 +344,9 @@ impl Studio {
             }) {
                 self.edit_pen_path(&layer, Some(index));
             } else if layer.path_style.is_some()
-                || layer.shape.as_ref().is_some_and(|s| s.kind == "bezier")
+                || layer.shape.as_ref().is_some_and(|s| {
+                    s.kind == "bezier" || (self.alpha.tool == alpha::Tool::Points && shape_editor_points(s).is_some())
+                })
             {
                 self.edit_pen_path(&layer, None);
             } else if let Some(index) = layer.masks.iter().position(|m| m.shape.kind == "bezier") {
@@ -660,12 +664,13 @@ impl Studio {
                 return true;
             }
         }
-        match commit_path_stroke(
+        match commit_path_stroke_with_kind(
             &self.session.snapshot().document,
             &self.pen.points,
             self.pen.target.clone(),
             closed,
             self.pen.new_shape,
+            self.pen.new_shape_dedicated,
         ) {
             Ok((doc, target)) => {
                 let selected = self.pen.vertices.clone();
@@ -710,7 +715,7 @@ impl Studio {
             }
         }
     }
-    fn convert_path(&mut self, layer: &Layer, mask: Option<usize>) {
+    pub(super) fn convert_path(&mut self, layer: &Layer, mask: Option<usize>) {
         let shape = mask
             .and_then(|i| layer.masks.get(i).map(|m| &m.shape))
             .or(layer.shape.as_ref());
@@ -752,7 +757,538 @@ impl Studio {
             Err(error) => self.status = error,
         }
     }
+    /// Edit the shared source stack, not an instance's Layer.modifiers. The
+    /// same item can be rendered by timeline instances and Object/Item Inputs.
+    pub(super) fn shape_contents_controls(&mut self, ui: &mut egui::Ui, source: &str) {
+        self.shape_contents_scoped(ui,source,None);
+    }
+    pub(super) fn shape_contents_instance_controls(&mut self,ui:&mut egui::Ui,source:&str,layer:&str){
+        self.shape_contents_scoped(ui,source,Some(layer));
+    }
+    fn shape_contents_scoped(&mut self, ui: &mut egui::Ui, source: &str, layer_id:Option<&str>) {
+        use aetherflow_headless::shape_contents::{self as contents, Operator};
+        let snapshot = self.session.snapshot();
+        let Some(asset) = snapshot.document.assets.iter().find(|item| item.id == source && item.kind == "shape") else {return;};
+        let Some(base) = asset.path_geometry.as_ref() else { return };
+        let instance=layer_id.and_then(|id|snapshot.document.composition().layers.iter().find(|l|l.id==id&&l.source.as_deref()==Some(source)));
+        if layer_id.is_some()&&instance.is_none(){return;}
+        let local=instance.and_then(|l|l.path_style.as_ref()).and_then(|s|s.instance_geometry_modifiers.as_ref());
+        let mut geometry=base.clone();
+        if let Some(stack)=local {geometry.geometry_modifiers=stack.clone();}
+        let original = geometry.clone();
+        let original_local=local.cloned();
+        let mut reveal_key=None;
+        let time=self.time();
+        let center = contents::evaluated_bounds_at(&geometry,0.,time).ok().flatten().map(|(a,b)|[(a[0]+b[0])*0.5,(a[1]+b[1])*0.5]).unwrap_or_else(||asset.size.map(|v|v*0.5));
+        let mut seek=None;let mut failure=None;
+        let draft_busy = self.pen.drawing || self.pen.drag.is_some() || self.pen.point_drag.is_some() || self.pen.marquee.is_some();
+        egui::CollapsingHeader::new("Shape Contents")
+            .id_salt((source, layer_id, "geometry-modifiers"))
+            .default_open(true)
+            .show(ui, |ui| {
+                if layer_id.is_some(){
+                    ui.small("Geometry modifiers · this Shape layer");
+                }else{ui.small("Project item modifiers · edits the referenced source asset");}
+                ui.small("Keys use composition time.");
+                ui.add_enabled_ui(!draft_busy, |ui| {
+                    let mut add = None;
+                    ui.add_enabled_ui(geometry.geometry_modifiers.len() < contents::MAX_MODIFIERS, |ui| {
+                        ui.menu_button("+ Add Modifier", |ui| {
+                            if ui.button("Geometry Transform").clicked() {
+                                add = Some(Operator::transform(center));
+                                ui.close();
+                            }
+                            if ui.button("Trim Path").clicked() {
+                                add = Some(Operator::trim());
+                                ui.close();
+                            }
+                        });
+                    });
+                    if let Some(operator) = add {
+                        contents::append_modifier(&mut geometry, operator);
+                    }
+                    let len = geometry.geometry_modifiers.len();
+                    if len == 0 {
+                        ui.small("Add non-destructive geometry modifiers.");
+                    } else {
+                        ui.small("Evaluated top to bottom, before fill and stroke.");
+                    }
+                    let mut move_or_remove = None;
+                    for (index, modifier) in geometry.geometry_modifiers.iter_mut().enumerate() {
+                        let modifier_id=modifier.id.clone();
+                        ui.push_id(modifier_id, |ui| {
+                            egui::CollapsingHeader::new(modifier.operator.label())
+                                .id_salt("modifier")
+                                .default_open(true)
+                                .show(ui, |ui| {
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.checkbox(&mut modifier.enabled, "Enabled");
+                                        if ui.add_enabled(index > 0, egui::Button::new("Up")).on_hover_text("Move up").clicked() {
+                                            move_or_remove = Some((index, Some(index - 1)));
+                                        }
+                                        if ui.add_enabled(index + 1 < len, egui::Button::new("Down")).on_hover_text("Move down").clicked() {
+                                            move_or_remove = Some((index, Some(index + 1)));
+                                        }
+                                        if ui.small_button("Remove").clicked() {
+                                            move_or_remove = Some((index, None));
+                                        }
+                                    });
+                                    let properties=modifier.operator.parameters();
+                                    for &(label,property,min,max,suffix) in properties {
+                                        let mut value=match modifier.scalar_at(property,time){Ok(v)=>v,Err(e)=>{failure=Some(e.to_string());continue}};
+                                        let track=modifier.track(property);
+                                        let active=track.is_some_and(|t|t.keys.iter().any(|k|k.time.compare(time).is_eq()));
+                                        let prev=track.and_then(|t|t.keys.iter().rev().find(|k|k.time.compare(time).is_lt()).map(|k|k.time));
+                                        let next=track.and_then(|t|t.keys.iter().find(|k|k.time.compare(time).is_gt()).map(|k|k.time));
+                                        let mut edit=false;let mut toggle=false;
+                                        icons::property_row(ui,label,|ui|{
+                                            ui.horizontal(|ui|{
+                                                if ui.add_enabled(prev.is_some(),egui::Button::new("‹").small()).on_hover_text(format!("Previous {label} key")).clicked(){seek=prev;}
+                                                let response=ui.small_button(if active{"◆"}else{"◇"}).on_hover_text(format!("Toggle {label} keyframe"));
+                                                response.widget_info(||egui::WidgetInfo::labeled(egui::WidgetType::Button,true,format!("Keyframe {label}")));
+                                                toggle=response.clicked();
+                                                if ui.add_enabled(next.is_some(),egui::Button::new("›").small()).on_hover_text(format!("Next {label} key")).clicked(){seek=next;}
+                                                edit=ui.add(icons::Number::new(&mut value).range(min..=max).suffix(suffix)).changed();
+                                            });
+                                        });
+                                        if toggle{if let Err(e)=modifier.toggle_key(property,time){failure=Some(e.to_string());}
+                                            else if !active{reveal_key=Some((modifier.id.clone(),property.to_owned(),time));}
+                                            else{self.authoring.shape_key=None;self.authoring.reveal_shape_key=false;}}
+                                        if edit{let was_animated=modifier.track(property).is_some();if let Err(e)=modifier.edit_scalar(property,time,value,false){failure=Some(e.to_string());}
+                                            else if was_animated&&!active{reveal_key=Some((modifier.id.clone(),property.to_owned(),time));}}
+                                    }
+                                });
+                        });
+                    }
+                    if let Some((index, target)) = move_or_remove {
+                        if let Some(target) = target {
+                            geometry.geometry_modifiers.swap(index, target);
+                        } else {
+                            geometry.geometry_modifiers.remove(index);
+                        }
+                    }
+                });
+                if draft_busy {
+                    ui.small("Finish the active path gesture first.");
+                }
+            });
+        if let Some(message)=failure{self.status=message;return;}
+        if let Some(target)=seek{self.playing=false;self.frame=(target.seconds()*snapshot.document.composition().fps.seconds()).round().clamp(0.,(evaluate::frame_count(snapshot.document.composition()).unwrap_or(1)-1).max(0) as f64) as i64;}
+        if geometry != original {
+            if !self.flush_fields() {return;}
+            let mut doc=self.session.snapshot().document;
+            let Some(current)=doc.assets.iter().find(|a|a.id==source&&a.kind=="shape").and_then(|a|a.path_geometry.as_ref()) else{return;};
+            if let Some(id)=layer_id {
+                let Some(layer)=doc.composition().layers.iter().find(|l|l.id==id&&l.source.as_deref()==Some(source)) else{return;};
+                let current_local=layer.path_style.as_ref().and_then(|s|s.instance_geometry_modifiers.as_ref());
+                if current!=base||current_local!=original_local.as_ref(){self.status="Shape source or instance changed; retry edit".into();return;}
+                if let Err(e)=contents::set_layer_stack(&mut doc,id,geometry.geometry_modifiers.clone()){self.status=e.to_string();return;}
+            }else{
+                if current!=&original {self.status="Shape source changed; retry modifier edit".into();return;}
+                let animated=geometry.geometry_modifiers.iter().any(|m|!m.tracks.is_empty());
+                *doc.assets.iter_mut().find(|a|a.id==source).unwrap().path_geometry.as_mut().unwrap()=geometry;
+                if animated{editor::feature(&mut doc,contents::ANIMATION_FEATURE);}
+            }
+            if let Err(e)=doc.validate(){self.status=e.to_string();return;}
+            self.replace_project(doc);
+            if let Some(id)=layer_id {
+                if let Some((modifier,property,time))=reveal_key{self.reveal_shape_modifier_key(id,&modifier,&property,time);}
+            }else if let Some((modifier,property,time))=reveal_key{
+                // Explicit source edits update inheriting instances only.
+                let snapshot=self.session.snapshot();
+                if let Some(id)=snapshot.document.composition().layers.iter().find(|l|l.id==self.selected&&l.source.as_deref()==Some(source)
+                    &&l.path_style.as_ref().is_some_and(|s|s.instance_geometry_modifiers.is_none())).map(|l|l.id.clone()){
+                    self.reveal_shape_modifier_key(&id,&modifier,&property,time);
+                }
+            }
+        }
+    }
+
+    fn shape_contents_for_layer(&mut self, ui: &mut egui::Ui, layer: &Layer,include_modifiers:bool) {
+        let doc = self.session.snapshot().document;
+        let Some(source) = layer.source.as_ref().and_then(|id| {
+            doc.assets.iter().find(|item| &item.id == id && item.path_geometry.is_some())
+        }) else { return };
+        if source.kind == "shape" {
+            if include_modifiers {
+                self.shape_contents_instance_controls(ui,&source.id,&layer.id);
+                if ui.small_button("Edit Path").on_hover_text("Edit the original contour while the rendered modifiers remain applied").clicked(){
+                    self.select_layer(&layer.id);
+                    if let Some(current)=self.layer(){self.edit_pen_path(&current,None);}
+                }
+            }
+            self.shape_layer_fill_color(ui,layer,source.color_linear);
+            self.shape_layer_fill_enabled(ui,layer);
+        } else if !layer.scene_3d && !self.pen.drawing
+            && ui.button("Convert to Shape Item").on_hover_text("Create a dedicated editable Shape item with an ordered geometry modifier stack; keep the legacy source").clicked()
+        {
+            if !self.flush_fields() {
+                return;
+            }
+            match aetherflow_headless::shape_contents::promote_layer(
+                &self.session.snapshot().document,
+                &layer.id,
+            ) {
+                Ok(next) => self.replace_project(next),
+                Err(error) => self.status = error.to_string(),
+            }
+        }
+    }
+
+    /// The same native path controls are used by the inspector and Timeline.
+    pub(super) fn shape_stroke_and_trim_controls(&mut self, ui: &mut egui::Ui, layer: &Layer) {
+        self.shape_stroke_and_trim_controls_scoped(ui,layer,true);
+    }
+    pub(super) fn shape_stroke_and_trim_controls_without_contents(&mut self,ui:&mut egui::Ui,layer:&Layer){
+        self.shape_stroke_and_trim_controls_scoped(ui,layer,false);
+    }
+    fn shape_stroke_and_trim_controls_scoped(&mut self, ui:&mut egui::Ui,layer:&Layer,include_modifiers:bool){
+        if let Some(style) = layer.path_style.clone() {
+            self.shape_contents_for_layer(ui, layer,include_modifiers);
+            egui::CollapsingHeader::new("Stroke")
+                .id_salt((&layer.id, "path-stroke"))
+                .default_open(true)
+                .show(ui, |ui| self.stroke_controls_body(ui,layer,&style));
+            egui::CollapsingHeader::new("Stroke Trim / Taper")
+                .id_salt((&layer.id, "path-trim-taper"))
+                .default_open(true)
+                .show(ui, |ui| self.trim_taper_controls_body(ui,layer,&style));
+        }
+    }
+    fn shape_layer_fill_color(&mut self,ui:&mut egui::Ui,layer:&Layer,color:[f64;4]){
+        let mut fill_color=color.map(|value|value as f32);
+        let changed=icons::property_row(ui,"Fill Color",|ui|ui.color_edit_button_rgba_unmultiplied(&mut fill_color).changed());
+        if changed&&self.flush_fields(){
+            let current=self.session.snapshot().document;
+            match aetherflow_headless::shape_contents::layer_fill(&current,&layer.id,fill_color.map(f64::from)){
+                Ok(next)=>self.replace_project(next),Err(error)=>self.status=error.to_string(),
+            }
+        }
+    }
+    fn shape_layer_fill_enabled(&mut self,ui:&mut egui::Ui,layer:&Layer){
+        if let Some(style)=&layer.path_style{
+            let mut fill=style.fill_enabled;
+            if ui.checkbox(&mut fill,"Fill enabled").changed()&&self.flush_fields(){
+                self.edit_path_style(&layer.id,|style|style.fill_enabled=fill);
+            }
+        }
+    }
+    /// Instance fill retains the existing copy-on-write native edit.
+    /// Basic Appearance orders it before the shared source dimensions.
+    pub(super) fn shape_basic_fill_color(&mut self,ui:&mut egui::Ui,layer:&Layer){
+        let color=layer.source.as_deref().and_then(|id|self.session.document().assets.iter().find(|item|item.id==id&&item.kind=="shape"&&item.path_geometry.is_some())).map(|item|item.color_linear);
+        if let Some(color)=color{self.shape_layer_fill_color(ui,layer,color);}
+    }
+    /// Remaining path appearance follows basic color and dimensions. Source
+    /// geometry stacks and instance trim/taper remain in Modifiers.
+    pub(super) fn shape_basic_remaining_appearance(&mut self,ui:&mut egui::Ui,layer:&Layer){
+        if let Some(style)=layer.path_style.clone(){
+            let dedicated=layer.source.as_deref().is_some_and(|id|self.session.document().assets.iter().any(|item|item.id==id&&item.kind=="shape"&&item.path_geometry.is_some()));
+            if dedicated{self.shape_layer_fill_enabled(ui,layer);}
+            else{self.shape_contents_for_layer(ui,layer,false);}
+            ui.strong("Stroke");
+            self.stroke_controls_body(ui,layer,&style);
+        }
+    }
+    /// Keep per-instance Shape Contents and animated Trim/Taper distinct from
+    /// shared-source geometry and the generic layer modifier stack.
+    pub(super) fn shape_advanced_modifier_controls(&mut self,ui:&mut egui::Ui,layer:&Layer){
+        let doc=self.session.snapshot().document;
+        if let Some(source)=layer.source.as_ref().and_then(|id|doc.assets.iter().find(|item| &item.id==id && item.kind=="shape" && item.path_geometry.is_some())){
+            self.shape_contents_instance_controls(ui,&source.id,&layer.id);
+        }
+        if let Some(style)=layer.path_style.clone(){
+            egui::CollapsingHeader::new("Stroke Trim / Taper")
+                .id_salt((&layer.id,"properties-path-trim-taper"))
+                .default_open(true)
+                .show(ui,|ui|self.trim_taper_controls_body(ui,layer,&style));
+        }
+    }
+    fn stroke_controls_body(&mut self,ui:&mut egui::Ui,layer:&Layer,style:&aetherflow_headless::document::PathStyleV1){
+        let geometry = {
+            let document = self.session.snapshot().document;
+            layer.source.as_ref().and_then(|source| {
+                document
+                    .assets
+                    .iter()
+                    .find(|asset| &asset.id == source)
+                    .and_then(|asset| asset.path_geometry.as_ref())
+                    .map(|path| (path.closed, path.points.clone()))
+            })
+        };
+        if let Some((closed, path_points)) = geometry {
+            let point_editor_active = matches!(
+                self.alpha.tool,
+                alpha::Tool::Pen | alpha::Tool::Points | alpha::Tool::Tangent
+            );
+            let draft_ready = !self.pen.drawing
+                && self.pen.point_drag.is_none()
+                && self.pen.marquee.is_none()
+                && self.pen.drag.is_none()
+                && (!point_editor_active
+                    || self.pen.target.as_ref().is_none_or(|(target, mask)| {
+                        target == &layer.id
+                            && mask.is_none()
+                            && self.pen.session == self.session.snapshot().session_id
+                            && self.pen.revision == self.session.revision()
+                            && self.pen.points == path_points
+                    }));
+            if ui
+                .add_enabled(
+                    draft_ready,
+                    egui::Button::new(if closed { "Open path" } else { "Close path" }),
+                )
+                .clicked()
+            {
+                self.set_trim_path_closed(&layer.id, !closed);
+            }
+        }
+        let mut enabled = style.stroke.enabled;
+        if ui.checkbox(&mut enabled, "Stroke enabled").changed() {
+            self.edit_path_style(&layer.id, |style| style.stroke.enabled = enabled);
+        }
+        let mut width = style.stroke.width;
+        icons::property_row(ui, "Width", |ui| {
+            let response = ui.add(icons::Number::new(&mut width).range(0.0..=10_000.0));
+            if response.changed() || response.drag_stopped() {
+                self.edit_path_style(&layer.id, |style| style.stroke.width = width);
+            }
+        });
+
+        let mut custom_color = style.stroke.color_linear.is_some();
+        ui.horizontal(|ui| {
+            ui.label("Color");
+            let mut mode_changed = false;
+            let picker_width = 24.;
+            let mode_width = (ui.available_width()
+                - picker_width
+                - ui.spacing().item_spacing.x * 2.)
+                .clamp(0., 100.);
+            egui::ComboBox::from_id_salt((&layer.id, "stroke-color-mode"))
+                .selected_text(if custom_color {
+                    "Custom"
+                } else {
+                    "Layer color"
+                })
+                .width(mode_width)
+                .show_ui(ui, |ui| {
+                    mode_changed |= ui
+                        .selectable_value(&mut custom_color, false, "Layer color")
+                        .changed();
+                    mode_changed |= ui
+                        .selectable_value(&mut custom_color, true, "Custom")
+                        .changed();
+                });
+            if mode_changed {
+                self.edit_path_style(&layer.id, |style| {
+                    style.stroke.color_linear =
+                        custom_color.then_some(layer.color_linear);
+                });
+            }
+            if custom_color {
+                let mut color = style.stroke.color_linear.unwrap_or(layer.color_linear);
+                let mut rgb = [color[0], color[1], color[2]];
+                if icons::color_picker(ui, &mut rgb) {
+                    color[..3].copy_from_slice(&rgb);
+                    self.edit_path_style(&layer.id, |style| {
+                        style.stroke.color_linear = Some(color);
+                    });
+                }
+            } else {
+                let color = linear_rgba_to_srgba(layer.color_linear);
+                let (rect, _) = ui.allocate_exact_size(
+                    egui::vec2(picker_width, ui.spacing().interact_size.y),
+                    egui::Sense::hover(),
+                );
+                ui.painter().rect_filled(rect.shrink(3.), 2., color);
+                ui.painter().rect_stroke(
+                    rect.shrink(3.),
+                    2.,
+                    egui::Stroke::new(1., Color32::from_gray(100)),
+                    egui::StrokeKind::Inside,
+                );
+            }
+        });
+        if custom_color {
+            let mut color = style.stroke.color_linear.unwrap_or(layer.color_linear);
+            let mut opacity = color[3] * 100.;
+            icons::property_row(ui, "Opacity", |ui| {
+                let response = ui.add(
+                    icons::Number::new(&mut opacity)
+                        .range(0.0..=100.0)
+                        .suffix("%"),
+                );
+                if response.changed() || response.drag_stopped() {
+                    color[3] = opacity / 100.;
+                    self.edit_path_style(&layer.id, |style| {
+                        style.stroke.color_linear = Some(color);
+                    });
+                }
+            });
+        }
+
+        let mut cap = style.stroke.cap.clone();
+        ui.horizontal(|ui| {
+            ui.label("Cap");
+            egui::ComboBox::from_id_salt((&layer.id, "path-stroke-cap"))
+                .selected_text(cap.as_str())
+                .width(ui.available_width().max(72.))
+                .show_ui(ui, |ui| {
+                    for option in ["butt", "round", "square"] {
+                        if ui
+                            .selectable_value(&mut cap, option.into(), option)
+                            .changed()
+                        {
+                            self.edit_path_style(&layer.id, |style| {
+                                style.stroke.cap = cap.clone();
+                            });
+                        }
+                    }
+                });
+        });
+        let mut join = style.stroke.join.clone();
+        ui.horizontal(|ui| {
+            ui.label("Join");
+            egui::ComboBox::from_id_salt((&layer.id, "path-stroke-join"))
+                .selected_text(join.as_str())
+                .width(ui.available_width().max(72.))
+                .show_ui(ui, |ui| {
+                    for option in ["miter", "round", "bevel"] {
+                        if ui
+                            .selectable_value(&mut join, option.into(), option)
+                            .changed()
+                        {
+                            self.edit_path_style(&layer.id, |style| {
+                                style.stroke.join = join.clone();
+                            });
+                        }
+                    }
+                });
+        });
+        if join == "miter" {
+            let mut miter_limit = style.stroke.miter_limit;
+            icons::property_row(ui, "Miter limit", |ui| {
+                let response =
+                    ui.add(icons::Number::new(&mut miter_limit).range(1.0..=4.0));
+                if response.changed() || response.drag_stopped() {
+                    self.edit_path_style(&layer.id, |style| {
+                        style.stroke.miter_limit = miter_limit;
+                    });
+                }
+            });
+        }
+    }
+    fn trim_taper_controls_body(&mut self,ui:&mut egui::Ui,layer:&Layer,style:&aetherflow_headless::document::PathStyleV1){
+        for (property, label, base, range, suffix) in [
+            ("pathTrimStart", "Start", style.trim_start, (0., 100.), "%"),
+            ("pathTrimEnd", "End", style.trim_end, (0., 100.), "%"),
+            (
+                "pathTrimOffset",
+                "Offset",
+                style.trim_offset,
+                (-1.0e9, 1.0e9),
+                "°",
+            ),
+            (
+                "pathTaperStartLength",
+                "Start Length",
+                style.taper_start_length,
+                (0., 100.),
+                "%",
+            ),
+            (
+                "pathTaperEndLength",
+                "End Length",
+                style.taper_end_length,
+                (0., 100.),
+                "%",
+            ),
+            (
+                "pathStartTipWidth",
+                "Start Tip Width",
+                style.start_tip_width,
+                (0., 100.),
+                "%",
+            ),
+            (
+                "pathEndTipWidth",
+                "End Tip Width",
+                style.end_tip_width,
+                (0., 100.),
+                "%",
+            ),
+        ] {
+            let current = evaluate::value(layer, property, self.time())
+                .ok()
+                .and_then(|value| value.as_f64())
+                .unwrap_or(base);
+            let mut value = current;
+            let changed = icons::property_columns(
+                ui,
+                icons::PROPERTY_ANIMATION_GUTTER,
+                |ui| self.transform_key_controls(ui, layer, property),
+                |ui, width| {
+                    ui.add_sized(
+                        [width, icons::PROPERTY_ROW_HEIGHT],
+                        egui::Label::new(label).truncate(),
+                    );
+                },
+                |ui| {
+                    let response = ui.add(
+                        icons::Number::new(&mut value)
+                            .range(range.0..=range.1)
+                            .suffix(suffix),
+                    );
+                    response.changed() || response.drag_stopped()
+                },
+            );
+            if changed {
+                let command = editor::property(
+                    layer,
+                    property,
+                    serde_json::json!(value),
+                    self.time(),
+                    false,
+                );
+                self.apply(vec![command]);
+            }
+        }
+    }
     pub(super) fn pen_properties(&mut self, ui: &mut egui::Ui) {
+        self.pen_properties_scoped(ui,true);
+    }
+    pub(super) fn pen_geometry_properties(&mut self, ui: &mut egui::Ui) {
+        self.pen_properties_scoped(ui,false);
+        if let Some(layer)=self.layer(){
+            let doc=self.session.snapshot().document;
+            let dedicated=layer.source.as_ref().is_some_and(|id|doc.assets.iter().any(|item|&item.id==id&&item.kind=="shape"&&item.path_geometry.is_some()));
+            if dedicated && ui.small_button("Edit Path").on_hover_text("Edit the original contour while the rendered modifiers remain applied").clicked(){
+                self.select_layer(&layer.id);
+                if let Some(current)=self.layer(){self.edit_pen_path(&current,None);}
+            }
+        }
+    }
+    /// These are actual creation workflows, not selected-object properties.
+    /// Retain both exact mode toggles in the Pen toolbar menu.
+    pub(super) fn pen_creation_modes(&mut self,ui:&mut egui::Ui)->bool{
+        if self.pen.drawing { return false; }
+        let dedicated = self.pen.new_shape && self.pen.new_shape_dedicated;
+        let legacy = self.pen.new_shape && !self.pen.new_shape_dedicated;
+        if ui.selectable_label(dedicated,"Draw as new Shape Item")
+            .on_hover_text("Create an independent editable 2D Shape item with geometry Contents").clicked(){
+            self.pen.new_shape = !dedicated;
+            self.pen.new_shape_dedicated = !dedicated;
+            return true;
+        }
+        if ui.selectable_label(legacy,"Draw legacy Trim Path (3D plane)")
+            .on_hover_text("Existing solid-backed editable Trim Path, including its native 3D plane workflow").clicked(){
+            self.pen.new_shape = !legacy;
+            self.pen.new_shape_dedicated = false;
+            return true;
+        }
+        false
+    }
+    fn pen_properties_scoped(&mut self,ui:&mut egui::Ui,include_shape_style:bool){
         if self.pen.drawing {
             ui.horizontal(|ui| {
                 ui.label(format!("{} path points", self.pen.points.len() / 3));
@@ -773,15 +1309,10 @@ impl Studio {
                 }
             });
         }
-        if !self.pen.drawing
-            && ui
-                .selectable_label(self.pen.new_shape, "Draw as new Trim Path shape")
-                .on_hover_text("Create an independent reusable path source instead of a mask")
-                .clicked()
-        {
-            self.pen.new_shape = !self.pen.new_shape;
-        }
         let Some(layer) = self.layer() else { return };
+        if layer.path_style.is_some() && self.pen.target.as_ref().is_some_and(|(id,mask)|id==&layer.id&&mask.is_none()) {
+            ui.small(if self.point_path_closed() {"Editing full closed contour in its transformed position · Trim affects visible stroke"} else {"Editing full open path in its transformed position · Trim affects visible stroke"});
+        }
         if layer.shape.as_ref().is_some_and(|s| s.kind != "bezier")
             && ui.button("Convert shape to editable path").clicked()
         {
@@ -823,265 +1354,7 @@ impl Studio {
         {
             self.convert_trim_path(&layer);
         }
-        if let Some(style) = layer.path_style.clone() {
-            egui::CollapsingHeader::new("Stroke")
-                .id_salt((&layer.id, "path-stroke"))
-                .default_open(true)
-                .show(ui, |ui| {
-                    let geometry = {
-                        let document = self.session.snapshot().document;
-                        layer.source.as_ref().and_then(|source| {
-                            document
-                                .assets
-                                .iter()
-                                .find(|asset| &asset.id == source)
-                                .and_then(|asset| asset.path_geometry.as_ref())
-                                .map(|path| (path.closed, path.points.clone()))
-                        })
-                    };
-                    if let Some((closed, path_points)) = geometry {
-                        let point_editor_active = matches!(
-                            self.alpha.tool,
-                            alpha::Tool::Pen | alpha::Tool::Points | alpha::Tool::Tangent
-                        );
-                        let draft_ready = !self.pen.drawing
-                            && self.pen.point_drag.is_none()
-                            && self.pen.marquee.is_none()
-                            && self.pen.drag.is_none()
-                            && (!point_editor_active
-                                || self.pen.target.as_ref().is_none_or(|(target, mask)| {
-                                    target == &layer.id
-                                        && mask.is_none()
-                                        && self.pen.session == self.session.snapshot().session_id
-                                        && self.pen.revision == self.session.revision()
-                                        && self.pen.points == path_points
-                                }));
-                        if ui
-                            .add_enabled(
-                                draft_ready,
-                                egui::Button::new(if closed { "Open path" } else { "Close path" }),
-                            )
-                            .clicked()
-                        {
-                            self.set_trim_path_closed(&layer.id, !closed);
-                        }
-                    }
-                    let mut enabled = style.stroke.enabled;
-                    if ui.checkbox(&mut enabled, "Stroke enabled").changed() {
-                        self.edit_path_style(&layer.id, |style| style.stroke.enabled = enabled);
-                    }
-                    let mut width = style.stroke.width;
-                    icons::property_row(ui, "Width", |ui| {
-                        let response = ui.add(icons::Number::new(&mut width).range(0.0..=10_000.0));
-                        if response.changed() || response.drag_stopped() {
-                            self.edit_path_style(&layer.id, |style| style.stroke.width = width);
-                        }
-                    });
-
-                    let mut custom_color = style.stroke.color_linear.is_some();
-                    ui.horizontal(|ui| {
-                        ui.label("Color");
-                        let mut mode_changed = false;
-                        let picker_width = 24.;
-                        let mode_width = (ui.available_width()
-                            - picker_width
-                            - ui.spacing().item_spacing.x * 2.)
-                            .clamp(0., 100.);
-                        egui::ComboBox::from_id_salt((&layer.id, "stroke-color-mode"))
-                            .selected_text(if custom_color {
-                                "Custom"
-                            } else {
-                                "Layer color"
-                            })
-                            .width(mode_width)
-                            .show_ui(ui, |ui| {
-                                mode_changed |= ui
-                                    .selectable_value(&mut custom_color, false, "Layer color")
-                                    .changed();
-                                mode_changed |= ui
-                                    .selectable_value(&mut custom_color, true, "Custom")
-                                    .changed();
-                            });
-                        if mode_changed {
-                            self.edit_path_style(&layer.id, |style| {
-                                style.stroke.color_linear =
-                                    custom_color.then_some(layer.color_linear);
-                            });
-                        }
-                        if custom_color {
-                            let mut color = style.stroke.color_linear.unwrap_or(layer.color_linear);
-                            let mut rgb = [color[0], color[1], color[2]];
-                            if icons::color_picker(ui, &mut rgb) {
-                                color[..3].copy_from_slice(&rgb);
-                                self.edit_path_style(&layer.id, |style| {
-                                    style.stroke.color_linear = Some(color);
-                                });
-                            }
-                        } else {
-                            let color = linear_rgba_to_srgba(layer.color_linear);
-                            let (rect, _) = ui.allocate_exact_size(
-                                egui::vec2(picker_width, ui.spacing().interact_size.y),
-                                egui::Sense::hover(),
-                            );
-                            ui.painter().rect_filled(rect.shrink(3.), 2., color);
-                            ui.painter().rect_stroke(
-                                rect.shrink(3.),
-                                2.,
-                                egui::Stroke::new(1., Color32::from_gray(100)),
-                                egui::StrokeKind::Inside,
-                            );
-                        }
-                    });
-                    if custom_color {
-                        let mut color = style.stroke.color_linear.unwrap_or(layer.color_linear);
-                        let mut opacity = color[3] * 100.;
-                        icons::property_row(ui, "Opacity", |ui| {
-                            let response = ui.add(
-                                icons::Number::new(&mut opacity)
-                                    .range(0.0..=100.0)
-                                    .suffix("%"),
-                            );
-                            if response.changed() || response.drag_stopped() {
-                                color[3] = opacity / 100.;
-                                self.edit_path_style(&layer.id, |style| {
-                                    style.stroke.color_linear = Some(color);
-                                });
-                            }
-                        });
-                    }
-
-                    let mut cap = style.stroke.cap.clone();
-                    ui.horizontal(|ui| {
-                        ui.label("Cap");
-                        egui::ComboBox::from_id_salt((&layer.id, "path-stroke-cap"))
-                            .selected_text(cap.as_str())
-                            .width(ui.available_width().max(72.))
-                            .show_ui(ui, |ui| {
-                                for option in ["butt", "round", "square"] {
-                                    if ui
-                                        .selectable_value(&mut cap, option.into(), option)
-                                        .changed()
-                                    {
-                                        self.edit_path_style(&layer.id, |style| {
-                                            style.stroke.cap = cap.clone();
-                                        });
-                                    }
-                                }
-                            });
-                    });
-                    let mut join = style.stroke.join.clone();
-                    ui.horizontal(|ui| {
-                        ui.label("Join");
-                        egui::ComboBox::from_id_salt((&layer.id, "path-stroke-join"))
-                            .selected_text(join.as_str())
-                            .width(ui.available_width().max(72.))
-                            .show_ui(ui, |ui| {
-                                for option in ["miter", "round", "bevel"] {
-                                    if ui
-                                        .selectable_value(&mut join, option.into(), option)
-                                        .changed()
-                                    {
-                                        self.edit_path_style(&layer.id, |style| {
-                                            style.stroke.join = join.clone();
-                                        });
-                                    }
-                                }
-                            });
-                    });
-                    if join == "miter" {
-                        let mut miter_limit = style.stroke.miter_limit;
-                        icons::property_row(ui, "Miter limit", |ui| {
-                            let response =
-                                ui.add(icons::Number::new(&mut miter_limit).range(1.0..=4.0));
-                            if response.changed() || response.drag_stopped() {
-                                self.edit_path_style(&layer.id, |style| {
-                                    style.stroke.miter_limit = miter_limit;
-                                });
-                            }
-                        });
-                    }
-                });
-
-            egui::CollapsingHeader::new("Trim / Taper")
-                .id_salt((&layer.id, "path-trim-taper"))
-                .default_open(true)
-                .show(ui, |ui| {
-                    for (property, label, base, range, suffix) in [
-                        ("pathTrimStart", "Start", style.trim_start, (0., 100.), "%"),
-                        ("pathTrimEnd", "End", style.trim_end, (0., 100.), "%"),
-                        (
-                            "pathTrimOffset",
-                            "Offset",
-                            style.trim_offset,
-                            (-1.0e9, 1.0e9),
-                            "°",
-                        ),
-                        (
-                            "pathTaperStartLength",
-                            "Start Length",
-                            style.taper_start_length,
-                            (0., 100.),
-                            "%",
-                        ),
-                        (
-                            "pathTaperEndLength",
-                            "End Length",
-                            style.taper_end_length,
-                            (0., 100.),
-                            "%",
-                        ),
-                        (
-                            "pathStartTipWidth",
-                            "Start Tip Width",
-                            style.start_tip_width,
-                            (0., 100.),
-                            "%",
-                        ),
-                        (
-                            "pathEndTipWidth",
-                            "End Tip Width",
-                            style.end_tip_width,
-                            (0., 100.),
-                            "%",
-                        ),
-                    ] {
-                        let current = evaluate::value(&layer, property, self.time())
-                            .ok()
-                            .and_then(|value| value.as_f64())
-                            .unwrap_or(base);
-                        let mut value = current;
-                        let changed = icons::property_columns(
-                            ui,
-                            icons::PROPERTY_ANIMATION_GUTTER,
-                            |ui| self.transform_key_controls(ui, &layer, property),
-                            |ui, width| {
-                                ui.add_sized(
-                                    [width, icons::PROPERTY_ROW_HEIGHT],
-                                    egui::Label::new(label).truncate(),
-                                );
-                            },
-                            |ui| {
-                                let response = ui.add(
-                                    icons::Number::new(&mut value)
-                                        .range(range.0..=range.1)
-                                        .suffix(suffix),
-                                );
-                                response.changed() || response.drag_stopped()
-                            },
-                        );
-                        if changed {
-                            let command = editor::property(
-                                &layer,
-                                property,
-                                serde_json::json!(value),
-                                self.time(),
-                                false,
-                            );
-                            self.apply(vec![command]);
-                        }
-                    }
-                });
-        }
+        if include_shape_style { self.shape_stroke_and_trim_controls(ui, &layer); }
         for i in 0..layer.masks.len() {
             if ui.button(format!("Edit mask {} path", i + 1)).clicked() {
                 self.edit_pen_path(&layer, Some(i));
@@ -1147,10 +1420,10 @@ impl Studio {
     }
     pub(super) fn comp_guides(&mut self, ui: &mut egui::Ui, rect: Rect) {
         let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
-        let stroke = egui::Stroke::new(1., Color32::from_rgba_unmultiplied(230, 230, 230, 150));
+        let guide = &self.ux.prefs.guide_appearance;
         if self.pen.safe {
-            for (inset, label) in [(0.05, "Action"), (0.1, "Title")] {
-                let r = rect.shrink2(rect.size() * inset);
+            let stroke = guide.safe_stroke();
+            for (r, label) in guide.safe_rects(rect).into_iter().zip(["Action", "Title"]) {
                 painter.rect_stroke(r, 0., stroke, egui::StrokeKind::Inside);
                 painter.text(
                     r.left_top() + egui::vec2(4., 3.),
@@ -1161,20 +1434,29 @@ impl Studio {
                 );
             }
         }
-        if self.pen.thirds {
-            for f in [1. / 3., 2. / 3.] {
-                let x = rect.left() + rect.width() * f;
-                let y = rect.top() + rect.height() * f;
-                painter.line_segment(
-                    [egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())],
-                    stroke,
-                );
-                painter.line_segment(
-                    [egui::pos2(rect.left(), y), egui::pos2(rect.right(), y)],
-                    stroke,
-                );
+        super::transport::viewer_thirds(ui, rect, rect, self.pen.thirds, guide.thirds_stroke());
+    }
+    /// Every pen overlay and point hit/input operation uses this same map.
+    /// Keep pen.points in authored source space; never store transformed or
+    /// trimmed geometry in the editable draft. Legacy path/mask tools keep
+    /// their existing layer-only coordinate mapping.
+    fn pen_display_matrix(&self,doc:&Document)->Result<parenting::Matrix,String>{
+        let Some((id,mask))=self.pen.target.as_ref() else{return Ok(parenting::IDENTITY)};
+        let Some(layer)=doc.composition().layers.iter().find(|l|&l.id==id) else{return Ok(parenting::IDENTITY)};
+        let time=self.time();
+        let mut matrix=parenting::world(doc,layer,time).map_err(|e|e.to_string())?;
+        if mask.is_none() && !self.pen.drawing && layer.path_style.is_some(){
+            if let Some(geometry)=layer.source.as_ref().and_then(|id|doc.assets.iter().find(|a|&a.id==id&&a.kind=="shape"))
+                .and_then(|a|a.path_geometry.as_ref()){
+                let affine=aetherflow_headless::shape_contents::source_edit_affine(geometry,layer,layer.render_time.unwrap_or(time))
+                    .map_err(|e|e.to_string())?;
+                matrix=parenting::multiply(matrix,affine);
             }
         }
+        if !matrix.iter().all(|v|v.is_finite()) || parenting::inverse(matrix).is_err(){
+            return Err("Cannot edit path with a non-invertible transform".into());
+        }
+        Ok(matrix)
     }
     pub(super) fn canvas_authoring(
         &mut self,
@@ -1213,6 +1495,9 @@ impl Studio {
             }
             return;
         }
+        if self.alpha.tool != alpha::Tool::Points {
+            self.mask_transform = None;
+        }
         if !matches!(
             self.alpha.tool,
             alpha::Tool::Pen | alpha::Tool::Points | alpha::Tool::Tangent
@@ -1225,13 +1510,10 @@ impl Studio {
             self.pen.drag = None;
         }
         self.sync_pen();
-        let matrix = self
-            .pen
-            .target
-            .as_ref()
-            .and_then(|(id, _)| doc.composition().layers.iter().find(|l| &l.id == id))
-            .map(|l| parenting::world(doc, l, self.time()).unwrap())
-            .unwrap_or(parenting::IDENTITY);
+        let matrix = match self.pen_display_matrix(doc) {
+            Ok(matrix)=>matrix,
+            Err(error)=>{self.cancel_point_drag();self.pen.drag=None;self.status=error;return;}
+        };
         let screen = |point: [f64; 2]| {
             let world = parenting::point(matrix, point);
             rect.min + egui::vec2(world[0] as f32, world[1] as f32) * scale
@@ -1334,15 +1616,10 @@ impl Studio {
                     }
                     egui::Event::PointerMoved(pos) => {
                         if let Some((index, smooth)) = self.pen.drag {
-                            let current = self
-                                .pen
-                                .target
-                                .as_ref()
-                                .and_then(|(id, _)| {
-                                    doc.composition().layers.iter().find(|l| &l.id == id)
-                                })
-                                .map(|l| parenting::world(doc, l, self.time()).unwrap())
-                                .unwrap_or(parenting::IDENTITY);
+                            let current = match self.pen_display_matrix(doc){
+                                Ok(matrix)=>matrix,
+                                Err(error)=>{self.pen.drag=None;self.status=error;return;}
+                            };
                             let p = parenting::point(
                                 parenting::inverse(current).unwrap(),
                                 [
@@ -1395,29 +1672,24 @@ impl Studio {
                 }
             }
         }
+        if self.paint_mask_transform(ui, rect, scale) {
+            return;
+        }
         let current_doc = self.session.snapshot().document;
-        let matrix = self
-            .pen
-            .target
-            .as_ref()
-            .and_then(|(id, _)| {
-                current_doc
-                    .composition()
-                    .layers
-                    .iter()
-                    .find(|l| &l.id == id)
-            })
-            .map(|l| parenting::world(&current_doc, l, self.time()).unwrap())
-            .unwrap_or(parenting::IDENTITY);
+        let matrix = match self.pen_display_matrix(&current_doc){
+            Ok(matrix)=>matrix,
+            Err(error)=>{self.cancel_point_drag();self.pen.drag=None;self.status=error;return;}
+        };
         let screen = |p: [f64; 2]| {
             let w = parenting::point(matrix, p);
             rect.min + egui::vec2(w[0] as f32, w[1] as f32) * scale
         };
-        let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
+        let editing_mask = self.pen.target.as_ref().is_some_and(|(_, mask)| mask.is_some());
+        let clip = if editing_mask { ui.clip_rect() } else { rect.intersect(ui.clip_rect()) };
+        let painter = ui.painter().with_clip_rect(clip);
         let vertices: Vec<_> = self.pen.points.chunks_exact(3).collect();
-        for i in 0..vertices
-            .len()
-            .saturating_sub(if self.pen.drawing { 1 } else { 0 })
+        let closed=!self.pen.drawing&&self.point_path_closed();
+        for i in 0..vertices.len().saturating_sub(if closed {0}else{1})
         {
             let a = vertices[i];
             let b = vertices[(i + 1) % vertices.len()];
@@ -1553,6 +1825,13 @@ fn set_trim_path_closed(doc: &Document, layer_id: &str, closed: bool) -> Result<
     {
         return Ok(next);
     }
+    if next.assets[asset_index].kind=="shape" {
+        let id=aetherflow_headless::shape_contents::isolate_layer_source(&mut next,layer_id,false)
+            .map_err(|e|e.to_string())?.ok_or("Shape layer missing")?;
+        next.assets.iter_mut().find(|a|a.id==id).unwrap().path_geometry.as_mut().unwrap().closed=closed;
+        next.validate().map_err(|e|e.to_string())?;
+        return Ok(next);
+    }
     let references = next
         .compositions
         .iter()
@@ -1598,6 +1877,9 @@ fn commit_path_unvalidated(
         points: points.to_vec(),
     };
     if let Some((id, Some(index))) = target {
+        if next.composition().layers.iter().any(|l| l.id == id && l.kind == "adjustment") {
+            editor::feature(&mut next, "masked-adjustment-layers.v1");
+        }
         editor::feature(
             &mut next,
             aetherflow_headless::mask_animation::FEATURE_IDENTITIES,
@@ -1620,6 +1902,7 @@ fn commit_path_unvalidated(
                 mode: "add".into(),
                 opacity: 1.,
                 feather: 0.,
+                feather_y: None,
                 expansion: 0.,
             });
             aetherflow_headless::mask_animation::ensure_all_ids(layer)
@@ -1627,6 +1910,7 @@ fn commit_path_unvalidated(
         } else {
             layer.masks.get_mut(index).ok_or("Mask missing")?.shape = shape;
         }
+        aetherflow_headless::text_animation::enroll_masks(&mut next);
         return Ok((next, (id, Some(index))));
     }
     let min = [
@@ -1735,12 +2019,23 @@ fn commit_path_unvalidated(
 /// Use the legacy editor's stable-source remapping, then opt the result into
 /// the versioned path source/style contract. Legacy mask/path edits stay legacy
 /// unless the user explicitly creates or converts a Trim Path.
-fn commit_path_stroke(
+pub(super) fn commit_path_stroke(
     doc: &Document,
     points: &[[f64; 2]],
     target: Option<(String, Option<usize>)>,
     closed: bool,
     force_conversion: bool,
+) -> Result<(Document, (String, Option<usize>)), String> {
+    commit_path_stroke_with_kind(doc, points, target, closed, force_conversion, false)
+}
+
+fn commit_path_stroke_with_kind(
+    doc: &Document,
+    points: &[[f64; 2]],
+    target: Option<(String, Option<usize>)>,
+    closed: bool,
+    force_conversion: bool,
+    new_dedicated_shape: bool,
 ) -> Result<(Document, (String, Option<usize>)), String> {
     if target.as_ref().is_some_and(|(_, mask)| mask.is_some()) {
         return commit_path(doc, points, target);
@@ -1764,11 +2059,29 @@ fn commit_path_stroke(
     // New drawings remain legacy Bezier shapes unless the user explicitly
     // chose the Trim Path authoring mode. Existing path sources stay opted in.
     let make_geometry = original_path.is_some() || force_conversion;
+    let source_was_shape = target.as_ref().and_then(|(id, _)| {
+        doc.composition().layers.iter().find(|layer| &layer.id == id)
+    }).and_then(|layer| layer.source.as_ref()).is_some_and(|source| {
+        doc.assets.iter().any(|item| &item.id == source && item.kind == "shape")
+    });
+    let typed_shape = source_was_shape || (target.is_none() && force_conversion && new_dedicated_shape);
+    let mut operators = original_path.map_or_else(Vec::new, |path| path.geometry_modifiers.clone());
     let closed = original_path.map_or(closed, |path| path.closed);
+    let mut detached=None;
+    if source_was_shape {
+        let (id,_)=target.as_ref().unwrap();
+        let mut working=doc.clone();
+        if let Some(source)=aetherflow_headless::shape_contents::isolate_layer_source(&mut working,id,false).map_err(|e|e.to_string())? {
+            let layer=working.composition().layers.iter().find(|l|&l.id==id).unwrap();
+            let geometry=working.assets.iter().find(|a|a.id==source).unwrap().path_geometry.as_ref().unwrap();
+            operators=aetherflow_headless::shape_contents::effective_modifiers(geometry,layer).to_vec();
+        }
+        detached=Some(working);
+    }
     let (mut next, result) = if make_geometry {
-        commit_path_unvalidated(doc, points, target.clone())?
+        commit_path_unvalidated(detached.as_ref().unwrap_or(doc), points, target.clone())?
     } else {
-        commit_path(doc, points, target)?
+        commit_path(doc, points, target.clone())?
     };
     if !make_geometry {
         return Ok((next, result));
@@ -1783,7 +2096,7 @@ fn commit_path_stroke(
         .source
         .clone()
         .ok_or_else(|| "Path source missing".to_string())?;
-    let style = next.composition().layers[layer_index]
+    let mut style = next.composition().layers[layer_index]
         .path_style
         .clone()
         .unwrap_or_else(|| PathStyleV1::new_path_default(closed));
@@ -1817,15 +2130,27 @@ fn commit_path_stroke(
         point[0] += margin;
         point[1] += margin;
     }
-    next.assets
-        .iter_mut()
-        .find(|item| item.id == source_id)
-        .unwrap()
-        .path_geometry = Some(PathGeometryV1 {
+    if typed_shape {
+        let source_min = [0, 1].map(|axis| points.iter().map(|point| point[axis]).fold(f64::INFINITY, f64::min));
+        let delta=[margin-source_min[0],margin-source_min[1]];
+        aetherflow_headless::shape_contents::rebase_operators(&mut operators,delta);
+        if let Some(local)=&mut style.instance_geometry_modifiers {
+            aetherflow_headless::shape_contents::rebase_operators(local,delta);
+        }
+    }
+    let asset = next.assets.iter_mut().find(|item| item.id == source_id).unwrap();
+    if typed_shape {
+        asset.kind = "shape".into();
+    }
+    asset.path_geometry = Some(PathGeometryV1 {
         version: 1,
+        geometry_modifiers: operators,
         closed,
         points: geometry_points,
     });
+    if typed_shape {
+        editor::feature(&mut next, aetherflow_headless::shape_contents::FEATURE);
+    }
     let layer = &mut next.composition_mut().layers[layer_index];
     layer.shape = None;
     layer.path_style = Some(style);
@@ -1833,6 +2158,21 @@ fn commit_path_stroke(
     layer.size[1] += margin * 2.;
     layer.transform.anchor[0] += margin;
     layer.transform.anchor[1] += margin;
+    if typed_shape {
+        for track in &mut layer.tracks{if track.property=="anchor"{for key in &mut track.keys{
+            if let Ok(v)=serde_json::from_value::<[f64;2]>(key.value.clone()){key.value=serde_json::json!([v[0]+margin,v[1]+margin]);}
+        }}}
+        if target.is_none(){
+            let original=next.composition().layers[layer_index].clone();
+            let time=Time{num:0,den:1};
+            if let Ok(Some((min,max)))=aetherflow_headless::shape_contents::layer_bounds(&next,&original,time){
+                let anchor=[(min[0]+max[0])*0.5,(min[1]+max[1])*0.5];
+                let tr=evaluate::transform(&original,time).map_err(|e|e.to_string())?;
+                let p=evaluate::world(anchor,original.position,&tr);
+                let layer=&mut next.composition_mut().layers[layer_index];layer.transform.anchor=anchor;layer.position=p;
+            }
+        }
+    }
     editor::feature(&mut next, "path-strokes.v1");
     next.validate().map_err(|error| error.to_string())?;
     Ok((next, result))
@@ -2144,6 +2484,7 @@ mod tests {
             mode: mode.into(),
             opacity: 1.,
             feather: 0.,
+            feather_y: None,
             expansion: 0.,
         }
     }
@@ -3458,6 +3799,293 @@ mod tests {
     }
 
     #[test]
+    fn shape_contents_add_reorder_bypass_remove_via_native_inspector_controls() {
+        use aetherflow_headless::shape_contents::Operator;
+        let mut studio = studio();
+        let (doc, source, layer) = aetherflow_headless::shape_contents::create_item_layer(
+            &studio.session.snapshot().document, false,
+        ).unwrap();
+        studio.replace_project(doc.clone());
+        studio.select_layer(&layer);
+        let ctx = egui::Context::default();
+        let frame = |studio: &mut Studio, events: Vec<egui::Event>| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(420., 900.))),
+                    events,
+                    ..Default::default()
+                },
+                |root| {
+                    egui::CentralPanel::default().show(root, |ui| {
+                        studio.shape_contents_controls(ui, &source);
+                    });
+                },
+            );
+            output.textures_delta.clear();
+            output
+        };
+        let click = |studio: &mut Studio, pos: egui::Pos2| {
+            for pressed in [true, false] {
+                frame(studio, vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE},
+                ]);
+            }
+            frame(studio, vec![])
+        };
+        let get = |studio: &Studio| {
+            studio.session.snapshot().document.assets.into_iter().find(|a| a.id == source)
+                .unwrap().path_geometry.unwrap()
+        };
+        let original = get(&studio);
+        let output = frame(&mut studio, vec![]);
+        let output = click(&mut studio, text_center(&output, "+ Add Modifier"));
+        let output = click(&mut studio, text_center(&output, "Geometry Transform"));
+        assert_eq!(get(&studio).geometry_modifiers.len(), 1);
+        let output = click(&mut studio, text_center(&output, "+ Add Modifier"));
+        let output = click(&mut studio, text_center(&output, "Trim Path"));
+        let two = get(&studio);
+        assert_eq!(two.geometry_modifiers.len(), 2);
+        assert!(matches!(two.geometry_modifiers[0].operator, Operator::Transform { .. }));
+        assert_eq!(two.points, original.points);
+        let widget = text_center(&output, "Down");
+        let output = click(&mut studio, widget);
+        let reordered = get(&studio);
+        assert_eq!(reordered.geometry_modifiers[0].id, two.geometry_modifiers[1].id);
+        assert_eq!(reordered.geometry_modifiers[1].id, two.geometry_modifiers[0].id);
+        let output = click(&mut studio, text_center(&output, "Enabled"));
+        assert!(!get(&studio).geometry_modifiers[0].enabled);
+        click(&mut studio, text_center(&output, "Remove"));
+        assert_eq!(get(&studio).geometry_modifiers.len(), 1);
+        studio.history(false);
+        assert_eq!(get(&studio).geometry_modifiers.len(), 2);
+        assert!(!get(&studio).geometry_modifiers[0].enabled);
+        studio.history(false);
+        assert_eq!(get(&studio), reordered);
+        studio.history(false);
+        assert_eq!(get(&studio), two);
+    }
+
+    #[test]
+    fn native_shape_modifier_key_diamond_and_numeric_edit_at_playhead() {
+        use aetherflow_headless::shape_contents::{self as contents,Operator};
+        let mut studio=studio();
+        let (mut doc,source,layer)=contents::create_item_layer(&studio.session.snapshot().document,false).unwrap();
+        contents::append_modifier(doc.assets.iter_mut().find(|a|a.id==source).unwrap().path_geometry.as_mut().unwrap(),Operator::trim());
+        studio.replace_project(doc);studio.select_layer(&layer);
+        let ctx=egui::Context::default();ctx.all_styles_mut(|s|s.animation_time=0.);
+        let frame=|studio:&mut Studio,events:Vec<egui::Event>|{
+            let mut out=ctx.run_ui(egui::RawInput{screen_rect:Some(Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(580.,900.))),events,..Default::default()},|root|{
+                egui::CentralPanel::default().show(root,|ui|studio.shape_contents_controls(ui,&source));
+            });out.textures_delta.clear();out
+        };
+        let click=|studio:&mut Studio,pos:egui::Pos2|{
+            for pressed in [true,false]{frame(studio,vec![egui::Event::PointerMoved(pos),egui::Event::PointerButton{pos,button:egui::PointerButton::Primary,pressed,modifiers:egui::Modifiers::NONE}]);}
+            frame(studio,vec![])
+        };
+        let get=|studio:&Studio|studio.session.snapshot().document.assets.into_iter().find(|a|a.id==source).unwrap().path_geometry.unwrap();
+        frame(&mut studio,vec![]);let out=frame(&mut studio,vec![]);
+        let end=text_center(&out,"End");
+        click(&mut studio,text_center_near_y(&out,"◇",end.y));
+        let first=get(&studio);assert_eq!(first.geometry_modifiers[0].track("end").unwrap().keys.len(),1);
+        studio.frame=12;let out=frame(&mut studio,vec![]);
+        let field=number_center(&ctx,&out,"End");
+        click(&mut studio,field);
+        frame(&mut studio,vec![egui::Event::Text("50".into())]);
+        frame(&mut studio,vec![number_key(egui::Key::Enter)]);
+        let second=get(&studio);let track=second.geometry_modifiers[0].track("end").unwrap();
+        assert_eq!(track.keys.len(),2);assert_eq!(track.keys[1].value,serde_json::json!(50.0));
+        assert_eq!(second.geometry_modifiers[0].id,first.geometry_modifiers[0].id);
+        assert_eq!(second.points,first.points);
+        let saved=studio.session.snapshot().document;
+        assert_eq!(Document::parse(&saved.serialize().unwrap()).unwrap(),saved);
+        studio.session.undo(studio.session.revision()).unwrap();assert_eq!(get(&studio),first);
+        studio.session.redo(studio.session.revision()).unwrap();assert_eq!(get(&studio),second);
+    }
+
+    #[test]
+    fn native_shape_instance_key_authoring_updates_only_selected_layer_and_reveals_timeline() {
+        use aetherflow_headless::shape_contents::{self as contents,Operator};
+        let mut studio=studio();
+        let (mut doc,source,layer)=contents::create_item_layer(&studio.session.snapshot().document,false).unwrap();
+        contents::append_modifier(doc.assets.iter_mut().find(|a|a.id==source).unwrap().path_geometry.as_mut().unwrap(),Operator::trim());
+        let (other,Command::ReplaceDocument{document:doc})=editor::centered_instance(&doc,&source).unwrap() else{panic!()};
+        let baseline=doc.clone();
+        studio.replace_project(doc);studio.select_layer(&layer);
+        studio.time_view.zoom=3.;
+        let ctx=egui::Context::default();ctx.all_styles_mut(|s|s.animation_time=0.);
+        let frame=|studio:&mut Studio,events:Vec<egui::Event>|{
+            let mut out=ctx.run_ui(egui::RawInput{screen_rect:Some(Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(580.,900.))),events,..Default::default()},|root|{
+                egui::CentralPanel::default().show(root,|ui|{
+                    let doc=studio.session.snapshot().document;
+                    let selected_source=doc.composition().layers.iter().find(|l|l.id==layer).unwrap().source.clone().unwrap();
+                    studio.shape_contents_instance_controls(ui,&selected_source,&layer);
+                });
+            });out.textures_delta.clear();out
+        };
+        let click=|studio:&mut Studio,pos:egui::Pos2|{
+            for pressed in [true,false]{frame(studio,vec![egui::Event::PointerMoved(pos),egui::Event::PointerButton{pos,button:egui::PointerButton::Primary,pressed,modifiers:egui::Modifiers::NONE}]);}
+            frame(studio,vec![])
+        };
+        let get=|studio:&Studio|studio.session.snapshot().document.composition().layers.iter().find(|l|l.id==layer).unwrap().path_style.as_ref().unwrap().instance_geometry_modifiers.clone().unwrap();
+        frame(&mut studio,vec![]);let out=frame(&mut studio,vec![]);
+        let end=text_center(&out,"End");
+        click(&mut studio,text_center_near_y(&out,"◇",end.y));
+        let first=get(&studio);assert_eq!(first[0].track("end").unwrap().keys.len(),1);
+        studio.frame=12;let out=frame(&mut studio,vec![]);
+        let field=number_center(&ctx,&out,"End");
+        click(&mut studio,field);
+        frame(&mut studio,vec![egui::Event::Text("50".into())]);
+        frame(&mut studio,vec![number_key(egui::Key::Enter)]);
+        let second=get(&studio);let track=second[0].track("end").unwrap();
+        assert_eq!(track.keys.len(),2);assert_eq!(track.keys[1].value,serde_json::json!(50.0));
+        assert_eq!(second[0].id,first[0].id);
+        let saved=studio.session.snapshot().document;
+        assert_eq!(saved.assets.len(),baseline.assets.len()+1,"one layer-owned source fork; no repeated copies");
+        assert_eq!(saved.assets.iter().find(|a|a.id==source),baseline.assets.iter().find(|a|a.id==source),"original Project source unchanged");
+        assert!(saved.composition().layers.iter().find(|l|l.id==other).unwrap().path_style.as_ref().unwrap().instance_geometry_modifiers.is_none());
+        assert!(studio.expanded_layers.contains(&layer));assert_eq!(studio.timeline_property_filter(&layer),"animated");
+        assert_eq!(studio.time_view.zoom,3.);assert_eq!(studio.selected,layer);
+        assert_eq!(Document::parse(&saved.serialize().unwrap()).unwrap(),saved);
+        studio.session.undo(studio.session.revision()).unwrap();assert_eq!(get(&studio),first);
+        studio.session.redo(studio.session.revision()).unwrap();assert_eq!(get(&studio),second);
+    }
+
+    #[test]
+    fn edit_path_overlay_respects_open_line_and_trimmed_l_without_triangle() {
+        use aetherflow_headless::shape_contents::{self as contents,Operator};
+        let (mut s,ctx)=(studio(),egui::Context::default());
+        for anchors in [vec![[25.,30.],[125.,30.]],vec![[25.,30.],[125.,30.],[125.,130.]]] {
+            let points:Vec<_>=anchors.iter().copied().flat_map(|p|[p;3]).collect();
+            let (mut doc,(id,_))=commit_path_stroke_with_kind(&editor::blank(),&points,None,false,true,true).unwrap();
+            let source=doc.composition().layers.iter().find(|l|l.id==id).unwrap().source.clone().unwrap();
+            let geometry=doc.assets.iter_mut().find(|a|a.id==source).unwrap().path_geometry.as_mut().unwrap();
+            if anchors.len()==3 {
+                contents::append_modifier(geometry,Operator::trim());
+                geometry.geometry_modifiers[0].edit_scalar("end",Time::new(0,1).unwrap(),50.,false).unwrap();
+            }
+            let authored=geometry.points.clone();doc.validate().unwrap();
+            s.replace_project(doc.clone());s.select_layer(&id);
+            let before=s.session.snapshot().document;
+            let layer=s.layer().unwrap();s.edit_pen_path(&layer,None);
+            assert_eq!(s.pen.points,authored);assert!(!s.point_path_closed());
+            let mut out=ctx.run_ui(egui::RawInput{screen_rect:Some(Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(240.,240.))),..Default::default()},|ui|{
+                let d=s.session.snapshot().document;
+                s.canvas_authoring(ui,&d,Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(240.,240.)),1.);
+            });
+            fn curve_count(shape:&egui::Shape)->usize{
+                match shape{egui::Shape::Path(p) if p.points.len()==33=>1,egui::Shape::Vec(children)=>children.iter().map(curve_count).sum(),_=>0}
+            }
+            assert_eq!(out.shapes.iter().map(|shape|curve_count(&shape.shape)).sum::<usize>(),anchors.len()-1,"actual open curve overlay: no false closing edge");
+            out.textures_delta.clear();
+            assert_eq!(s.session.snapshot().document,before,"opening path editor must not mutate geometry");
+        }
+        // A real closed contour keeps its closing segment.
+        let anchors=[[25.,30.],[125.,30.],[125.,130.]];
+        let points:Vec<_>=anchors.into_iter().flat_map(|p|[p;3]).collect();
+        let (doc,(id,_))=commit_path_stroke_with_kind(&editor::blank(),&points,None,true,true,true).unwrap();
+        s.replace_project(doc);s.select_layer(&id);let layer=s.layer().unwrap();s.edit_pen_path(&layer,None);
+        assert!(s.point_path_closed());
+    }
+
+    #[test]
+    fn edit_path_transform_overlay_and_pointer_drag_match_rendered_coordinate_space(){
+        use aetherflow_headless::shape_contents::{self as contents,Operator};
+        let points:Vec<_>=[[20.,25.],[90.,25.],[90.,95.]].into_iter().flat_map(|p|[p;3]).collect();
+        let (mut doc,(id,_))=commit_path_stroke_with_kind(&editor::blank(),&points,None,false,true,true).unwrap();
+        let source=doc.composition().layers.iter().find(|l|l.id==id).unwrap().source.clone().unwrap();
+        let geometry=doc.assets.iter_mut().find(|a|a.id==source).unwrap().path_geometry.as_mut().unwrap();
+        contents::append_modifier(geometry,Operator::Trim{start:0.,end:75.,offset:0.});
+        // Scale X=2 stretches the first leg; rotation after trim moves both
+        // visible and untrimmed authored controls together.
+        let anchor=geometry.points[0];
+        contents::append_modifier(geometry,Operator::Transform{anchor,offset:[0.;2],scale:[2.,1.],rotation:0.});
+        let authored=geometry.points.clone();
+        doc.validate().unwrap();
+        let mut s=studio();s.replace_project(doc.clone());s.select_layer(&id);
+        let layer=s.layer().unwrap();s.edit_pen_path(&layer,None);
+        let before=s.session.snapshot().document;
+        let world=parenting::world(&before,&layer,s.time()).unwrap();
+        let expected=|p:[f64;2]|parenting::point(world,[anchor[0]+2.*(p[0]-anchor[0]),p[1]]);
+        let to_pos=|p:[f64;2]|egui::pos2(p[0] as f32,p[1] as f32);
+        let corner=to_pos(expected(authored[3]));let end=to_pos(expected(authored[6]));
+        assert!(corner.x<220. && end.y<220.);
+        let ctx=egui::Context::default();
+        let mut out=ctx.run_ui(egui::RawInput{screen_rect:Some(Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(240.,240.))),..Default::default()},|ui|{
+            let d=s.session.snapshot().document;s.canvas_authoring(ui,&d,Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(240.,240.)),1.);
+        });
+        fn curves(shape:&egui::Shape,out:&mut Vec<Vec<egui::Pos2>>){
+            match shape{egui::Shape::Path(p) if p.points.len()==33=>out.push(p.points.clone()),egui::Shape::Vec(children)=>for child in children{curves(child,out)},_=>{}}
+        }
+        let mut path_lines=vec![];for shape in &out.shapes{curves(&shape.shape,&mut path_lines);}
+        assert_eq!(path_lines.len(),2);
+        assert!(path_lines[0].last().unwrap().distance(corner)<0.1);
+        assert!(path_lines[1][0].distance(corner)<0.1);
+        assert!(path_lines[1].last().unwrap().distance(end)<0.1);
+        out.textures_delta.clear();
+        assert_eq!(s.pen.points,authored);assert_eq!(s.session.snapshot().document,before);
+        // Drag the actual transformed corner by 20px horizontally: source
+        // delta must be exactly 10px under ScaleX 2, not 20px or a world jump.
+        let destination=corner+egui::vec2(20.,0.);
+        input(&mut s,&ctx,vec![egui::Event::PointerMoved(corner),button(corner,true)]);
+        input(&mut s,&ctx,vec![egui::Event::PointerMoved(destination)]);
+        input(&mut s,&ctx,vec![button(destination,false)]);
+        let after=s.session.snapshot().document;
+        let selected=after.composition().layers.iter().find(|l|l.id==id).unwrap();
+        let edited=after.assets.iter().find(|a|Some(&a.id)==selected.source.as_ref()).unwrap().path_geometry.as_ref().unwrap();
+        let m=parenting::multiply(parenting::world(&after,selected,s.time()).unwrap(),contents::source_edit_affine(edited,selected,s.time()).unwrap());
+        let actual=to_pos(parenting::point(m,edited.points[3]));
+        assert!(actual.distance(destination)<0.1,"drag inverse and post-edit rebase must preserve exact screen endpoint");
+        assert!((edited.points[3][0]-edited.points[0][0]-(authored[3][0]-authored[0][0]+10.)).abs()<0.01);
+        assert_eq!(edited.geometry_modifiers.len(),2);
+        assert_eq!(Document::parse(&after.serialize().unwrap()).unwrap(),after);
+        s.history(false);assert_eq!(s.session.snapshot().document,before);
+    }
+
+    #[test]
+    fn new_dedicated_pen_line_pivot_is_centered_without_moving_authored_stroke() {
+        let points:Vec<_>=[[20.,30.],[120.,30.]].into_iter().flat_map(|p|[p;3]).collect();
+        let (doc,(id,_))=commit_path_stroke_with_kind(&editor::blank(),&points,None,false,true,true).unwrap();
+        let l=doc.composition().layers.iter().find(|l|l.id==id).unwrap();let t=Time{num:0,den:1};
+        let (min,max)=aetherflow_headless::shape_contents::layer_bounds(&doc,l,t).unwrap().unwrap();
+        let center=[(min[0]+max[0])*0.5,(min[1]+max[1])*0.5];
+        assert_eq!(l.transform.anchor,center);
+        assert!((l.position[0]-70.).abs()<0.01&&(l.position[1]-30.).abs()<0.01,"{:?}",l.position);
+        assert!(max[1]-min[1]<=2.01);
+        assert!((max[0]-min[0]-102.).abs()<0.05);
+    }
+
+    #[test]
+    fn shape_item_canvas_picking_uses_evaluated_shared_geometry_bounds() {
+        use aetherflow_headless::shape_contents::{self as contents, Operator};
+        let mut studio = studio();
+        let (mut doc, source, layer) = contents::create_item_layer_at(
+            &studio.session.snapshot().document, false, [20., 30.], [50., 50.],
+        ).unwrap();
+        let geometry = doc.assets.iter_mut().find(|a| a.id == source).unwrap().path_geometry.as_mut().unwrap();
+        contents::append_modifier(geometry, Operator::Transform {
+            anchor: [0., 0.], offset: [80., 0.], scale: [1., 1.], rotation: 0.,
+        });
+        studio.replace_project(doc.clone());
+        let selected = doc.composition().layers.iter().find(|l| l.id == layer).unwrap();
+        assert!(studio.hit_layer(&doc, selected, [125., 45.]));
+        assert!(!studio.hit_layer(&doc, selected, [45., 45.]));
+    }
+
+    #[test]
+    fn pen_creation_keeps_legacy_trim_path_3d_plane_and_dedicated_shape_distinct() {
+        let before = studio().session.snapshot().document;
+        let (legacy, (layer, _)) = commit_path_stroke(&before, &curve(), None, false, true).unwrap();
+        let instance = legacy.composition().layers.iter().find(|l| l.id == layer).unwrap();
+        assert_eq!(legacy.assets.iter().find(|a| Some(&a.id) == instance.source.as_ref()).unwrap().kind, "solid");
+        assert!(aetherflow_headless::scene3d::toggle(&legacy, &[layer], true).is_ok());
+        let (dedicated, (layer, _)) = commit_path_stroke_with_kind(&before, &curve(), None, false, true, true).unwrap();
+        let instance = dedicated.composition().layers.iter().find(|l| l.id == layer).unwrap();
+        assert_eq!(dedicated.assets.iter().find(|a| Some(&a.id) == instance.source.as_ref()).unwrap().kind, "shape");
+        assert!(aetherflow_headless::scene3d::toggle(&dedicated, &[layer], true).is_err());
+    }
+
+    #[test]
     fn new_open_trim_path_authoring_is_undoable_and_round_trips() {
         let mut s = studio();
         let before = s.session.snapshot().document;
@@ -3488,11 +4116,21 @@ mod tests {
         );
 
         s.replace_project(created.clone());
-        assert_eq!(s.session.snapshot().document, created);
+        let filed = s.session.snapshot().document;
+        // The pre-existing editor transaction now files generated sources
+        // in Assets. Validate that metadata rather than assuming raw helper
+        // output is byte-identical to the complete artist transaction.
+        let source = layer.source.as_deref().unwrap();
+        let folders = aetherflow_headless::project_folders::project_folders(&filed).unwrap();
+        assert!(folders.folders.iter().any(|folder| folder.name == "Assets"
+            && folders.memberships.get(source) == Some(&folder.id)));
+        let mut creative = filed.clone();
+        creative.extensions.remove(aetherflow_headless::project_folders::PROJECT_BROWSER_EXTENSION);
+        assert_eq!(creative, created);
         s.history(false);
         assert_eq!(s.session.snapshot().document, before);
         s.history(true);
-        assert_eq!(s.session.snapshot().document, created);
+        assert_eq!(s.session.snapshot().document, filed);
     }
 
     #[test]
@@ -4589,6 +5227,37 @@ mod tests {
             3
         );
         assert_eq!(studio.pen.target, Some((layer_id.clone(), Some(1))));
+    }
+
+    #[test]
+    fn mask_occlusion_toggle_preserves_mode_and_animation_single_undo() {
+        let mut document=editor::blank();let layer_id=document.composition().layers[0].id.clone();
+        let mut first=test_mask(Shape{kind:"rectangle".into(),points:vec![[20.,20.],[80.,80.]]},"difference");first.id=Some("blocker".into());first.name=Some("Blocker".into());
+        let mut other=test_mask(Shape{kind:"rectangle".into(),points:vec![[90.,90.],[150.,150.]]},"add");other.id=Some("screen".into());other.name=Some("Screen".into());
+        document.composition_mut().layers[0].masks=vec![first,other];
+        for feature in ["shape-masks.v1",aetherflow_headless::mask_animation::FEATURE_IDENTITIES]{editor::feature(&mut document,feature);}
+        document.validate().unwrap();let mut studio=studio();studio.replace_project(document);studio.select_layer(&layer_id);
+        let ctx=egui::Context::default();ctx.all_styles_mut(|s|s.animation_time=0.);
+        let before=studio.session.snapshot().document;
+        let out=mask_controls_frame(&mut studio,&ctx,vec![]);
+        let text=text_center(&out,"Blocker · rectangle");
+        let font=egui::TextStyle::Button.resolve(&ctx.style_of(ctx.theme()));
+        let w=ctx.fonts_mut(|fonts|fonts.layout_no_wrap("Blocker · rectangle".into(),font,Color32::WHITE).size().x);
+        let disclosure=egui::pos2(text.x-w*0.5-14.,text.y);
+        click_mask_control(&mut studio,&ctx,disclosure,false);
+        let out=mask_controls_frame(&mut studio,&ctx,vec![]);
+        click_mask_control(&mut studio,&ctx,text_center(&out,"Occlusion"),false);
+        let changed=studio.session.snapshot().document;let l=changed.composition().layers.iter().find(|l|l.id==layer_id).unwrap();
+        assert!(l.masks[0].is_occlusion());assert_eq!(l.masks[0].ordinary_mode(),"difference");
+        let old=before.composition().layers.iter().find(|l|l.id==layer_id).unwrap();
+        assert_eq!(l.masks[1],old.masks[1]);assert_eq!(l.tracks,old.tracks);
+        assert_eq!(Document::parse(&changed.serialize().unwrap()).unwrap(),changed);
+        studio.session.undo(studio.session.revision()).unwrap();assert_eq!(studio.session.snapshot().document,before);
+        studio.session.redo(studio.session.revision()).unwrap();assert_eq!(studio.session.snapshot().document,changed);
+        let out=mask_controls_frame(&mut studio,&ctx,vec![]);
+        click_mask_control(&mut studio,&ctx,text_center(&out,"Occlusion"),false);
+        let restored=studio.session.snapshot().document;
+        assert_eq!(restored.composition().layers.iter().find(|l|l.id==layer_id).unwrap().masks,old.masks);
     }
 
     #[test]

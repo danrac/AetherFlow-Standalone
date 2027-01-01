@@ -1,5 +1,7 @@
 use super::*;
 use std::collections::{BTreeMap, VecDeque};
+#[path = "approved_delivery.rs"]
+mod delivery;
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct QueuedRender {
     #[serde(default = "queue_enabled")]
@@ -14,12 +16,35 @@ pub struct QueuedRender {
     pub codec: movie::Codec,
     #[serde(default = "queue_enabled")]
     pub keep_sequence: bool,
+    #[serde(default)]
+    pub conform_originals: bool,
+    #[serde(skip)]
+    pub(super) delivery: Option<Arc<delivery::Locked>>,
 }
+struct FinalStage(PathBuf);
+impl Drop for FinalStage {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn final_stage(destination: &std::path::Path) -> Result<FinalStage, String> {
+    let parent = destination
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .ok_or("Final output needs an existing destination folder")?;
+    let stage = parent.join(format!(".afs-final-{}", uuid::Uuid::new_v4().simple()));
+    std::fs::create_dir(&stage).map_err(|e| e.to_string())?;
+    Ok(FinalStage(stage))
+}
+
 fn queue_enabled() -> bool {
     true
 }
 #[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct RenderDefaults {
+    #[serde(default)]
+    pub color_profile: aetherflow_headless::color_finishing::OutputProfile,
     #[serde(default)]
     pub image_format: export::ImageFormat,
     pub folder: PathBuf,
@@ -35,6 +60,7 @@ impl Default for RenderDefaults {
                 .unwrap_or_else(std::env::temp_dir)
                 .join("Desktop"),
             image_format: export::ImageFormat::Png8,
+            color_profile: Default::default(),
             movie: true,
             codec: movie::Codec::Prores4444,
             keep_sequence: false,
@@ -43,6 +69,8 @@ impl Default for RenderDefaults {
 }
 #[derive(Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct OutputPreset {
+    #[serde(default)]
+    color_profile: aetherflow_headless::color_finishing::OutputProfile,
     codec: Option<movie::Codec>,
     image_format: export::ImageFormat,
     keep_sequence: bool,
@@ -51,6 +79,7 @@ impl OutputPreset {
     fn from_job(item: &QueuedRender) -> Self {
         Self {
             codec: item.movie.then_some(item.codec),
+            color_profile: aetherflow_headless::color_finishing::output(&item.document),
             image_format: export::image_format(&item.document),
             keep_sequence: item.movie && item.keep_sequence,
         }
@@ -63,6 +92,7 @@ impl OutputPreset {
         }
         item.keep_sequence = self.keep_sequence;
         export::set_image_format(&mut item.document, self.image_format);
+        let _=aetherflow_headless::color_finishing::set_output(&mut item.document,self.color_profile);
     }
 
     fn label(self) -> &'static str {
@@ -90,6 +120,10 @@ pub struct Alpha {
     pub panel_drag: Option<(String, egui::Pos2, egui::Pos2, Vec2, bool)>,
     pub tool: Tool,
     pub last_path_tool: Option<Tool>,
+    pub last_shape_icon: Option<icons::Icon>,
+    /// The explicit Shape dropdown creates a source even on a selected layer;
+    /// the legacy rectangle/ellipse mask tools and Q shortcut retain their route.
+    pub shape_draw_item: bool,
     pub project_search: String,
     pub project_filter: String,
     pub project_folder_filter: String,
@@ -115,6 +149,8 @@ pub struct Alpha {
     item_marks_session: Option<u64>,
     pub item_layer: Option<(String, String)>,
     pub item_navigation: super::view_navigation::Navigation,
+    item_orbit: ItemOrbit,
+    item_channel:aetherflow_headless::gpu_display::DisplayChannel,
     pub item_key: Option<ItemKey>,
     pub item_pending: Option<mpsc::Receiver<ItemResult>>,
     pub item_pending_key: Option<ItemKey>,
@@ -125,6 +161,7 @@ pub struct Alpha {
     pub queue_open: bool,
     pub queue_running: bool,
     pub output_preset_name: String,
+    delivery: delivery::State,
     pub render_history: Vec<(PathBuf, String)>,
 }
 #[derive(Clone, Copy, Debug, Default)]
@@ -148,6 +185,43 @@ impl ItemMarks {
     fn range(self, last: i64) -> (i64, i64) {
         let first = self.first.unwrap_or(0).clamp(0, last);
         (first, self.last.unwrap_or(last).clamp(first, last))
+    }
+}
+
+fn viewer_transport_next(frame: i64, last: i64, ready: bool) -> Option<i64> {
+    (ready && frame < last).then(|| frame + 1)
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct ViewerTransportRange {
+    pub first: i64,
+    pub last: i64,
+    pub source_origin: Time,
+}
+
+impl ViewerTransportRange {
+    pub(super) fn for_layer(comp: &aetherflow_headless::document::Composition, layer: &Layer) -> Option<Self> {
+        let frame_count = evaluate::frame_count(comp).ok()?;
+        let fps = comp.fps.seconds();
+        let to_frame = |time: Time| {
+            let n = i128::from(time.num) * i128::from(comp.fps.num);
+            let d = i128::from(time.den) * i128::from(comp.fps.den);
+            i64::try_from(-(-n).div_euclid(d)).ok()
+        };
+        let (first, end, source_origin) = if let Some(timing) = &layer.timing {
+            (to_frame(timing.in_point)?.max(0), to_frame(timing.out_point)?.min(frame_count), timing.start)
+        } else {
+            (0, frame_count, Time::new(0, 1).ok()?)
+        };
+        (fps.is_finite() && fps > 0. && end > first).then_some(Self {first, last: end - 1, source_origin})
+    }
+    fn source_mark(self, viewer_frame: i64, viewer_rate: Time, mark_rate: Time) -> i64 {
+        ((viewer_frame as f64 / viewer_rate.seconds() - self.source_origin.seconds())
+            * mark_rate.seconds() + 1e-9).floor().max(0.) as i64
+    }
+    fn viewer_mark(self, source_frame: i64, viewer_rate: Time, mark_rate: Time) -> i64 {
+        (((source_frame as f64 / mark_rate.seconds() + self.source_origin.seconds())
+            * viewer_rate.seconds() - 1e-9).ceil() as i64).clamp(self.first, self.last)
     }
 }
 
@@ -214,6 +288,193 @@ pub enum Tool {
     Orbit,
 }
 
+fn item_channel_tools(ui:&mut egui::Ui,channel:&mut aetherflow_headless::gpu_display::DisplayChannel){
+    use aetherflow_headless::gpu_display::DisplayChannel::*;
+    egui::ComboBox::from_id_salt("item-display-channel").selected_text(channel.label()).width(48.).show_ui(ui,|ui|{
+        for c in [Rgb,Red,Green,Blue,Alpha]{ui.selectable_value(channel,c,c.label());}
+    }).response.on_hover_text("Display only · inspect straight color or alpha coverage");
+}
+
+/// Independent view state. No camera or mesh command is sent to Session.
+#[derive(Clone,Copy,Debug,PartialEq)]
+pub(super) struct ItemOrbit { pub(super) yaw:f64,pitch:f64,dolly:f64,light_angle:f64,light_intensity:f64,light_color:[f64;3],pub(super) shaded:bool,pub(super) wireframe:bool,drag:Option<(egui::Pos2,egui::PointerButton)> }
+impl Default for ItemOrbit {fn default()->Self{Self{yaw:25.,pitch:15.,dolly:1.,light_angle:330.,light_intensity:1.7,light_color:[1.;3],shaded:true,wireframe:false,drag:None}}}
+impl ItemOrbit {
+    pub(super) fn reset_camera(&mut self){let (shaded,wireframe,light_angle,light_intensity,light_color)=(self.shaded,self.wireframe,self.light_angle,self.light_intensity,self.light_color);*self=Self{shaded,wireframe,light_angle,light_intensity,light_color,..Self::default()};}
+    fn reset_light(&mut self){let defaults=Self::default();self.light_angle=defaults.light_angle;self.light_intensity=defaults.light_intensity;self.light_color=defaults.light_color;}
+    fn inspection_light(self)->aetherflow_headless::lighting::Light{
+        aetherflow_headless::lighting::Light{direction:self.light_direction(),ambient:0.3,intensity:self.light_intensity,color:self.light_color,..Default::default()}
+    }
+    #[cfg(test)]
+    pub(super) fn with_test_light(mut self,angle:f64)->Self{self.light_angle=angle;self}
+    pub(super) fn key(self)->String{format!("|orbit:{:x}:{:x}:{:x}:{:x}:{:x}:{:x}:{:x}:{:x}:{}:{}",self.yaw.to_bits(),self.pitch.to_bits(),self.dolly.to_bits(),self.light_angle.to_bits(),self.light_intensity.to_bits(),self.light_color[0].to_bits(),self.light_color[1].to_bits(),self.light_color[2].to_bits(),self.shaded,self.wireframe)}
+    fn light_direction(self)->[f64;3]{
+        // Fixed 35-degree elevation; azimuth is world-space, independent of
+        // the editor camera's yaw, pitch or distance.
+        let angle=icons::wrapped_degrees(self.light_angle).to_radians();
+        let (sin,cos)=angle.sin_cos();
+        let (up,horizontal)=35_f64.to_radians().sin_cos();
+        [sin*horizontal,-up,cos*horizontal]
+    }
+    pub(super) fn light_control(&mut self,ui:&mut egui::Ui){
+        let (rect,icon)=ui.allocate_exact_size(egui::vec2(18.,21.),egui::Sense::click());
+        icons::paint(ui,rect,icons::Icon::InspectionLight,Color32::from_gray(178));
+        icon.widget_info(||egui::WidgetInfo::labeled(egui::WidgetType::Label,true,"Reset inspection light"));
+        if icon.clicked(){self.reset_light();ui.ctx().request_repaint();}
+        icon.on_hover_text("Inspection light · click to reset angle, intensity and tint");
+        let mut angle=self.light_angle;
+        let response=ui.add(icons::Number::new(&mut angle).wrap_degrees().speed(1.).suffix("°").fixed_width(56.));
+        if response.hovered(){
+            let delta=ui.input_mut(|input|{let delta=input.smooth_scroll_delta.y;input.smooth_scroll_delta.y=0.;delta});
+            angle=icons::wrapped_degrees(angle+f64::from(delta)*0.25);
+        }
+        if angle.is_finite()&&angle!=self.light_angle {
+            self.light_angle=icons::wrapped_degrees(angle);
+            ui.ctx().request_repaint();
+        }
+        #[cfg(test)]
+        ui.data_mut(|data|data.insert_temp(egui::Id::new("item-inspection-light-angle-rect"),response.rect));
+        response.widget_info(||egui::WidgetInfo::labeled(egui::WidgetType::DragValue,true,format!("Inspection light angle: {:.1}°",angle)));
+        response.on_hover_text("Inspection light angle · drag, type, or scroll");
+        let mut intensity=self.light_intensity;
+        let response=ui.add(icons::Number::new(&mut intensity).range(0. ..=100.).speed(0.01).fixed_width(48.));
+        if intensity.is_finite()&&intensity!=self.light_intensity{self.light_intensity=intensity.clamp(0.,100.);ui.ctx().request_repaint();}
+        #[cfg(test)]ui.data_mut(|d|d.insert_temp(egui::Id::new("item-inspection-light-intensity-rect"),response.rect));
+        response.widget_info(||egui::WidgetInfo::labeled(egui::WidgetType::DragValue,true,format!("Inspection light intensity: {:.2}",self.light_intensity)));
+        response.on_hover_text("Inspection light intensity · direct key light, 0–100 · preview only");
+        let mut rgb=self.light_color.map(|v|v as f32);
+        let response=ui.color_edit_button_rgb(&mut rgb);
+        if response.changed()&&rgb.iter().all(|v|v.is_finite()){self.light_color=rgb.map(|v|f64::from(v.clamp(0.,1.)));ui.ctx().request_repaint();}
+        #[cfg(test)]ui.data_mut(|d|d.insert_temp(egui::Id::new("item-inspection-light-color-rect"),response.rect));
+        response.widget_info(||egui::WidgetInfo::labeled(egui::WidgetType::Button,true,"Inspection light color"));
+        response.on_hover_text("Inspection light color · preview only");
+    }
+    pub(super) fn dragging(&self)->bool{self.drag.is_some()}
+    pub(super) fn interact(&mut self,ui:&egui::Ui,viewport:Rect)->bool{
+        let old=(self.yaw,self.pitch,self.dolly);
+        let ctx=ui.ctx();
+        if ctx.pointer_hover_pos().is_some_and(|p|viewport.contains(p)&&ctx.layer_id_at(p)==Some(ui.layer_id())){
+            let delta=ctx.input_mut(|i|{let d=i.smooth_scroll_delta.y;i.smooth_scroll_delta=Vec2::ZERO;d});
+            self.dolly=(self.dolly*(-f64::from(delta)*0.003).exp()).clamp(0.35,5.);
+        }
+        for e in ctx.input(|i|i.events.clone()) { match e {
+            egui::Event::PointerButton{pos,button,pressed:true,..} if viewport.contains(pos)&&ctx.layer_id_at(pos)==Some(ui.layer_id())&&matches!(button,egui::PointerButton::Primary|egui::PointerButton::Secondary)=>self.drag=Some((pos,button)),
+            egui::Event::PointerMoved(p)=>if let Some((prior,button))=self.drag{let d=p-prior;self.yaw=(self.yaw-f64::from(d.x)*0.3).rem_euclid(360.);self.pitch=(self.pitch+f64::from(d.y)*0.3).clamp(-89.,89.);self.drag=Some((p,button));},
+            egui::Event::PointerButton{button,pressed:false,..} if self.drag.is_some_and(|(_,b)|b==button)=>self.drag=None,
+            egui::Event::WindowFocused(false)=>self.drag=None,
+            _=>(),
+        }}
+        if self.drag.is_some_and(|(_,button)|!ctx.input(|i|i.pointer.button_down(button))){self.drag=None;}
+        if self.drag.is_some(){ctx.set_cursor_icon(egui::CursorIcon::Grabbing);}
+        old!=(self.yaw,self.pitch,self.dolly)
+    }
+}
+
+/// Prefer a valid, authored native instance of this Project source. Its
+/// scene pixels, graph binding, source geometry and displacement scale remain
+/// exactly as authored; all other objects/lights are hidden in a disposable clone.
+fn item_mesh_scene(doc:&Document,id:&str,orbit:ItemOrbit)->Result<(Document,Time),String>{
+    use aetherflow_headless::{editor_camera,lighting,scene3d};
+    let matching=|c:&aetherflow_headless::document::Composition|c.layers.iter().find(|l|l.source.as_deref()==Some(id)&&l.scene_3d&&l.object_transform.is_some()).map(|l|l.id.clone());
+    let selected=(!aetherflow_headless::glb_import::has_assembly(doc,id)).then(||matching(doc.composition()).map(|l|(doc.composition().id.clone(),l)).or_else(||doc.compositions.iter().find_map(|c|matching(c).map(|l|(c.id.clone(),l))))).flatten();
+    let(mut d,selected)=if let Some((comp,layer))=selected{let mut d=doc.clone();d.active_composition=Some(comp);(d,vec![layer])}else{
+        let (mut d,cid)=editor::composition_from_item(doc,id).map_err(|e|e.to_string())?;
+        d.active_composition=Some(cid);
+        let ids=d.composition().layers.iter().filter(|l|l.source.as_deref()==Some(id)||l.scene_3d).map(|l|l.id.clone()).collect::<Vec<_>>();
+        d=scene3d::toggle(&d,&ids,true).map_err(|e|e.to_string())?;
+        (d,ids)
+    };
+    if selected.is_empty(){return Err("Mesh inspector has no native instance".into());}
+    let ids=selected.into_iter().collect::<std::collections::BTreeSet<_>>();
+    let time=d.composition().layers.iter().find(|l|ids.contains(&l.id)).and_then(|l|l.timing.as_ref()).map(|t|t.in_point).unwrap_or(Time{num:0,den:1});
+    inspection_mesh_scene(&d,&d.composition().id,&ids,orbit,time)
+}
+
+/// Shared native inspection scene. The explicit layer identities retain the
+/// authored per-instance material and geometry; the clone is never committed.
+pub(super) struct PreparedMeshInspection {
+    pub(super) document:Document,
+    navigation:aetherflow_headless::editor_camera::Navigation,
+    time:Time,
+}
+impl PreparedMeshInspection{
+    pub(super) fn adopt_reference_navigation(&mut self,reference:&Self){self.navigation=reference.navigation.clone();}
+    pub(super) fn scene(&self,orbit:ItemOrbit)->Result<(Document,Time),String>{
+        self.scene_with_reference(orbit,self)
+    }
+    // During an actual modeling gesture, hold the accepted inspection
+    // framing fixed instead of refitting the changing geometry each sample.
+    pub(super) fn scene_with_reference(&self,orbit:ItemOrbit,reference:&Self)->Result<(Document,Time),String>{
+        use aetherflow_headless::{editor_camera,lighting};
+        let mut nav=reference.navigation.clone();
+        nav.yaw=orbit.yaw;nav.pitch=orbit.pitch;nav.distance=(nav.distance*orbit.dolly).clamp(2.,100000.);
+        let d=&self.document;
+        let mut d=editor_camera::preview_document(d,&nav).map_err(|e|e.to_string())?;
+        // The default exact inspection light was validated in the immutable
+        // base. Orbit and Layout need not revalidate that unchanged light.
+        if orbit.inspection_light()!=ItemOrbit::default().inspection_light(){
+            let light=orbit.inspection_light();
+            lighting::set_inspection_light(&mut d,light).map_err(|e|e.to_string())?;
+        }
+        if !orbit.shaded{aetherflow_headless::scene_render_settings::request_layout_viewport(&mut d);}
+        if orbit.wireframe{aetherflow_headless::scene_render_settings::request_wireframe_viewport(&mut d,0.8);}
+        Ok((d,self.time))
+    }
+}
+pub(super) fn prepare_mesh_inspection(doc:&Document,composition:&str,ids:&std::collections::BTreeSet<String>,time:Time)->Result<PreparedMeshInspection,String>{
+    prepare_owned_mesh_inspection(doc.clone(),composition,ids,time)
+}
+pub(super) fn prepare_owned_mesh_inspection(d:Document,composition:&str,ids:&std::collections::BTreeSet<String>,time:Time)->Result<PreparedMeshInspection,String>{
+    prepare_owned_mesh_inspection_clock(d,composition,ids,time,time,false)
+}
+/// Geometry playback preserves original trim/source clock and holds framing
+/// at one stable reference sample, so motion remains visible in the orbit.
+pub(super) fn prepare_owned_mesh_inspection_clock(mut d:Document,composition:&str,ids:&std::collections::BTreeSet<String>,time:Time,fit_time:Time,preserve_timing:bool)->Result<PreparedMeshInspection,String>{
+    use aetherflow_headless::{editor_camera,lighting};
+    if !d.compositions.iter().any(|c|c.id==composition){return Err("Geometry inspector composition missing".into());}
+    d.active_composition=Some(composition.into());
+    if ids.is_empty()||!d.composition().layers.iter().any(|l|ids.contains(&l.id)&&l.scene_3d&&l.object_transform.is_some()){
+        return Err("Geometry inspector requires an actual native 3D mesh layer".into());
+    }
+    editor::feature(&mut d,"render-engine-properties.v1");
+    let c=d.composition_mut();c.width=512;c.height=512;c.scene_samples=1;c.render_engine.final_render.direct_lights=true;c.render_engine.final_render.direct_shadows=false;
+    c.render_engine.final_render.diffuse_bounce=false;c.render_engine.final_render.scene_reflections=false;
+    c.render_engine.preview=c.render_engine.final_render;
+    for l in &mut c.layers{l.solo=false;l.visible=ids.contains(&l.id);if l.visible&&!preserve_timing{l.timing=None;}}
+    for id in ids{if lighting::surface(&d,id).is_none(){lighting::set(&mut d,id,lighting::Surface::default(),lighting::Light::default()).map_err(|e|e.to_string())?;}}
+    let navigation=editor_camera::Navigation::frame(&d,fit_time,Some(ids));
+    // preview_document historically inserts exactly this native camera when
+    // none exists; camera creation/validation is invariant across orbit.
+    if !d.composition().layers.iter().any(|l|l.camera.is_some()){
+        d=aetherflow_headless::scene3d::add_camera(&d).map_err(|e|e.to_string())?.0;
+    }
+    let light=ItemOrbit::default().inspection_light();
+    lighting::set_inspection_light(&mut d,light).map_err(|e|e.to_string())?;
+    Ok(PreparedMeshInspection{document:d,navigation,time})
+}
+pub(super) fn inspection_mesh_scene(doc:&Document,composition:&str,ids:&std::collections::BTreeSet<String>,orbit:ItemOrbit,time:Time)->Result<(Document,Time),String>{
+    use aetherflow_headless::{editor_camera,lighting};
+    if !doc.compositions.iter().any(|c|c.id==composition){return Err("Geometry inspector composition missing".into());}
+    let mut d=doc.clone();
+    d.active_composition=Some(composition.into());
+    if ids.is_empty()||!d.composition().layers.iter().any(|l|ids.contains(&l.id)&&l.scene_3d&&l.object_transform.is_some()){
+        return Err("Geometry inspector requires an actual native 3D mesh layer".into());
+    }
+    editor::feature(&mut d,"render-engine-properties.v1");
+    let c=d.composition_mut();c.width=512;c.height=512;c.scene_samples=1;c.render_engine.final_render.direct_lights=true;c.render_engine.final_render.direct_shadows=false;
+    c.render_engine.final_render.diffuse_bounce=false;c.render_engine.final_render.scene_reflections=false;
+    c.render_engine.preview=c.render_engine.final_render;
+    for l in &mut c.layers{l.solo=false;l.visible=ids.contains(&l.id);if l.visible{l.timing=None;}}
+    for id in ids{if lighting::surface(&d,id).is_none(){lighting::set(&mut d,id,lighting::Surface::default(),lighting::Light::default()).map_err(|e|e.to_string())?;}}
+    let mut nav=editor_camera::Navigation::frame(&d,time,Some(ids));nav.yaw=orbit.yaw;nav.pitch=orbit.pitch;nav.distance=(nav.distance*orbit.dolly).clamp(2.,100000.);
+    let mut d=editor_camera::preview_document(&d,&nav).map_err(|e|e.to_string())?;
+    let light=orbit.inspection_light();
+    lighting::set_inspection_light(&mut d,light).map_err(|e|e.to_string())?;
+    if !orbit.shaded{aetherflow_headless::scene_render_settings::request_layout_viewport(&mut d);}
+    if orbit.wireframe{aetherflow_headless::scene_render_settings::request_wireframe_viewport(&mut d,0.8);}
+    Ok((d,time))
+}
+
 #[cfg(test)]
 fn item_gpu_preview(
     document: Document,
@@ -234,13 +495,21 @@ fn item_gpu_preview(
     )
 }
 
+#[cfg(test)]
 fn item_gpu_preview_at(
+    document: Document, asset: Option<aetherflow_headless::document::ProjectItem>, composition: Option<aetherflow_headless::document::Composition>, frame:i64,rate:Time,source_identity:&str,cancelled:&dyn Fn()->bool,
+)->Result<std::sync::Arc<aetherflow_headless::gpu_display::GpuDisplayTexture>, String>{
+    item_gpu_preview_at_orbit(document,asset,composition,frame,rate,source_identity,None,aetherflow_headless::gpu_display::DisplayChannel::Rgb,cancelled)
+}
+fn item_gpu_preview_at_orbit(
     mut document: Document,
     asset: Option<aetherflow_headless::document::ProjectItem>,
     composition: Option<aetherflow_headless::document::Composition>,
     frame: i64,
     rate: Time,
     source_identity: &str,
+    orbit:Option<ItemOrbit>,
+    channel:aetherflow_headless::gpu_display::DisplayChannel,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<std::sync::Arc<aetherflow_headless::gpu_display::GpuDisplayTexture>, String> {
     use aetherflow_headless::{gpu_display, gpu_frame::GpuFrame, render::Image, render::ImageRole};
@@ -258,9 +527,14 @@ fn item_gpu_preview_at(
     } else {
         let asset = asset.ok_or_else(|| "Project item is no longer available".to_owned())?;
         let time = item_sample(frame, rate).map_err(|e| e.to_string())?;
-        if let Some(shape) = &asset.shape {
+        if asset.kind=="mesh" {
+            let (source,time)=item_mesh_scene(&document,&asset.id,orbit.unwrap_or_default())?;
+            render::at_time_gpu_preview_cancelable(&source,time,1,cancelled).map_err(|e|e.to_string())?
+        } else if let Some(shape) = &asset.shape {
             let mut source = editor::blank();
             editor::feature(&mut source, "shape-masks.v1");
+            // Large shapes are scaled to the Item Viewer thumbnail bounds.
+            editor::feature(&mut source, "transform-2d.v1");
             if shape.kind == "bezier" {
                 editor::feature(&mut source, "bezier-paths.v1");
             }
@@ -345,11 +619,7 @@ fn item_gpu_preview_at(
             let expected_prefix = format!("asset|{}|", asset.id);
             let resident = if asset.kind == "video" {
                 let (decoded, key) =
-                    aetherflow_headless::media::decode_gpu_video_source_with_key_cancelable(
-                        path,
-                        time,
-                        &|| cancelled(),
-                    )
+                    aetherflow_headless::video_input_color::decode_for_item(&document,&asset,time,&|| cancelled())
                     .map_err(|e| e.to_string())?;
                 if cancelled() {
                     return Err("Project item preview was cancelled".into());
@@ -373,8 +643,8 @@ fn item_gpu_preview_at(
                 .map_err(|e| e.to_string())?
             } else {
                 let (decoded, key) =
-                    aetherflow_headless::media::decode_gpu_source_with_key_cancelable(
-                        path, cancelled,
+                    aetherflow_headless::source_color::decode_for_item(
+                        &document, &asset, cancelled,
                     )
                     .map_err(|e| e.to_string())?;
                 if cancelled() {
@@ -418,7 +688,7 @@ fn item_gpu_preview_at(
     {
         return Err("Project item source changed while rendering its preview".into());
     }
-    gpu_display::prepare_canvas_sized(&resident, resident.width(), resident.height(), cancelled)
+    gpu_display::prepare_canvas_channel(&resident, resident.width(), resident.height(), channel,cancelled)
         .map(std::sync::Arc::new)
         .map_err(|e| e.to_string())
 }
@@ -450,7 +720,7 @@ fn item_source_identity_at(
             |path| {
                 let path = std::path::Path::new(path);
                 let key = if asset.kind == "video" {
-                    aetherflow_headless::media::gpu_video_source_cache_key(path, time)
+                    aetherflow_headless::video_input_color::key_for_item(document,asset,time)
                 } else {
                     aetherflow_headless::media::gpu_source_cache_key(path)
                 };
@@ -578,10 +848,13 @@ impl Studio {
             .as_nanos();
         let mut document = snap.document;
         export::set_image_format(&mut document, settings.image_format);
+        if aetherflow_headless::color_finishing::output(&document)==aetherflow_headless::color_finishing::OutputProfile::Legacy {
+            let _=aetherflow_headless::color_finishing::set_output(&mut document,settings.color_profile);
+        }
         aetherflow_headless::provenance::attach(
             &mut document,
             std::path::Path::new(&self.path),
-            self.ux.prefs.embed_project_path,
+            self.ux.prefs.embed_project_path && self.target.as_ref().is_some_and(|(path,target)|path==&self.path && target.verify_saved().is_ok()),
         );
         self.alpha.queue.push_back(QueuedRender {
             enabled: true,
@@ -593,6 +866,8 @@ impl Studio {
             movie: settings.movie,
             codec: settings.codec,
             keep_sequence: settings.keep_sequence,
+            conform_originals: false,
+            delivery: None,
         });
         self.show_render_queue();
         self.status =
@@ -620,7 +895,9 @@ impl Studio {
         let cancelled = cancel.clone();
         let encoding = encoding_movie.clone();
         let repaint = ctx.clone();
-        let path = if item.movie && !item.keep_sequence {
+        let path = if item.delivery.is_some() {
+            item.path.clone()
+        } else if item.movie && !item.keep_sequence {
             item.path.with_extension(item.codec.extension())
         } else {
             item.path.clone()
@@ -630,60 +907,135 @@ impl Studio {
         let composition_name = item.document.composition().name.clone();
         let started = std::time::Instant::now();
         std::thread::spawn(move || {
-            let mut item = item;
-            if item.movie {
-                item.document.extensions.remove(export::IMAGE_OUTPUT);
-            }
-            if item.movie && !item.keep_sequence {
-                let result = movie::video_only(
-                    &item.document,
-                    item.revision,
-                    &output_path,
-                    (item.first, item.last),
-                    item.codec,
-                    &cancelled,
-                    |n| {
+            let result = (|| {
+                if let Some(delivery) = &item.delivery {
+                    if aetherflow_headless::color_finishing::output(&item.document)!=aetherflow_headless::color_finishing::OutputProfile::Legacy{
+                        return Err("This specialized delivery does not support selected color profiles; use Legacy or the regular Output Module.".into());
+                    }
+                    return delivery.render(&item, &cancelled, |n| {
                         progress.store(n, Ordering::Release);
                         if n == total {
                             encoding.store(true, Ordering::Release);
                         }
                         repaint.request_repaint();
-                    },
-                )
-                .map_err(|e| e.to_string());
-                let _ = tx.send(result);
-                repaint.request_repaint();
-                return;
-            }
-            let result = export::sequence_gpu(
-                &item.document,
-                item.revision,
-                &item.path,
-                item.first,
-                item.last,
-                &cancelled,
-                |n| {
-                    progress.store(n, Ordering::Release);
-                    repaint.request_repaint();
-                },
-            )
-            .map_err(|e| e.to_string())
-            .map(|mut report| {
-                if report.status == "complete" && item.movie {
-                    encoding.store(true, Ordering::Release);
-                    repaint.request_repaint();
-                    report.status = match movie::helper() {
-                        Some(helper) => match movie::encode_with_codec(
-                            &helper, &item.path, &cancelled, item.codec,
-                        ) {
-                            Ok(status) => format!("complete; {} {status}", item.codec.label()),
-                            Err(e) => format!("PNG complete; {} failed: {e}", item.codec.label()),
-                        },
-                        None => "PNG complete; movie helper missing".into(),
-                    };
+                    });
                 }
-                report
-            });
+                let mut item = item;
+                let gate = if item.conform_originals {
+                    if !cfg!(unix) {
+                        return Err(
+                            "Verified final publication is not available on this platform.".into(),
+                        );
+                    }
+                    let gate = aetherflow_headless::editorial_media::prepare_final_output(
+                        &item.document,
+                        &item.document.composition().id,
+                        &cancelled,
+                    )?;
+                    gate.revalidate_sources()?;
+                    item.document = gate.document().clone();
+                    Some(gate)
+                } else {
+                    None
+                };
+                let stage = gate
+                    .as_ref()
+                    .map(|_| final_stage(&output_path))
+                    .transpose()?;
+                let publish_path = output_path.clone();
+                let output_path = if let Some(stage) = &stage {
+                    let name = publish_path
+                        .file_name()
+                        .ok_or("Final output name is missing")?;
+                    let output = stage.0.join(name);
+                    if !item.movie || item.keep_sequence {
+                        item.path = output.clone();
+                    }
+                    output
+                } else {
+                    output_path
+                };
+                let finish = |mut report: export::Report| -> Result<export::Report, String> {
+                    if let Some(gate) = &gate {
+                        if cancelled.load(Ordering::Acquire) || report.status.contains("cancelled")
+                        {
+                            return Err("Final output cancelled before publication.".into());
+                        }
+                        if !report.status.starts_with("complete")
+                            || report.status.contains("failed")
+                        {
+                            return Err(report.status);
+                        }
+                        if item.movie
+                            && item.keep_sequence
+                            && !output_path
+                                .join(format!("Preview.{}", item.codec.extension()))
+                                .is_file()
+                        {
+                            return Err("The finished movie is missing from staged output.".into());
+                        }
+                        gate.revalidate_sources()?;
+                        storage::publish_new_output(&output_path, &publish_path)
+                            .map_err(|error| error.to_string())?;
+                        report.status = format!(
+                            "{} · {} original substitutions verified",
+                            report.status,
+                            gate.substitutions().len()
+                        );
+                    }
+                    Ok(report)
+                };
+                let output_profile=aetherflow_headless::color_finishing::output(&item.document);
+                if item.movie {
+                    output_profile.validate_movie_codec(item.codec).map_err(|e|e.to_string())?;
+                    item.document.extensions.remove(export::IMAGE_OUTPUT);
+                }
+                if item.movie && !item.keep_sequence {
+                    let result = movie::video_only(
+                        &item.document,
+                        item.revision,
+                        &output_path,
+                        (item.first, item.last),
+                        item.codec,
+                        &cancelled,
+                        |n| {
+                            progress.store(n, Ordering::Release);
+                            if n == total {
+                                encoding.store(true, Ordering::Release);
+                            }
+                            repaint.request_repaint();
+                        },
+                    )
+                    .map_err(|e| e.to_string());
+                    return result.and_then(&finish);
+                }
+                let notify=|n| {progress.store(n,Ordering::Release);repaint.request_repaint();};
+                let result = if item.movie {
+                    export::sequence_gpu_movie_intermediates_for_codec(&item.document,item.revision,&item.path,item.first,item.last,&cancelled,notify,item.codec)
+                }else{
+                    export::sequence_gpu(&item.document,item.revision,&item.path,item.first,item.last,&cancelled,notify)
+                }
+                .map_err(|e| e.to_string())
+                .map(|mut report| {
+                    if report.status == "complete" && item.movie {
+                        encoding.store(true, Ordering::Release);
+                        repaint.request_repaint();
+                        report.status = match movie::helper() {
+                            Some(helper) => match movie::encode_with_codec_profile(
+                                &helper, &item.path, &cancelled, item.codec, output_profile,
+                            ) {
+                                Ok(status) => format!("complete; {} {status}", item.codec.label()),
+                                Err(e) => {
+                                    format!("{} complete; {} failed: {e}",if item.codec.hdr_profile().is_some(){"EXR32"}else{"PNG"},item.codec.label())
+                                }
+                            },
+                            None => format!("{} complete; movie helper missing",if item.codec.hdr_profile().is_some(){"EXR32"}else{"PNG"}),
+                        };
+                    }
+                    report
+                });
+                result.and_then(&finish)
+            })();
             let _ = tx.send(result);
             repaint.request_repaint();
         });
@@ -755,7 +1107,10 @@ impl Studio {
             {
                 self.alpha.queue_running = !self.alpha.queue_running;
             }
-            if ui.button("Save queue…").clicked() {
+            if ui.add_enabled(
+                self.alpha.queue.iter().all(|job| job.delivery.is_none()),
+                egui::Button::new("Save queue…"),
+            ).on_disabled_hover_text("Approved deliveries are bound to this review session. Render or remove them before saving the queue.").clicked() {
                 if let Some(path) = rfd::FileDialog::new()
                     .set_file_name("Render Queue.json")
                     .save_file()
@@ -798,6 +1153,7 @@ impl Studio {
                 }
             }
         });
+        self.approved_delivery_ui(ui, ctx);
         if let Some(job) = &self.export_job {
             ui.separator();
             let completed = job.completed.load(Ordering::Acquire).clamp(0, job.total);
@@ -850,6 +1206,7 @@ impl Studio {
                 item.codec,
                 item.keep_sequence,
                 export::image_format(&item.document),
+                aetherflow_headless::color_finishing::output(&item.document),
             );
             ui.push_id(("render-job", i), |ui| {
                 egui::Frame::new()
@@ -872,6 +1229,11 @@ impl Studio {
                                 remove = Some(i);
                             }
                         });
+                        if let Some(delivery) = &item.delivery {
+                            delivery.describe(ui, item);
+                            ui.small("Settings are locked to this review. Remove the job to change them.");
+                            return;
+                        }
                         egui::CollapsingHeader::new("Render Settings")
                             .id_salt("settings")
                             .show(ui, |ui| {
@@ -919,19 +1281,23 @@ impl Studio {
                         ))
                         .id_salt("output-module")
                         .show(ui, |ui| {
+                            ui.checkbox(&mut item.conform_originals, "Final output · conform verified proxy links");
+                            if item.conform_originals {
+                                ui.small("Linked originals are rechecked before render and publication. Unmarked sources render as authored.");
+                            }
                             let current = OutputPreset::from_job(item);
                             egui::ComboBox::from_id_salt("output-preset")
                                 .selected_text(presets.iter().find(|(_, preset)| **preset == current)
                                     .map_or("Output presets", |(name, _)| name.as_str()))
                                 .show_ui(ui, |ui| {
-                                    for codec in movie::Codec::ALL {
-                                        let preset = OutputPreset { codec: Some(codec), image_format: export::ImageFormat::Png8, keep_sequence: false };
+                                    for codec in movie::Codec::DELIVERY_OPTIONS {
+                                        let preset = OutputPreset { codec: Some(codec), image_format: export::ImageFormat::Png8, keep_sequence: false, color_profile:codec.default_output_profile() };
                                         if ui.selectable_label(current == preset, preset.label()).clicked() {
                                             preset.apply(item);
                                         }
                                     }
                                     for image_format in export::ImageFormat::ALL {
-                                        let preset = OutputPreset { codec: None, image_format, keep_sequence: false };
+                                        let preset = OutputPreset { codec: None, image_format, keep_sequence: false, color_profile:Default::default() };
                                         if ui.selectable_label(current == preset, preset.label()).clicked() {
                                             preset.apply(item);
                                         }
@@ -978,11 +1344,12 @@ impl Studio {
                                     ui.selectable_value(&mut item.movie, true, "Video");
                                 });
                             if item.movie {
-                                ui.checkbox(&mut item.keep_sequence, "Keep PNG sequence");
+                                ui.checkbox(&mut item.keep_sequence, if item.codec.hdr_profile().is_some(){"Keep linear Rec.2020 EXR32 sequence"}else if item.codec.high_bit(){"Keep PNG16 sequence"}else{"Keep PNG8 sequence"});
+                                let prior_codec=item.codec;
                                 egui::ComboBox::from_id_salt("codec")
                                     .selected_text(item.codec.label())
                                     .show_ui(ui, |ui| {
-                                        for codec in movie::Codec::ALL {
+                                        for codec in movie::Codec::DELIVERY_OPTIONS {
                                             ui.selectable_value(
                                                 &mut item.codec,
                                                 codec,
@@ -990,14 +1357,33 @@ impl Studio {
                                             );
                                         }
                                     });
-                                ui.small(
-                                    "Composition audio is included. ProRes 4444 preserves alpha.",
-                                );
+                                if item.codec!=prior_codec{if let Some(p)=item.codec.hdr_profile(){let _=aetherflow_headless::color_finishing::set_output(&mut item.document,p);}}
+                                ui.small("Composition audio is included. ProRes 4444 preserves alpha.");
+                                if item.codec.hdr_profile().is_some(){ui.small("Main10 HDR · explicit 32-bit HDR working precision · 203 nit reference · no SDR tone or mastering display metadata. Partial alpha flattens over black.");}
+                                if item.codec.high_bit(){ui.small("High precision SDR: GPU PNG16 → native ARGB64 → 10/12-bit ProRes. Not HDR output.");}
                             } else {
                                 let mut format=export::image_format(&item.document);
                                 egui::ComboBox::from_id_salt("image-format").selected_text(format.label()).show_ui(ui,|ui|{for f in export::ImageFormat::ALL {ui.selectable_value(&mut format,f,f.label());}});
                                 export::set_image_format(&mut item.document,format);
-                                ui.small("PNG uses sRGB; EXR uses straight linear RGB and preserves HDR. Working bpc remains independent.");
+                                ui.small("PNG/TIFF are SDR; EXR uses straight linear RGB and preserves signed/HDR samples. Working bpc remains independent.");
+                            }
+                            {
+                                use aetherflow_headless::color_finishing::{self,OutputProfile};
+                                let old=color_finishing::output(&item.document);let mut profile=old;
+                                let format=export::image_format(&item.document);
+                                ui.label("Output color profile");
+                                egui::ComboBox::from_id_salt("output-color-profile").selected_text(profile.label()).show_ui(ui,|ui|{
+                                    for p in OutputProfile::DELIVERY{
+                                        let allowed = if item.movie {p.supports_movie_codec(item.codec)}else{p.supports_image(format)};
+                                        ui.add_enabled_ui(allowed && (item.delivery.is_none()||p==OutputProfile::Legacy),|ui|{ui.selectable_value(&mut profile,p,p.label());});
+                                    }
+                                });
+                                if profile!=old{let _=color_finishing::set_output(&mut item.document,profile);}
+                                if let Err(e)=if item.movie{profile.validate_movie_codec(item.codec)}else{profile.validate_image(format)}{
+                                    ui.colored_label(Color32::LIGHT_RED,e.to_string());
+                                }
+                                if item.movie{if item.codec.hdr_profile().is_some(){ui.small("Native HDR Main10: Rec.2020 PQ or HLG matching codec. Raw EXR32 intermediate; rejects out-of-domain light instead of clipping. SDR tone mapping bypassed.");}else if item.codec.high_bit(){ui.small("High precision SDR: sRGB/Rec.709 or Display P3 (D65, sRGB transfer); genuine target-gamut PNG16. HDR video unsupported.");}else{ui.small("Legacy SDR sRGB/Rec.709 movies; kept PNG intermediates remain sRGB. For Display P3 use High Precision ProRes; for native HDR choose Main10 PQ or HLG.");}}
+                                else{ui.small("Output profile converts the encoded pixels and describes them in the file; preview proof is independent.");}
                             }
                         });
                         ui.horizontal(|ui| {
@@ -1038,10 +1424,12 @@ impl Studio {
                     item.codec,
                     item.keep_sequence,
                     export::image_format(&item.document),
+                    aetherflow_headless::color_finishing::output(&item.document),
                 )
             {
                 defaults = Some(RenderDefaults {
                     image_format: export::image_format(&item.document),
+                    color_profile: aetherflow_headless::color_finishing::output(&item.document),
                     folder: item
                         .path
                         .parent()
@@ -1085,6 +1473,98 @@ impl Studio {
 }
 
 impl Studio {
+    fn shapes_toolbar_menu(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) -> Rect {
+        use icons::Icon;
+        let active = matches!(self.alpha.tool, Tool::Rectangle | Tool::Ellipse);
+        if active {
+            self.alpha.last_shape_icon = Some(if self.alpha.tool == Tool::Ellipse {
+                Icon::Ellipse
+            } else {
+                Icon::Rectangle
+            });
+        }
+        let mut draw = None;
+        let mut primitive = None;
+        let menu = ui.menu_button("     ", |ui| {
+            ui.set_min_width(165.);
+            ui.strong("2D Shapes");
+            for (tool, label, glyph) in [
+                (Tool::Rectangle, "Rectangle", Icon::Rectangle),
+                (Tool::Ellipse, "Ellipse", Icon::Ellipse),
+            ] {
+                if ui.selectable_label(active && self.alpha.shape_draw_item && self.alpha.tool == tool, label)
+                    .on_hover_text("Draw a new editable Shape item in the composition").clicked()
+                {
+                    draw = Some((tool, glyph, true));
+                    ui.close();
+                }
+            }
+            ui.separator();
+            ui.strong("3D Primitives");
+            for (command, label, glyph) in [
+                ("new_cube", "Cube", Icon::Cube),
+                ("new_sphere", "Sphere", Icon::Cube),
+                ("new_cylinder", "Cylinder", Icon::Cube),
+                ("new_curve3d", "3D Curve", Icon::Pen),
+                ("new_curve3d_circle", "3D Circle Curve", Icon::Pen),
+            ] {
+                if ui.button(label).on_hover_text(if command.starts_with("new_curve3d"){"Create a native editable 3D Bézier guide for Sweep or MoGraph"}else{"Create a native editable 3D primitive"}).clicked() {
+                    primitive = Some((command, glyph));
+                    ui.close();
+                }
+            }
+            ui.separator();
+            ui.strong("Mask Tools");
+            for (tool, label, glyph) in [
+                (Tool::Rectangle, "Rectangle Mask", Icon::Rectangle),
+                (Tool::Ellipse, "Ellipse Mask", Icon::Ellipse),
+            ] {
+                if ui.selectable_label(active && !self.alpha.shape_draw_item && self.alpha.tool == tool, label)
+                    .on_hover_text("Legacy draw tool: mask on a selected layer, shape when deselected").clicked()
+                {
+                    draw = Some((tool, glyph, false));
+                    ui.close();
+                }
+            }
+        });
+        let rect = menu.response.rect;
+        #[cfg(test)]
+        ui.ctx().data_mut(|data| data.insert_temp(egui::Id::new("shape-toolbar-rect"), rect));
+        if active {
+            ui.painter().rect_stroke(rect, 2., egui::Stroke::new(1., Color32::from_rgb(154, 130, 203)), egui::StrokeKind::Inside);
+        }
+        icons::paint(ui, rect.translate(egui::vec2(-2., 0.)), self.alpha.last_shape_icon.unwrap_or(Icon::Rectangle), Color32::from_gray(200));
+        let tip = rect.right_bottom() - egui::vec2(3., 3.);
+        ui.painter().add(egui::Shape::convex_polygon(
+            vec![tip - egui::vec2(4., 0.), tip - egui::vec2(0., 4.), tip],
+            Color32::from_gray(178),
+            egui::Stroke::NONE,
+        ));
+        menu.response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Shapes"));
+        menu.response.on_hover_text("Shapes · 2D Shape items, 3D primitives and masks");
+        if draw.is_some() || primitive.is_some() {
+            if self.pen.drawing {
+                self.commit_pen();
+                if self.pen.drawing {
+                    return rect;
+                }
+            }
+        }
+        if let Some((tool, glyph, source_item)) = draw {
+            self.alpha.tool = tool;
+            self.alpha.last_shape_icon = Some(glyph);
+            self.alpha.shape_draw_item = source_item;
+            self.alpha.gesture = None;
+        } else if let Some((command, glyph)) = primitive {
+            self.dispatch(command, ctx);
+            self.alpha.tool = Tool::Select;
+            self.alpha.last_shape_icon = Some(glyph);
+            self.alpha.shape_draw_item = false;
+            self.alpha.gesture = None;
+        }
+        rect
+    }
+
     pub(super) fn toolbar(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         egui::Panel::top("tools").show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
@@ -1098,16 +1578,7 @@ impl Studio {
                     ),
                     (Tool::Hand, Icon::Hand, "Hand · drag to pan"),
                     (Tool::Zoom, Icon::Zoom, "Zoom · Shift to zoom out"),
-                    (
-                        Tool::Rectangle,
-                        Icon::Rectangle,
-                        "Rectangle · mask on selected layer, shape when deselected",
-                    ),
-                    (
-                        Tool::Ellipse,
-                        Icon::Ellipse,
-                        "Ellipse · mask on selected layer, shape when deselected",
-                    ),
+                    (Tool::Rectangle, Icon::Rectangle, "Shapes"),
                     (Tool::Text, Icon::Text, "Text · click in Composition"),
                     (Tool::Orbit, Icon::Orbit, "Orbit 3D"),
                     (
@@ -1162,6 +1633,11 @@ impl Studio {
                                     }
                                 }
                             });
+                            if !self.pen.drawing {
+                                ui.separator();
+                                ui.small("Pen creation mode");
+                                if self.pen_creation_modes(ui) { ui.close(); }
+                            }
                         });
                         let rect = menu.response.rect;
                         if active {
@@ -1188,8 +1664,12 @@ impl Studio {
                             egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Pen tools")
                         });
                         menu.response.on_hover_text(
-                            "Pen tools · draw paths, select vertices, edit tangents",
+                            "Pen tools · draw paths, select vertices, edit tangents and choose creation mode",
                         );
+                        continue;
+                    }
+                    if tool == Tool::Rectangle {
+                        self.shapes_toolbar_menu(ui, ctx);
                         continue;
                     }
                     if icons::button(ui, icon, self.alpha.tool == tool, name).clicked() {
@@ -1215,6 +1695,12 @@ impl Studio {
                     self.show_render_queue();
                 }
                 ui.menu_button("Effects System", |ui| self.effects_system_menu(ui));
+                if self.capability_tools.external.is_some() {
+                    let label = if self.capability_tools.ticket.is_some() {"MCP · review"} else {"MCP · connected"};
+                    if ui.button(label).on_hover_text("Local external assistant connected. Click for scope, review or revoke.").clicked() {
+                        self.open_external_assistant_settings();
+                    }
+                }
                 if icons::button(
                     ui,
                     Icon::Composition,
@@ -1229,6 +1715,7 @@ impl Studio {
                     for name in [
                         "Project",
                         "Properties",
+                        "Alignment",
                         "Timeline",
                         "Composition",
                         "Effects",
@@ -1485,6 +1972,25 @@ impl Studio {
     fn draw_geometry(&mut self, a: [f64; 2], b: [f64; 2]) {
         use aetherflow_headless::document::{Mask, Shape};
         let mut next = self.session.snapshot().document;
+        if self.alpha.shape_draw_item {
+            let origin = [a[0].min(b[0]), a[1].min(b[1])];
+            let size = [(a[0] - b[0]).abs().max(1.), (a[1] - b[1]).abs().max(1.)];
+            match aetherflow_headless::shape_contents::create_item_layer_at(
+                &next,
+                self.alpha.tool == Tool::Ellipse,
+                origin,
+                size,
+            ) {
+                Ok((document, source, layer)) => {
+                    self.replace_project(document);
+                    self.project_selection = source;
+                    self.select_layer(&layer);
+                }
+                Err(error) => self.status = error.to_string(),
+            }
+            self.alpha.shape_draw_item = false;
+            return;
+        }
         if next.composition().layers.iter().any(|layer| {
             layer.id == self.selected
                 && (layer.scene_3d || layer.camera.is_some() || workspace::is_audio(&next, layer))
@@ -1494,6 +2000,16 @@ impl Studio {
         }
 
         editor::feature(&mut next, "shape-masks.v1");
+        let adjustment_inverse = if let Some(layer) = next.composition().layers.iter()
+            .find(|layer| layer.id == self.selected && layer.kind == "adjustment") {
+            match parenting::world(&next, layer, self.time()).and_then(parenting::inverse) {
+                Ok(inverse) => {
+                    editor::feature(&mut next, "masked-adjustment-layers.v1");
+                    Some(inverse)
+                }
+                Err(error) => { self.status = error.to_string(); return; }
+            }
+        } else { None };
         let kind = if matches!(self.alpha.tool, Tool::Ellipse) {
             "ellipse"
         } else {
@@ -1518,13 +2034,16 @@ impl Studio {
                     name: None,
                     shape: Shape {
                         kind: kind.into(),
-                        points: vec![evaluate::local(a, p, &tr), evaluate::local(b, p, &tr)],
+                        points: if let Some(inverse) = adjustment_inverse {
+                            vec![parenting::point(inverse,a), parenting::point(inverse,b)]
+                        } else { vec![evaluate::local(a, p, &tr), evaluate::local(b, p, &tr)] },
                     },
                     inverted: false,
                     enabled: true,
                     mode: "add".into(),
                     opacity: 1.,
                     feather: 0.,
+                    feather_y: None,
                     expansion: 0.,
                 });
                 let _ = aetherflow_headless::mask_animation::ensure_all_ids(layer);
@@ -1584,14 +2103,19 @@ impl Studio {
         }
     }
     pub(super) fn mask_controls(&mut self, ui: &mut egui::Ui) {
+        self.mask_controls_scoped(ui,true);
+    }
+    pub(super) fn mask_controls_in_properties_card(&mut self,ui:&mut egui::Ui){
+        self.mask_controls_scoped(ui,false);
+    }
+    fn mask_controls_scoped(&mut self,ui:&mut egui::Ui,show_heading:bool){
         let Some(layer) = self.layer() else {
             return;
         };
         if layer.masks.is_empty() {
             return;
         }
-        ui.separator();
-        ui.strong("Masks");
+        if show_heading {ui.separator();ui.strong("Masks");}
         let mut masks = layer.masks.clone();
         let expected_masks = masks.clone();
         let mut changed = false;
@@ -1711,23 +2235,21 @@ impl Studio {
             .body_unindented(|ui| {
                 ui.horizontal_wrapped(|ui| {
                     changed |= ui.checkbox(&mut m.inverted, "Invert").changed();
-                    egui::ComboBox::from_id_salt(("mask-mode", &layer.id, i))
-                        .selected_text(&m.mode)
-                        .width(88.)
-                        .show_ui(ui, |ui| {
-                            for mode in [
-                                "add",
-                                "subtract",
-                                "intersect",
-                                "difference",
-                                "lighten",
-                                "darken",
-                            ] {
-                                changed |= ui
-                                    .selectable_value(&mut m.mode, mode.into(), mode)
-                                    .changed();
-                            }
-                        });
+                    let mut occlusion=m.is_occlusion();
+                    if ui.add_enabled(!layer.scene_3d&&layer.kind=="solid",egui::Checkbox::new(&mut occlusion,"Occlusion"))
+                        .on_hover_text("Hide this layer behind the drawn foreground blocker. Only this layer is affected; existing tracker analysis is unchanged. Off restores the original mask mode.").changed(){
+                        m.set_occlusion(occlusion);changed=true;
+                    }
+                    ui.add_enabled_ui(!occlusion,|ui|{
+                        egui::ComboBox::from_id_salt(("mask-mode", &layer.id, i))
+                            .selected_text(m.ordinary_mode().to_owned())
+                            .width(88.)
+                            .show_ui(ui, |ui| {
+                                for mode in ["add","subtract","intersect","difference","lighten","darken"] {
+                                    changed |= ui.selectable_value(&mut m.mode, mode.into(), mode).changed();
+                                }
+                            });
+                    });
                     if ui.small_button("×").on_hover_text("Remove mask").clicked() {
                         mask_action = Some((i, false));
                     }
@@ -1747,17 +2269,27 @@ impl Studio {
                 if edit_path {
                     self.edit_pen_path(&layer, Some(i));
                 }
+                let y_keyed = m.id.as_deref().is_some_and(|id|layer.tracks.iter().any(|t|
+                    aetherflow_headless::mask_animation::address(&t.property)==Some((id,"featherY"))));
+                let mut unlinked = sampled.feather_y.is_some();
+                let link_response = ui.add_enabled(!y_keyed,egui::Checkbox::new(&mut unlinked,"Separate Feather X/Y"))
+                    .on_hover_text("Unlink horizontal and vertical feather. Remove Feather Y animation before relinking.");
+                if link_response.changed() {
+                    m.feather_y = unlinked.then_some(sampled.feather);
+                    changed = true;
+                }
                 for (leaf, title, value, minimum, maximum, suffix, scale) in [
                     ("opacity", "Opacity", sampled.opacity, 0.0, 1.0, "%", 100.0),
                     (
                         "feather",
-                        "Feather",
+                        if unlinked {"Feather X"} else {"Feather"},
                         sampled.feather,
                         0.0,
                         500.0,
                         " px",
                         1.0,
                     ),
+                    ("featherY","Feather Y",sampled.feather_y.unwrap_or(sampled.feather),0.,500.," px",1.),
                     (
                         "expansion",
                         "Expansion",
@@ -1768,6 +2300,7 @@ impl Studio {
                         1.0,
                     ),
                 ] {
+                    if leaf=="featherY" && !unlinked {continue;}
                     icons::property_columns(
                         ui,
                         icons::PROPERTY_ANIMATION_GUTTER,
@@ -1839,6 +2372,13 @@ impl Studio {
         }
         if changed && self.flush_fields() {
             let mut d = self.session.snapshot().document;
+            if masks.iter().any(|m|m.feather_y.is_some()) {
+                editor::feature(&mut d,aetherflow_headless::mask_animation::FEATURE_FEATHER_AXES);
+            }
+            if masks.iter().any(|m|m.is_occlusion()){
+                editor::feature(&mut d,aetherflow_headless::mask_animation::FEATURE_OCCLUSION);
+            }
+
             {
                 let Some(target_layer) = d
                     .composition_mut()
@@ -1943,6 +2483,9 @@ impl Studio {
         }
         let snapshot = self.session.snapshot();
         let mut next = snapshot.document.clone();
+        if leaf=="featherY" {
+            editor::feature(&mut next,aetherflow_headless::mask_animation::FEATURE_FEATHER_AXES);
+        }
         editor::feature(
             &mut next,
             aetherflow_headless::mask_animation::FEATURE_IDENTITIES,
@@ -2000,78 +2543,11 @@ impl Studio {
         }
     }
 
-    pub(super) fn toggle_mask_property_key(&mut self, layer_id: &str, index: usize, leaf: &str) {
-        if !self.mask_edit_guard("key") {
-            return;
+    pub(super) fn toggle_mask_property_key(&mut self,layer_id:&str,index:usize,leaf:&str){
+        if !self.mask_edit_guard("key")||!self.flush_fields(){return;}
+        match super::workspace::timeline_mask_key_commands(self.session.document(),layer_id,index,leaf,self.time()){
+            Ok(commands)=>self.apply(commands),Err(error)=>self.status=error.to_string(),
         }
-        if !self.flush_fields() {
-            return;
-        }
-        let snapshot = self.session.snapshot();
-        let mut next = snapshot.document.clone();
-        editor::feature(
-            &mut next,
-            aetherflow_headless::mask_animation::FEATURE_IDENTITIES,
-        );
-        editor::feature(
-            &mut next,
-            aetherflow_headless::mask_animation::FEATURE_ANIMATED,
-        );
-        if leaf == "path" {
-            editor::feature(&mut next, "bezier-paths.v1");
-        }
-        let property = {
-            let Some(layer) = next
-                .composition_mut()
-                .layers
-                .iter_mut()
-                .find(|layer| layer.id == layer_id)
-            else {
-                self.status = "Mask layer is missing".into();
-                return;
-            };
-            if let Err(error) = aetherflow_headless::mask_animation::ensure_all_ids(layer) {
-                self.status = error.to_string();
-                return;
-            }
-            let Some(mask) = layer.masks.get_mut(index) else {
-                self.status = "Mask is missing".into();
-                return;
-            };
-            let mask_id = mask.id.clone().unwrap();
-            let property = aetherflow_headless::mask_animation::property(&mask_id, leaf);
-            if leaf == "path"
-                && !layer.tracks.iter().any(|track| track.property == property)
-                && mask.shape.kind != "bezier"
-            {
-                let points = super::pen::shape_editor_points(&mask.shape).unwrap_or_default();
-                if points.len() < 6 || !points.len().is_multiple_of(3) {
-                    self.status = "Convert this mask to a Bezier path before animating it".into();
-                    return;
-                }
-                mask.shape = aetherflow_headless::document::Shape {
-                    kind: "bezier".into(),
-                    points,
-                };
-            }
-            property
-        };
-        let layer = next
-            .composition()
-            .layers
-            .iter()
-            .find(|layer| layer.id == layer_id)
-            .unwrap();
-        let commands = match editor::toggle_key(layer, &property, self.time()) {
-            Ok(commands) => commands,
-            Err(error) => {
-                self.status = error.to_string();
-                return;
-            }
-        };
-        let mut transaction = vec![Command::ReplaceDocument { document: next }];
-        transaction.extend(commands);
-        self.apply(transaction);
     }
 
     fn mask_key_controls(&mut self, ui: &mut egui::Ui, layer: &Layer, index: usize, leaf: &str) {
@@ -2734,100 +3210,21 @@ impl Studio {
         Some((begin, end))
     }
 
-    pub(super) fn item_viewer_under_pointer(&self, ctx: &egui::Context) -> bool {
-        (self.alpha.item_view
-            || self.ux.split_item
-            || self.alpha.item_window
-            || self.ux.panel_regions.contains_key("Item viewer"))
-            && self.alpha.item_playback_view.is_some_and(|(rect, layer)| {
-                ctx.pointer_hover_pos()
-                    .is_some_and(|pos| rect.contains(pos) && ctx.layer_id_at(pos) == Some(layer))
-            })
-    }
+    pub(super) fn viewer_clip_tools(&mut self, ui: &mut egui::Ui, source: &str, bounds: ViewerTransportRange, rate: Time) {
+        let mark_rate = self.alpha.item_marks.get(source).and_then(|marks| marks.fps).unwrap_or(rate);
 
-    pub(super) fn route_item_playback_space(&mut self, ctx: &egui::Context) -> bool {
-        if !self.item_viewer_under_pointer(ctx) {
-            return false;
-        }
-        if !self.dialog_open() && !ctx.text_edit_focused() && !egui::Popup::is_any_open(ctx) {
-            self.alpha.item_playback_space |= super::transport::consume_playback_space(ctx);
-            if self.alpha.item_playback_space {
-                ctx.request_repaint();
-            }
-        }
-        true
-    }
-
-    fn item_transport(
-        &mut self,
-        ui: &mut egui::Ui,
-        source: &str,
-        last: i64,
-        rate: Time,
-        timecode: bool,
-        video_playback: bool,
-    ) {
-        let fps = rate.seconds();
-        let now = std::time::Instant::now();
-        self.alpha.item_frame = self.alpha.item_frame.clamp(0, last);
-        if let Some(deadline) = self.alpha.item_play_next {
-            if now >= deadline && self.alpha.item_pending.is_none() {
-                if self.alpha.item_frame >= last {
-                    self.alpha.item_play_next = None;
-                } else {
-                    self.alpha.item_frame += 1;
-                    self.alpha.item_play_next = Some(now + Duration::from_secs_f64(1. / fps));
-                }
-            }
-            if let Some(deadline) = self.alpha.item_play_next {
-                ui.ctx().request_repaint_after(
-                    deadline
-                        .saturating_duration_since(now)
-                        .max(Duration::from_millis(5)),
-                );
-            }
-        }
-        egui::Panel::bottom(ui.id().with("item-time-strip"))
-            .exact_size(58.)
-            .show(ui, |ui| {
-                let insert = ui.horizontal(|ui| {
-                    let playing = self.alpha.item_play_next.is_some();
-                    let action = ui.add_enabled_ui(video_playback && last > 0, |ui| {
-                        super::transport::playback_buttons(ui, playing, if playing { "Pause source" } else { "Play source (Space)" })
-                    }).inner;
-                    let space = std::mem::take(&mut self.alpha.item_playback_space) && video_playback && last > 0;
-                    if let Some(action) = action.or(space.then_some(2)) {
-                        match action {
-                            2 => {
-                                if !playing && self.alpha.item_frame >= last {
-                                    self.alpha.item_frame = 0;
-                                }
-                                self.alpha.item_play_next = (!playing).then_some(now + Duration::from_secs_f64(1. / fps));
-                                ui.ctx().request_repaint();
-                            }
-                            action => {
-                                self.alpha.item_play_next = None;
-                                self.alpha.item_frame = match action {
-                                    0 => 0,
-                                    1 => (self.alpha.item_frame - 1).max(0),
-                                    3 => (self.alpha.item_frame + 1).min(last),
-                                    _ => last,
-                                };
-                            }
-                        }
-                    }
                     ui.separator();
                     if icons::button(ui, icons::Icon::MarkIn, self.alpha.item_marks.get(source).is_some_and(|marks| marks.first.is_some()), "Mark In at playhead").clicked() {
                         self.alpha.item_play_next = None;
                         let marks = self.alpha.item_marks.entry(source.into()).or_default();
-                        marks.fps = Some(rate);
-                        marks.mark_in(self.alpha.item_frame);
+                        marks.fps = Some(mark_rate);
+                        marks.mark_in(bounds.source_mark(self.alpha.item_frame, rate, mark_rate));
                     }
                     if icons::button(ui, icons::Icon::MarkOut, self.alpha.item_marks.get(source).is_some_and(|marks| marks.last.is_some()), "Mark Out at playhead (inclusive)").clicked() {
                         self.alpha.item_play_next = None;
                         let marks = self.alpha.item_marks.entry(source.into()).or_default();
-                        marks.fps = Some(rate);
-                        marks.mark_out(self.alpha.item_frame);
+                        marks.fps = Some(mark_rate);
+                        marks.mark_out(bounds.source_mark(self.alpha.item_frame, rate, mark_rate));
                     }
                     if ui
                         .add_enabled(
@@ -2864,13 +3261,172 @@ impl Studio {
                             }
                         }
                     }
-                    drag.clicked()
-                }).inner;
-                if insert {
-                    self.insert_source_clip(source, self.frame, None);
+                    if drag.clicked() { self.insert_source_clip(source, self.frame, None); }
+
+    }
+
+    pub(super) fn item_viewer_under_pointer(&self, ctx: &egui::Context) -> bool {
+        (self.alpha.item_view
+            || self.ux.split_item
+            || self.alpha.item_window
+            || self.ux.panel_regions.contains_key("Item viewer"))
+            && self.alpha.item_playback_view.is_some_and(|(rect, layer)| {
+                ctx.pointer_hover_pos()
+                    .is_some_and(|pos| rect.contains(pos) && ctx.layer_id_at(pos) == Some(layer))
+            })
+    }
+
+    pub(super) fn queue_hand_item_tap(&mut self) {
+        self.alpha.item_playback_space=true;
+    }
+    pub(super) fn route_item_playback_space(&mut self, ctx: &egui::Context) -> bool {
+        if self.authoring.live_layer.is_some() || !self.item_viewer_under_pointer(ctx) {
+            return false;
+        }
+        if !self.dialog_open() && !ctx.text_edit_focused() && !egui::Popup::is_any_open(ctx) {
+            self.alpha.item_playback_space |= super::transport::consume_playback_space(ctx);
+            if self.alpha.item_playback_space {
+                ctx.request_repaint();
+            }
+        }
+        true
+    }
+
+    fn item_transport(
+        &mut self,
+        ui: &mut egui::Ui,
+        source: &str,
+        last: i64,
+        rate: Time,
+        timecode: bool,
+        video_playback: bool,
+    ) {
+        self.viewer_transport(
+            ui, source, ViewerTransportRange { first: 0, last, source_origin: Time { num: 0, den: 1 } },
+            rate, timecode, video_playback, false, true, false, false, &[],
+        );
+    }
+
+    pub(super) fn mark_roto_viewer_playback_target(&mut self, ui: &egui::Ui) {
+        self.alpha.item_playback_view = Some((
+            ui.available_rect_before_wrap().intersect(ui.clip_rect()), ui.layer_id(),
+        ));
+    }
+
+    pub(super) fn pause_roto_viewer(&mut self) {
+        self.alpha.item_play_next = None;
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_roto_playback_for_test(&mut self) {
+        self.alpha.item_play_next = Some(std::time::Instant::now());
+    }
+
+    pub(super) fn roto_viewer_is_playing(&self) -> bool {
+        self.alpha.item_play_next.is_some()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn viewer_transport(
+        &mut self, ui: &mut egui::Ui, source: &str, bounds: ViewerTransportRange, rate: Time,
+        timecode: bool, video_playback: bool, follow_composition: bool, can_advance: bool, matte_playback: bool, pinned_controls: bool,
+        cached: &[i64],
+    ) -> Option<Rect> {
+        let ViewerTransportRange { first, last, .. } = bounds;
+        let mark_rate = self.alpha.item_marks.get(source).and_then(|marks| marks.fps).unwrap_or(rate);
+        let fps = rate.seconds();
+        let now = std::time::Instant::now();
+        self.alpha.item_frame = self.alpha.item_frame.clamp(first, last);
+        if let Some(deadline) = self.alpha.item_play_next {
+            if now >= deadline && self.alpha.item_pending.is_none() && can_advance {
+                if let Some(next) = viewer_transport_next(self.alpha.item_frame, last, can_advance) {
+                    self.alpha.item_frame = next;
+                    self.alpha.item_play_next = Some(now + Duration::from_secs_f64(1. / fps));
+                } else {
+                    self.alpha.item_play_next = None;
                 }
+            }
+            if let Some(deadline) = self.alpha.item_play_next {
+                ui.ctx().request_repaint_after(
+                    deadline
+                        .saturating_duration_since(now)
+                        .max(Duration::from_millis(5)),
+                );
+            }
+        }
+        let _ = (timecode, pinned_controls);
+        let chrome = super::transport::viewer_chrome(ui);
+        let mut right = super::transport::chrome_cell(ui, "viewer-playback", chrome.right, false);
+        {
+            let ui = &mut right;
+                    let playing = self.alpha.item_play_next.is_some() || follow_composition;
+                    let action = ui.add_enabled_ui(video_playback && (matte_playback || last > first), |ui| {
+                        super::transport::viewer_playback_buttons(ui, playing, if playing { "Pause source" } else if matte_playback { "Process mattes (Space)" } else { "Play source (Space)" })
+                    }).inner;
+                    let space = std::mem::take(&mut self.alpha.item_playback_space) && video_playback && (matte_playback || last > first);
+                    if let Some(action) = action.or(space.then_some(2)) {
+                        if follow_composition {
+                            self.playing = false;
+                            self.cache_intent = preview::CacheIntent::Idle;
+                        }
+                        match action {
+                            2 => {
+                                if !matte_playback && !playing && self.alpha.item_frame >= last {
+                                    self.alpha.item_frame = first;
+                                }
+                                self.alpha.item_play_next = (!playing).then_some(now + Duration::from_secs_f64(1. / fps));
+                                ui.ctx().request_repaint();
+                            }
+                            action => {
+                                self.alpha.item_play_next = None;
+                                self.alpha.item_frame = match action {
+                                    0 => first,
+                                    1 => (self.alpha.item_frame - 1).max(first),
+                                    3 => (self.alpha.item_frame + 1).min(last),
+                                    _ => last,
+                                };
+                            }
+                        }
+                    }
+        }
+        let mut clock = super::transport::chrome_cell(ui, "viewer-clock", chrome.clock, false);
+        let _ = super::transport::viewer_clock(&mut clock, self.alpha.item_frame, fps);
+        if last>first || matte_playback {
+            let marks=self.alpha.item_marks.get(source).copied().unwrap_or_default();
+            let (a,b)=marks.range(bounds.source_mark(last,rate,mark_rate));
+            let first_mark=marks.first.map_or(first,|_|bounds.viewer_mark(a,rate,mark_rate));
+            let last_mark=marks.last.map_or(last,|_|bounds.viewer_mark(b,rate,mark_rate));
+            let mut range=super::transport::chrome_cell(ui,"viewer-range",chrome.range,true);
+            super::transport::viewer_range(&mut range,first_mark,last_mark,fps);
+        }
+        let mut left = super::transport::chrome_cell(ui, "viewer-tools", chrome.left, false);
+        if !matte_playback {
+            super::transport::inline_viewer_tools(&mut left, |ui| {
+                let nav = if pinned_controls {
+                    self.active_tracking_navigation().expect("tracking viewer")
+                } else { &mut self.alpha.item_navigation };
+                if icons::button(ui, icons::Icon::Fit, false, "Fit image").clicked() {
+                    *nav = Default::default();
+                }
+                ui.add_sized([48., 21.], icons::Number::new(&mut nav.zoom).fixed_width(44.).range(0.1..=8.).suffix("×"))
+                    .on_hover_text("Viewer zoom");
+                super::transport::source_display_buttons(ui, &mut self.authoring.guides.rulers, &mut self.pen.thirds);
+                let bg=view_navigation::source_background(self.session.document(),Some(source));
+                view_navigation::backdrop_button(ui,&mut self.viewer_checker,bg);
+                if !pinned_controls && !self.session.document().assets.iter().any(|a|a.id==source&&a.kind=="audio"){item_channel_tools(ui,&mut self.alpha.item_channel);}
+                if last>first {self.viewer_clip_tools(ui, source, bounds, rate);}
+            });
+        }
+        let tool_rect = matte_playback.then(|| Rect::from_min_max(
+            egui::pos2(left.cursor().left().max(chrome.left.left()).min(chrome.left.right()), chrome.left.top()), chrome.left.max));
+        let mut scrub = super::transport::chrome_cell(ui, "viewer-ruler", chrome.ruler, false);
+        {
+            let ui = &mut scrub;
                 let marks = self.alpha.item_marks.get(source).copied().unwrap_or_default();
-                let mut range = marks.range(last);
+                let mut range = (
+                    marks.first.map_or(first, |mark| bounds.viewer_mark(mark, rate, mark_rate)),
+                    marks.last.map_or(last, |mark| bounds.viewer_mark(mark, rate, mark_rate)),
+                );
                 let before = range;
                 if scrub_strip_with_range(
                     ui,
@@ -2878,31 +3434,46 @@ impl Studio {
                     last,
                     fps,
                     timecode,
-                    &[],
+                    false,
+                    cached,
                     Some(&mut range),
                 ) {
                     self.alpha.item_play_next = None;
-                }
-                if before != range {
-                    let marks = self.alpha.item_marks.entry(source.to_owned()).or_default();
-                    marks.fps = Some(rate);
-                    if before.0 != range.0 {
-                        marks.mark_in(range.0);
-                    } else {
-                        marks.mark_out(range.1);
+                    if follow_composition {
+                        self.playing = false;
+                        self.cache_intent = preview::CacheIntent::Idle;
                     }
                 }
-            });
+                self.alpha.item_frame = self.alpha.item_frame.clamp(first, last);
+                range = (range.0.clamp(first, last), range.1.clamp(first, last));
+                if before != range {
+                    let marks = self.alpha.item_marks.entry(source.to_owned()).or_default();
+                    marks.fps = Some(mark_rate);
+                    if before.0 != range.0 {
+                        marks.mark_in(bounds.source_mark(range.0, rate, mark_rate));
+                    } else {
+                        marks.mark_out(bounds.source_mark(range.1, rate, mark_rate));
+                    }
+                }
+        }
+        ui.shrink_clip_rect(chrome.content);
+        tool_rect.filter(|rect| rect.width() > 0.)
     }
 
     pub(super) fn item_viewer(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         self.alpha.item_playback_view = None;
         if self.tracking_item_view(ui, ctx) {
-            self.alpha.item_play_next = None;
             return;
         }
         if self.roto_layer_view(ui, ctx) {
-            self.alpha.item_play_next = None;
+            return;
+        }
+        self.end_roto_viewer_transport();
+        let node_rect=ui.available_rect_before_wrap().intersect(ui.clip_rect());
+        if self.workflow_node_item_viewer(ui,self.alpha.item_playback_space){
+            self.alpha.item_play_next=None;
+            self.alpha.item_playback_space=false;
+            self.alpha.item_playback_view=Some((node_rect,ui.layer_id()));
             return;
         }
         self.alpha.item_playback_view = Some((
@@ -2948,7 +3519,11 @@ impl Studio {
             self.alpha.item_transport_source = Some(transport_source);
             self.alpha.item_play_next = None;
             self.alpha.item_navigation = Default::default();
+            self.alpha.item_orbit.reset_camera();
+            self.alpha.item_channel=Default::default();
         }
+        let display_background=view_navigation::source_background(&snap.document,Some(&id));
+        let mesh=asset.as_ref().is_some_and(|a|a.kind=="mesh");
         let video_path = asset
             .as_ref()
             .filter(|asset| asset.kind == "video")
@@ -2962,9 +3537,28 @@ impl Studio {
             .map_or_else(|| comp.as_ref().unwrap().name.as_str(), |a| a.name.as_str());
         ui.label(label);
         let mut rate = ITEM_DEFAULT_FPS;
-        if rate_pending {
+        if mesh{
+            self.alpha.item_frame=0;self.alpha.item_play_next=None;
+            let chrome=super::transport::viewer_chrome(ui);
+            let mut tools=super::transport::chrome_cell(ui,"item-mesh-tools",chrome.left,false);
+            super::transport::inline_viewer_tools(&mut tools,|ui|{
+                view_navigation::backdrop_button(ui,&mut self.viewer_checker,display_background);
+                if icons::viewer_tool_button(ui,icons::Icon::Fit,false,"Reset orbit and zoom").clicked(){self.alpha.item_orbit.reset_camera();}
+                ui.selectable_value(&mut self.alpha.item_orbit.shaded,true,"Shaded");
+                ui.selectable_value(&mut self.alpha.item_orbit.shaded,false,"Layout").on_hover_text("Neutral geometric layout shading; certified closed relief retained");
+                ui.checkbox(&mut self.alpha.item_orbit.wireframe,"Wireframe").on_hover_text("Actual visible native topology · viewport only");
+                item_channel_tools(ui,&mut self.alpha.item_channel);
+                if self.alpha.item_orbit.shaded{
+                    self.alpha.item_orbit.light_control(ui);
+                }
+                ui.small("Drag to orbit · Scroll to dolly");
+            });
+            ui.shrink_clip_rect(chrome.content);
+            if self.alpha.item_orbit.interact(ui,chrome.content){ctx.request_repaint();}
+        }else if rate_pending {
             ui.small("Reading source frame rate…");
             self.alpha.item_frame = 0;
+            self.item_transport(ui, &id, 0, rate, false, false);
         } else if let Some((fps, duration)) = clock {
             rate = self
                 .alpha
@@ -2984,6 +3578,7 @@ impl Studio {
         } else {
             self.alpha.item_frame = 0;
             self.alpha.item_play_next = None;
+            self.item_transport(ui, &id, 0, rate, false, false);
         }
         if let Some(a) = &asset {
             ui.small(format!(
@@ -2997,7 +3592,7 @@ impl Studio {
                 return;
             }
         }
-        let source_size = comp
+        let source_size = if mesh{Some(egui::vec2(512.,512.))}else{comp
             .as_ref()
             .map(|comp| egui::vec2(comp.width as f32, comp.height as f32))
             .or_else(|| {
@@ -3005,7 +3600,8 @@ impl Studio {
                     .as_ref()
                     .map(|asset| egui::vec2(asset.size[0] as f32, asset.size[1] as f32))
             })
-            .filter(|size| size.x > 0. && size.y > 0.);
+            .filter(|size| size.x > 0. && size.y > 0.)};
+        let orbit=mesh.then_some(self.alpha.item_orbit);
         let source_identity = item_source_identity_at(
             &snap.document,
             asset.as_ref(),
@@ -3013,18 +3609,19 @@ impl Studio {
             self.alpha.item_frame,
             rate,
         );
+        let channel=self.alpha.item_channel;
         let key = (
             id.clone(),
             self.alpha.item_frame,
             snap.revision,
             snap.session_id,
-            source_identity,
+            format!("{source_identity}{}{}",if channel==aetherflow_headless::gpu_display::DisplayChannel::Rgb{String::new()}else{format!("|display-channel:{}",channel.label())},orbit.map(ItemOrbit::key).unwrap_or_default()),
         );
         if self
             .alpha
             .item_pending_key
             .as_ref()
-            .is_some_and(|pending| pending != &key)
+            .is_some_and(|pending| pending != &key && !mesh)
         {
             if let Some(cancel) = &self.alpha.item_cancel {
                 cancel.store(true, std::sync::atomic::Ordering::Release);
@@ -3039,23 +3636,27 @@ impl Studio {
                     self.alpha.item_pending = None;
                     self.alpha.item_pending_key = None;
                     self.alpha.item_cancel = None;
-                    if result_key == key && self.gpu_device_lost.is_none() {
+                    let same_inspection=mesh && result_key.0==key.0 && result_key.2==key.2 && result_key.3==key.3 && result_key.4.split("|orbit:").next()==key.4.split("|orbit:").next();
+                    // Present each completed current-source pose while the
+                    // newest camera request is queued. No GPU-worker stampede
+                    // and no obsolete source/session can win.
+                    if (result_key == key || same_inspection && result.is_ok()) && self.gpu_device_lost.is_none() {
                         self.alpha.item_texture = None;
                         self.alpha.item_error = None;
                         match result {
                             Ok(display) => match self.present_item_gpu_preview(display) {
                                 Ok(texture) => {
                                     self.alpha.item_texture = Some(texture);
-                                    self.alpha.item_key = Some(key.clone());
+                                    self.alpha.item_key = Some(result_key.clone());
                                 }
                                 Err(error) => {
                                     self.alpha.item_error = Some(error);
-                                    self.alpha.item_key = Some(key.clone());
+                                    self.alpha.item_key = Some(result_key.clone());
                                 }
                             },
                             Err(e) => {
                                 self.alpha.item_error = Some(e);
-                                self.alpha.item_key = Some(key.clone());
+                                self.alpha.item_key = Some(result_key.clone());
                             }
                         }
                     }
@@ -3081,14 +3682,13 @@ impl Studio {
             self.alpha.item_pending = Some(rx);
             let d = snap.document;
             let frame = key.1;
-            let source_identity = key.4.clone();
             let expected_key = key.clone();
             let cancel = cancel.clone();
             let repaint = ctx.clone();
             std::thread::spawn(move || {
                 let cancelled = || cancel.load(std::sync::atomic::Ordering::Acquire);
                 let result =
-                    item_gpu_preview_at(d, asset, comp, frame, rate, &source_identity, &cancelled);
+                    item_gpu_preview_at_orbit(d, asset, comp, frame, rate, &source_identity,orbit,channel,&cancelled);
                 let _ = tx.send((expected_key, result));
                 repaint.request_repaint();
             });
@@ -3111,9 +3711,11 @@ impl Studio {
                         display.output.height() as f32,
                     )
                 });
-                self.alpha
-                    .item_navigation
-                    .show_native(ui, texture, size, self.alpha.tool);
+                if mesh {let viewport=ui.available_rect_before_wrap().intersect(ui.clip_rect());let extent=viewport.width().min(viewport.height()).max(0.);let image=Rect::from_center_size(viewport.center(),Vec2::splat(extent));ui.painter().rect_filled(viewport,0.,Color32::from_gray(16));view_navigation::paint_backdrop(ui.painter(),image,view_navigation::backdrop(self.viewer_checker,display_background));ui.painter().image(texture,image,Rect::from_min_max(egui::Pos2::ZERO,egui::pos2(1.,1.)),Color32::WHITE);ui.allocate_rect(viewport,egui::Sense::hover());}
+                else{let (outer, viewport, image, scale) = self.alpha.item_navigation
+                    .show_native_backdrop(ui, texture, size, self.alpha.tool, self.authoring.guides.rulers,view_navigation::backdrop(self.viewer_checker,display_background));
+                self.paint_rulers(ui, outer, viewport, image.min, scale);
+                super::transport::viewer_thirds(ui, viewport, image, self.pen.thirds, self.ux.prefs.guide_appearance.thirds_stroke());}
             }
         } else {
             ui.spinner();
@@ -3279,15 +3881,16 @@ pub(super) fn scrub_strip_cached(
     timecode: bool,
     cached: &[i64],
 ) -> bool {
-    scrub_strip_with_range(ui, frame, last, fps, timecode, cached, None)
+    scrub_strip_with_range(ui, frame, last, fps, timecode, true, cached, None)
 }
 
-fn scrub_strip_with_range(
+pub(super) fn scrub_strip_with_range(
     ui: &mut egui::Ui,
     frame: &mut i64,
     last: i64,
     fps: f64,
     timecode: bool,
+    show_label: bool,
     cached: &[i64],
     marked: Option<&mut (i64, i64)>,
 ) -> bool {
@@ -3308,10 +3911,9 @@ fn scrub_strip_with_range(
         } else {
             format!("Frame {}", *frame)
         };
-        ui.add_sized(
-            [110., 26.],
-            egui::Label::new(egui::RichText::new(label).monospace()),
-        );
+        if show_label {
+            ui.add_sized([110., 26.], egui::Label::new(egui::RichText::new(label).monospace()));
+        }
         let (r, response) = ui.allocate_exact_size(
             egui::vec2(ui.available_width().max(24.), 26.),
             egui::Sense::click_and_drag(),
@@ -3320,7 +3922,7 @@ fn scrub_strip_with_range(
             egui::WidgetInfo::labeled(
                 egui::WidgetType::Slider,
                 true,
-                "Viewer time · drag to scrub",
+                "Viewer time · click or drag to scrub; green indicates cached frames",
             )
         });
         ui.painter()
@@ -3352,8 +3954,8 @@ fn scrub_strip_with_range(
                 );
                 let grip = ui
                     .interact(handle, response.id.with(is_in), egui::Sense::drag())
-                    .on_hover_cursor(egui::CursorIcon::ResizeHorizontal)
-                    .on_hover_text(label);
+                    .on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
+                grip.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Slider, true, label));
                 if grip.dragged() || grip.drag_stopped() {
                     trimming = true;
                     trim_dragged = true;
@@ -3443,9 +4045,8 @@ fn scrub_strip_with_range(
             color,
             egui::Stroke::NONE,
         ));
-        response.on_hover_text(
-            "Click or drag the playhead to scrub\nGreen: cached frames; dark: not cached",
-        );
+        // Keep help in the widget label: a floating tooltip here can reuse
+        // the docked strip widget ID on egui's Tooltip layer and panic.
     });
     trim_dragged || previous != *frame
 }
@@ -3454,6 +4055,84 @@ fn scrub_strip_with_range(
 mod tests {
     use super::*;
     use aetherflow_headless::document::ProjectItem;
+
+    #[test]
+    fn matte_transport_waits_on_each_frame_and_stops_at_trim() {
+        let mut frame = 10;
+        for expected in 10..=12 {
+            assert_eq!(frame, expected);
+            assert_eq!(viewer_transport_next(frame, 12, false), None);
+            match viewer_transport_next(frame, 12, true) {
+                Some(next) => { assert_eq!(next, expected + 1); frame = next; }
+                None => assert_eq!(frame, 12),
+            }
+        }
+        assert_eq!(viewer_transport_next(13, 12, true), None);
+    }
+
+    #[test]
+    fn docked_viewer_scrub_hover_keeps_transport_in_the_background_layer() {
+        let ctx = egui::Context::default();
+        let screen = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(600., 250.));
+        let mut frame = 14;
+        let mut marks = (0, 24);
+        for (time, pointer) in [
+            (0., None),
+            (0.1, Some(egui::pos2(300., 214.))),
+            (1.5, Some(egui::pos2(300., 214.))),
+            (3., Some(egui::pos2(300., 214.))),
+            (3.1, Some(egui::pos2(131., 225.))),
+            (4.5, Some(egui::pos2(131., 225.))),
+            (6., Some(egui::pos2(131., 225.))),
+        ] {
+            let mut out = ctx.run_ui(egui::RawInput {
+                screen_rect: Some(screen),
+                time: Some(time),
+                events: pointer.into_iter().map(egui::Event::PointerMoved).collect(),
+                ..Default::default()
+            }, |ui| {
+                egui::Panel::bottom("hover-test").exact_size(50.).show(ui, |ui| {
+                    scrub_strip_with_range(ui, &mut frame, 24, 24., false, true, &[14], Some(&mut marks));
+                });
+            });
+            out.textures_delta.clear();
+            assert!(!out.shapes.is_empty());
+            if time == 6. {
+                assert_eq!(out.platform_output.cursor_icon, egui::CursorIcon::ResizeHorizontal);
+            }
+        }
+        assert_eq!(frame, 14);
+        assert_eq!(marks, (0, 24));
+    }
+
+    #[test]
+    fn trimmed_layer_transport_uses_comp_frames_and_source_mark_clock() {
+        let mut doc = editor::blank();
+        let comp = doc.composition_mut();
+        comp.fps = Time::new(24, 1).unwrap();
+        let layer = comp.layers.first_mut().unwrap();
+        layer.timing = Some(aetherflow_headless::document::LayerTiming {
+            start: Time::new(3, 2).unwrap(),
+            in_point: Time::new(5, 2).unwrap(),
+            out_point: Time::new(7, 2).unwrap(),
+        });
+        let comp = doc.composition();
+        let layer = &comp.layers[0];
+        let range = ViewerTransportRange::for_layer(comp, layer).unwrap();
+        let source_rate = Time::new(30, 1).unwrap();
+        assert_eq!((range.first, range.last), (60, 83));
+        assert_eq!(range.source_mark(60, comp.fps, source_rate), 30);
+        assert_eq!(range.source_mark(61, comp.fps, source_rate), 31);
+        assert_eq!(range.viewer_mark(31, comp.fps, source_rate), 61);
+        assert_eq!(range.viewer_mark(5, comp.fps, source_rate), 60);
+        assert_eq!(range.viewer_mark(120, comp.fps, source_rate), 83);
+        assert_eq!(
+            aetherflow_headless::tracking::source_time(&doc, &layer.id, 61).unwrap(),
+            Time::new(25, 24).unwrap(),
+        );
+        assert!(aetherflow_headless::tracking::source_time(&doc, &layer.id, 59).is_err());
+        assert!(aetherflow_headless::tracking::source_time(&doc, &layer.id, 84).is_err());
+    }
 
     #[test]
     fn item_space_uses_source_transport_without_starting_composition_playback() {
@@ -3657,8 +4336,66 @@ mod tests {
             mode: "add".into(),
             opacity: 1.,
             feather: 0.,
+            feather_y: None,
             expansion: 0.,
         }
+    }
+
+    #[test]
+    fn native_mask_feather_axes_unlink_key_and_undo_roundtrip() {
+        let mut s=studio();
+        let mut document=editor::blank();
+        for f in ["shape-masks.v1","mask-identities.v1"] { editor::feature(&mut document,f); }
+        let id=document.composition().layers[0].id.clone();
+        let mut mask=mask_fixture("Feather");
+        mask.feather=5.;
+        let mask_id=mask.id.clone().unwrap();
+        document.composition_mut().layers[0].masks=vec![mask];
+        s.replace_project(document);
+        s.select_layer(&id);
+        let before=s.session.snapshot().document;
+        let ctx=egui::Context::default();
+        let frame=|s:&mut Studio,events| {
+            let mut output=ctx.run_ui(egui::RawInput {
+                screen_rect:Some(Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(520.,700.))),
+                events,..Default::default()
+            },|root| {
+                egui::CentralPanel::default().show(root,|ui| {
+                    let mut state=egui::collapsing_header::CollapsingState::load_with_default_open(
+                        ui.ctx(),ui.make_persistent_id(("mask-module",&id,&mask_id)),true);
+                    state.set_open(true);state.store(ui.ctx());
+                    s.mask_controls(ui);
+                });
+            });
+            output.textures_delta.clear();
+            output
+        };
+        let _=frame(&mut s,vec![]);
+        let output=frame(&mut s,vec![]);
+        let pos=output.shapes.iter().find_map(|shape|match &shape.shape {
+            egui::Shape::Text(t) if t.galley.text()=="Separate Feather X/Y"=>Some(t.pos+t.galley.size()*0.5),
+            _=>None
+        }).expect("feather axis control visible");
+        for pressed in [true,false] {
+            let _=frame(&mut s,vec![egui::Event::PointerMoved(pos),egui::Event::PointerButton {
+                pos,pressed,button:egui::PointerButton::Primary,modifiers:egui::Modifiers::NONE
+            }]);
+        }
+        let unlinked=s.session.snapshot().document;
+        assert_eq!(unlinked.composition().layers[0].masks[0].feather_y,Some(5.));
+        s.session.undo(s.session.revision()).unwrap();
+        assert_eq!(s.session.snapshot().document,before);
+        s.session.redo(s.session.revision()).unwrap();
+        assert_eq!(s.session.snapshot().document,unlinked);
+        s.edit_mask_property(&id,0,"featherY",serde_json::json!(12.));
+        let axes=s.session.snapshot().document;
+        assert_eq!(axes.composition().layers[0].masks[0].feather_axes(),[5.,12.]);
+        s.toggle_mask_property_key(&id,0,"featherY");
+        let keyed=s.session.snapshot().document;
+        assert_eq!(Document::parse(&keyed.serialize().unwrap()).unwrap(),keyed);
+        assert!(keyed.composition().layers[0].tracks.iter().any(|t|t.property.ends_with("/featherY")));
+        s.session.undo(s.session.revision()).unwrap();
+        assert_eq!(s.session.snapshot().document,axes);
     }
 
     #[test]
@@ -3954,6 +4691,51 @@ mod tests {
         assert_eq!([next_display.width(), next_display.height()], [960, 540]);
     }
 
+    #[test]
+    #[ignore = "requires host Metal GPU; exercises scaled native shape Item Viewer previews"]
+    fn native_item_preview_large_matte_accepts_its_thumbnail_transform() {
+        let asset = aetherflow_headless::document::ProjectItem {
+            id: "large-iris".into(),
+            name: "Large iris".into(),
+            kind: "solid".into(),
+            path: None,
+            size: [1800., 650.],
+            color_linear: [1.; 4],
+            duration: None,
+            shape: Some(aetherflow_headless::document::Shape {
+                kind: "ellipse".into(),
+                points: vec![[0., 0.], [1800., 650.]],
+            }),
+            path_geometry: None,
+            primitive: None,
+        };
+        let doc = editor::blank();
+        let source_identity = item_source_identity(&doc, Some(&asset), None, 0);
+        let preview = item_gpu_preview(doc, Some(asset), None, 0, &source_identity, &|| false)
+            .expect("Item Viewer adds the feature required by its thumbnail transform");
+        assert_eq!([preview.width(), preview.height()], [640, 232]);
+    }
+
+    #[test]
+    #[ignore="requires host Metal GPU; explicit source color native Item Viewer proof"]
+    fn native_item_video_explicit_color_override_updates_viewer_pixels_and_identity(){
+        use aetherflow_headless::video_input_color::{self,Mode,SdrProfile};
+        let path_source=std::env::var_os("AFS_REVIEW_SDR_VIDEO").expect("Provide the authorized local qualification fixture explicitly");
+        let path=std::path::Path::new(&path_source);
+        let asset=ProjectItem{id:"raw-sdr-video-preview".into(),name:"Tagged source".into(),kind:"video".into(),path:Some(path.to_string_lossy().into_owned()),size:[16.,16.],color_linear:[1.;4],duration:Some(1.),shape:None,path_geometry:None,primitive:None};
+        let mut doc=editor::blank();doc.assets.push(asset.clone());editor::feature(&mut doc,"project-items.v1");editor::feature(&mut doc,"media-sources.v1");
+        video_input_color::set(&mut doc,&asset.id,Mode::Embedded).unwrap();
+        let key=item_source_identity(&doc,Some(&asset),None,0);let tagged=item_gpu_preview(doc.clone(),Some(asset.clone()),None,0,&key,&||false).unwrap();
+        video_input_color::set(&mut doc,&asset.id,Mode::Explicit(SdrProfile::Srgb)).unwrap();let changed=item_source_identity(&doc,Some(&asset),None,0);assert_ne!(key,changed);
+        let overridden=item_gpu_preview(doc,Some(asset),None,0,&changed,&||false).unwrap();
+        let sample=|display:&aetherflow_headless::gpu_display::GpuDisplayTexture|{
+            let context=aetherflow_headless::gpu_context::shared().unwrap();let stride=(display.width()*4).div_ceil(eframe::wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)*eframe::wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+            let buffer=context.device.create_buffer(&eframe::wgpu::BufferDescriptor{label:Some("Explicit video source preview proof"),size:u64::from(stride)*u64::from(display.height()),usage:eframe::wgpu::BufferUsages::COPY_DST|eframe::wgpu::BufferUsages::MAP_READ,mapped_at_creation:false});
+            let mut enc=context.device.create_command_encoder(&Default::default());enc.copy_texture_to_buffer(eframe::wgpu::TexelCopyTextureInfo{texture:display.texture(),mip_level:0,origin:eframe::wgpu::Origin3d::ZERO,aspect:eframe::wgpu::TextureAspect::All},eframe::wgpu::TexelCopyBufferInfo{buffer:&buffer,layout:eframe::wgpu::TexelCopyBufferLayout{offset:0,bytes_per_row:Some(stride),rows_per_image:Some(display.height())}},eframe::wgpu::Extent3d{width:display.width(),height:display.height(),depth_or_array_layers:1});
+            let submission=context.queue.submit([enc.finish()]);let(tx,rx)=mpsc::channel();buffer.slice(..).map_async(eframe::wgpu::MapMode::Read,move|result|{let _=tx.send(result);});context.device.poll(eframe::wgpu::PollType::Wait{submission_index:Some(submission),timeout:Some(Duration::from_secs(10))}).unwrap();rx.recv().unwrap().unwrap();let m=buffer.slice(..).get_mapped_range().unwrap();<[u8;4]>::try_from(&m[..4]).unwrap()
+        };
+        let a=sample(&tagged);let b=sample(&overridden);assert!(a[0]>b[0]+5,"actual viewer source override pixels {a:?} {b:?}");assert_eq!(a[3],255);assert_eq!(b[3],255);eprintln!("actual Item Viewer encoded display tagged Rec709 {a:?} vs override sRGB {b:?}");
+    }
     #[test]
     #[ignore = "requires host Metal GPU; validates the native Item Viewer image route"]
     fn native_item_image_preview_keeps_alpha_on_gpu() {
@@ -4382,6 +5164,7 @@ mod tests {
         assert_eq!(job.path.parent().unwrap().file_name().unwrap(), "Desktop");
         s.ux.prefs.render_defaults = Some(RenderDefaults {
             image_format: export::ImageFormat::Exr32,
+            color_profile:Default::default(),
             folder: std::env::temp_dir(),
             movie: true,
             codec: movie::Codec::H264,
@@ -4407,6 +5190,7 @@ mod tests {
             codec: Some(movie::Codec::Hevc),
             image_format: export::ImageFormat::Png8,
             keep_sequence: true,
+            color_profile:Default::default(),
         };
         studio
             .ux
@@ -4434,14 +5218,72 @@ mod tests {
             movie: true,
             keep_sequence: true,
             codec: movie::Codec::Prores4444,
+            conform_originals: true,
+            delivery: None,
         };
         let mut encoded = serde_json::to_value(&job).unwrap();
         let reloaded: QueuedRender = serde_json::from_value(encoded.clone()).unwrap();
         assert_eq!(reloaded.codec, movie::Codec::Prores4444);
+        assert!(reloaded.conform_originals);
         encoded.as_object_mut().unwrap().remove("codec");
+        encoded.as_object_mut().unwrap().remove("conform_originals");
         let legacy: QueuedRender = serde_json::from_value(encoded).unwrap();
         assert_eq!(legacy.codec, movie::Codec::H264);
+        assert!(!legacy.conform_originals);
         assert!(legacy.enabled);
+    }
+    #[test]
+    fn high_precision_prores_delivery_choices_roundtrip_without_changing_legacy_defaults(){
+        let mut s=studio();
+        s.enqueue_composition();
+        let job=s.alpha.queue.front_mut().unwrap();
+        let original=job.document.composition().clone();
+        assert_eq!(movie::Codec::ALL.len(),4);
+        for c in [movie::Codec::Prores422High,movie::Codec::Prores4444High] {
+            assert!(movie::Codec::DELIVERY_OPTIONS.contains(&c));
+            let preset=OutputPreset{codec:Some(c),image_format:export::ImageFormat::Png8,keep_sequence:true,color_profile:Default::default()};
+            let saved=serde_json::to_vec(&preset).unwrap();
+            let decoded:OutputPreset=serde_json::from_slice(&saved).unwrap();
+            decoded.apply(job);
+            assert!(job.movie&&job.keep_sequence);
+            assert_eq!(job.codec,c);
+            assert_eq!(job.document.composition(),&original);
+            assert!(job.codec.label().contains("high precision SDR"));
+        }
+    }
+    #[test]
+    fn display_p3_movie_preset_is_high_precision_only_and_roundtrips(){
+        use aetherflow_headless::color_finishing::{self,OutputProfile};
+        let mut s=studio();s.enqueue_composition();let job=s.alpha.queue.front_mut().unwrap();
+        let original=job.document.composition().clone();
+        for codec in movie::Codec::ALL {assert!(!OutputProfile::DisplayP3.supports_movie_codec(codec));}
+        for codec in [movie::Codec::Prores422High,movie::Codec::Prores4444High]{
+            assert!(OutputProfile::DisplayP3.supports_movie_codec(codec));
+            let preset=OutputPreset{codec:Some(codec),image_format:export::ImageFormat::Png8,keep_sequence:false,color_profile:OutputProfile::DisplayP3};
+            let saved=serde_json::to_vec(&preset).unwrap();let read:OutputPreset=serde_json::from_slice(&saved).unwrap();read.apply(job);
+            assert_eq!(job.codec,codec);assert_eq!(color_finishing::output(&job.document),OutputProfile::DisplayP3);
+            assert_eq!(job.document.composition(),&original);
+        }
+        assert!(!OutputProfile::Linear2020.supports_movie_codec(movie::Codec::Prores4444High));
+    }
+    #[test]
+    fn main10_hdr_presets_require_matching_profile_without_mutating_authored_source(){
+        use aetherflow_headless::color_finishing::{self,OutputProfile};
+        let mut s=studio();s.enqueue_composition();let job=s.alpha.queue.front_mut().unwrap();
+        let original=job.document.composition().clone();
+        for (codec,profile) in [(movie::Codec::HevcPq,OutputProfile::Rec2020Pq),(movie::Codec::HevcHlg,OutputProfile::Rec2020Hlg)]{
+            assert!(movie::Codec::DELIVERY_OPTIONS.contains(&codec));assert_eq!(codec.default_output_profile(),profile);
+            assert!(OutputProfile::DELIVERY.contains(&profile));assert!(!OutputProfile::ALL.contains(&profile));
+            assert!(profile.supports_movie_codec(codec));assert!(!profile.supports_movie_codec(movie::Codec::Hevc));
+            assert!(!profile.supports_image(export::ImageFormat::Png16));
+            let preset=OutputPreset{codec:Some(codec),image_format:export::ImageFormat::Png8,keep_sequence:true,color_profile:profile};
+            let read:OutputPreset=serde_json::from_slice(&serde_json::to_vec(&preset).unwrap()).unwrap();read.apply(job);
+            assert_eq!(job.codec,codec);assert_eq!(color_finishing::output(&job.document),profile);
+            assert_eq!(job.document.composition(),&original);
+            assert!(job.document.required_features.iter().any(|v|v==color_finishing::HDR_OUTPUT_FEATURE));
+        }
+        color_finishing::set_output(&mut job.document,OutputProfile::Legacy).unwrap();
+        assert!(!job.document.required_features.iter().any(|v|v==color_finishing::HDR_OUTPUT_FEATURE));
     }
     #[test]
     fn viewer_scrubber_drags_and_clamps_without_document_edits() {
@@ -4507,7 +5349,7 @@ mod tests {
                     ..Default::default()
                 },
                 |ui| {
-                    scrub_strip_with_range(ui, frame, 100, 24., false, &[], Some(range));
+                    scrub_strip_with_range(ui, frame, 100, 24., false, true, &[], Some(range));
                 },
             );
             out.textures_delta.clear();
@@ -4557,6 +5399,170 @@ mod tests {
         }
     }
     #[test]
+    #[ignore = "explicit native-Metal offscreen screenshot of real shape widgets"]
+    fn capture_shape_toolbar_and_contents_widgets() {
+        use aetherflow_headless::shape_contents::{self as contents, Operator};
+        let directory = std::path::PathBuf::from(std::env::var_os("AFS_SHAPE_PROOF_DIR").expect("explicit shape proof directory"));
+        assert!(directory.is_absolute());
+        std::fs::create_dir_all(&directory).unwrap();
+        let mut studio = studio();
+        let ctx = property_ui_capture::capture_context();
+        let frame = |studio: &mut Studio, events: Vec<egui::Event>| {
+            let mut input = property_ui_capture::capture_raw_input(900, 320, 2.);
+            input.events = events;
+            ctx.run_ui(input, |ui| studio.toolbar(ui, &ctx))
+        };
+        let mut output = frame(&mut studio, vec![]);
+        output.append(frame(&mut studio, vec![]));
+        let position = ctx.data(|data| data.get_temp::<Rect>(egui::Id::new("shape-toolbar-rect")).unwrap()).center();
+        for pressed in [true, false] {
+            output.append(frame(&mut studio, vec![
+                egui::Event::PointerMoved(position),
+                egui::Event::PointerButton { pos: position, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE },
+            ]));
+        }
+        output.append(frame(&mut studio, vec![]));
+        assert!(output.shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text() == "3D Primitives")));
+        property_ui_capture::render_full_output_to_png(&ctx, output, 900, 320, &directory.join("Shape-Toolbar-offscreen.png"));
+
+        let (mut doc, source, _) = contents::create_item_layer(&studio.session.snapshot().document, false).unwrap();
+        let geometry = doc.assets.iter_mut().find(|a| a.id == source).unwrap().path_geometry.as_mut().unwrap();
+        contents::append_modifier(geometry, Operator::Transform {
+            anchor: [40., 40.], offset: [15., 0.], scale: [1.5, 0.75], rotation: 20.,
+        });
+        contents::append_modifier(geometry, Operator::Trim { start: 10., end: 80., offset: 0. });
+        studio.replace_project(doc);
+        let ctx = property_ui_capture::capture_context();
+        let output = ctx.run_ui(property_ui_capture::capture_raw_input(360, 510, 2.), |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                studio.shape_contents_controls(ui, &source);
+            });
+        });
+        property_ui_capture::render_full_output_to_png(&ctx, output, 360, 510, &directory.join("Shape-Contents-offscreen.png"));
+    }
+
+    #[test]
+    fn shapes_toolbar_menu_draws_native_2d_item_and_adds_native_3d_primitive() {
+        let mut s = studio();
+        let ctx = egui::Context::default();
+        let before = s.session.snapshot().document;
+        s.select_layer(&before.composition().layer_order[0]);
+        let mut menu_rect = Rect::NOTHING;
+        let frame = |s: &mut Studio, events: Vec<egui::Event>, rect: &mut Rect| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(480., 480.))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            *rect = s.shapes_toolbar_menu(ui, &ctx);
+                        });
+                    });
+                },
+            );
+            output.textures_delta.clear();
+            output
+        };
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let click = |s: &mut Studio, pos, rect: &mut Rect| {
+            frame(s, vec![egui::Event::PointerMoved(pos), button(pos, true)], rect);
+            frame(s, vec![button(pos, false)], rect);
+            frame(s, vec![], rect)
+        };
+        let label = |output: &egui::FullOutput, name: &str| {
+            output.shapes.iter().find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.text() == name => {
+                    Some(text.pos + text.galley.size() * 0.5)
+                }
+                _ => None,
+            }).unwrap_or_else(|| panic!("missing Shapes dropdown label {name}"))
+        };
+        frame(&mut s, vec![], &mut menu_rect);
+        frame(&mut s, vec![], &mut menu_rect);
+        let at = menu_rect.center();
+        let open = click(&mut s, at, &mut menu_rect);
+        let _ = label(&open, "2D Shapes");
+        let _ = label(&open, "3D Primitives");
+        let _ = label(&open, "Mask Tools");
+        click(&mut s, label(&open, "Ellipse"), &mut menu_rect);
+        assert!(s.alpha.tool == Tool::Ellipse && s.alpha.shape_draw_item);
+        assert!(!s.selected.is_empty(), "create shape even with existing selection");
+        let viewer = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(480., 480.));
+        let start = egui::pos2(40., 50.);
+        let end = egui::pos2(180., 140.);
+        for events in [
+            vec![egui::Event::PointerMoved(start), button(start, true)],
+            vec![egui::Event::PointerMoved(end)],
+            vec![button(end, false)],
+        ] {
+            let mut output = ctx.run_ui(
+                egui::RawInput { screen_rect: Some(viewer), events, ..Default::default() },
+                |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        s.viewer_tool_events(ui, &ctx, viewer, 1.);
+                    });
+                },
+            );
+            output.textures_delta.clear();
+        }
+        let shaped = s.session.snapshot().document;
+        let layer = s.layer().unwrap();
+        let shape = shaped.assets.iter().find(|a| layer.source.as_ref() == Some(&a.id)).unwrap();
+        assert_eq!(shape.kind, "shape");
+        assert_eq!(shape.size, [140., 90.]);
+        assert_eq!(shape.path_geometry.as_ref().unwrap().points.len(), 12);
+        assert_eq!(layer.position, [110., 95.]);
+        assert!(layer.masks.is_empty() && !layer.scene_3d);
+        assert_eq!(shaped.composition().layers.len(), before.composition().layers.len() + 1);
+        assert_eq!(Document::parse(&shaped.serialize().unwrap()).unwrap(), shaped);
+
+        frame(&mut s, vec![], &mut menu_rect);
+        let at = menu_rect.center();
+        let open = click(&mut s, at, &mut menu_rect);
+        click(&mut s, label(&open, "Sphere"), &mut menu_rect);
+        let combined = s.session.snapshot().document;
+        let layer = s.layer().unwrap();
+        let sphere = combined.assets.iter().find(|a| layer.source.as_ref() == Some(&a.id)).unwrap();
+        assert_eq!(sphere.kind, "mesh");
+        assert_eq!(sphere.primitive.as_ref().unwrap().kind, "sphere");
+        assert!(layer.scene_3d && layer.object_transform.is_some());
+        let pose=layer.object_transform.as_ref().unwrap();
+        assert_eq!(pose.rotation,[0.;3]);assert_eq!(pose.scale,[1.;3]);assert!(layer.tracks.is_empty());
+        assert_eq!(combined.composition().layers.len(), shaped.composition().layers.len() + 1);
+        assert_eq!(Document::parse(&combined.serialize().unwrap()).unwrap(), combined);
+        frame(&mut s, vec![], &mut menu_rect);
+        let at=menu_rect.center();let open=click(&mut s,at,&mut menu_rect);
+        click(&mut s,label(&open,"Cube"),&mut menu_rect);
+        let cube_doc=s.session.snapshot().document;let cube=s.layer().unwrap();let pose=cube.object_transform.as_ref().unwrap();
+        assert_eq!(pose.rotation,[0.;3]);assert_eq!(pose.scale,[1.;3]);assert!(cube.tracks.is_empty());
+        assert_eq!(Document::parse(&cube_doc.serialize().unwrap()).unwrap(),cube_doc);
+        s.history(false);assert_eq!(s.session.snapshot().document,combined);
+        frame(&mut s, vec![], &mut menu_rect);
+        let at=menu_rect.center();let open=click(&mut s,at,&mut menu_rect);
+        click(&mut s,label(&open,"3D Curve"),&mut menu_rect);
+        let with_curve=s.session.snapshot().document;let guide=s.layer().unwrap();
+        assert!(guide.scene_3d&&guide.spatial_coordinates);
+        let curve=aetherflow_headless::curve3d::get(&with_curve,&guide).unwrap();
+        assert_eq!(curve,aetherflow_headless::curve3d::Curve::default());
+        assert!(aetherflow_headless::mograph3d::guide(&with_curve,with_curve.composition(),&guide.id).is_some());
+        assert_eq!(with_curve.composition().layers.len(),combined.composition().layers.len()+1);
+        assert_eq!(Document::parse(&with_curve.serialize().unwrap()).unwrap(),with_curve);
+        s.history(false);assert_eq!(s.session.snapshot().document,combined);
+        s.history(false);
+        assert_eq!(s.session.snapshot().document, shaped);
+        s.history(false);
+        assert_eq!(s.session.snapshot().document, before);
+    }
+
+    #[test]
     fn shape_and_mask_are_separate_atomic_undo_steps() {
         let mut s = studio();
         let before = s.session.snapshot().document;
@@ -4603,6 +5609,48 @@ mod tests {
         s.session.undo(s.session.revision()).unwrap();
         assert_eq!(s.session.snapshot().document, before);
     }
+    #[test]
+    fn masked_adjustment_native_rectangle_gesture_roundtrips_and_undoes() {
+        let mut s = studio();
+        s.add_adjustment_layer();
+        assert_eq!(s.layer().unwrap().kind, "adjustment");
+        let before = s.session.snapshot().document;
+        let ctx = egui::Context::default();
+        let input = |events| egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(650.,450.))),
+            events,
+            ..Default::default()
+        };
+        let view = Rect::from_min_size(egui::pos2(30.,30.),egui::vec2(500.,300.));
+        s.ux.viewer_rect = Some(view);
+        s.alpha.tool = Tool::Rectangle;
+        let draw = |s: &mut Studio, events| {
+            let mut output = ctx.run_ui(input(events), |ui| s.viewer_tool_events(ui,&ctx,view,1.));
+            output.textures_delta.clear();
+        };
+        draw(&mut s, vec![]);
+        let start = egui::pos2(80.,80.);
+        let end = egui::pos2(160.,140.);
+        let button = |pos,pressed| egui::Event::PointerButton {
+            pos, pressed, button: egui::PointerButton::Primary, modifiers: egui::Modifiers::NONE,
+        };
+        draw(&mut s,vec![egui::Event::PointerMoved(start),button(start,true)]);
+        draw(&mut s,vec![egui::Event::PointerMoved(end)]);
+        draw(&mut s,vec![button(end,false)]);
+        let layer = s.layer().unwrap();
+        assert_eq!(layer.masks.len(),1);
+        assert_eq!(layer.masks[0].shape.kind,"rectangle");
+        assert!(layer.masks[0].id.is_some());
+        let after = s.session.snapshot().document;
+        assert!(after.required_features.iter().any(|f|f=="masked-adjustment-layers.v1"));
+        let reopened = Document::parse(&after.serialize().unwrap()).unwrap();
+        assert_eq!(reopened,after);
+        s.session.undo(s.session.revision()).unwrap();
+        assert_eq!(s.session.snapshot().document,before);
+        s.session.redo(s.session.revision()).unwrap();
+        assert_eq!(s.session.snapshot().document,after);
+    }
+
     #[test]
     fn ellipse_mask_overlay_preserves_bounds_outside_layer() {
         let shape = aetherflow_headless::document::Shape {
@@ -4780,6 +5828,8 @@ mod tests {
                 movie: false,
                 keep_sequence: true,
                 codec: movie::Codec::default(),
+                conform_originals: false,
+                delivery: None,
             });
         }
         let mut disabled = s.alpha.queue[0].clone();
@@ -4803,4 +5853,680 @@ mod tests {
         }
         std::fs::remove_dir_all(root).unwrap();
     }
+}
+
+/// Shared composition-level renderer controls; no nonfunctional effect toggles.
+pub(super) fn render_engine_properties(
+    ui: &mut egui::Ui,
+    samples: &mut u32,
+    settings: &mut aetherflow_headless::scene_render_settings::Settings,
+) -> bool {
+    render_engine_properties_impl(ui,samples,settings,None)
+}
+pub(super) fn render_engine_properties_draft(
+    ui:&mut egui::Ui,samples:&mut u32,
+    settings:&mut aetherflow_headless::scene_render_settings::Settings,
+    sections:&mut [bool;7],
+)->bool{
+    render_engine_properties_impl(ui,samples,settings,Some(sections))
+}
+fn render_engine_properties_impl(
+    ui:&mut egui::Ui,samples:&mut u32,
+    settings:&mut aetherflow_headless::scene_render_settings::Settings,
+    mut sections:Option<&mut [bool;7]>,
+)->bool{
+    use super::workspace::{effect_section_body, group_header,draft_group_header};
+    let draft=sections.is_some();
+    let mut section_index=0;
+    let mut header=|ui:&mut egui::Ui,label:&str,default:bool|{
+        let index=section_index;
+        section_index+=1;
+        if let Some(sections)=sections.as_deref_mut(){
+            draft_group_header(ui,label,&mut sections[index])
+        }else{group_header(ui,None,label,default,false)}
+    };
+    use aetherflow_headless::scene_render_settings::Passes;
+    let old = (*samples, *settings);
+    if draft {ui.strong("Render Engine Properties");}
+    if header(ui, "Renderer / Quality", true) {
+        effect_section_body(ui, |ui| {
+            use aetherflow_headless::scene_render_settings::Engine;
+            let choice=egui::ComboBox::from_id_salt("composition-render-engine").selected_text(settings.engine.label()).show_ui(ui,|ui|{
+                for engine in [Engine::Advanced3d,Engine::FastRaster] {
+                    let option=ui.selectable_value(&mut settings.engine,engine,engine.label());
+                    #[cfg(test)]
+                    ui.data_mut(|d|d.insert_temp(egui::Id::new(("composition-render-engine-option",engine.label())),option.rect));
+                    #[cfg(not(test))] let _=option;
+                }
+            });
+            #[cfg(test)] ui.data_mut(|d|d.insert_temp(egui::Id::new("composition-render-engine-select"),choice.response.rect));
+            #[cfg(not(test))] let _=choice;
+            scene_quality(ui, samples);
+            ui.small("Native GPU vector/compositing and 3D raster. Antialiasing applies to preview and final.");
+        });
+    }
+    fn pair(ui: &mut egui::Ui, label: &str, a: &mut bool, b: &mut bool) {
+        ui.label(label);
+        ui.horizontal_wrapped(|ui| {
+            let preview=ui.checkbox(a, "Preview");
+            let final_render=ui.checkbox(b, "Final");
+            #[cfg(test)] ui.ctx().data_mut(|d|{
+                d.insert_temp(egui::Id::new(("render-pass-control",label,"Preview")),preview.rect);
+                d.insert_temp(egui::Id::new(("render-pass-control",label,"Final")),final_render.rect);
+            });
+            #[cfg(test)] if label=="Mapped secondary materials + text shadows" || label=="Diffuse GI" {
+                ui.ctx().data_mut(|d|{let name=if label=="Diffuse GI"{"artist-gi-enable"}else{"mapped-secondary-control"};d.insert_temp(egui::Id::new((name,"Preview")),preview.rect);d.insert_temp(egui::Id::new((name,"Final")),final_render.rect);});
+            }
+            #[cfg(not(test))] let _=(preview,final_render);
+        });
+    }
+    if settings.engine==aetherflow_headless::scene_render_settings::Engine::FastRaster {
+        ui.strong("Fast Raster · compatible native rendering");
+        ui.small("2D vector, animation, compositing, direct-lit 3D geometry and image-based environment. No traced scene lighting or optics. Native feature admission still applies.");
+        pair(ui,"Direct surface lights",&mut settings.preview.direct_lights,&mut settings.final_render.direct_lights);
+        pair(ui,"Environment diffuse light",&mut settings.preview.environment_diffuse,&mut settings.final_render.environment_diffuse);
+        pair(ui,"Environment reflections (image-based)",&mut settings.preview.environment_reflections,&mut settings.final_render.environment_reflections);
+        ui.separator();
+        ui.strong("Inactive in Fast Raster — saved for Advanced 3D");
+        let mut p=settings.preview;let mut f=settings.final_render;
+        ui.add_enabled_ui(false,|ui|{
+            pair(ui,"Direct surface shadows",&mut p.direct_shadows,&mut f.direct_shadows);
+            pair(ui,"Diffuse GI",&mut p.diffuse_bounce,&mut f.diffuse_bounce);
+            pair(ui,"Geometry ambient occlusion",&mut p.geometry_ao,&mut f.geometry_ao);
+            pair(ui,"Traced scene reflections",&mut p.scene_reflections,&mut f.scene_reflections);
+            pair(ui,"Traced scene refraction",&mut p.scene_refraction,&mut f.scene_refraction);
+            pair(ui,"Surface transmission",&mut p.background_transmission,&mut f.background_transmission);
+            ui.label("Camera depth of field (inactive; camera settings preserved)");
+            ui.label(format!("Saved GI paths: Preview {} · Final {}",p.diffuse_path_samples,f.diffuse_path_samples));
+            ui.label("Subsurface scattering, mapped secondary rays and their advanced sampling controls");
+        });
+        ui.small("Switch back to Advanced 3D to restore these values. No graph nodes or material settings are removed or manually muted.");
+        return old != (*samples,*settings);
+    }
+    let Passes { bounded_scene_dispatch:p_bounded_dispatch,wavefront_diffuse_gi:p_wavefront,wavefront_banded_residency:p_banded,local_opaque_shadow_acceleration:p_local_shadow,diffuse_path_samples:p_diffuse_paths,diffuse_gi_denoise:p_gi_denoise,directional_diffuse_transport:p_directional_diffuse,mapped_secondary:p_mapped_secondary,lens:p_lens, diffuse_bounce:p_bounce, diffuse_bounce_depth:p_depth, transport_samples:p_transport, direct_lights: p_l, direct_shadows: p_s, environment_diffuse: p_d,
+        environment_reflections: p_r, background_transmission: p_t, geometry_ao:p_ao, scene_reflections:p_scene_reflections, reflection_samples:p_reflection_samples, reflection_denoise:p_reflection_denoise, scene_refraction:p_refraction, ao_radius:p_radius, ao_samples:p_samples } = &mut settings.preview;
+    let Passes { bounded_scene_dispatch:f_bounded_dispatch,wavefront_diffuse_gi:f_wavefront,wavefront_banded_residency:f_banded,local_opaque_shadow_acceleration:f_local_shadow,diffuse_path_samples:f_diffuse_paths,diffuse_gi_denoise:f_gi_denoise,directional_diffuse_transport:f_directional_diffuse,mapped_secondary:f_mapped_secondary,lens:f_lens, diffuse_bounce:f_bounce, diffuse_bounce_depth:f_depth, transport_samples:f_transport, direct_lights: f_l, direct_shadows: f_s, environment_diffuse: f_d,
+        environment_reflections: f_r, background_transmission: f_t, geometry_ao:f_ao, scene_reflections:f_scene_reflections, reflection_samples:f_reflection_samples, reflection_denoise:f_reflection_denoise, scene_refraction:f_refraction, ao_radius:f_radius, ao_samples:f_samples } = &mut settings.final_render;
+    if header(ui,"Depth of field quality",false){
+        effect_section_body(ui,|ui|{
+            ui.small("Camera Properties own Depth of field, aperture and focus. These sample budgets limit native finite-aperture rendering quality; each sample renders the entire 3D group.");
+            for (name,lens) in [("Preview",p_lens),("Final",f_lens)]{
+                ui.strong(name);
+                if lens.radius!=0{ui.small("Legacy lens values retained for cameras with no explicit override.");}
+                ui.label("Lens samples");
+                egui::ComboBox::from_id_salt(("lens_samples",name)).selected_text(lens.samples.to_string()).show_ui(ui,|ui|{
+                    for v in [2,4,8,16]{ui.selectable_value(&mut lens.samples,v,v.to_string());}
+                });
+            }
+        });
+    }
+    if header(ui, "Lighting & Shadows", true) {
+        effect_section_body(ui, |ui| {
+            pair(ui, "Direct surface lights", p_l, f_l);
+            pair(ui, "Direct surface shadows", p_s, f_s);
+            pair(ui,"Diffuse GI",p_bounce,f_bounce);
+            // A quality choice controls only the real native independent GI
+            // path counts. Derive the label from the authored values, never
+            // write a preset on opening or drawing an old project.
+            let presets=[("Draft",4u32,16u32),("Balanced",8,32),("High",16,64),("Maximum",32,128),("Legacy (shared samples)",0,0)];
+            let active=presets.iter().find(|(_,p,f)|(*p,*f)==(*p_diffuse_paths,*f_diffuse_paths))
+                .map(|(label,_,_)|*label).unwrap_or("Custom");
+            ui.label("GI sampling quality");
+            let chooser=egui::ComboBox::from_id_salt("artist-gi-quality").selected_text(active)
+                .show_ui(ui,|ui|{
+                    for (label,p,f) in presets {
+                        let option=ui.selectable_label((*p_diffuse_paths,*f_diffuse_paths)==(p,f),label)
+                            .on_hover_text(if p==0{"Inherit shared transport samples".to_owned()}else{format!("Preview {p} / Final {f} independent light paths per sample")});
+                        #[cfg(test)] ui.data_mut(|d|d.insert_temp(egui::Id::new(("artist-gi-quality-option",label)),option.rect));
+                        if option.clicked(){*p_diffuse_paths=p;*f_diffuse_paths=f;}
+                    }
+                });
+            #[cfg(test)] ui.data_mut(|d|d.insert_temp(egui::Id::new("artist-gi-quality-select"),chooser.response.rect));
+            #[cfg(not(test))] let _=chooser;
+            ui.small("Higher quality reduces GI sampling grain at increased render time.");
+            let expert=egui::CollapsingHeader::new("Expert lighting settings")
+                .id_salt("expert-lighting-settings").default_open(false).show(ui,|ui|{
+                    ui.small("Existing custom values are retained. Quality changes only independent GI path counts; depth, transport, reconstruction and secondary materials stay as authored.");
+                    pair(ui,"Directional diffuse transport",p_directional_diffuse,f_directional_diffuse);
+                    pair(ui,"Diffuse GI reconstruction",p_gi_denoise,f_gi_denoise);
+                    ui.small("Only diffuse GI residual is exchanged between compatible guides. Cannot combine with active reflection denoise on the same pass.");
+                    ui.small("Corrects angle-dependent diffuse energy and guards secondary ray origins. Does not denoise or clip GI.");
+                    pair(ui,"Mapped secondary materials + text shadows",p_mapped_secondary,f_mapped_secondary);
+                    for (label,enabled,depth) in [("Preview",*p_bounce,p_depth),("Final",*f_bounce,f_depth)] {
+                        ui.add_enabled_ui(enabled, |ui| {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(format!("{label} bounce depth"));
+                                for value in 1..=3 {
+                                    let response=ui.selectable_value(depth,value,value.to_string());
+                                    response.clone().on_hover_text("Maximum diffuse bounces per path. Additional bounces increase color bleeding and render time.");
+                                    #[cfg(test)]
+                                    ui.data_mut(|data|data.insert_temp(egui::Id::new(("diffuse-depth",label,value)),response.rect));
+                                }
+                            });
+                        });
+                    }
+                    ui.small("Depth sets how far light travels. Transport samples control noise. Moving previews use one bounce and refining previews use up to two.");
+                    ui.small("Transport samples affect Area lights, subsurface, rough entry and diffuse bounce when GI paths inherit.");
+                    for (name,count) in [("Preview",p_diffuse_paths),("Final",f_diffuse_paths)]{
+                        ui.label(format!("{name} independent GI paths"));
+                        egui::ComboBox::from_id_salt(("diffuse_path_samples",name)).selected_text(if *count==0 {"Inherit (legacy)".to_string()}else{count.to_string()}).show_ui(ui,|ui|{
+                            for v in [0,1,2,4,8,16,32,64,128]{ui.selectable_value(count,v,if v==0 {"Inherit (legacy)".to_string()}else{v.to_string()});}
+                        });
+                    }
+                    ui.small("Independent GI paths use a nested low-discrepancy stream; higher budgets retain earlier samples without increasing Area/SSS ray counts.");
+                    for (name,count) in [("Preview",p_transport),("Final",f_transport)] {
+                        ui.label(format!("{name} transport samples"));
+                        egui::ComboBox::from_id_salt(("transport_samples",name)).selected_text(count.to_string()).show_ui(ui,|ui|{
+                            for v in [1,4,9,16] {ui.selectable_value(count,v,v.to_string());}
+                        });
+                    }
+                });
+            #[cfg(test)] ui.data_mut(|d|d.insert_temp(egui::Id::new("expert-lighting-header"),expert.header_response.rect));
+            #[cfg(not(test))] let _=expert;
+            ui.small("Shadows also require an enabled light and caster/receiver materials.");
+            // Qualification switches are not artist lighting controls. Keep
+            // historical explicit opt-in values intact and only normalize
+            // dependencies following an actual diagnostic edit.
+            egui::CollapsingHeader::new("Developer renderer diagnostics")
+                .id_salt("renderer-diagnostics").default_open(false).show(ui,|ui|{
+                    ui.small("Legacy qualification switches. Existing projects retain their exact authored settings. These are not lighting quality controls.");
+                    let old=(*p_bounded_dispatch,*f_bounded_dispatch,*p_wavefront,*f_wavefront,*p_banded,*f_banded);
+                    pair(ui,"Bounded GPU scene dispatch",p_bounded_dispatch,f_bounded_dispatch);
+                    if old.0&&!*p_bounded_dispatch{*p_wavefront=false;*p_banded=false;}
+                    if old.1&&!*f_bounded_dispatch{*f_wavefront=false;*f_banded=false;}
+                    ui.label("Wavefront diffuse GI");
+                    ui.horizontal_wrapped(|ui|{
+                        ui.add_enabled(*p_bounded_dispatch,egui::Checkbox::new(p_wavefront,"Preview"));
+                        ui.add_enabled(*f_bounded_dispatch,egui::Checkbox::new(f_wavefront,"Final"));
+                    });
+                    if old.2&&!*p_wavefront{*p_banded=false;}
+                    if old.3&&!*f_wavefront{*f_banded=false;}
+                    ui.label("Banded GI memory");
+                    ui.horizontal_wrapped(|ui|{
+                        ui.add_enabled(*p_wavefront,egui::Checkbox::new(p_banded,"Preview"));
+                        ui.add_enabled(*f_wavefront,egui::Checkbox::new(f_banded,"Final"));
+                    });
+                    pair(ui,"Local opaque shadow acceleration",p_local_shadow,f_local_shadow);
+                    ui.small("Backend admission, exact fallback, and project-specific performance qualification still apply.");
+                });
+        });
+    }
+    if header(ui, "Ambient Occlusion", true) {
+        effect_section_body(ui, |ui| {
+            pair(ui, "Geometry ambient occlusion", p_ao, f_ao);
+            for (name, radius, samples) in [("Preview",p_radius,p_samples),("Final",f_radius,f_samples)] {
+                ui.strong(name);
+                ui.label("Radius (scene units)");
+                ui.add(egui::DragValue::new(radius).range(1..=5000));
+                ui.label("Hemisphere samples");
+                egui::ComboBox::from_id_salt(("ao_samples",name)).selected_text(samples.to_string()).show_ui(ui,|ui|{
+                    for v in [4,8,16,32] {ui.selectable_value(samples,v,v.to_string());}
+                });
+            }
+            ui.small("Real opaque geometry occludes ambient and diffuse environment light. Not a screen-space filter.");
+        });
+    }
+    if header(ui, "Environment", true) {
+        effect_section_body(ui, |ui| {
+            pair(ui, "Environment diffuse light", p_d, f_d);
+            pair(ui, "Environment reflections", p_r, f_r);
+            ui.small("Environment map reflections, not reflections of other scene objects.");
+        });
+    }
+    if header(ui, "Scene Reflections", true) {
+        effect_section_body(ui, |ui| {
+            pair(ui,"PBR scene reflections",p_scene_reflections,f_scene_reflections);
+            pair(ui,"Guided rough reflection denoise",p_reflection_denoise,f_reflection_denoise);
+            ui.small("Filters rough specular only with surface depth, normal and material guards; sharp reflection and other lighting remain untouched.");
+            for (name,samples) in [("Preview",p_reflection_samples),("Final",f_reflection_samples)] {
+                ui.label(format!("{name} glossy ray samples"));
+                egui::ComboBox::from_id_salt(("scene_reflection_samples",name)).selected_text(samples.to_string()).show_ui(ui,|ui|{
+                    for &v in if name=="Final" {&[4,8,16,32,64,128,256][..]}else{&[4,8,16,32][..]} {ui.selectable_value(samples,v,v.to_string());}
+                });
+            }
+            ui.small("Higher final ray counts reduce sampling grain at increased render time.");
+            ui.small("Single bounce. Material roughness shapes GGX ray spread; metallic, IOR/Fresnel and normal/data maps shape response. Legacy opaque RGB hits, or opt-in mapped secondary for certified opaque UV mapped PBR and mapped text casters. Unsupported alpha/materials remain blocked or fall back. Diffuse bounce is a separate lighting pass.");
+        });
+    }
+    if header(ui, "Transparency / Transmission", true) {
+        effect_section_body(ui, |ui| {
+            pair(ui, "Surface transmission (legacy background)", p_t, f_t);
+            pair(ui, "Traced scene refraction (closed dielectric)", p_refraction, f_refraction);
+            ui.small("Traced entry/exit through native dielectric solids, including tangent normal maps and bounded internal reflection. Rough entry samples only the front interface. No nested media or caustics. Open/displaced/imported media retain legacy transmission. Alpha is unchanged.");
+        });
+    }
+    old != (*samples, *settings)
+}
+
+
+#[test]
+fn optics_engine_draft_draws_all_sections_without_mutation(){
+    let ctx=egui::Context::default();
+    let mut settings=aetherflow_headless::scene_render_settings::Settings::default();
+    settings.final_render.lens.radius=8;
+    settings.final_render.diffuse_bounce=true;
+    let before=settings;
+    let mut samples=4;
+    let mut sections=[true;7];
+    let _=ctx.run_ui(egui::RawInput{
+        screen_rect:Some(egui::Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(640.,3500.))),..Default::default()
+    }, |root|{
+        egui::CentralPanel::default().show(root,|ui|{
+            render_engine_properties_draft(ui,&mut samples,&mut settings,&mut sections);
+        });
+    });
+    assert_eq!(settings,before);
+}
+
+#[test]
+fn gi_depth_controls_independently_edit_both_passes() {
+    let ctx=egui::Context::default();ctx.all_styles_mut(|style|style.animation_time=0.);
+    let mut settings=aetherflow_headless::scene_render_settings::Settings::default();
+    settings.preview.diffuse_bounce=true;
+    settings.final_render.diffuse_bounce=true;
+    settings.preview.transport_samples=4;
+    settings.final_render.transport_samples=16;
+    let draw=|settings:&mut aetherflow_headless::scene_render_settings::Settings,events|{
+        let mut sections=[false;7];sections[2]=true;
+        let mut samples=1;
+        let _=ctx.run_ui(egui::RawInput{
+            screen_rect:Some(egui::Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(480.,1800.))),events,..Default::default()
+        },|root|{
+            egui::CentralPanel::default().show(root,|ui|{
+                render_engine_properties_draft(ui,&mut samples,settings,&mut sections);
+            });
+        });
+    };
+    draw(&mut settings,vec![]);draw(&mut settings,vec![]);
+    let expert=ctx.data(|d|d.get_temp::<egui::Rect>(egui::Id::new("expert-lighting-header"))).unwrap().center();
+    let click_expert=|pressed|egui::Event::PointerButton{pos:expert,button:egui::PointerButton::Primary,pressed,modifiers:egui::Modifiers::NONE};
+    draw(&mut settings,vec![egui::Event::PointerMoved(expert),click_expert(true)]);
+    draw(&mut settings,vec![click_expert(false)]);
+    for _ in 0..12 {draw(&mut settings,vec![]);}
+    for (label,value) in [("Preview",2u32),("Final",3)]{
+        draw(&mut settings,vec![]);
+        draw(&mut settings,vec![]);
+        let pos=ctx.data(|d|d.get_temp::<egui::Rect>(egui::Id::new(("diffuse-depth",label,value)))).unwrap().center();
+        let click=|pressed|egui::Event::PointerButton{pos,button:egui::PointerButton::Primary,pressed,modifiers:egui::Modifiers::NONE};
+        draw(&mut settings,vec![egui::Event::PointerMoved(pos),click(true)]);
+        draw(&mut settings,vec![click(false)]);
+    }
+    assert_eq!((settings.preview.diffuse_bounce_depth,settings.final_render.diffuse_bounce_depth),(2,3));
+    assert_eq!((settings.preview.transport_samples,settings.final_render.transport_samples),(4,16));
+}
+
+#[test]
+fn mapped_secondary_engine_controls_independent_preview_final(){
+    let ctx=egui::Context::default();ctx.all_styles_mut(|style|style.animation_time=0.);let mut settings=aetherflow_headless::scene_render_settings::Settings::default();
+    let before=settings;
+    let draw=|settings:&mut aetherflow_headless::scene_render_settings::Settings,events|{
+        let mut sections=[false;7];sections[2]=true;let mut samples=1;
+        let mut out=ctx.run_ui(egui::RawInput{screen_rect:Some(egui::Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(640.,1800.))),events,..Default::default()},|root|{
+            egui::CentralPanel::default().show(root,|ui|{render_engine_properties_draft(ui,&mut samples,settings,&mut sections);});
+        });out.textures_delta.clear();
+    };
+    draw(&mut settings,vec![]);draw(&mut settings,vec![]);assert_eq!(settings,before);
+    draw(&mut settings,vec![]);draw(&mut settings,vec![]);
+    let expert=ctx.data(|d|d.get_temp::<egui::Rect>(egui::Id::new("expert-lighting-header"))).unwrap().center();
+    let click_expert=|pressed|egui::Event::PointerButton{pos:expert,button:egui::PointerButton::Primary,pressed,modifiers:egui::Modifiers::NONE};
+    draw(&mut settings,vec![egui::Event::PointerMoved(expert),click_expert(true)]);
+    draw(&mut settings,vec![click_expert(false)]);
+    for _ in 0..12 {draw(&mut settings,vec![]);}
+    for label in ["Final","Preview"]{
+        let p=ctx.data(|d|d.get_temp::<egui::Rect>(egui::Id::new(("mapped-secondary-control",label)))).unwrap().center();
+        let click=|pressed|egui::Event::PointerButton{pos:p,button:egui::PointerButton::Primary,pressed,modifiers:egui::Modifiers::NONE};
+        draw(&mut settings,vec![egui::Event::PointerMoved(p),click(true)]);draw(&mut settings,vec![click(false)]);
+        assert!(settings.final_render.mapped_secondary);assert_eq!(settings.preview.mapped_secondary,label=="Preview");
+    }
+}
+
+#[cfg(test)]
+mod native_item_orbit_regressions {
+    use super::*;
+    fn bytes(display:&aetherflow_headless::gpu_display::GpuDisplayTexture)->Vec<u8>{
+        use eframe::wgpu::*;
+        let ctx=aetherflow_headless::gpu_context::shared().unwrap();let stride=(display.width()*4).div_ceil(COPY_BYTES_PER_ROW_ALIGNMENT)*COPY_BYTES_PER_ROW_ALIGNMENT;
+        let buffer=ctx.device.create_buffer(&BufferDescriptor{label:None,size:u64::from(stride)*u64::from(display.height()),usage:BufferUsages::COPY_DST|BufferUsages::MAP_READ,mapped_at_creation:false});
+        let mut encoder=ctx.device.create_command_encoder(&Default::default());encoder.copy_texture_to_buffer(TexelCopyTextureInfo{texture:display.texture(),mip_level:0,origin:Origin3d::ZERO,aspect:TextureAspect::All},TexelCopyBufferInfo{buffer:&buffer,layout:TexelCopyBufferLayout{offset:0,bytes_per_row:Some(stride),rows_per_image:Some(display.height())}},Extent3d{width:display.width(),height:display.height(),depth_or_array_layers:1});
+        let submit=ctx.queue.submit([encoder.finish()]);let(tx,rx)=mpsc::channel();buffer.slice(..).map_async(MapMode::Read,move|r|{let _=tx.send(r);});ctx.device.poll(PollType::Wait{submission_index:Some(submit),timeout:Some(Duration::from_secs(10))}).unwrap();rx.recv().unwrap().unwrap();let mapped=buffer.slice(..).get_mapped_range().unwrap();mapped.chunks_exact(stride as usize).flat_map(|row|row[..display.width()as usize*4].iter().copied()).collect()
+    }
+    #[test]
+    #[ignore="requires native Metal display channel readback"]
+    fn native_channel_solo_uses_straight_rgb_and_exact_alpha(){
+        use aetherflow_headless::{gpu_display::{self,DisplayChannel::*},gpu_frame::GpuFrame,render::{Image,ImageRole}};
+        let frame=GpuFrame::upload_image(&Image{role:ImageRole::Color,width:1,height:1,time:Time::new(0,1).unwrap().validated().unwrap(),pixels:vec![[0.125,0.03125,0.,0.5]]},32,true).unwrap();
+        for (channel,expected) in [(Red,137u8),(Green,71),(Blue,0),(Alpha,128)]{
+            let display=gpu_display::prepare_canvas_channel(&frame,1,1,channel,&||false).unwrap();let p=bytes(&display);
+            assert!(p[..3].iter().all(|x|x.abs_diff(expected)<=1),"{channel:?}: {p:?}");assert_eq!(p[3],255);
+        }
+    }
+
+    #[test]
+    fn inspection_light_angle_control_is_independent_and_wraps(){
+        let (doc,layer)=aetherflow_headless::primitives::add(&editor::blank(),"cube").unwrap();
+        let source=doc.composition().layers.iter().find(|l|l.id==layer).unwrap().source.clone().unwrap();
+        let(tx,_)=mpsc::sync_channel(1);let(_,rx)=mpsc::sync_channel(1);
+        let mut studio=Studio::from_parts(tx,rx,std::env::temp_dir());studio.replace_project(doc.clone());studio.project_selection=source;
+        studio.gpu_device_lost=Some("event-only test".into());
+        let ctx=egui::Context::default();let screen=Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(760.,500.));
+        let draw=|s:&mut Studio,events|{let mut out=ctx.run_ui(egui::RawInput{screen_rect:Some(screen),events,focused:true,..Default::default()},
+            |root|{egui::CentralPanel::default().show(root,|ui|s.item_viewer(ui,&ctx));});out.textures_delta.clear();};
+        let before=studio.session.snapshot();
+        draw(&mut studio,vec![]);draw(&mut studio,vec![]);
+        let rect=ctx.data(|data|data.get_temp::<Rect>(egui::Id::new("item-inspection-light-angle-rect"))).unwrap();
+        let p=rect.center();let prior=studio.alpha.item_orbit;
+        let click=|pos,pressed|egui::Event::PointerButton{pos,button:egui::PointerButton::Primary,pressed,modifiers:Default::default()};
+        let q=p+egui::vec2(65.,0.);
+        draw(&mut studio,vec![egui::Event::PointerMoved(p),click(p,true)]);
+        draw(&mut studio,vec![egui::Event::PointerMoved(q)]);draw(&mut studio,vec![click(q,false)]);
+        let next=studio.alpha.item_orbit;
+        assert_ne!(next.light_angle,prior.light_angle);
+        assert!((0. ..360.).contains(&next.light_angle));
+        assert_eq!((prior.yaw,prior.pitch,prior.dolly),(next.yaw,next.pitch,next.dolly));
+        assert_ne!(prior.key(),next.key());assert_ne!(prior.light_direction(),next.light_direction());
+        // A wheel event over the angle field must rotate the light, not dolly the camera.
+        draw(&mut studio,vec![egui::Event::PointerMoved(p),egui::Event::MouseWheel{
+            unit:egui::MouseWheelUnit::Point,phase:egui::TouchPhase::Move,delta:egui::vec2(0.,80.),modifiers:Default::default()}]);
+        for _ in 0..4 {draw(&mut studio,vec![]);}
+        let previous_angle=studio.alpha.item_orbit.light_angle;
+        assert_ne!(previous_angle,next.light_angle);
+        assert_eq!(studio.alpha.item_orbit.dolly,next.dolly);
+        studio.alpha.item_orbit.reset_camera();
+        assert_eq!(studio.alpha.item_orbit.light_angle,previous_angle);
+        let previous_direction=studio.alpha.item_orbit.light_direction();
+        studio.alpha.item_orbit.yaw=180.;studio.alpha.item_orbit.pitch=-20.;
+        assert_eq!(studio.alpha.item_orbit.light_direction(),previous_direction);
+        assert_eq!(icons::wrapped_degrees(360.),0.);assert_eq!(icons::wrapped_degrees(370.),10.);
+        assert_eq!(icons::wrapped_degrees(-20.),340.);
+        assert_eq!(studio.session.revision(),before.revision);assert_eq!(studio.session.snapshot().document,before.document);
+    }
+
+    #[test]
+    fn inspection_light_intensity_and_color_actual_object_toolbar_selection_and_cache(){
+        let (doc,first)=aetherflow_headless::primitives::add(&editor::blank(),"cube").unwrap();
+        let (doc,second)=aetherflow_headless::primitives::add(&doc,"sphere").unwrap();
+        let source=|id:&str|doc.composition().layers.iter().find(|l|l.id==id).unwrap().source.clone().unwrap();
+        let(tx,_)=mpsc::sync_channel(1);let(_,rx)=mpsc::sync_channel(1);
+        let mut studio=Studio::from_parts(tx,rx,std::env::temp_dir());studio.replace_project(doc.clone());studio.project_selection=source(&first);
+        studio.gpu_device_lost=Some("event-only test".into());
+        let ctx=egui::Context::default();ctx.all_styles_mut(|s|s.animation_time=0.);
+        let screen=Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1000.,700.));
+        let draw=|s:&mut Studio,events|ctx.run_ui(egui::RawInput{screen_rect:Some(screen),events,focused:true,..Default::default()},|root|{egui::CentralPanel::default().show(root,|ui|s.item_viewer(ui,&ctx));});
+        let rect=|label:&str|ctx.data(|d|d.get_temp::<Rect>(egui::Id::new(label))).unwrap();
+        let button=|pos,pressed|egui::Event::PointerButton{pos,button:egui::PointerButton::Primary,pressed,modifiers:Default::default()};
+        draw(&mut studio,vec![]);draw(&mut studio,vec![]);let before=studio.session.snapshot();let prior=studio.alpha.item_orbit;
+        let p=rect("item-inspection-light-intensity-rect").center();let q=p+egui::vec2(35.,0.);
+        draw(&mut studio,vec![egui::Event::PointerMoved(p),button(p,true)]);draw(&mut studio,vec![egui::Event::PointerMoved(q)]);draw(&mut studio,vec![button(q,false)]);
+        assert_ne!(studio.alpha.item_orbit.light_intensity,prior.light_intensity);assert_ne!(studio.alpha.item_orbit.key(),prior.key());
+        let intensity=studio.alpha.item_orbit.light_intensity;
+        let p=rect("item-inspection-light-color-rect").center();
+        draw(&mut studio,vec![egui::Event::PointerMoved(p),button(p,true)]);draw(&mut studio,vec![button(p,false)]);
+        let out=draw(&mut studio,vec![]);
+        // Egui's actual picker paints a square saturation/value mesh.
+        fn picker_square(shape:&egui::Shape)->Option<Rect>{match shape{
+            egui::Shape::Mesh(mesh) if mesh.vertices.len()>400=>{let mut r=Rect::NOTHING;for v in &mesh.vertices{r.extend_with(v.pos);} (r.width()>60.&&(r.width()-r.height()).abs()<1.).then_some(r)},
+            egui::Shape::Vec(shapes)=>shapes.iter().find_map(picker_square),_=>None}}
+        let swatch=out.shapes.iter().find_map(|s|picker_square(&s.shape)).expect("native light color picker popup");
+        let p=swatch.min+swatch.size()*0.65;
+        draw(&mut studio,vec![egui::Event::PointerMoved(p),button(p,true)]);draw(&mut studio,vec![button(p,false)]);
+        let next=studio.alpha.item_orbit;assert_ne!(next.light_color,prior.light_color);assert_eq!(next.light_intensity,intensity);
+        assert_eq!((next.yaw,next.pitch,next.dolly),(prior.yaw,prior.pitch,prior.dolly));
+        studio.project_selection=source(&second);draw(&mut studio,vec![]);
+        assert_eq!(studio.alpha.item_orbit.inspection_light(),next.inspection_light(),"inspection light persists across actual selected objects");
+        studio.alpha.item_orbit.reset_camera();assert_eq!(studio.alpha.item_orbit.inspection_light(),next.inspection_light());
+        let (scene,t)=item_mesh_scene(&doc,&source(&second),next).unwrap();
+        assert_eq!(aetherflow_headless::lighting::light(&scene),next.inspection_light());
+        let prepared=prepare_mesh_inspection(&doc,&doc.composition().id,&std::collections::BTreeSet::from([second]),t).unwrap();
+        let (prepared_next,_)=prepared.scene(next).unwrap();assert_eq!(aetherflow_headless::lighting::light(&prepared_next),next.inspection_light());
+        let mut layout=next;layout.shaded=false;let (scene,_)=prepared.scene(layout).unwrap();assert_eq!(aetherflow_headless::lighting::light(&scene),next.inspection_light());
+        studio.alpha.item_orbit.reset_light();assert_eq!(studio.alpha.item_orbit.inspection_light(),prior.inspection_light());
+        assert!(studio.session.current(&before));assert_eq!(studio.session.snapshot().document,before.document);
+    }
+
+    #[test]
+    #[ignore="Actual native Metal inspection light intensity/tint, matching coverage and Layout parity; explicit GPU lease"]
+    fn native_inspection_intensity_tint_changes_shaded_not_layout_or_authored_final(){
+        use aetherflow_headless::{lighting,scene_lights};
+        let (doc,id)=aetherflow_headless::primitives::add(&editor::blank(),"cube").unwrap();
+        let (doc,_)=scene_lights::create(&doc,scene_lights::Kind::Point).unwrap();
+        let source=doc.composition().layers.iter().find(|l|l.id==id).unwrap().source.clone().unwrap();
+        let before=doc.serialize().unwrap();let t=Time::new(0,1).unwrap();
+        let preview=|d:&Document|render::at_time_gpu_preview_cancelable(d,t,1,&||false).unwrap().readback_image().unwrap().pixels;
+        let final_pixels=render::at_time_gpu_cancelable(&doc,t,&||false).unwrap().readback_image().unwrap().pixels;
+        let base=ItemOrbit::default();let variants=[base,ItemOrbit{light_intensity:0.3,..base},ItemOrbit{light_color:[1.,0.2,0.1],..base}];
+        let mut shaded=Vec::new();let mut layout=Vec::new();
+        for orbit in variants{
+            let (d,_)=item_mesh_scene(&doc,&source,orbit).unwrap();assert_eq!(lighting::light(&d),orbit.inspection_light());
+            shaded.push(preview(&d));let(d,_)=item_mesh_scene(&doc,&source,ItemOrbit{shaded:false,..orbit}).unwrap();layout.push(preview(&d));
+        }
+        for pixels in &shaded[1..]{assert!(shaded[0].iter().zip(pixels).all(|(a,b)|a[3]==b[3]));assert!(shaded[0].iter().zip(pixels).filter(|(a,b)|a[..3]!=b[..3]).count()>100);}
+        assert!(shaded[0].iter().zip(&shaded[1]).filter(|(a,b)|a[0]>b[0]).count()>100);
+        assert_eq!(layout[0],layout[1]);assert_eq!(layout[0],layout[2]);
+        assert_eq!(render::at_time_gpu_cancelable(&doc,t,&||false).unwrap().readback_image().unwrap().pixels,final_pixels);
+        assert_eq!(doc.serialize().unwrap(),before);
+    }
+
+    #[test]
+    #[ignore="requires native Metal: light angle, hidden authored-light context and Final parity"]
+    fn independent_directional_light_changes_native_shading_with_authored_lights_hidden(){
+        use aetherflow_headless::{lighting,scene_lights};
+        let (doc,id)=aetherflow_headless::primitives::add(&editor::blank(),"cube").unwrap();
+        let source=doc.composition().layers.iter().find(|l|l.id==id).unwrap().source.clone().unwrap();
+        let (doc,authored_light)=scene_lights::create(&doc,scene_lights::Kind::Point).unwrap();
+        let before=doc.serialize().unwrap();
+        let (first,t)=item_mesh_scene(&doc,&source,ItemOrbit::default()).unwrap();
+        let (next,_)=item_mesh_scene(&doc,&source,ItemOrbit{light_angle:70.,..Default::default()}).unwrap();
+        let cam=|d:&Document|d.composition().layers.iter().find(|l|l.camera.is_some()&&l.visible).unwrap().object_transform.clone().unwrap();
+        assert_eq!(cam(&first),cam(&next));
+        assert_eq!(lighting::surface(&first,&id),lighting::surface(&next,&id));
+        assert!(!first.composition().layers.iter().find(|l|l.id==authored_light).unwrap().visible);
+        assert!(scene_lights::resolved(&first,t).unwrap().is_empty());
+        assert_ne!(lighting::light(&first).direction,lighting::light(&next).direction);
+        let preview=|d:&Document|render::at_time_gpu_preview_cancelable(d,t,1,&||false).unwrap().readback_image().unwrap().pixels;
+        let a=preview(&first);let b=preview(&next);
+        assert!(a.iter().zip(&b).filter(|(x,y)|x[..3]!=y[..3]).count()>100);
+        assert!(a.iter().zip(&b).all(|(x,y)|x[3]==y[3]));
+        let final_render=|d:&Document|render::at_time_gpu_cancelable(d,t,&||false).unwrap().readback_image().unwrap().pixels;
+        assert_eq!(final_render(&first),final_render(&next),"transient inspection exception must not reach Final");
+        assert_eq!(doc.serialize().unwrap(),before);
+    }
+
+    #[test]
+    fn uninstanced_native_mesh_orbit_is_independent_and_resettable(){
+        let (mut doc,layer)=aetherflow_headless::primitives::add(&editor::blank(),"cube").unwrap();
+        let source=doc.composition().layers.iter().find(|l|l.id==layer).unwrap().source.clone().unwrap();
+        doc.composition_mut().layers.retain(|l|l.id!=layer);doc.composition_mut().layer_order.retain(|l|l!=&layer);
+        aetherflow_headless::lighting::prune(&mut doc);
+        let before=serde_json::to_vec(&doc).unwrap();
+        let (first,_)=item_mesh_scene(&doc,&source,ItemOrbit::default()).unwrap();
+        let (next,_)=item_mesh_scene(&doc,&source,ItemOrbit{yaw:145.,dolly:0.8,..Default::default()}).unwrap();
+        let cam=|d:&Document|d.composition().layers.iter().find(|l|l.camera.is_some()).unwrap().object_transform.clone().unwrap();
+        assert_ne!(cam(&first),cam(&next));assert_eq!(cam(&first),cam(&item_mesh_scene(&doc,&source,Default::default()).unwrap().0));
+        assert_eq!(serde_json::to_vec(&doc).unwrap(),before);assert!(first.composition().layers.iter().any(|l|l.source.as_deref()==Some(source.as_str())&&l.spatial_coordinates));
+    }
+    #[test]
+    fn real_item_viewer_pointer_orbit_keeps_document_revision(){
+        let (doc,layer)=aetherflow_headless::primitives::add(&editor::blank(),"cube").unwrap();
+        let source=doc.composition().layers.iter().find(|l|l.id==layer).unwrap().source.clone().unwrap();
+        let(tx,_)=mpsc::sync_channel(1);let(_,rx)=mpsc::sync_channel(1);
+        let mut studio=Studio::from_parts(tx,rx,std::env::temp_dir());studio.replace_project(doc.clone());studio.project_selection=source;
+        // Exercise the actual UI and event routing without spawning unrelated
+        // native worker jobs. The GPU test below independently renders both poses.
+        studio.gpu_device_lost=Some("event-only test".into());
+        let ctx=egui::Context::default();let screen=Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(700.,500.));
+        let mut draw=|s:&mut Studio,events|{let mut out=ctx.run_ui(egui::RawInput{screen_rect:Some(screen),events,focused:true,..Default::default()},|root|{egui::CentralPanel::default().show(root,|ui|s.item_viewer(ui,&ctx));});out.textures_delta.clear();};
+        let revision=studio.session.revision();let loaded=studio.session.snapshot().document;draw(&mut studio,vec![]);let prior=studio.alpha.item_orbit;
+        let p=egui::pos2(260.,160.);let q=p+egui::vec2(90.,30.);let click=|pos,pressed|egui::Event::PointerButton{pos,button:egui::PointerButton::Primary,pressed,modifiers:Default::default()};
+        draw(&mut studio,vec![egui::Event::PointerMoved(p),click(p,true)]);draw(&mut studio,vec![egui::Event::PointerMoved(q)]);draw(&mut studio,vec![click(q,false)]);
+        assert_ne!(studio.alpha.item_orbit.key(),prior.key());assert!(studio.alpha.item_orbit.drag.is_none());
+        assert_eq!(studio.session.revision(),revision);assert_eq!(studio.session.snapshot().document,loaded);
+    }
+    #[test]
+    #[ignore="native Metal, actual native cubes and depth-tested wireframe"]
+    fn wireframe_hidden_rear_mesh_does_not_show_edges(){
+        let (doc,front)=aetherflow_headless::primitives::add(&editor::blank(),"cube").unwrap();let(mut doc,rear)=aetherflow_headless::primitives::add(&doc,"cube").unwrap();
+        editor::feature(&mut doc,"render-engine-properties.v1");let c=doc.composition_mut();c.width=256;c.height=256;c.render_engine.preview.direct_shadows=false;c.render_engine.preview.geometry_ao=false;c.render_engine.preview.scene_reflections=false;c.render_engine.preview.diffuse_bounce=false;
+        for (id,z,scale) in [(front.as_str(),0.,1.1),(rear.as_str(),-260.,0.45)]{let l=c.layers.iter_mut().find(|l|l.id==id).unwrap();let t=l.object_transform.as_mut().unwrap();t.position=[128.,128.,z];t.scale=[scale;3];t.rotation=[0.;3];}
+        let t=Time::new(0,1).unwrap();aetherflow_headless::scene_render_settings::request_wireframe_viewport(&mut doc,0.8);
+        let render=|d:&Document|render::at_time_gpu_preview_cancelable(d,t,1,&||false).unwrap().readback_image().unwrap().pixels;
+        let hidden=render(&doc);doc.composition_mut().layers.iter_mut().find(|l|l.id==rear).unwrap().visible=false;assert_eq!(hidden,render(&doc));
+        let mut orbit=ItemOrbit{wireframe:true,shaded:false,yaw:120.,..Default::default()};orbit.reset_camera();assert!(orbit.wireframe&&!orbit.shaded);assert_eq!(orbit.yaw,ItemOrbit::default().yaw);
+    }
+    #[test]
+    #[ignore="requires actual portable artist project and native Metal, wireframe overlay/equality evidence"]
+    fn wireframe_overlay_actual_relief_and_pure_export(){
+        let _effects=enable_review47_stone_effects_for_tests();let path=std::env::var("AFS_REVIEW47_STONE_FIXTURE").unwrap();let doc=aetherflow_headless::storage::open(std::path::Path::new(&path)).unwrap();
+        let before=doc.serialize().unwrap();let (plain,t)=item_mesh_scene(&doc,"h-stone-1-2-asset",Default::default()).unwrap();
+        let (wire,_)=item_mesh_scene(&doc,"h-stone-1-2-asset",ItemOrbit{wireframe:true,..Default::default()}).unwrap();
+        assert!(aetherflow_headless::scene_render_settings::wireframe_requested(&wire));assert!(!aetherflow_headless::scene_render_settings::wireframe_requested(&plain));
+        let native=|d:&Document|render::at_time_gpu_preview_cancelable(d,t,1,&||false).unwrap().readback_image().unwrap();
+        let p=native(&plain);let actual=aetherflow_headless::gpu_scene::last_scene_triangle_count();let w=native(&wire);let actual_wire=aetherflow_headless::gpu_scene::last_scene_triangle_count();
+        assert!(actual>1000,"actual tessellated relief faces: {actual}");assert_eq!(actual,actual_wire);
+        assert!(p.pixels.iter().zip(&w.pixels).filter(|(x,y)|x[..3]!=y[..3]).count()>100);assert!(p.pixels.iter().zip(&w.pixels).all(|(x,y)|x[3]==y[3]));
+        let final_plain=render::at_time_gpu_cancelable(&plain,t,&||false).unwrap().readback_image().unwrap();let final_wire=render::at_time_gpu_cancelable(&wire,t,&||false).unwrap().readback_image().unwrap();assert_eq!(final_plain.pixels,final_wire.pixels,"no exported topology even if a transient marker is present");
+        let (layout,_)=item_mesh_scene(&doc,"h-stone-1-2-asset",ItemOrbit{shaded:false,..Default::default()}).unwrap();let (layout_wire,_)=item_mesh_scene(&doc,"h-stone-1-2-asset",ItemOrbit{shaded:false,wireframe:true,..Default::default()}).unwrap();let l=native(&layout);let lw=native(&layout_wire);assert_ne!(l.pixels,lw.pixels);assert!(l.pixels.iter().zip(&lw.pixels).all(|(x,y)|x[3]==y[3]));
+        if let Ok(out)=std::env::var("AFS_WIREFRAME_PROOFS"){for (name,img) in [("Shaded",p),("Shaded-Wire",w),("Layout",l),("Layout-Wire",lw)]{std::fs::write(std::path::Path::new(&out).join(format!("{name}.png")),render::png_bytes(&img).unwrap()).unwrap();}}
+        assert_eq!(doc.serialize().unwrap(),before);
+    }
+    #[test]
+    #[ignore="requires actual portable artist project and native Metal"]
+    fn item_orbit_renders_actual_authored_graph_relief_without_changing_project(){
+        let _effects=enable_review47_stone_effects_for_tests();
+        let path=std::env::var("AFS_REVIEW47_STONE_FIXTURE").unwrap();let doc=aetherflow_headless::storage::open(std::path::Path::new(&path)).unwrap();
+        let before=serde_json::to_vec(&doc).unwrap();let source="h-stone-1-2-asset";let a=doc.assets.iter().find(|a|a.id==source).unwrap().clone();
+        let (preview,_)=item_mesh_scene(&doc,source,Default::default()).unwrap();let l=preview.composition().layers.iter().find(|l|l.source.as_deref()==Some(source)).unwrap();
+        assert_eq!(l.material.as_deref(),Some("grainBalanced-h-stone-1-2"));assert!(aetherflow_headless::lighting::surface(&preview,&l.id).unwrap().maps.displacement>0.);
+        let identity=item_source_identity_at(&doc,Some(&a),None,0,ITEM_DEFAULT_FPS);
+        let mut pixels=vec![];
+        for orbit in [ItemOrbit::default(),ItemOrbit{yaw:130.,dolly:0.9,..Default::default()},ItemOrbit{light_angle:75.,..Default::default()}]{
+            let image=item_gpu_preview_at_orbit(doc.clone(),Some(a.clone()),None,0,ITEM_DEFAULT_FPS,&identity,Some(orbit),Default::default(),&||false).unwrap();
+            assert_eq!((image.width(),image.height()),(512,512));
+            let rgba=bytes(&image);assert!(rgba.chunks_exact(4).any(|p|p[3]>0));pixels.push(rgba);
+        }
+        assert_ne!(pixels[0],pixels[1],"actual native orbit must change camera pixels");
+        let (lit,_)=item_mesh_scene(&doc,source,ItemOrbit{light_angle:75.,..Default::default()}).unwrap();
+        let camera=|d:&Document|d.composition().layers.iter().find(|l|l.camera.is_some()&&l.visible).unwrap().object_transform.clone().unwrap();
+        assert_eq!(camera(&preview),camera(&lit));
+        assert!(pixels[0].chunks_exact(4).zip(pixels[2].chunks_exact(4))
+            .filter(|(x,y)|x[..3]!=y[..3]).count()>100,"actual graph relief responds to independent world light");
+        assert!(pixels[0].chunks_exact(4).zip(pixels[2].chunks_exact(4)).all(|(x,y)|x[3]==y[3]),"light angle does not change coverage");
+        assert_eq!(serde_json::to_vec(&doc).unwrap(),before);
+    }
+}
+
+
+#[test]
+fn per_comp_engine_selector_native_pointer_preserves_inactive_authored_controls(){
+    use aetherflow_headless::scene_render_settings::{Settings,Engine};
+    let ctx=egui::Context::default();
+    let mut settings=Settings::default();settings.final_render.diffuse_bounce=true;settings.final_render.lens.radius=12;
+    settings.preview.geometry_ao=true;let baseline=settings;
+    let draw=|settings:&mut Settings,events|{
+        let mut sections=[true;7];let mut samples=4;
+        let _=ctx.run_ui(egui::RawInput{screen_rect:Some(egui::Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(640.,2800.))),events,..Default::default()},|root|{
+            egui::CentralPanel::default().show(root,|ui|{render_engine_properties_draft(ui,&mut samples,settings,&mut sections);});
+        });
+    };
+    let click=|settings:&mut Settings,pos:egui::Pos2|{
+        let event=|pressed|egui::Event::PointerButton{pos,button:egui::PointerButton::Primary,pressed,modifiers:egui::Modifiers::NONE};
+        draw(settings,vec![egui::Event::PointerMoved(pos),event(true)]);
+        draw(settings,vec![event(false)]);
+    };
+    for engine in [Engine::FastRaster,Engine::Advanced3d]{
+        draw(&mut settings,vec![]);draw(&mut settings,vec![]);
+        let menu=ctx.data(|d|d.get_temp::<egui::Rect>(egui::Id::new("composition-render-engine-select"))).unwrap().center();
+        click(&mut settings,menu);draw(&mut settings,vec![]);
+        let option=ctx.data(|d|d.get_temp::<egui::Rect>(egui::Id::new(("composition-render-engine-option",engine.label())))).unwrap().center();
+        click(&mut settings,option);draw(&mut settings,vec![]);
+        assert_eq!(settings.engine,engine);assert_eq!(settings.preview,baseline.preview);assert_eq!(settings.final_render,baseline.final_render);
+    }
+    assert_eq!(settings,baseline);
+}
+
+
+#[test]
+fn artist_lighting_controls_hide_diagnostics_without_mutating_legacy_optins(){
+    use aetherflow_headless::scene_render_settings::Settings;
+    let ctx=egui::Context::default();let mut settings=Settings::default();
+    settings.preview.bounded_scene_dispatch=true;settings.preview.wavefront_diffuse_gi=true;
+    settings.preview.wavefront_banded_residency=true;settings.final_render.local_opaque_shadow_acceleration=true;
+    let original=settings;let mut sections=[true;7];let mut samples=4;
+    let out=ctx.run_ui(egui::RawInput{screen_rect:Some(egui::Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(640.,3500.))),..Default::default()},|root|{
+        egui::CentralPanel::default().show(root,|ui|{render_engine_properties_draft(ui,&mut samples,&mut settings,&mut sections);});
+    });
+    fn contains(s:&egui::Shape,t:&str)->bool{match s{egui::Shape::Text(v)=>v.galley.text().contains(t),egui::Shape::Vec(v)=>v.iter().any(|s|contains(s,t)),_=>false}}
+    let has=|t:&str|out.shapes.iter().any(|s|contains(&s.shape,t));
+    assert!(has("Developer renderer diagnostics"));assert!(has("Direct surface lights"));assert!(has("Diffuse GI"));
+    assert!(has("GI sampling quality"));assert!(has("Expert lighting settings"));
+    for hidden in ["Bounded GPU scene dispatch","Wavefront diffuse GI","Banded GI memory","Local opaque shadow acceleration","Directional diffuse transport","Diffuse GI reconstruction","Mapped secondary materials + text shadows","bounce depth","independent GI paths","transport samples"]{assert!(!has(hidden),"unexpected diagnostic control {hidden}");}
+    assert_eq!(original,settings);assert_eq!(samples,4);
+}
+
+#[test]
+fn artist_gi_quality_native_composition_card_pointer_preserves_custom_undo_and_reopen(){
+    use aetherflow_headless::scene_render_settings as rs;
+    use super::properties_layout::{RenderSettingsView,RenderSettingsTab};
+    // Real document owner and exact persisted preexisting custom settings.
+    let (tx,_)=mpsc::sync_channel(1);let (_,rx)=mpsc::sync_channel(1);
+    let mut studio=Studio::from_parts(tx,rx,std::env::temp_dir());
+    let mut doc=editor::blank();
+    let id=doc.composition().id.clone();
+    let mut authored=rs::Settings::default();
+    authored.preview.diffuse_bounce=true;
+    authored.preview.diffuse_path_samples=2;
+    authored.preview.diffuse_bounce_depth=2;
+    authored.preview.transport_samples=9;
+    authored.preview.directional_diffuse_transport=true;
+    authored.preview.mapped_secondary=true;
+    authored.final_render.diffuse_path_samples=64;
+    authored.final_render.diffuse_bounce_depth=3;
+    authored.final_render.transport_samples=16;
+    authored.final_render.diffuse_gi_denoise=true;
+    authored.final_render.bounded_scene_dispatch=true;
+    authored.final_render.wavefront_diffuse_gi=true;
+    doc.composition_mut().render_engine=authored;
+    for f in ["render-engine-properties.v1",rs::DIFFUSE_PATH_SAMPLES_FEATURE,rs::DIRECTIONAL_DIFFUSE_FEATURE,rs::MAPPED_SECONDARY_FEATURE,rs::DIFFUSE_GI_DENOISE_FEATURE,rs::BOUNDED_SCENE_DISPATCH_FEATURE,rs::WAVEFRONT_DIFFUSE_GI_FEATURE]{editor::feature(&mut doc,f);}
+    doc.validate().unwrap();
+    studio.session=Session::new(doc).unwrap();studio.session.saved(&studio.session.snapshot());
+    studio.project_selection=id;studio.ux.inspector_project=true;
+    studio.ux.prefs.composition_render_settings=RenderSettingsView{open:true,tab:RenderSettingsTab::Engine};
+    let ctx=egui::Context::default();ctx.all_styles_mut(|style|style.animation_time=0.);
+    let draw=|s:&mut Studio,events|{
+        ctx.run_ui(egui::RawInput{screen_rect:Some(egui::Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(340.,1800.))),events,..Default::default()},|ui|{
+            egui::CentralPanel::default().show(ui,|ui|assert!(s.project_comp_properties(ui)));
+        })
+    };
+    let tap=|s:&mut Studio,pos:egui::Pos2|{
+        for pressed in [true,false]{draw(s,vec![egui::Event::PointerMoved(pos),egui::Event::PointerButton{pos,button:egui::PointerButton::Primary,pressed,modifiers:egui::Modifiers::NONE}]);}
+        draw(s,vec![])
+    };
+    let at=|key:egui::Id|ctx.data(|d|d.get_temp::<egui::Rect>(key)).unwrap().center();
+    let before=studio.session.snapshot();
+    draw(&mut studio,vec![]);let out=draw(&mut studio,vec![]);
+    assert!(out.shapes.iter().any(|s|matches!(&s.shape,egui::Shape::Text(t) if t.galley.text()=="Custom")));
+    assert!(studio.session.current(&before));
+    assert_eq!(studio.session.snapshot().document.serialize().unwrap(),before.document.serialize().unwrap());
+    assert_eq!(rs::effective(studio.session.document()),authored.final_render);
+    // Select a real supported quality budget. No unrelated field changes.
+    tap(&mut studio,at(egui::Id::new("artist-gi-quality-select")));
+    tap(&mut studio,at(egui::Id::new(("artist-gi-quality-option","High"))));
+    let mut expected=authored;expected.preview.diffuse_path_samples=16;expected.final_render.diffuse_path_samples=64;
+    let after=studio.session.snapshot();
+    assert_eq!(after.document.composition().render_engine,expected);
+    assert_eq!(after.revision,before.revision+1);
+    assert_eq!(Document::parse(&after.document.serialize().unwrap()).unwrap(),after.document);
+    // Independent Final enable uses the saved path budget, does not set
+    // another preset or mutate Preview/other lighting options.
+    tap(&mut studio,at(egui::Id::new(("artist-gi-enable","Final"))));
+    expected.final_render.diffuse_bounce=true;
+    let enabled=studio.session.snapshot();
+    assert_eq!(enabled.document.composition().render_engine,expected);
+    assert_eq!(rs::effective(&enabled.document),expected.final_render);
+    assert_eq!(Document::parse(&enabled.document.serialize().unwrap()).unwrap(),enabled.document);
+    studio.session.undo(studio.session.revision()).unwrap();assert_eq!(studio.session.snapshot().document,after.document);
+    studio.session.undo(studio.session.revision()).unwrap();assert_eq!(studio.session.snapshot().document,before.document);
+    draw(&mut studio,vec![]);
+    // Expert inspection never changes saved custom settings.
+    tap(&mut studio,at(egui::Id::new("expert-lighting-header")));
+    assert_eq!(studio.session.snapshot().document,before.document);
 }

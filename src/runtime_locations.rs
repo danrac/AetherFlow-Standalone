@@ -11,8 +11,13 @@ use std::{
     io::{Read, Write},
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    sync::{Arc, Mutex, OnceLock},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex, OnceLock,
+    },
 };
+
+pub mod creative_models;
 
 const FORMAT: &str = "aetherflow.runtime-locations";
 const VERSION: u32 = 2;
@@ -31,7 +36,7 @@ pub(crate) static PROCESS_ENV_TEST_LOCK: Mutex<()> = Mutex::new(());
 
 /// Source-embedded qualification evidence from actual offline MLX Metal jobs.
 /// These records only qualify the exact model/runtime/adapter inventory above.
-pub const FLUX_NODE_QUALIFICATIONS: [FluxNodeQualification; 2] = [
+pub const FLUX_NODE_QUALIFICATIONS: [FluxNodeQualification; 6] = [
     FluxNodeQualification {
         width: 128,
         height: 128,
@@ -39,7 +44,7 @@ pub const FLUX_NODE_QUALIFICATIONS: [FluxNodeQualification; 2] = [
         steps: 4,
         prompt: "A quiet geometric landscape study in muted natural colors",
         output_sha256: "3dc74060f6665663cbc0e39df8f96540705a69d695be56d6677ba1f2cb227560",
-        peak_mlx_bytes: 4_659_273_556,
+        peak_mlx_bytes: 4659253088,
     },
     FluxNodeQualification {
         width: 512,
@@ -48,7 +53,43 @@ pub const FLUX_NODE_QUALIFICATIONS: [FluxNodeQualification; 2] = [
         steps: 4,
         prompt: "A quiet geometric landscape study in muted natural colors",
         output_sha256: "bba112bb9dafb817e23edf4462032bdd310fb30a61918779d6201878741507e9",
-        peak_mlx_bytes: 4_772_858_708,
+        peak_mlx_bytes: 4772858708,
+    },
+    FluxNodeQualification {
+        width: 1024,
+        height: 1024,
+        seed: 1707,
+        steps: 4,
+        prompt: "A quiet geometric landscape study in muted natural colors",
+        output_sha256: "57e5e02d0911532e6aa628d91cd68723f367e1e6079ea76f14223788f6d7e157",
+        peak_mlx_bytes: 5388552020,
+    },
+    FluxNodeQualification {
+        width: 768,
+        height: 256,
+        seed: 1707,
+        steps: 4,
+        prompt: "A quiet geometric landscape study in muted natural colors",
+        output_sha256: "fe3fe8615459bcef1b7ce7cd5b9f627d39430f3915aae2a0e95f26bb3fd9de20",
+        peak_mlx_bytes: 4775768916,
+    },
+    FluxNodeQualification {
+        width: 256,
+        height: 768,
+        seed: 1707,
+        steps: 4,
+        prompt: "A quiet geometric landscape study in muted natural colors",
+        output_sha256: "0884801ccfee37911e5857b03f09c4067178e9c9dea4230baa4d752121a04ecc",
+        peak_mlx_bytes: 4775777108,
+    },
+    FluxNodeQualification {
+        width: 1024,
+        height: 128,
+        seed: 1707,
+        steps: 4,
+        prompt: "A quiet geometric landscape study in muted natural colors",
+        output_sha256: "2379e851d90918ca892820b88a2210ddbed593cc14cc0bf46deb1863b2523d8c",
+        peak_mlx_bytes: 4750443348,
     },
 ];
 
@@ -172,6 +213,8 @@ pub struct ComponentResolution {
 pub struct Snapshot {
     pub models_root: Option<PathBuf>,
     pub image_provider: ImageProvider,
+    pub legacy_image_available: bool,
+    pub flux_enabled: bool,
     pub components: Vec<ComponentResolution>,
     pub caption_transcribe: ComponentStatus,
     pub caption_translate: ComponentStatus,
@@ -453,6 +496,18 @@ fn snapshot_for(config: &Config) -> Result<Snapshot, String> {
     Ok(Snapshot {
         models_root: config.models_root.clone(),
         image_provider: config.image_provider,
+        flux_enabled: !config
+            .disabled_components
+            .contains(&ComponentId::Flux2KleinModel)
+            && !config
+                .disabled_components
+                .contains(&ComponentId::MfluxRuntime),
+        legacy_image_available: crate::generation::location().is_ok_and(|(worker, _)| {
+            worker
+                .parent()
+                .and_then(Path::parent)
+                .is_some_and(|root| crate::generation::operation_available(root, "image_generate"))
+        }),
         components,
         caption_transcribe: transcribe,
         caption_translate: translate,
@@ -498,7 +553,7 @@ fn component_status(
                 return (
                     ComponentStatus::Qualified,
                     bytes,
-                    "Qualified by exact 128×128 and 512×512 MLX Metal receipts for the pinned model, runtime, and adapter sources".into(),
+                    "Qualified by MLX Metal baseline, custom rectangular, and 1024×1024 boundary receipts for the pinned model, runtime, and adapter sources".into(),
                 );
             }
             return (
@@ -568,7 +623,7 @@ fn flux_qualification_is_current(
         && runtime_receipt.component_digest == QUALIFIED_MFLUX_RUNTIME_DIGEST
         && runtime_receipt_current
         && crate::generation::flux_node_sources_match_qualification()
-        && FLUX_NODE_QUALIFICATIONS.len() == 2
+        && FLUX_NODE_QUALIFICATIONS.len() == 6
 }
 
 fn mflux_runtime_shape(path: &Path) -> bool {
@@ -1081,7 +1136,12 @@ pub fn install_model(id: ComponentId) -> Result<Snapshot, String> {
     snapshot_for(&config)
 }
 
-fn verify_download(path: &Path, bytes: u64, digest: &str) -> Result<(), String> {
+fn verify_download_controlled(
+    path: &Path,
+    bytes: u64,
+    digest: &str,
+    cancel: &AtomicBool,
+) -> Result<(), String> {
     let before = stamp_for(path, ".")?;
     if before.kind != "file" || before.bytes != bytes {
         return Err("Downloaded model size differs from the enrolled manifest".into());
@@ -1100,30 +1160,59 @@ fn verify_download(path: &Path, bytes: u64, digest: &str) -> Result<(), String> 
     {
         return Err("Downloaded model changed during verification".into());
     }
-    let mut content = Vec::new();
-    Read::by_ref(&mut file)
-        .take(bytes + 1)
-        .read_to_end(&mut content)
-        .map_err(|e| e.to_string())?;
-    if content.len() as u64 != bytes
-        || crate::particle_bake::hex(&crate::particle_bake::sha256(&content)) != digest
-        || stamp_for(path, ".")? != before
-    {
+    let checked = crate::model_library::verify_model_reader_digest_native(
+        &mut Read::by_ref(&mut file).take(bytes + 1),
+        bytes,
+        digest,
+        cancel,
+    );
+    if cancel.load(Ordering::Acquire) {
+        return Err("Model setup cancelled".into());
+    }
+    if checked.is_err() || stamp_for(path, ".")? != before {
         return Err("Downloaded model checksum differs from the enrolled manifest".into());
     }
     Ok(())
 }
 
-/// Open only the enrolled model after verification; callers transmit the open
-/// descriptor bytes so path replacement cannot redirect the sandbox worker.
+/// Read the exact checkpoint with the same constant SHA-256/length boundary,
+/// using the proven CommonCrypto streaming backend on macOS. No receipt or
+/// cached verification can substitute for reading every byte.
 #[cfg(any(target_os = "macos", test))]
-pub(crate) fn verified_roto_model_file(path: &Path) -> Result<fs::File, String> {
+fn verify_roto_checkpoint_reader(
+    reader: &mut impl Read, length: u64, digest: &str, cancel: &AtomicBool,
+) -> Result<(), String> {
+    let mut hash = crate::media::FileSha256::new();
+    let mut bytes = vec![0u8; 1024 * 1024];
+    let mut remaining = length;
+    while remaining > 0 {
+        if cancel.load(Ordering::Acquire) { return Err("Roto checkpoint verification cancelled".into()); }
+        let cap = remaining.min(bytes.len() as u64) as usize;
+        let count = reader.read(&mut bytes[..cap]).map_err(|error| error.to_string())?;
+        if count == 0 { return Err("Roto checkpoint truncated during verification".into()); }
+        remaining -= count as u64;
+        hash.update(&bytes[..count]);
+    }
+    if cancel.load(Ordering::Acquire) { return Err("Roto checkpoint verification cancelled".into()); }
+    if reader.read(&mut bytes[..1]).map_err(|error| error.to_string())? != 0
+        || crate::particle_bake::hex(&hash.finish()) != digest
+    {
+        return Err("Roto checkpoint checksum or size differs from the enrolled manifest".into());
+    }
+    Ok(())
+}
+
+/// Verify and return the same open descriptor (not a second path open). A
+/// change to the path, inode, metadata, length or bytes remains fail-closed.
+#[cfg(any(target_os = "macos", test))]
+fn verified_roto_checkpoint_at(
+    path: &Path, length: u64, digest: &str, cancel: &AtomicBool,
+) -> Result<fs::File, String> {
+    use std::io::{Seek, SeekFrom};
     let before = stamp_for(path, ".")?;
-    verify_download(
-        path,
-        184_416_285,
-        "6d1aa6f30de5c92224f8172114de081d104bbd23dd9dc5c58996f0cad5dc4d38",
-    )?;
+    if before.kind != "file" || before.bytes != length {
+        return Err("Roto checkpoint size or file type differs from the enrolled manifest".into());
+    }
     let mut options = OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
@@ -1131,16 +1220,32 @@ pub(crate) fn verified_roto_model_file(path: &Path) -> Result<fs::File, String> 
         use std::os::unix::fs::OpenOptionsExt;
         options.custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
     }
-    let file = options.open(path).map_err(|e| e.to_string())?;
-    let metadata = file.metadata().map_err(|e| e.to_string())?;
-    if !metadata.is_file()
-        || metadata.len() != 184_416_285
-        || metadata_identity(&metadata) != (before.device, before.inode, before.changed_nanos)
-        || stamp_for(path, ".")? != before
-    {
-        return Err("Roto checkpoint changed during launch".into());
+    let mut file = options.open(path).map_err(|error| error.to_string())?;
+    let expected_identity = (before.device, before.inode, before.changed_nanos);
+    let opened = file.metadata().map_err(|error| error.to_string())?;
+    if !opened.is_file() || opened.len() != length || metadata_identity(&opened) != expected_identity {
+        return Err("Roto checkpoint changed before verification".into());
     }
+    verify_roto_checkpoint_reader(&mut file, length, digest, cancel)?;
+    let after = file.metadata().map_err(|error| error.to_string())?;
+    if cancel.load(Ordering::Acquire) || !after.is_file() || after.len() != length
+        || metadata_identity(&after) != expected_identity || stamp_for(path, ".")? != before
+    {
+        return Err("Roto checkpoint changed or its verification was cancelled".into());
+    }
+    file.seek(SeekFrom::Start(0)).map_err(|error| error.to_string())?;
     Ok(file)
+}
+
+#[cfg(test)]
+pub(crate) fn verified_roto_model_file(path: &Path) -> Result<fs::File, String> {
+    verified_roto_model_file_controlled(path, &AtomicBool::new(false))
+}
+
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn verified_roto_model_file_controlled(path: &Path, cancel: &AtomicBool) -> Result<fs::File, String> {
+    verified_roto_checkpoint_at(path, 184_416_285,
+        "6d1aa6f30de5c92224f8172114de081d104bbd23dd9dc5c58996f0cad5dc4d38", cancel)
 }
 
 fn install_download_at(
@@ -1149,8 +1254,27 @@ fn install_download_at(
     digest: &str,
     download: impl FnOnce(&Path) -> Result<(), String>,
 ) -> Result<(), String> {
+    install_download_at_controlled(
+        destination,
+        bytes,
+        digest,
+        &AtomicBool::new(false),
+        download,
+    )
+}
+
+fn install_download_at_controlled(
+    destination: &Path,
+    bytes: u64,
+    digest: &str,
+    cancel: &AtomicBool,
+    download: impl FnOnce(&Path) -> Result<(), String>,
+) -> Result<(), String> {
+    if cancel.load(Ordering::Acquire) {
+        return Err("Model setup cancelled".into());
+    }
     match fs::symlink_metadata(destination) {
-        Ok(_) => return verify_download(destination, bytes, digest),
+        Ok(_) => return verify_download_controlled(destination, bytes, digest, cancel),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(e.to_string()),
     }
@@ -1168,7 +1292,10 @@ fn install_download_at(
     let _stage = Stage(stage.clone());
     let temporary = stage.join("checkpoint.part");
     download(&temporary)?;
-    verify_download(&temporary, bytes, digest)?;
+    verify_download_controlled(&temporary, bytes, digest, cancel)?;
+    if cancel.load(Ordering::Acquire) {
+        return Err("Model setup cancelled".into());
+    }
     // A hard link publishes the complete verified file atomically and refuses
     // to replace an existing file, including one created during the download.
     fs::hard_link(&temporary, destination)
@@ -1177,6 +1304,18 @@ fn install_download_at(
 }
 
 fn download_model(url: &str, destination: &Path, maximum_bytes: u64) -> Result<(), String> {
+    download_model_controlled(url, destination, maximum_bytes, &AtomicBool::new(false))
+}
+
+fn download_model_controlled(
+    url: &str,
+    destination: &Path,
+    maximum_bytes: u64,
+    cancel: &AtomicBool,
+) -> Result<(), String> {
+    if cancel.load(Ordering::Acquire) {
+        return Err("Model setup cancelled".into());
+    }
     if !url.starts_with("https://") {
         return Err("Model downloads require HTTPS".into());
     }
@@ -1214,6 +1353,11 @@ fn download_model(url: &str, destination: &Path, maximum_bytes: u64) -> Result<(
         .map_err(|e| format!("Could not start model download: {e}"))?;
     let start = std::time::Instant::now();
     loop {
+        if cancel.load(Ordering::Acquire) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("Model setup cancelled".into());
+        }
         if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
             return if status.success() {
                 Ok(())
@@ -1318,6 +1462,14 @@ pub fn ensure_models_root() -> Result<PathBuf, String> {
     config.models_root = Some(root.clone());
     save_at(&path, &config)?;
     Ok(root)
+}
+
+/// Trusted application-owned storage, including isolated local-test profiles.
+pub fn application_directory() -> Result<PathBuf, String> {
+    config_path()?
+        .parent()
+        .map(Path::to_path_buf)
+        .ok_or_else(|| "Application storage directory unavailable".into())
 }
 
 pub fn library_root() -> Result<Option<PathBuf>, String> {
@@ -1524,7 +1676,7 @@ fn ensure_flux_binding(config: &Config) -> Result<(PathBuf, PathBuf), String> {
         model_receipt_current,
         runtime_receipt_current,
     ) {
-        return Err("FLUX is verified as present, but its pinned 128×128 and 512×512 MLX Metal qualification is missing or stale. Verify both bound components and use the enrolled adapter sources before selecting it.".into());
+        return Err("FLUX is verified as present, but its pinned baseline and custom-dimension MLX Metal qualification is missing or stale. Verify both bound components and use the enrolled adapter sources before selecting it.".into());
     }
     Ok((model.clone(), runtime.clone()))
 }
@@ -1582,20 +1734,24 @@ pub(crate) fn validate_flux_job_binding(
     runtime_path: &Path,
 ) -> Result<(), String> {
     let config = load_at(&config_path()?)?;
-    if config.image_provider != ImageProvider::Flux2Klein
-        || config.bindings.get(&ComponentId::Flux2KleinModel) != Some(&model_path.to_path_buf())
+    if config.bindings.get(&ComponentId::Flux2KleinModel) != Some(&model_path.to_path_buf())
         || config.bindings.get(&ComponentId::MfluxRuntime) != Some(&runtime_path.to_path_buf())
     {
-        return Err(
-            "Selected FLUX provider or bound component paths changed before generation".into(),
-        );
+        return Err("Bound FLUX component paths changed before generation".into());
     }
     ensure_flux_binding(&config).map(|_| ())
 }
 
 pub fn resolve_image_provider() -> Result<ResolvedImageProvider, String> {
+    resolve_image_provider_for(load_at(&config_path()?)?.image_provider)
+}
+
+/// Resolve a node-specific choice without changing the application's default.
+pub fn resolve_image_provider_for(
+    provider: ImageProvider,
+) -> Result<ResolvedImageProvider, String> {
     let config = load_at(&config_path()?)?;
-    match config.image_provider {
+    match provider {
         ImageProvider::LegacySelectedPackage => {
             let (worker, models) = crate::generation::location()?;
             let package_root = worker
@@ -1625,6 +1781,39 @@ pub fn resolve_image_provider() -> Result<ResolvedImageProvider, String> {
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicU64, Ordering};
+
+    #[test]
+    fn image_enablement_snapshot_tracks_either_disabled_flux_component() {
+        let mut config = Config::default();
+        assert!(snapshot_for(&config).unwrap().flux_enabled);
+        for id in [ComponentId::Flux2KleinModel, ComponentId::MfluxRuntime] {
+            config.disabled_components.insert(id);
+            assert!(!snapshot_for(&config).unwrap().flux_enabled);
+            config.disabled_components.remove(&id);
+            assert!(snapshot_for(&config).unwrap().flux_enabled);
+        }
+    }
+
+    #[test]
+    fn cancelling_a_staged_model_does_not_publish_an_artifact() {
+        let dir = root("cancelled-creative-model-install");
+        let dest = dir.join("model");
+        let bytes = b"pinned model fixture";
+        let digest = crate::particle_bake::hex(&crate::particle_bake::sha256(bytes));
+        let cancel = AtomicBool::new(false);
+        let error =
+            install_download_at_controlled(&dest, bytes.len() as u64, &digest, &cancel, |stage| {
+                fs::write(stage, bytes).unwrap();
+                cancel.store(true, Ordering::Release);
+                Ok(())
+            })
+            .unwrap_err();
+        assert!(error.contains("cancelled"));
+        assert!(!dest.exists());
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
     static NEXT: AtomicU64 = AtomicU64::new(1);
 
     fn root(label: &str) -> PathBuf {
@@ -1705,6 +1894,52 @@ mod tests {
         assert_eq!(fs::read(&destination).unwrap(), b"another installation");
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn node_specific_image_choice_does_not_rewrite_the_application_default() {
+        let _env_guard = PROCESS_ENV_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let profile = root("node-image-choice");
+        fs::write(
+            profile.join(".aetherflow-local-test-profile"),
+            b"AetherFlow local test profile v1\n",
+        )
+        .unwrap();
+        struct RestoreEnv(Option<std::ffi::OsString>);
+        impl Drop for RestoreEnv {
+            fn drop(&mut self) {
+                match self.0.take() {
+                    Some(value) => std::env::set_var("AETHERFLOW_LOCAL_TEST_PROFILE", value),
+                    None => std::env::remove_var("AETHERFLOW_LOCAL_TEST_PROFILE"),
+                }
+            }
+        }
+        let _restore = RestoreEnv(std::env::var_os("AETHERFLOW_LOCAL_TEST_PROFILE"));
+        std::env::set_var("AETHERFLOW_LOCAL_TEST_PROFILE", &profile);
+        let path = config_path().unwrap();
+        save_at(&path, &Config::default()).unwrap();
+        let before = fs::read(&path).unwrap();
+        assert_eq!(
+            selected_image_provider().unwrap(),
+            ImageProvider::LegacySelectedPackage
+        );
+        let settings = crate::generation::Settings {
+            image_workflow: Some(crate::generation::ImageWorkflow::Flux2Klein),
+            ..Default::default()
+        };
+        assert_eq!(
+            crate::generation::effective_image_workflow(&settings).unwrap(),
+            crate::generation::ImageWorkflow::Flux2Klein
+        );
+        assert!(resolve_image_provider_for(ImageProvider::Flux2Klein).is_err());
+        assert_eq!(fs::read(&path).unwrap(), before);
+        assert_eq!(
+            selected_image_provider().unwrap(),
+            ImageProvider::LegacySelectedPackage
+        );
+        fs::remove_dir_all(&profile).unwrap();
     }
 
     #[test]
@@ -2049,7 +2284,7 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[test]
-    #[ignore = "requires the existing pinned FrameFusion_C MFLUX runtime and FLUX model"]
+    #[ignore = "requires explicitly configured local MFLUX runtime and FLUX model"]
     fn pinned_flux_verify_saves_bounded_receipts_for_real_bindings() {
         let _env_guard = PROCESS_ENV_TEST_LOCK
             .lock()
@@ -2067,10 +2302,9 @@ mod tests {
             "AETHERFLOW_GENERATION_DEVELOPMENT_ROOT",
             env!("CARGO_MANIFEST_DIR"),
         );
-        let models = PathBuf::from("/Volumes/FrameFusion_C/AetherFlow-Local-AI/models");
+        let models=PathBuf::from(std::env::var_os("AFS_REVIEW_MODELS_ROOT").expect("Explicit installed models root"));
         let flux = models.join("flux2-klein-4b-4bit");
-        let runtime =
-            PathBuf::from("/Volumes/FrameFusion_C/AetherFlow-Local-AI/runtime/flux2-klein-4b");
+        let runtime=PathBuf::from(std::env::var_os("AFS_REVIEW_MFLUX_RUNTIME").expect("Explicit installed local runtime"));
         choose_models_root(&models).unwrap();
         bind_component(ComponentId::Flux2KleinModel, &flux).unwrap();
         bind_component(ComponentId::MfluxRuntime, &runtime).unwrap();
@@ -2223,6 +2457,7 @@ mod tests {
             conditioning_png: None,
             original_inputs: None,
             video_workflow: None,
+            image_workflow: None,
             motion: None,
             reference_subject_bbox: None,
             reference_pose_mode: crate::generation::ReferencePoseMode::Automatic,
@@ -2246,6 +2481,14 @@ mod tests {
         let mut doc = crate::editor::demo();
         crate::editor::feature(&mut doc, "generation-nodes.v1");
         let node = crate::workflows::Node {
+            muted:false,
+            light_link:None,
+            light_graph:None,
+            modeling:None,
+            agent: None,
+            motion: None,
+            motion_target_3d: None,
+            object_geometry: false,
             material: None,
             generation: Some(settings.clone()),
             maps: None,
@@ -2257,6 +2500,15 @@ mod tests {
             item_name: String::new(),
             item_kind: String::new(),
             object_layer: None,
+            object_instances: false,
+            object_mesh_instances:false,
+            density_target:None,
+            target_geometry_stage:None,
+            collection_seeds:None,
+            collection_spatial_transform:None,
+            primitive_source:None,
+            curve_profile:None,
+            material_face_selection:false,
             effect: None,
             inputs: Vec::new(),
             timeline_inputs: Vec::new(),
@@ -2391,5 +2643,67 @@ mod tests {
         );
         assert_eq!(model_root, initial.bindings[&ComponentId::Flux2KleinModel]);
         assert_eq!(runtime_root, initial.bindings[&ComponentId::MfluxRuntime]);
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod roto_checkpoint_hash_tests {
+    use super::*;
+
+    const ABC: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+
+    #[test]
+    fn roto_checkpoint_uses_one_verified_descriptor_and_refuses_wrong_bytes() {
+        let root = std::env::temp_dir().join(format!("afs-roto-hash-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&root).unwrap();
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); } }
+        let _cleanup = Cleanup(root.clone());
+        let path = root.join("checkpoint");
+        let stop = AtomicBool::new(false);
+        std::fs::write(&path, b"abc").unwrap();
+        let mut verified = verified_roto_checkpoint_at(&path, 3, ABC, &stop).unwrap();
+        let old = root.join("old");
+        std::fs::rename(&path, &old).unwrap();
+        std::fs::write(&path, b"bad").unwrap();
+        assert!(verified_roto_checkpoint_at(&path, 3, ABC, &stop).is_err());
+        let mut streamed = Vec::new();
+        verified.read_to_end(&mut streamed).unwrap();
+        assert_eq!(streamed, b"abc", "path replacement must not redirect admitted descriptor");
+        let symlink = root.join("link");
+        std::os::unix::fs::symlink(&old, &symlink).unwrap();
+        assert!(verified_roto_checkpoint_at(&symlink, 3, ABC, &stop).is_err());
+        assert!(verify_roto_checkpoint_reader(&mut &b"abcx"[..],3,ABC,&stop).is_err());
+        assert!(verify_roto_checkpoint_reader(&mut &b"ab"[..],3,ABC,&stop).is_err());
+
+        struct StopAfterFirstRead<'a>(&'a AtomicBool);
+        impl Read for StopAfterFirstRead<'_> {
+            fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+                buffer[..3].copy_from_slice(b"abc");
+                self.0.store(true, Ordering::Release);
+                Ok(3)
+            }
+        }
+        assert!(verify_roto_checkpoint_reader(&mut StopAfterFirstRead(&stop),3,ABC,&stop)
+            .unwrap_err().contains("cancelled"));
+    }
+
+    #[test]
+    #[ignore = "CPU-only exact checkpoint-length synthetic hashing A/B"]
+    fn roto_checkpoint_native_hash_exact_size_ab() {
+        const LENGTH: u64 = 184_416_285;
+        // Independently generated SHA-256 of LENGTH zero bytes, not model data.
+        const EXPECTED: &str = "03a193bed0568521cb1eab8602ce4251c2066c6620f62555bb88418ce603f96e";
+        let stop = AtomicBool::new(false);
+        for native in [true,false,true] {
+            let start = std::time::Instant::now();
+            let mut source = std::io::repeat(0).take(LENGTH);
+            if native {
+                verify_roto_checkpoint_reader(&mut source,LENGTH,EXPECTED,&stop).unwrap();
+            } else {
+                crate::model_library::verify_reader_digest(&mut source,LENGTH,EXPECTED,&stop).unwrap();
+            }
+            eprintln!("full checkpoint-length {} SHA-256: {:?}",if native {"CommonCrypto"} else {"previous Rust"},start.elapsed());
+        }
     }
 }

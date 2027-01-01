@@ -152,7 +152,7 @@ fn voronoi_defaults_transform_jitter_and_worker_match_independent_samples() {
         "../examples/plugins/external-builtin-voronoi/aetherflow-effect.json"
     ))
     .unwrap();
-    assert_eq!(manifest["version"], "1.1.0");
+    assert_eq!(manifest["version"], "1.2.0");
     for (id, default, minimum, maximum) in [
         ("offset_x", 0.0, -100_000.0, 100_000.0),
         ("offset_y", 0.0, -100_000.0, 100_000.0),

@@ -83,6 +83,7 @@ fn project(width: u32, height: u32) -> aetherflow_headless::document::Document {
         mode: "intersect".into(),
         opacity: 0.85,
         feather: 2.0,
+        feather_y: None,
         expansion: 1.0,
     }];
     layer.tracks = vec![

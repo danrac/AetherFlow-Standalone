@@ -84,6 +84,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let item = d.assets.iter_mut().find(|a| a.id == source).unwrap();
             item.path = None;
             item.primitive = Some(aetherflow_headless::primitives::Primitive {
+            geometry: None,
                 source: None,
                 version: 1,
                 kind: kind.into(),

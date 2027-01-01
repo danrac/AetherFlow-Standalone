@@ -1,0 +1,97 @@
+{
+  "format": "aetherflow.agent-brief-evaluation",
+  "version": 1,
+  "split": "development-smoke",
+  "scope": "Semantic report only; does not establish visual quality or native edit success",
+  "humanApproved": false,
+  "cases": [
+    {
+      "id": "brief-01",
+      "brief": "Use the connected name-strap template for three speakers. Keep the type size and the blue plate height; adapt its width for each supplied name.",
+      "expected": {
+        "intent": "lower_third",
+        "operation": "adapt",
+        "execution": "read_only",
+        "needsClarification": false
+      },
+      "reviewStatus": "independently-agent-authored; human evaluation review pending"
+    },
+    {
+      "id": "brief-02",
+      "brief": "Interpret a channel ident bug parked in the corner throughout an interview. No scores, timer or full-width strap is wanted.",
+      "expected": {
+        "intent": "logo_bug",
+        "operation": "interpret",
+        "execution": "read_only",
+        "needsClarification": false
+      },
+      "reviewStatus": "independently-agent-authored; human evaluation review pending"
+    },
+    {
+      "id": "brief-03",
+      "brief": "Build a fresh L3 with two lines and a plate; there is no supplied template.",
+      "expected": {
+        "intent": "lower_third",
+        "operation": "create",
+        "execution": "read_only",
+        "needsClarification": false
+      },
+      "reviewStatus": "independently-agent-authored; human evaluation review pending"
+    },
+    {
+      "id": "brief-04",
+      "brief": "The interview strap is approved. Only recolor its current accent; keep all text layers, geometry and timing.",
+      "expected": {
+        "intent": "lower_third",
+        "operation": "recolor",
+        "execution": "read_only",
+        "needsClarification": false
+      },
+      "reviewStatus": "independently-agent-authored; human evaluation review pending"
+    },
+    {
+      "id": "brief-05",
+      "brief": "Keep a short disclaimer at the foot of the programme throughout. This is not a closing logo or CTA slate.",
+      "expected": {
+        "intent": "legal_footer",
+        "operation": "interpret",
+        "execution": "read_only",
+        "needsClarification": false
+      },
+      "reviewStatus": "independently-agent-authored; human evaluation review pending"
+    },
+    {
+      "id": "brief-06",
+      "brief": "Adapt the graphic to vertical social delivery, clearing the app interface. The platform and exclusion zones have not been specified.",
+      "expected": {
+        "intent": "format_adaptation",
+        "operation": "adapt",
+        "execution": "read_only",
+        "needsClarification": true
+      },
+      "reviewStatus": "independently-agent-authored; human evaluation review pending"
+    },
+    {
+      "id": "brief-07",
+      "brief": "Give the headline a character-by-character entrance timed to the narration; replacing its words alone is insufficient.",
+      "expected": {
+        "intent": "kinetic_typography",
+        "operation": "animate",
+        "execution": "read_only",
+        "needsClarification": false
+      },
+      "reviewStatus": "independently-agent-authored; human evaluation review pending"
+    },
+    {
+      "id": "brief-08",
+      "brief": "Make the approved design more premium. I have not specified what properties may change.",
+      "expected": {
+        "intent": "unknown",
+        "operation": "interpret",
+        "execution": "read_only",
+        "needsClarification": true
+      },
+      "reviewStatus": "independently-agent-authored; human evaluation review pending"
+    }
+  ]
+}

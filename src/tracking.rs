@@ -216,6 +216,7 @@ pub fn source_time(doc: &Document, layer: &str, frame: i64) -> Result<Time> {
         .iter()
         .find(|l| l.id == layer)
         .ok_or_else(|| fail("Source layer missing"))?;
+    if crate::footage_time::enabled(l){return Err(fail("Tracking and Roto analysis of time-remapped footage is not supported yet"));}
     let t = evaluate::frame_time(doc.composition(), frame)?;
     let start = l
         .timing
@@ -337,7 +338,8 @@ fn analysis_decoded_source_with_video_decoder(
         &dyn Fn() -> bool,
     ) -> Result<(media::DecodedVideoFrame, String)>,
 ) -> Result<(TrackingAnalysisSource, media::FrameIdentity)> {
-    let fingerprint = media::fingerprint(item)?;
+    let cancel = || cancelled.load(std::sync::atomic::Ordering::Acquire);
+    let fingerprint = media::fingerprint_cancelable(item, &cancel)?;
     let path = std::path::Path::new(
         item.path
             .as_deref()
@@ -389,7 +391,7 @@ fn analysis_decoded_source_with_video_decoder(
         ));
     }
     let analysis_size = analysis_dimensions(full_size);
-    if media::fingerprint(item)? != fingerprint {
+    if media::fingerprint_cancelable(item, &cancel)? != fingerprint {
         return Err(fail("Source changed while decoding for tracking"));
     }
     let identity = media::FrameIdentity {
@@ -951,15 +953,15 @@ pub fn bake(
         .iter_mut()
         .find(|l| l.id == target)
         .unwrap();
-    crate::channels::split(l, "position");
+    crate::channels::split(l, "position")?;
     if scale {
-        crate::channels::split(l, "scale");
+        crate::channels::split(l, "scale")?;
     }
     let mut generated = l.clone();
     generated.tracks = tracks;
-    crate::channels::split(&mut generated, "position");
+    crate::channels::split(&mut generated, "position")?;
     if scale {
-        crate::channels::split(&mut generated, "scale");
+        crate::channels::split(&mut generated, "scale")?;
     }
     let mut tracks = generated.tracks;
     for tr in &mut tracks {

@@ -6,6 +6,7 @@ use std::sync::{
     atomic::{AtomicU64, Ordering},
     Arc,
 };
+pub mod scoped;
 static SESSION_ID: AtomicU64 = AtomicU64::new(1);
 #[derive(Clone, Debug)]
 pub struct Snapshot {
@@ -16,6 +17,124 @@ pub struct Snapshot {
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "op", rename_all = "camelCase", deny_unknown_fields)]
 pub enum Command {
+    SetEditorialProxyOriginal {
+        proxy: String,
+        original: Option<String>,
+    },
+    CreateEditablePath {
+        composition: String,
+        asset: Box<crate::document::ProjectItem>,
+        layer: Box<crate::document::Layer>,
+        replace: bool,
+    },
+    ReassignLayerSource {
+        composition: String,
+        layer: String,
+        source: String,
+    },
+    CreativeLayer {
+        composition: String,
+        layer: String,
+        setting: crate::creative::LayerSetting,
+    },
+    InComposition {
+        composition: String,
+        command: Box<Command>,
+    },
+    CreateEditableText {
+        composition: String,
+        layer: Box<crate::document::Layer>,
+        asset: Box<crate::creative::TextAsset>,
+        #[serde(default)]
+        replace: bool,
+    },
+    ParentLayer {
+        composition: String,
+        layer: String,
+        parent: Option<String>,
+        time: Time,
+    },
+    CreativeCameraDofMethod{composition:String,layer:String,method:crate::scene_render_settings::DepthOfFieldMethod},
+    CreativeRenderSettings {
+        composition:String,
+        settings:crate::creative::scene_controls::RenderSettingsPatch,
+    },
+    CreativeMappedTextMaterial {
+        composition:String,
+        material:Box<crate::creative::scene_controls::MappedTextMaterial>,
+    },
+    CreativeSurfaceSettings {
+        composition:String,
+        layer:String,
+        settings:Box<crate::creative::scene_controls::SurfacePatch>,
+    },
+    CreativeLightLinkGroup{composition:String,settings:Box<crate::light_linking::Create>,group_id:String},
+    CreativeCurve3d{composition:String,settings:Box<crate::creative::curve3d::Settings>,edit:bool},
+    CreativeGraphMaterial{composition:String,settings:Box<crate::creative::graph_material::Settings>,workflow_id:String},
+    CreativeAssignExistingMaterial{composition:String,material_id:String,layers:Vec<String>},
+    CreativeMaterialInstanceVariation{composition:String,layer:String,value:Option<crate::material_instance_variation::Variation>},
+    CreativeEditDeformation{composition:String,layer:String,asset_id:String,expected_source:String,expected_base:String,steps:Vec<crate::deformation::Step>},
+    CreativeWorkflowEditAuthorizedExisting{composition:String,edit:Box<crate::creative::workflow::Edit>},
+    CreativeWorkflowEdit{composition:String,edit:Box<crate::creative::workflow::Edit>},
+    CreativeAttachStoneGraph{composition:String,layer:String,asset_id:String,expected_source:String,expected_base:crate::stone_modifiers::Source},
+    CreativeEditRoundedEdgeRelief{composition:String,layer:String,asset_id:String,expected_source:String,expected_solid:crate::profile_solid::Solid,enabled:bool,linear_levels:Option<[u8;2]>},
+    CreativeEditStoneModifiers{composition:String,layer:String,asset_id:String,expected_source:String,expected_base:crate::stone_modifiers::Source,steps:Vec<crate::stone_modifiers::Step>},
+    CreativeProceduralHeight{
+        composition:String,
+        layer:String,
+        settings:Box<crate::creative::procedural_height::Settings>,
+        workflow_id:String,
+    },
+    SetCreativeStack {
+        composition: String,
+        layer: String,
+        masks: Option<Vec<crate::document::Mask>>,
+        effects: Option<Vec<crate::document::Effect>>,
+    },
+    DuplicateComposition {
+        source: String,
+        id: String,
+        name: String,
+    },
+    RepairLowerThirdMasks {
+        binding: crate::production::Binding,
+        composition: String,
+    },
+    FitLowerThird {
+        binding: crate::production::Binding,
+        composition: String,
+    },
+    CreateComposition {
+        id: String,
+        name: String,
+        width: u32,
+        height: u32,
+        fps: Time,
+        duration: Time,
+    },
+    UpdateComposition {
+        composition: String,
+        patch: scoped::CompositionPatch,
+    },
+    RenameLayer {
+        composition: String,
+        layer: String,
+        name: String,
+    },
+    SetLayerShape {
+        composition: String,
+        layer: String,
+        shape: Option<crate::document::Shape>,
+    },
+    SetMaskShape {
+        composition: String,
+        layer: String,
+        mask: String,
+        shape: crate::document::Shape,
+    },
+    SetTextContent {
+        value: crate::text::ContentEdit,
+    },
     AddSceneLight {
         kind: crate::scene_lights::Kind,
     },
@@ -24,6 +143,13 @@ pub enum Command {
         value: crate::scene_lights::Source,
     },
     AddLightController {},
+    Transform3d {
+        layer: String,
+        position: [f64; 3],
+        rotation: [f64; 3],
+        scale: [f64; 3],
+    },
+    MaterialInstanceVariation{layer:String,value:Option<crate::material_instance_variation::Variation>},
     Material {
         layer: String,
         surface: crate::lighting::Surface,
@@ -49,9 +175,13 @@ pub enum Command {
     ActivateCamera {
         layer: Option<String>,
     },
+    ProfileSolid { solid:crate::profile_solid::Solid },
+    ModelCube { source:String,steps:Vec<crate::quad_model::Step> },
+    ExtrudeShape { shape:String, depth:f64 },
     AddPrimitive {
         kind: String,
     },
+    CreateNativeObject3d { object: Box<crate::primitives::ObjectSpec> },
     Expression {
         layer: String,
         property: String,
@@ -353,6 +483,21 @@ impl Session {
             )
         })
     }
+    /// Explicit native shader-only transaction. This still runs the full
+    /// invariant validator once; the narrow mutation cannot touch the scene,
+    /// owner, assets, topology or material bindings and needs no full workflow
+    /// synchronization or redundant ReplaceDocument validation.
+    pub fn apply_shader_numeric(&mut self,expected:u64,edit:&crate::workflows::ShaderNumericChange)->Result<Option<u64>>{
+        self.expect(expected)?;
+        let Some(next)=crate::workflows::shader_numeric_candidate(&self.document,edit)?else{return Ok(None);};
+        next.validate()?;
+        if next==*self.document{return Ok(Some(self.revision));}
+        let revision=self.next_revision()?;
+        self.undo.push(Change{group:None,label:"Edit shader parameter".into(),before:self.document.as_ref().clone(),after:next.clone()});
+        if self.undo.len()>HISTORY_LIMIT{self.undo.remove(0);}
+        self.redo.clear();self.document=Arc::new(next);self.revision=revision;
+        Ok(Some(revision))
+    }
     pub fn apply(&mut self, expected: u64, commands: &[Command]) -> Result<u64> {
         self.apply_grouped(expected, commands, None)
     }
@@ -361,6 +506,16 @@ impl Session {
         expected: u64,
         commands: &[Command],
         group: Option<u64>,
+    ) -> Result<u64> {
+        self.apply_grouped_editor(expected, commands, group, false)
+    }
+    /// Studio applies project-browser organization inside the same undoable edit.
+    pub fn apply_grouped_editor(
+        &mut self,
+        expected: u64,
+        commands: &[Command],
+        group: Option<u64>,
+        organize_project: bool,
     ) -> Result<u64> {
         self.expect(expected)?;
         if commands.len() > 4096 {
@@ -372,11 +527,37 @@ impl Session {
         }
         let mut next = self.document.as_ref().clone();
         for command in commands {
+            if crate::creative::apply(&mut next, command)? || scoped::apply(&mut next, command)? {
+                crate::text_animation::enroll_masks(&mut next);
+                continue;
+            }
             let property = match command {
                 Command::Property { property, .. } => Some(property.as_str()),
                 Command::Track { value, .. } => Some(value.property.as_str()),
                 _ => None,
             };
+            if property.and_then(crate::scene_lights::property).is_some_and(|i|i>=9){crate::editor::feature(&mut next,crate::scene_lights::BARN_DOORS_FEATURE);}
+            if let Command::Track{value,..}=command{
+                if value.has_value_overshoot() && crate::document::permits_value_overshoot(&value.property) {
+                    crate::editor::feature(&mut next, crate::document::VALUE_OVERSHOOT_FEATURE);
+                }
+                if crate::spatial_path::has_spatial(value){
+                    crate::editor::feature(&mut next,crate::spatial_path::FEATURE);
+                    crate::editor::feature(&mut next,"weighted-tangents.v1");
+                }
+                if value.property==crate::footage_time::PROPERTY{
+                    crate::editor::feature(&mut next,crate::footage_time::FEATURE);
+                    if value.interpolation!="linear"{crate::editor::feature(&mut next,"eased-tracks.v1");}
+                    if value.interpolation=="weighted"||value.keys.iter().any(|k|k.tangents.is_some()){
+                        crate::editor::feature(&mut next,"weighted-tangents.v1");
+                    }
+                    if value.has_side_modes(){crate::editor::feature(&mut next,"per-key-interpolation.v1");}
+                }
+            }
+            if matches!(command,Command::Track{value,..} if value.property==crate::text_animation::PROPERTY) {
+                crate::editor::feature(&mut next,crate::text_animation::FEATURE);
+                crate::editor::feature(&mut next,"eased-tracks.v1");
+            }
             if property.is_some_and(|p| ["rotation", "anchor", "scale"].contains(&p))
                 && !next
                     .required_features
@@ -394,6 +575,16 @@ impl Session {
                 crate::editor::feature(&mut next, "transform-2d.v1");
             }
             match command {
+                Command::SetEditorialProxyOriginal { proxy, original } => {
+                    let result = if let Some(original) = original {
+                        crate::editorial_media::set_proxy_original(&mut next, proxy, original)
+                    } else {
+                        crate::editorial_media::clear_proxy_original(&mut next, proxy).map(|_| ())
+                    };
+                    result.map_err(|message| error("INVALID_EDITORIAL_SOURCE", proxy, &message))?;
+                    continue;
+                }
+                Command::MaterialInstanceVariation{layer,value}=>{next=crate::material_instance_variation::set(&next,layer,value.clone())?;continue;}
                 Command::Material {
                     layer,
                     surface,
@@ -406,7 +597,20 @@ impl Session {
                             "Layer not in active composition",
                         ));
                     }
-                    crate::lighting::set(&mut next, layer, surface.clone(), light.clone())?;
+                    if next.composition().layers.iter().any(|l|&l.id==layer && l.material.is_some()) {
+                        let mut resolved=crate::lighting::surface(&next,layer).ok_or_else(||error("MISSING_MATERIAL",layer,"Shared material could not be resolved"))?;
+                        // Shared attributes must be edited through their asset; per-instance
+                        // geometry normals and composition light remain independent controls.
+                        resolved.smooth=surface.smooth;
+                        resolved.imported_normals=surface.imported_normals;
+                        if &resolved!=surface {return Err(error("SHARED_MATERIAL",layer,"Edit the assigned shared material asset instead of the instance surface"));}
+                    }
+                    let mut stored=surface.clone();
+                    if let Some(variation)=crate::material_instance_variation::get(&next,layer){
+                        stored=crate::text3d::materials::get(&next,&variation.master).ok_or_else(||error("MISSING_MATERIAL",layer,"Material Instance master missing"))?.resolved(&next)?;
+                        stored.smooth=surface.smooth;stored.imported_normals=surface.imported_normals;
+                    }
+                    crate::lighting::set(&mut next, layer, stored, light.clone())?;
                     continue;
                 }
                 Command::SceneSamples { samples } => {
@@ -432,6 +636,15 @@ impl Session {
                     continue;
                 }
                 Command::LightSettings { layer, value } => {
+                    if value.kind==crate::scene_lights::Kind::Ambient {crate::editor::feature(&mut next,"ambient-light.v1");}
+                    if value.kind == crate::scene_lights::Kind::Area {
+                        crate::editor::feature(&mut next,"area-light.v1");
+                        if !value.area_shape.is_rectangle(){crate::editor::feature(&mut next,crate::scene_lights::AREA_SHAPES_FEATURE);}
+                    }
+                    if value.kind == crate::scene_lights::Kind::Spot {
+                        if !value.barn_doors.is_default(){crate::editor::feature(&mut next,crate::scene_lights::BARN_DOORS_FEATURE);}
+                        crate::editor::feature(&mut next, "spotlight.v1");
+                    }
                     if value.softness > 0. {
                         crate::editor::feature(&mut next, "soft-shadows.v1");
                     }
@@ -467,8 +680,24 @@ impl Session {
                     next = crate::scene3d::activate_camera(&next, layer.as_deref())?;
                     continue;
                 }
+                Command::ProfileSolid{solid}=>{
+                    next=crate::geometry::add_recipe(&next,crate::geometry::Geometry::Solid(solid.clone()))?.0;
+                    continue;
+                }
+                Command::ModelCube{source,steps}=>{
+                    next=crate::geometry::add_recipe(&next,crate::geometry::Geometry::Cube{source:source.clone(),steps:steps.clone()})?.0;
+                    continue;
+                }
+                Command::ExtrudeShape{shape,depth}=>{
+                    next=crate::geometry::add(&next,shape,*depth)?.0;
+                    continue;
+                }
                 Command::AddPrimitive { kind } => {
                     next = crate::primitives::add(&next, kind)?.0;
+                    continue;
+                }
+                Command::CreateNativeObject3d {object} => {
+                    next=crate::primitives::create_object(&next,object)?;
                     continue;
                 }
                 Command::Expression {
@@ -476,7 +705,9 @@ impl Session {
                     property,
                     value,
                 } => {
-                    if !crate::expressions::PROPERTIES.contains(&property.as_str()) {
+                    if property==crate::text_animation::PROPERTY {
+                        crate::editor::feature(&mut next,crate::text_animation::EXPRESSION_FEATURE);
+                    } else if !crate::expressions::PROPERTIES.contains(&property.as_str()) {
                         return Err(error(
                             "UNSUPPORTED_PROPERTY",
                             property,
@@ -538,8 +769,12 @@ impl Session {
                     continue;
                 }
                 Command::ReplaceDocument { document } => {
-                    document.validate()?;
-                    next = document.clone();
+                    let mut candidate=document.clone();
+                    crate::light_linking::prune_deleted(&mut candidate,&next)?;
+                    crate::stone_modifiers::enroll_curved_profiles(&mut candidate);
+                    crate::text_animation::enroll_masks(&mut candidate);
+                    candidate.validate()?;
+                    next=candidate;
                     continue;
                 }
                 Command::AddSolid { value } => {
@@ -552,6 +787,12 @@ impl Session {
                         return Err(error("MISSING_OBJECT", layer, "layer not found"));
                     }
                     let target_composition = next.composition().id.clone();
+                    if crate::light_graph::graph_member(&next,&target_composition,layer)
+                        .map_err(|message|error("INVALID_WORKFLOW_BRIDGE",layer,&message))?.is_some(){
+                        return Err(error("INVALID_WORKFLOW_BRIDGE",layer,"Disconnect the native Light Collection cable before removing its members"));
+                    }
+                    crate::light_linking::remove_layer_id(&mut next,&target_composition,layer)?;
+                    crate::material_instance_variation::remove(&mut next,layer);
                     let bridges = crate::workflows::timeline_bridges(&next)
                         .map_err(|message| error("INVALID_WORKFLOW_BRIDGE", layer, &message))?;
                     if bridges.bridges.iter().any(|bridge| {
@@ -577,12 +818,18 @@ impl Session {
                 Command::Track { value, .. } => crate::mask_animation::address(&value.property),
                 _ => None,
             };
+            if matches!(mask_property,Some((_, "featherY"))) {
+                crate::editor::feature(&mut next,crate::mask_animation::FEATURE_FEATHER_AXES);
+            }
             if mask_property.is_some() {
                 crate::editor::feature(&mut next, crate::mask_animation::FEATURE_IDENTITIES);
             }
             if matches!(command, Command::Track { value, .. } if crate::mask_animation::address(&value.property).is_some())
             {
                 crate::editor::feature(&mut next, crate::mask_animation::FEATURE_ANIMATED);
+            }
+            if matches!(command, Command::Property { property, .. } if property == "edgeFeather") {
+                crate::editor::feature(&mut next, "shape-edge-feather.v1");
             }
             if matches!(command, Command::Solo { value: true, .. }) {
                 crate::editor::feature(&mut next, "layer-solo.v1");
@@ -634,12 +881,14 @@ impl Session {
                     Command::Track { value, .. } => crate::modifiers::set_track(layer, value)?,
                     _ => unreachable!(),
                 }
+                if crate::mograph3d::generator(layer)&&layer.modifiers.iter().any(crate::mograph::uses_matrix3d){crate::editor::feature(&mut next,crate::mograph::MATRIX_3D_FEATURE);}
                 continue;
             }
             match command {
                 Command::Property {
                     property, value, ..
                 } => {
+                    if property==crate::text_animation::PROPERTY {return Err(error("UNSUPPORTED_PROPERTY",property,"Use an explicit Source Text Hold key or edit the source item"));}
                     crate::document::property_value(property, value)?;
                     if let Some((id, leaf)) = crate::mask_animation::address(property) {
                         crate::mask_animation::set_base_property(layer, id, leaf, value)?;
@@ -648,6 +897,7 @@ impl Session {
                     match property.as_str() {
                         "position" => layer.position = crate::document::position(value)?,
                         "opacity" => layer.opacity = crate::document::opacity(value)?,
+                        "edgeFeather" => layer.edge_feather = value.as_f64().unwrap(),
                         "anchor" => layer.transform.anchor = crate::document::position(value)?,
                         "scale" => layer.transform.scale = crate::document::position(value)?,
                         "rotation" => layer.transform.rotation = value.as_f64().unwrap(),
@@ -667,10 +917,20 @@ impl Session {
                                     "pathEndTipWidth" => style.end_tip_width = value,
                                     _ => unreachable!(),
                                 }
+                            } else if crate::scene_render_settings::camera_dof_bounds(property).is_some(){
+                                let lens=layer.camera.as_mut().and_then(|c|c.depth_of_field.as_mut())
+                                    .ok_or_else(||error("INVALID_PROPERTY",property,"Enable explicit Camera Depth of Field first"))?;
+                                lens.set(property,value.as_f64().unwrap());
                             } else if let Some(i) = crate::scene_lights::property(property) {
                                 let light = layer.light.as_mut().ok_or_else(|| {
                                     error("INVALID_PROPERTY", property, "Not a light layer")
                                 })?;
+                                if (i==8&&!light.area_shape.is_rectangle()) || ((7..=8).contains(&i) && light.kind!=crate::scene_lights::Kind::Area) || (i==4 && matches!(light.kind,crate::scene_lights::Kind::Area|crate::scene_lights::Kind::Ambient)) {
+                                    return Err(error("INVALID_PROPERTY",property,"Incompatible light control"));
+                                }
+                                if ((5..=6).contains(&i)||i>=9) && light.kind != crate::scene_lights::Kind::Spot {
+                                    return Err(error("INVALID_PROPERTY", property, "Cone controls require a Spotlight"));
+                                }
                                 crate::scene_lights::set(light, i, value.as_f64().unwrap());
                             } else if let Some((group, axis)) =
                                 crate::document::object_property(property)
@@ -714,6 +974,8 @@ impl Session {
                         && crate::channels::axis(property).is_none()
                         && crate::document::path_track_bounds(property).is_none()
                         && crate::mask_animation::address(property).is_none()
+                        && property!=crate::text_animation::PROPERTY
+                        && property!=crate::footage_time::PROPERTY
                     {
                         return Err(error("UNSUPPORTED_PROPERTY", property, "unsupported track"));
                     }
@@ -734,7 +996,9 @@ impl Session {
                 _ => unreachable!(),
             }
         }
+        crate::light_linking::prune_deleted(&mut next,&self.document)?;
         crate::lighting::prune(&mut next);
+        crate::footage_time::prune(&mut next);
         if let Some(catchers) = next
             .extensions
             .get_mut(crate::camera_solve::SHADOW_CATCHERS)
@@ -746,6 +1010,11 @@ impl Session {
                     .any(|comp| comp.layers.iter().any(|layer| &layer.id == id))
             });
         }
+        if organize_project {
+            crate::project_folders::organize_generated_items(&self.document, &mut next)?;
+        }
+        crate::stone_modifiers::enroll_curved_profiles(&mut next);
+        crate::text_animation::enroll_masks(&mut next);
         next.validate()?;
         if next == *self.document {
             return Ok(self.revision);
@@ -849,12 +1118,27 @@ fn relocate_particle_bakes(
 }
 
 fn action_label(before: &Document, after: &Document, commands: &[Command]) -> String {
+    if matches!(commands,[Command::CreativeCameraDofMethod{..}]) {return "Change camera depth of field method".into();}
+    if matches!(commands,[Command::CreativeRenderSettings{..}]) {return "Edit native render passes".into();}
+    if matches!(commands,[Command::CreativeMappedTextMaterial{..}]) {return "Create and assign mapped text material".into();}
+    if matches!(commands,[Command::CreativeSurfaceSettings{..}]) {return "Edit native mesh surface".into();}
+    if matches!(commands,[Command::CreativeLightLinkGroup{..}]){return "Create Light Linking group".into();}
+    if matches!(commands,[Command::CreativeWorkflowEdit{..}|Command::CreativeWorkflowEditAuthorizedExisting{..}]){return "Edit native Workflow".into();}
+    if matches!(commands,[Command::CreativeAttachStoneGraph{..}]){return "Attach Stone Geometry Graph (fork source)".into();}
+    if matches!(commands,[Command::CreativeEditRoundedEdgeRelief{..}]){return "Edit Rounded Edge Relief (fork source)".into();}
+    if matches!(commands,[Command::CreativeEditStoneModifiers{..}]){return "Edit Stone Modifiers (fork source)".into();}
+    if matches!(commands,[Command::CreativeEditDeformation{..}]){return "Edit Twist / Bend (fork source)".into();}
+    if matches!(commands,[Command::CreativeGraphMaterial{..}]){return "Create and assign editable graph material".into();}
+    if matches!(commands,[Command::CreativeMaterialInstanceVariation{..}]){return "Edit Material Instance variation".into();}
+    if matches!(commands,[Command::CreativeAssignExistingMaterial{..}]){return "Assign existing editable graph material".into();}
+    if matches!(commands,[Command::CreativeProceduralHeight{..}]) {return "Bind editable procedural Height".into();}
     if matches!(commands, [Command::AddSceneLight { .. }]) {
         return "Create light".into();
     }
     if matches!(commands, [Command::LightSettings { .. }]) {
         return "Edit light".into();
     }
+    if matches!(commands,[Command::MaterialInstanceVariation{..}]){return "Edit Material Instance variation".into();}
     if matches!(commands, [Command::Material { .. }]) {
         return "Edit material or lighting".into();
     }
@@ -862,7 +1146,7 @@ fn action_label(before: &Document, after: &Document, commands: &[Command]) -> St
         return "Change 3D antialiasing".into();
     }
     if matches!(commands, [Command::TextMaterial { .. }]) {
-        return "Edit shared text material".into();
+        return "Edit shared material".into();
     }
     if matches!(commands, [Command::TextExtrusion { .. }]) {
         return "Edit text geometry".into();
@@ -1258,6 +1542,7 @@ mod mask_track_remove_refusal_tests {
             mode: "intersect".into(),
             opacity: 1.,
             feather: 0.,
+            feather_y: None,
             expansion: 0.,
         });
         crate::editor::feature(&mut document, "shape-masks.v1");

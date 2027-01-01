@@ -29,6 +29,71 @@ pub fn target_key_id(layer: &str, target: TrackTarget, property: &str, time: Tim
         time_den: time.den,
     }
 }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum KeyEaseAction { Linear, Hold, EasyEase, EaseIn, EaseOut, Inherit }
+impl KeyEaseAction {
+    pub(super) const ACTIONS: [(Self, &'static str); 6] = [
+        (Self::Linear, "Linear"), (Self::Hold, "Hold"),
+        (Self::EasyEase, "Easy Ease"), (Self::EaseIn, "Easy Ease In"),
+        (Self::EaseOut, "Easy Ease Out"), (Self::Inherit, "Use Track Default"),
+    ];
+}
+/// Change only explicitly selected keys, rejecting the whole operation on stale
+/// identifiers or tracks with an integrated/discrete interpolation contract.
+pub(super) fn eased_keys(doc: &Document, selected: &BTreeSet<KeyId>, action: KeyEaseAction)
+    -> Result<Document, String>
+{
+    use aetherflow_headless::document::TemporalMode;
+    if selected.is_empty() { return Err("Select keyframes first".into()); }
+    let mut next = aetherflow_headless::modifiers::edit_document(doc);
+    for id in selected {
+        if id.property==aetherflow_headless::text_animation::PROPERTY {return Err("Source Text keys are discrete Hold keys".into());}
+        let layer = next.composition_mut().layers.iter_mut().find(|l| l.id == id.layer)
+            .ok_or("Selected keyframe layer no longer exists")?;
+        let track = match id.target {
+            TrackTarget::Layer => layer.tracks.iter_mut().find(|t| t.property == id.property),
+            TrackTarget::Effect(index) => {
+                let e = layer.effects.get_mut(index).ok_or("Selected effect no longer exists")?;
+                if aetherflow_headless::effects::parameter_requires_hold(&e.kind, &id.property)
+                    || (e.kind == "particles" && id.property == "rate") {
+                    return Err("Selected effect requires a track-wide interpolation mode".into());
+                }
+                e.animation.get_mut(&id.property)
+            }
+        }.ok_or("Selected keyframe track no longer exists")?;
+        let key = track.keys.iter_mut().find(|k| k.time.num == id.time_num && k.time.den == id.time_den)
+            .ok_or("Selected keyframe no longer exists")?;
+        let mut t = key.tangents.unwrap_or_default();
+        match action {
+            KeyEaseAction::Linear => {
+                t.incoming_mode = Some(TemporalMode::Linear);
+                t.outgoing_mode = Some(TemporalMode::Linear);
+            }
+            KeyEaseAction::Hold => t.outgoing_mode = Some(TemporalMode::Hold),
+            KeyEaseAction::EasyEase | KeyEaseAction::EaseIn | KeyEaseAction::EaseOut => {
+                if action != KeyEaseAction::EaseOut {
+                    t.incoming = [1./3., 0.];
+                    t.incoming_mode = Some(TemporalMode::Bezier);
+                }
+                if action != KeyEaseAction::EaseIn {
+                    t.outgoing = [1./3., 0.];
+                    t.outgoing_mode = Some(TemporalMode::Bezier);
+                }
+            }
+            KeyEaseAction::Inherit => { t.incoming_mode = None; t.outgoing_mode = None; }
+        }
+        if action != KeyEaseAction::Inherit || key.tangents.is_some() {
+            key.tangents = Some(t);
+        }
+    }
+    if action != KeyEaseAction::Inherit {
+        editor::feature(&mut next, "weighted-tangents.v1");
+        editor::feature(&mut next, "per-key-interpolation.v1");
+    }
+    aetherflow_headless::modifiers::finish_edit(&mut next).map_err(|e| e.to_string())?;
+    next.validate().map_err(|e| e.to_string())?;
+    Ok(next)
+}
 #[derive(Clone)]
 pub struct Clipboard {
     session: u64,
@@ -51,6 +116,37 @@ pub struct Marquee {
     context: (u64, u64, String, bool),
 }
 impl Studio {
+    pub(super) fn ease_selected_keys(&mut self, action: KeyEaseAction) {
+        if self.dialog_open() || !self.flush_fields() { return; }
+        self.reconcile_effect_key_targets();
+        let snap = self.session.snapshot();
+        let selected = self.authoring.selected_keys.clone();
+        match eased_keys(&snap.document, &selected, action) {
+            Ok(document) if document != snap.document => {
+                self.apply(vec![Command::ReplaceDocument { document }]);
+                self.authoring.selected_keys = selected;
+                self.rebind_effect_key_revision();
+                self.playing = false;
+            }
+            Ok(_) => {}
+            Err(error) => self.status = error,
+        }
+    }
+    /// The caller decides whether the clicked key already belongs to selection.
+    pub(super) fn key_ease_menu(&mut self, ui: &mut egui::Ui) {
+        if self.authoring.selected_keys.iter().any(|k|k.property=="position"&&k.target==TrackTarget::Layer){
+            if ui.button("Show Motion Path").clicked(){self.authoring.spatial_path.enabled=true;ui.close();}
+            if ui.button("Clear selected spatial handles").clicked(){self.clear_selected_spatial_handles();ui.close();}
+            ui.separator();
+        }
+
+        for (action, label) in KeyEaseAction::ACTIONS {
+            if ui.button(label).clicked() {
+                self.ease_selected_keys(action);
+                ui.close();
+            }
+        }
+    }
     pub(super) fn rebind_effect_key_revision(&mut self) {
         let snapshot = self.session.snapshot();
         self.authoring.effect_key_revision = Some((snapshot.session_id, snapshot.revision));
@@ -435,6 +531,8 @@ impl Studio {
         if self.selected != layer {
             self.select_layer(layer);
         }
+        self.authoring.shape_key=None;
+        self.authoring.reveal_shape_key=false;
         self.authoring.inline_effect_focus = false;
         let id = key_id(layer, property, time);
         if mods.command || mods.shift {
@@ -449,6 +547,35 @@ impl Studio {
             self.session.snapshot().session_id,
             self.session.snapshot().document.composition().id.clone(),
         ));
+        self.remember_graph_key_focus(layer,property,mods);
+        self.authoring.graph_property = property.into();
+        self.authoring.graph_target = TrackTarget::Layer;
+    }
+    /// Shift addresses the entire visible coincident stack as one toggle.
+    /// A partially selected stack is completed (not inverted); an entirely
+    /// selected stack is removed. Focus remains the original nearest winner.
+    pub(super) fn select_coincident_graph_keys(
+        &mut self,
+        layer: &str,
+        property: &str,
+        coincident: &BTreeSet<KeyId>,
+        mods: egui::Modifiers,
+    ) {
+        if !self.flush_fields() { return; }
+        if self.selected != layer { self.select_layer(layer); }
+        self.authoring.shape_key=None;
+        self.authoring.reveal_shape_key=false;
+        self.authoring.inline_effect_focus = false;
+        if coincident.iter().all(|id| self.authoring.selected_keys.contains(id)) {
+            self.authoring.selected_keys.retain(|id| !coincident.contains(id));
+        } else {
+            self.authoring.selected_keys.extend(coincident.iter().cloned());
+        }
+        self.authoring.key_context = Some((
+            self.session.snapshot().session_id,
+            self.session.snapshot().document.composition().id.clone(),
+        ));
+        self.remember_graph_key_focus(layer,property,mods);
         self.authoring.graph_property = property.into();
         self.authoring.graph_target = TrackTarget::Layer;
     }
@@ -463,6 +590,8 @@ impl Studio {
         if !self.flush_fields() {
             return;
         }
+        self.authoring.shape_key=None;
+        self.authoring.reveal_shape_key=false;
         if self.selected != layer {
             self.select_layer(layer);
         }
@@ -530,6 +659,7 @@ impl Studio {
             self.select_layer(layer);
         }
         self.authoring.inline_effect_focus = false;
+        self.remember_graph_channel_row(layer,property,add);
         self.authoring.graph_target = TrackTarget::Layer;
         if !add {
             self.authoring.selected_keys.clear();
@@ -676,11 +806,13 @@ impl Studio {
                         layer: layer.id.clone(),
                         property: track.property.clone(),
                     });
-                    commands.push(Command::Property {
-                        layer: layer.id.clone(),
-                        property: track.property.clone(),
-                        value: evaluate::value(layer, &track.property, self.time()).unwrap(),
-                    });
+                    if track.property!=aetherflow_headless::footage_time::PROPERTY{
+                        commands.push(Command::Property {
+                            layer: layer.id.clone(),
+                            property: track.property.clone(),
+                            value: evaluate::value(layer, &track.property, self.time()).unwrap(),
+                        });
+                    }
                 } else {
                     commands.push(Command::Track {
                         layer: layer.id.clone(),
@@ -731,6 +863,7 @@ fn pasted_keys(
                     .iter()
                     .any(|t| names.contains(&t.property.as_str()))
                 {
+                    if aetherflow_headless::channels::has_spatial(copied){return Err("Paste spatial Motion Path keys onto a combined Position track; separated axes cannot represent them".into());}
                     tracks = names
                         .iter()
                         .enumerate()
@@ -747,7 +880,7 @@ fn pasted_keys(
             }
             for mut copied in tracks {
                 if let Some((base, _)) = aetherflow_headless::channels::axis(&copied.property) {
-                    aetherflow_headless::channels::split(l, base);
+                    aetherflow_headless::channels::split(l, base).map_err(|e|e.to_string())?;
                 }
                 for key in &mut copied.keys {
                     key.time = evaluate::add_time(key.time, shift).map_err(|e| e.to_string())?;
@@ -776,6 +909,10 @@ fn pasted_keys(
             "eased-tracks.v1",
             tracks.iter().any(|t| t.interpolation != "linear"),
         ),
+        (aetherflow_headless::footage_time::FEATURE,tracks.iter().any(|t|t.property==aetherflow_headless::footage_time::PROPERTY)),
+        ("per-key-interpolation.v1", tracks.iter().any(|t| t.has_side_modes())),
+        (aetherflow_headless::spatial_path::FEATURE,tracks.iter().any(|t|aetherflow_headless::spatial_path::has_spatial(t))),
+        (aetherflow_headless::document::VALUE_OVERSHOOT_FEATURE, tracks.iter().any(|t| t.has_value_overshoot())),
         (
             "weighted-tangents.v1",
             tracks.iter().any(|t| {
@@ -884,6 +1021,10 @@ fn pasted_effect_keys(
     if !aetherflow_headless::effects::valid_animation(effect) {
         return Err("The copied keys are not supported by the destination effect".into());
     }
+    if clip.tracks.iter().any(|t| t.has_side_modes()) {
+        editor::feature(&mut next, "per-key-interpolation.v1");
+        editor::feature(&mut next, "weighted-tangents.v1");
+    }
     aetherflow_headless::modifiers::finish_edit(&mut next).map_err(|error| error.to_string())?;
     next.validate()
         .map_err(|error| format!("Effect keyframes could not be pasted: {error}"))?;
@@ -904,7 +1045,7 @@ pub fn moved_keys_target(
     value: Option<(&str, usize, f64)>,
     value_target: TrackTarget,
 ) -> Result<(Document, BTreeSet<KeyId>), String> {
-    moved_keys_internal(doc, selected, delta, value, Some(value_target), None)
+    moved_keys_internal(doc, selected, delta, value, Some(value_target), None,None)
 }
 pub fn moved_graph_keys(
     doc: &Document,
@@ -919,8 +1060,11 @@ pub fn moved_graph_keys(
         delta,
         value,
         Some(value_target.1),
-        Some(value_target.0),
+        Some(value_target.0),None,
     )
+}
+pub(super) fn moved_graph_keys_group(doc:&Document,selected:&BTreeSet<KeyId>,delta:i64,values:&std::collections::BTreeMap<String,(usize,f64)>,layer:&str)->Result<(Document,BTreeSet<KeyId>),String>{
+    moved_keys_internal(doc,selected,delta,None,Some(TrackTarget::Layer),Some(layer),Some(values))
 }
 fn moved_keys_internal(
     doc: &Document,
@@ -929,6 +1073,7 @@ fn moved_keys_internal(
     value: Option<(&str, usize, f64)>,
     value_target: Option<TrackTarget>,
     value_layer: Option<&str>,
+    group_values:Option<&std::collections::BTreeMap<String,(usize,f64)>>,
 ) -> Result<(Document, BTreeSet<KeyId>), String> {
     let view = aetherflow_headless::modifiers::edit_document(doc);
     let doc = &view;
@@ -982,7 +1127,7 @@ fn moved_keys_internal(
             shift,
             value,
             value_target.as_ref(),
-            value_layer,
+            value_layer,group_values,
             &mut selection,
         )?;
         for (index, effect) in layer.effects.iter_mut().enumerate() {
@@ -994,7 +1139,7 @@ fn moved_keys_internal(
                 shift,
                 value,
                 value_target.as_ref(),
-                value_layer,
+                value_layer,group_values,
                 &mut selection,
             )?;
         }
@@ -1013,6 +1158,7 @@ fn move_tracks<'a>(
     value: Option<(&str, usize, f64)>,
     value_target: Option<&TrackTarget>,
     value_layer: Option<&str>,
+    group_values:Option<&std::collections::BTreeMap<String,(usize,f64)>>,
     selection: &mut BTreeSet<KeyId>,
 ) -> Result<(), String> {
     for track in tracks {
@@ -1028,16 +1174,12 @@ fn move_tracks<'a>(
                 continue;
             }
             key.time = evaluate::add_time(key.time, shift).map_err(|e| e.to_string())?;
-            if let Some((property, axis, amount)) = value.filter(|_| {
-                value_target == Some(&target) && value_layer.is_none_or(|layer| layer == layer_id)
-            }) {
-                if property == track.property {
-                    if let Some(v) = key.value.as_f64() {
-                        key.value = serde_json::json!(v + amount);
-                    } else if let Some(v) = key.value.get(axis).and_then(|v| v.as_f64()) {
-                        key.value[axis] = serde_json::json!(v + amount);
-                    }
-                }
+            let change=if value_target==Some(&target)&&value_layer.is_none_or(|layer|layer==layer_id){
+                group_values.and_then(|v|v.get(&track.property).copied()).or_else(||value.filter(|(property,_,_)|*property==track.property).map(|(_,axis,amount)|(axis,amount)))
+            }else{None};
+            if let Some((axis,amount))=change{
+                if let Some(v)=key.value.as_f64(){key.value=serde_json::json!(v+amount);}
+                else if let Some(v)=key.value.get(axis).and_then(|v|v.as_f64()){key.value[axis]=serde_json::json!(v+amount);}
             }
             selection.insert(target_key_id(
                 layer_id,
@@ -1206,6 +1348,96 @@ mod tests {
         s.ux.hover_panel = "Timeline".into();
         s.sync_fields();
         s
+    }
+    #[test]
+    fn selected_key_easy_ease_keeps_other_keys_and_pastes_and_undoes() {
+        use aetherflow_headless::document::TemporalMode;
+        let mut s = studio();
+        let id = s.selected.clone();
+        let before = s.session.snapshot().document;
+        let first = before.composition().layers[0].tracks[0].keys[0].time;
+        let ctx = egui::Context::default();
+        // Initialize native panel-selection context before authoring keys.
+        let mut out = ctx.run_ui(egui::RawInput::default(), |_| s.app_shortcuts(&ctx));
+        out.textures_delta.clear();
+        s.select_key(&id, "opacity", first, egui::Modifiers::NONE);
+        s.ux.hover_panel = "Timeline".into();
+        let selection = s.authoring.selected_keys.clone();
+        let modifiers = egui::Modifiers { command: true, shift: true, ..Default::default() };
+        let mut out = ctx.run_ui(egui::RawInput {
+            events: [true, false].into_iter().map(|pressed| egui::Event::Key {
+                key: egui::Key::F9, physical_key: None, pressed, repeat: false, modifiers,
+            }).collect(),
+            ..Default::default()
+        }, |_| s.app_shortcuts(&ctx));
+        out.textures_delta.clear();
+        let after = s.session.snapshot().document;
+        let track = &after.composition().layers[0].tracks[0];
+        let prev = &before.composition().layers[0].tracks[0];
+        assert_eq!(track.interpolation, prev.interpolation);
+        assert_eq!(track.keys[0].time, prev.keys[0].time);
+        assert_eq!(track.keys[0].value, prev.keys[0].value);
+        assert_eq!(track.keys[0].tangents.unwrap().outgoing_mode, Some(TemporalMode::Bezier));
+        assert_eq!(track.keys[0].tangents.unwrap().incoming_mode, None);
+        assert_eq!(track.keys[1], prev.keys[1]);
+        assert_eq!(s.authoring.selected_keys, selection);
+        assert_eq!(Document::parse(&serde_json::to_vec(&after).unwrap()).unwrap(), after);
+        s.session.undo(s.session.revision()).unwrap();
+        assert_eq!(s.session.snapshot().document, before);
+        s.session.redo(s.session.revision()).unwrap();
+        assert_eq!(s.session.snapshot().document, after);
+        s.select_key(&id, "opacity", first, egui::Modifiers::NONE);
+        assert!(s.copy_keyframes());
+        s.frame = 36;
+        s.paste_keyframes();
+        let pasted = s.layer().unwrap().tracks[0].keys.iter().find(|k| k.time.seconds() == 1.5).unwrap().clone();
+        assert_eq!(pasted.tangents, track.keys[0].tangents);
+        assert_eq!(pasted.value, track.keys[0].value);
+    }
+
+    #[test]
+    fn individual_key_modes_are_independent_and_discrete_effects_refuse() {
+        use aetherflow_headless::document::{Key, TemporalMode, Track};
+        let doc = scene();
+        let layer = &doc.composition().layers[0];
+        let selected = BTreeSet::from([key_id(&layer.id, "opacity", layer.tracks[0].keys[0].time)]);
+        let both = eased_keys(&doc, &selected, KeyEaseAction::EasyEase).unwrap();
+        let handles = both.composition().layers[0].tracks[0].keys[0].tangents.unwrap();
+        assert_eq!((handles.incoming_mode, handles.outgoing_mode), (Some(TemporalMode::Bezier),Some(TemporalMode::Bezier)));
+        let linear = eased_keys(&both, &selected, KeyEaseAction::Linear).unwrap();
+        let handles = linear.composition().layers[0].tracks[0].keys[0].tangents.unwrap();
+        assert_eq!((handles.incoming_mode, handles.outgoing_mode), (Some(TemporalMode::Linear),Some(TemporalMode::Linear)));
+        let incoming = eased_keys(&linear, &selected, KeyEaseAction::EaseIn).unwrap();
+        let handles = incoming.composition().layers[0].tracks[0].keys[0].tangents.unwrap();
+        assert_eq!((handles.incoming_mode, handles.outgoing_mode), (Some(TemporalMode::Bezier),Some(TemporalMode::Linear)));
+        let inherited = eased_keys(&incoming, &selected, KeyEaseAction::Inherit).unwrap();
+        assert!(!inherited.composition().layers[0].tracks[0].has_side_modes());
+
+        let mut discrete = doc.clone();
+        let mut effect = aetherflow_headless::effects::default_effect("studio.aetherflow.hue-saturation");
+        effect.animation.insert("colorize".into(), Track {
+            property: "colorize".into(), interpolation: "hold".into(),
+            keys: vec![Key { time: Time::new(0,1).unwrap(), value: serde_json::json!(0.), tangents: None }],
+        });
+        discrete.composition_mut().layers[0].effects.push(effect);
+        let selected = BTreeSet::from([effect_key_id(&layer.id, 0, "colorize", Time::new(0,1).unwrap())]);
+        assert!(eased_keys(&discrete, &selected, KeyEaseAction::EasyEase).is_err());
+    }
+    #[test]
+    fn stale_selection_rejects_all_ease_changes_and_effect_copies_remain_isolated() {
+        use aetherflow_headless::document::TemporalMode;
+        let doc = effect_scene();
+        let layer = &doc.composition().layers[0];
+        let first = layer.effects[0].animation["amount"].keys[0].time;
+        let good = effect_key_id(&layer.id, 0, "amount", first);
+        let bad = effect_key_id(&layer.id, 20, "amount", first);
+        assert!(eased_keys(&doc, &BTreeSet::from([good.clone(), bad]), KeyEaseAction::EasyEase).is_err());
+        let after = eased_keys(&doc, &BTreeSet::from([good]), KeyEaseAction::Hold).unwrap();
+        let edited = &after.composition().layers[0];
+        assert_eq!(edited.effects[0].animation["amount"].keys[0].tangents.unwrap().outgoing_mode, Some(TemporalMode::Hold));
+        assert_eq!(edited.effects[1], layer.effects[1]);
+        assert_eq!(edited.tracks, layer.tracks);
+        assert_eq!(edited.effects[0].animation["amount"].keys[1],layer.effects[0].animation["amount"].keys[1]);
     }
     #[test]
     fn native_key_copy_paste_replaces_collision_not_layer_and_undoes() {
@@ -1749,6 +1981,7 @@ mod tests {
         copied_amount.keys[0].tangents = Some(aetherflow_headless::document::TemporalTangents {
             incoming: [0.2, 0.3],
             outgoing: [0.4, 0.5],
+            ..Default::default()
         });
         let clip = EffectKeyClipboard {
             kind: source.kind.clone(),
@@ -1809,6 +2042,7 @@ mod tests {
             Some(aetherflow_headless::document::TemporalTangents {
                 incoming: [0.2, 0.3],
                 outgoing: [0.4, 0.5],
+                ..Default::default()
             })
         );
         assert_eq!(selection.len(), 2);

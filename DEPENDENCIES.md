@@ -497,3 +497,10 @@ interpreter, and OS capability isolation remain release work.
 The local egui-wgpu source in vendor/egui-wgpu shares a queue lock with
 AetherFlow during surface reconfiguration. It replaces the same dependency
 version. Upstream licenses and patch scope are included in that directory.
+
+## Vendored native C++ geometry
+- Manifold 3.3.2 (Apache-2.0), commit 798d83c8d7fabcddd23c1617097b95ba40f2597c.
+  Official unmodified 3D core files, AUTHORS and LICENSE in `vendor/manifold`;
+  see UPSTREAM.md for release archive SHA256. Built statically by existing
+  `cc` build dependency using C++17, serial core only, without downloads or
+  optional libraries. Include exact LICENSE and AUTHORS in release notices.

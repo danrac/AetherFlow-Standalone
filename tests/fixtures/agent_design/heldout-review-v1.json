@@ -1,0 +1,425 @@
+{
+  "format": "aetherflow.semantic-label-audit",
+  "version": 1,
+  "fixtureSha256": "a35a3fe5de0c9d67f7b6296054993ce446859d50981374f83c8f86922b4b093d",
+  "humanApproved": false,
+  "labelsChanged": false,
+  "reviewedBeforeInference": true,
+  "reviewer": "Codex agent; not independent human adjudication",
+  "limitations": [
+    "Five families only; no split_screen/title_card/end_card/unknown examples",
+    "Only two positive clarification labels; class imbalance",
+    "Single phrasing per case, no repeated-seed stability evidence",
+    "Audited by implementing agent; freeze before inference, no tuning on these outputs"
+  ],
+  "watchCases": {
+    "held-brief-06": "Supers can mean other text overlays; regional names make lower_third reasonable, not universal.",
+    "held-brief-14": "Revised identity may imply recolor; adapt retained because no exclusive palette request.",
+    "held-brief-25": "Portrait delivery lacks explicit dimensions/profile; false retained as no explicitly unresolved delivery requirement. Report sensitivity separately.",
+    "held-brief-30": "Platform not specified; false is debatable given UI-boundary language. Report sensitivity separately.",
+    "held-brief-36": "Create prioritized over animate because new treatment explicitly requested.",
+    "held-brief-38": "Conceptual explanation classified by subject, not scene availability."
+  },
+  "cases": [
+    {
+      "id": "held-brief-01",
+      "expected": {
+        "intent": "lower_third",
+        "operation": "adapt",
+        "execution": "read_only",
+        "needsClarification": false
+      },
+      "decision": "retain original; agent-reviewed prototype label"
+    },
+    {
+      "id": "held-brief-02",
+      "expected": {
+        "intent": "lower_third",
+        "operation": "create",
+        "execution": "read_only",
+        "needsClarification": false
+      },
+      "decision": "retain original; agent-reviewed prototype label"
+    },
+    {
+      "id": "held-brief-03",
+      "expected": {
+        "intent": "lower_third",
+        "operation": "recolor",
+        "execution": "read_only",
+        "needsClarification": false
+      },
+      "decision": "retain original; agent-reviewed prototype label"
+    },
+    {
+      "id": "held-brief-04",
+      "expected": {
+        "intent": "lower_third",
+        "operation": "animate",
+        "execution": "read_only",
+        "needsClarification": false
+      },
+      "decision": "retain original; agent-reviewed prototype label"
+    },
+    {
+      "id": "held-brief-05",
+      "expected": {
+        "intent": "lower_third",
+        "operation": "interpret",
+        "execution": "read_only",
+        "needsClarification": false
+      },
+      "decision": "retain original; agent-reviewed prototype label"
+    },
+    {
+      "id": "held-brief-06",
+      "expected": {
+        "intent": "lower_third",
+        "operation": "adapt",
+        "execution": "read_only",
+        "needsClarification": false
+      },
+      "decision": "retain original; agent-reviewed prototype label"
+    },
+    {
+      "id": "held-brief-07",
+      "expected": {
+        "intent": "lower_third",
+        "operation": "create",
+        "execution": "read_only",
+        "needsClarification": false
+      },
+      "decision": "retain original; agent-reviewed prototype label"
+    },
+    {
+      "id": "held-brief-08",
+      "expected": {
+        "intent": "lower_third",
+        "operation": "recolor",
+        "execution": "read_only",
+        "needsClarification": false
+      },
+      "decision": "retain original; agent-reviewed prototype label"
+    },
+    {
+      "id": "held-brief-09",
+      "expected": {
+        "intent": "logo_bug",
+        "operation": "interpret",
+        "execution": "read_only",
+        "needsClarification": false
+      },
+      "decision": "retain original; agent-reviewed prototype label"
+    },
+    {
+      "id": "held-brief-10",
+      "expected": {
+        "intent": "logo_bug",
+        "operation": "create",
+        "execution": "read_only",
+        "needsClarification": false
+      },
+      "decision": "retain original; agent-reviewed prototype label"
+    },
+    {
+      "id": "held-brief-11",
+      "expected": {
+        "intent": "logo_bug",
+        "operation": "recolor",
+        "execution": "read_only",
+        "needsClarification": false
+      },
+      "decision": "retain original; agent-reviewed prototype label"
+    },
+    {
+      "id": "held-brief-12",
+      "expected": {
+        "intent": "logo_bug",
+        "operation": "animate",
+        "execution": "read_only",
+        "needsClarification": false
+      },
+      "decision": "retain original; agent-reviewed prototype label"
+    },
+    {
+      "id": "held-brief-13",
+      "expected": {
+        "intent": "logo_bug",
+        "operation": "interpret",
+        "execution": "read_only",
+        "needsClarification": false
+      },
+      "decision": "retain original; agent-reviewed prototype label"
+    },
+    {
+      "id": "held-brief-14",
+      "expected": {
+        "intent": "logo_bug",
+        "operation": "adapt",
+        "execution": "read_only",
+        "needsClarification": false
+      },
+      "decision": "retain original; agent-reviewed prototype label"
+    },
+    {
+      "id": "held-brief-15",
+      "expected": {
+        "intent": "logo_bug",
+        "operation": "create",
+        "execution": "read_only",
+        "needsClarification": false
+      },
+      "decision": "retain original; agent-reviewed prototype label"
+    },
+    {
+      "id": "held-brief-16",
+      "expected": {
+        "intent": "logo_bug",
+        "operation": "interpret",
+        "execution": "read_only",
+        "needsClarification": false
+      },
+      "decision": "retain original; agent-reviewed prototype label"
+    },
+    {
+      "id": "held-brief-17",
+      "expected": {
+        "intent": "legal_footer",
+        "operation": "interpret",
+        "execution": "read_only",
+        "needsClarification": false
+      },
+      "decision": "retain original; agent-reviewed prototype label"
+    },
+    {
+      "id": "held-brief-18",
+      "expected": {
+        "intent": "legal_footer",
+        "operation": "create",
+        "execution": "read_only",
+        "needsClarification": false
+      },
+      "decision": "retain original; agent-reviewed prototype label"
+    },
+    {
+      "id": "held-brief-19",
+      "expected": {
+        "intent": "legal_footer",
+        "operation": "recolor",
+        "execution": "read_only",
+        "needsClarification": false
+      },
+      "decision": "retain original; agent-reviewed prototype label"
+    },
+    {
+      "id": "held-brief-20",
+      "expected": {
+        "intent": "legal_footer",
+        "operation": "animate",
+        "execution": "read_only",
+        "needsClarification": false
+      },
+      "decision": "retain original; agent-reviewed prototype label"
+    },
+    {
+      "id": "held-brief-21",
+      "expected": {
+        "intent": "legal_footer",
+        "operation": "adapt",
+        "execution": "read_only",
+        "needsClarification": false
+      },
+      "decision": "retain original; agent-reviewed prototype label"
+    },
+    {
+      "id": "held-brief-22",
+      "expected": {
+        "intent": "legal_footer",
+        "operation": "interpret",
+        "execution": "read_only",
+        "needsClarification": false
+      },
+      "decision": "retain original; agent-reviewed prototype label"
+    },
+    {
+      "id": "held-brief-23",
+      "expected": {
+        "intent": "legal_footer",
+        "operation": "create",
+        "execution": "read_only",
+        "needsClarification": false
+      },
+      "decision": "retain original; agent-reviewed prototype label"
+    },
+    {
+      "id": "held-brief-24",
+      "expected": {
+        "intent": "legal_footer",
+        "operation": "interpret",
+        "execution": "read_only",
+        "needsClarification": false
+      },
+      "decision": "retain original; agent-reviewed prototype label"
+    },
+    {
+      "id": "held-brief-25",
+      "expected": {
+        "intent": "format_adaptation",
+        "operation": "adapt",
+        "execution": "read_only",
+        "needsClarification": false
+      },
+      "decision": "retain original; agent-reviewed prototype label"
+    },
+    {
+      "id": "held-brief-26",
+      "expected": {
+        "intent": "format_adaptation",
+        "operation": "adapt",
+        "execution": "read_only",
+        "needsClarification": false
+      },
+      "decision": "retain original; agent-reviewed prototype label"
+    },
+    {
+      "id": "held-brief-27",
+      "expected": {
+        "intent": "format_adaptation",
+        "operation": "interpret",
+        "execution": "read_only",
+        "needsClarification": false
+      },
+      "decision": "retain original; agent-reviewed prototype label"
+    },
+    {
+      "id": "held-brief-28",
+      "expected": {
+        "intent": "format_adaptation",
+        "operation": "adapt",
+        "execution": "read_only",
+        "needsClarification": true
+      },
+      "decision": "retain original; agent-reviewed prototype label"
+    },
+    {
+      "id": "held-brief-29",
+      "expected": {
+        "intent": "format_adaptation",
+        "operation": "interpret",
+        "execution": "read_only",
+        "needsClarification": false
+      },
+      "decision": "retain original; agent-reviewed prototype label"
+    },
+    {
+      "id": "held-brief-30",
+      "expected": {
+        "intent": "format_adaptation",
+        "operation": "adapt",
+        "execution": "read_only",
+        "needsClarification": false
+      },
+      "decision": "retain original; agent-reviewed prototype label"
+    },
+    {
+      "id": "held-brief-31",
+      "expected": {
+        "intent": "format_adaptation",
+        "operation": "adapt",
+        "execution": "read_only",
+        "needsClarification": false
+      },
+      "decision": "retain original; agent-reviewed prototype label"
+    },
+    {
+      "id": "held-brief-32",
+      "expected": {
+        "intent": "format_adaptation",
+        "operation": "adapt",
+        "execution": "read_only",
+        "needsClarification": true
+      },
+      "decision": "retain original; agent-reviewed prototype label"
+    },
+    {
+      "id": "held-brief-33",
+      "expected": {
+        "intent": "kinetic_typography",
+        "operation": "animate",
+        "execution": "read_only",
+        "needsClarification": false
+      },
+      "decision": "retain original; agent-reviewed prototype label"
+    },
+    {
+      "id": "held-brief-34",
+      "expected": {
+        "intent": "kinetic_typography",
+        "operation": "animate",
+        "execution": "read_only",
+        "needsClarification": false
+      },
+      "decision": "retain original; agent-reviewed prototype label"
+    },
+    {
+      "id": "held-brief-35",
+      "expected": {
+        "intent": "kinetic_typography",
+        "operation": "interpret",
+        "execution": "read_only",
+        "needsClarification": false
+      },
+      "decision": "retain original; agent-reviewed prototype label"
+    },
+    {
+      "id": "held-brief-36",
+      "expected": {
+        "intent": "kinetic_typography",
+        "operation": "create",
+        "execution": "read_only",
+        "needsClarification": false
+      },
+      "decision": "retain original; agent-reviewed prototype label"
+    },
+    {
+      "id": "held-brief-37",
+      "expected": {
+        "intent": "kinetic_typography",
+        "operation": "animate",
+        "execution": "read_only",
+        "needsClarification": false
+      },
+      "decision": "retain original; agent-reviewed prototype label"
+    },
+    {
+      "id": "held-brief-38",
+      "expected": {
+        "intent": "kinetic_typography",
+        "operation": "interpret",
+        "execution": "read_only",
+        "needsClarification": false
+      },
+      "decision": "retain original; agent-reviewed prototype label"
+    },
+    {
+      "id": "held-brief-39",
+      "expected": {
+        "intent": "kinetic_typography",
+        "operation": "adapt",
+        "execution": "read_only",
+        "needsClarification": false
+      },
+      "decision": "retain original; agent-reviewed prototype label"
+    },
+    {
+      "id": "held-brief-40",
+      "expected": {
+        "intent": "kinetic_typography",
+        "operation": "animate",
+        "execution": "read_only",
+        "needsClarification": false
+      },
+      "decision": "retain original; agent-reviewed prototype label"
+    }
+  ]
+}

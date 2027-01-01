@@ -799,6 +799,7 @@ fn prepare_resident_rgb8_bounded(
     cancelled: &std::sync::atomic::AtomicBool,
 ) -> Result<PreparedAnalysisRgb8> {
     let decoded = DecodedRaster {
+        source_color: None,
         width: frame.width(),
         height: frame.height(),
         channels: 4,

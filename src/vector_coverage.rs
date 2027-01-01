@@ -2172,7 +2172,7 @@ fn box_blur_line(source: &[u8], radius: usize) -> Vec<u8> {
         .collect()
 }
 
-fn filter_mask(mask: &mut Mask, expansion_px: f64, feather_px: f64) {
+fn filter_mask(mask: &mut Mask, expansion_px: f64, feather_px: [f64;2]) {
     let width = mask.width() as usize;
     let height = mask.height() as usize;
     let mut pixels = mask.data().to_vec();
@@ -2196,8 +2196,8 @@ fn filter_mask(mask: &mut Mask, expansion_px: f64, feather_px: f64) {
             }
         }
     }
-    let blur_radius = (feather_px * 2.).round() as usize;
-    if blur_radius > 0 {
+    let [radius_x,radius_y] = feather_px.map(|v|(v*2.).round() as usize);
+    if radius_x>0 || radius_y>0 {
         let mut tmp = vec![0; pixels.len()];
         // Three inexpensive box passes approximate a Gaussian while keeping
         // feathering bounded to linear work in image area.
@@ -2205,11 +2205,11 @@ fn filter_mask(mask: &mut Mask, expansion_px: f64, feather_px: f64) {
             for y in 0..height {
                 let start = y * width;
                 tmp[start..start + width]
-                    .copy_from_slice(&box_blur_line(&pixels[start..start + width], blur_radius));
+                    .copy_from_slice(&box_blur_line(&pixels[start..start + width], radius_x));
             }
             for x in 0..width {
                 let column: Vec<_> = (0..height).map(|y| tmp[y * width + x]).collect();
-                let filtered = box_blur_line(&column, blur_radius);
+                let filtered = box_blur_line(&column, radius_y);
                 for y in 0..height {
                     pixels[y * width + x] = filtered[y];
                 }
@@ -2286,7 +2286,7 @@ pub fn mask_cancelable_with_masks(
     }
     let mut has_mask = false;
     let mut mask_stack = Mask::new(width * 4, height * 4)?;
-    for m in masks.iter().filter(|m| m.enabled) {
+    for m in crate::mask_animation::render_order(masks) {
         if cancelled() {
             return None;
         }
@@ -2297,7 +2297,7 @@ pub fn mask_cancelable_with_masks(
         if m.inverted {
             input.invert();
         }
-        filter_mask(&mut input, m.expansion, m.feather);
+        filter_mask(&mut input, m.expansion, m.feather_axes());
         for (index, (a, b)) in mask_stack
             .data_mut()
             .iter_mut()
@@ -2311,12 +2311,13 @@ pub fn mask_cancelable_with_masks(
             if !has_mask {
                 // The first enabled mask establishes the mask stack. Its
                 // selected region is then intersected with the layer shape.
-                *a = (next.clamp(0., 1.) * 255. + 0.5) as u8;
+                let value=if m.is_occlusion(){1.-next}else{next};
+                *a = (value.clamp(0., 1.) * 255. + 0.5) as u8;
             } else {
                 let current = *a as f64 / 255.;
-                let combined = match m.mode.as_str() {
+                let combined = match m.render_mode() {
                     "add" => current + next - current * next,
-                    "subtract" => current * (1. - next),
+                    "subtract"|"occlusion" => current * (1. - next),
                     "difference" => current + next - 2. * current * next,
                     "lighten" => current.max(next),
                     "darken" => current.min(next),

@@ -39,20 +39,224 @@ impl Drop for Worker {
 }
 static WORKER: OnceLock<Mutex<Option<Worker>>> = OnceLock::new();
 
+// Keep only a few RGB24 readbacks, not decoded 4K frames or Metal textures.
+// The native cache still owns texture/decoder eviction; this avoids re-running
+// bounded preparation for every correction on an unchanged frame.
+const PREPARED_ROTO_FRAME_LIMIT: usize = 8;
+#[derive(Clone)]
+struct PreparedFrameCacheEntry {
+    key: String,
+    rgb: crate::gpu_analysis::PreparedAnalysisRgb8,
+    identity: media::FrameIdentity,
+    primed_in_viewer: bool,
+}
+static PREPARED_ROTO_FRAMES: OnceLock<Mutex<std::collections::VecDeque<PreparedFrameCacheEntry>>> =
+    OnceLock::new();
+
+// Playback resubmits the exact painted anchor and prefix to SAM for temporal
+// context. Holding only eight normalized frames forces this forward replay to
+// evict and re-prepare itself. Keep one bounded, verified live subject's span;
+// ordinary scrub/paint priming retains its small independent LRU.
+const PLAYBACK_PREPARED_LIMIT: usize = roto::MAX_SPAN as usize;
+#[derive(Clone, PartialEq, Eq)]
+struct PlaybackScope {
+    session: u64,
+    composition: String,
+    layer: String,
+    subject: String,
+    generation: String,
+    fingerprint: String,
+}
+#[derive(Default)]
+struct PlaybackPrepared {
+    scope: Option<PlaybackScope>,
+    frames: std::collections::VecDeque<PreparedFrameCacheEntry>,
+}
+impl PlaybackPrepared {
+    fn bind(&mut self, scope: &PlaybackScope) {
+        if self.scope.as_ref() != Some(scope) {
+            self.frames.clear();
+            self.scope = Some(scope.clone());
+        }
+    }
+
+    fn contains(&self, scope: &PlaybackScope, time: crate::document::Time) -> bool {
+        self.scope.as_ref() == Some(scope)
+            && self.frames.iter().any(|entry| entry.identity.requested == time)
+    }
+
+    fn get(&mut self, scope: &PlaybackScope, time: crate::document::Time) -> Option<PreparedFrameCacheEntry> {
+        if self.scope.as_ref() != Some(scope) { return None; }
+        let i = self.frames.iter().position(|entry| entry.identity.requested == time)?;
+        let entry = self.frames.remove(i)?;
+        self.frames.push_back(entry.clone());
+        Some(entry)
+    }
+
+    fn insert(&mut self, scope: &PlaybackScope, entry: PreparedFrameCacheEntry) {
+        if self.scope.as_ref() != Some(scope) || entry.key != scope.generation
+            || entry.identity.fingerprint != scope.fingerprint
+            || entry.rgb.rgb.len() > 512*512*3
+        { return; }
+        self.frames.retain(|previous| previous.identity.requested != entry.identity.requested);
+        if self.frames.len() >= PLAYBACK_PREPARED_LIMIT { self.frames.pop_front(); }
+        self.frames.push_back(entry);
+    }
+}
+static PLAYBACK_PREPARED: OnceLock<Mutex<PlaybackPrepared>> = OnceLock::new();
+
+fn exact_cached_for_playback(scope: &PlaybackScope, time: crate::document::Time) -> bool {
+    PLAYBACK_PREPARED.get().and_then(|cache| cache.lock().ok())
+        .is_some_and(|cache| cache.contains(scope,time))
+        || PREPARED_ROTO_FRAMES.get().and_then(|cache| cache.lock().ok()).is_some_and(|cache| {
+            cache.iter().any(|frame| frame.key == scope.generation
+                && frame.identity.fingerprint == scope.fingerprint && frame.identity.requested == time)
+        })
+}
+
+fn prepare_playback_frame(
+    item: &ProjectItem, time: crate::document::Time, cancel: &AtomicBool, scope: &PlaybackScope,
+) -> R<(crate::gpu_analysis::PreparedAnalysisRgb8, media::FrameIdentity)> {
+    let path = Path::new(item.path.as_deref().ok_or("File source required")?);
+    let guard = || -> R<()> {
+        if cancel.load(Ordering::Acquire)
+            || media::gpu_source_cache_key(path).map_err(|error| error.to_string())? != scope.generation
+        { return Err("Roto playback source changed or the request was cancelled".into()); }
+        Ok(())
+    };
+    guard()?;
+    let cache = PLAYBACK_PREPARED.get_or_init(|| Mutex::new(PlaybackPrepared::default()));
+    if let Some(hit) = cache.lock().ok().and_then(|mut cache| cache.get(scope,time)) {
+        guard()?;
+        return Ok((hit.rgb, hit.identity));
+    }
+    let (rgb, identity) = prepare_gpu_roto_analysis_frame(item, time, cancel)?;
+    guard()?;
+    if let Ok(mut cache) = cache.lock() {
+        cache.insert(scope,PreparedFrameCacheEntry {
+            key: scope.generation.clone(), rgb: rgb.clone(), identity: identity.clone(),
+            primed_in_viewer: false,
+        });
+    }
+    Ok((rgb, identity))
+}
+
+/// The signed worker uses an existing mask only for refine-only, the seed,
+/// or a frame with foreground/background prompts. Unpainted propagation
+/// prefix frames otherwise unnecessarily decoded/converted/transfer it.
+fn playback_requires_prior(refine_only: bool, frame: i64, seed: i64, strokes: &[roto::Stroke]) -> bool {
+    refine_only || frame == seed || strokes.iter().any(|stroke| stroke.frame == frame
+        && matches!(stroke.mode.as_str(), "foreground" | "background"))
+}
+
+fn current_playback_matte(
+    frame: &roto::Frame, revision: u64, identity: &media::FrameIdentity,
+    check_assets: impl FnOnce() -> R<bool>,
+) -> R<bool> {
+    if frame.revision != revision || frame.absent || frame.frozen
+        || frame.size != identity.analysis_size || frame.identity != *identity
+    { return Ok(false); }
+    check_assets()
+}
+
 fn prepare_gpu_roto_analysis_frame(
     item: &ProjectItem,
     requested_time: crate::document::Time,
     cancelled: &AtomicBool,
+) -> R<(crate::gpu_analysis::PreparedAnalysisRgb8, media::FrameIdentity)> {
+    prepare_gpu_roto_analysis_frame_inner(item, requested_time, cancelled, None)
+}
+
+fn prepare_gpu_roto_analysis_frame_inner(
+    item: &ProjectItem,
+    requested_time: crate::document::Time,
+    cancelled: &AtomicBool,
+    expected_prime: Option<(&str, [u32; 2])>,
 ) -> R<(
     crate::gpu_analysis::PreparedAnalysisRgb8,
     media::FrameIdentity,
 )> {
-    prepare_gpu_roto_analysis_frame_with_decoder(
+    let began = Instant::now();
+    let priming = expected_prime.is_some();
+    let cancel = || cancelled.load(Ordering::Acquire);
+    let path = Path::new(item.path.as_deref().ok_or("File source required")?);
+    let key = media::gpu_source_cache_key(path).map_err(|e| e.to_string())?;
+    let fingerprint = media::fingerprint_cancelable(item, &cancel).map_err(|e| e.to_string())?;
+    let cache = PREPARED_ROTO_FRAMES.get_or_init(|| Mutex::new(Default::default()));
+    let cached = if let Ok(mut entries) = cache.lock() {
+        let matching = entries.iter().position(|p| p.key == key
+            && p.identity.fingerprint == fingerprint && p.identity.requested == requested_time);
+        matching.and_then(|index| entries.remove(index)).map(|entry| {
+            let result = (entry.rgb.clone(), entry.identity.clone(), entry.primed_in_viewer);
+            entries.push_back(entry);
+            result
+        })
+    } else { None };
+    if cancel() {
+        return Err("Cancelled while preparing GPU analysis pixels".into());
+    }
+    if let Some((rgb, identity, primed)) = cached {
+        if media::gpu_source_cache_key(path).map_err(|e| e.to_string())? != key || cancel() {
+            return Err("Source changed or the prepared Roto frame was cancelled".into());
+        }
+        if primed && !priming {
+            crate::roto_broker::local_roto_stage("viewer_primed_frame_hit", began.elapsed(), true);
+        }
+        return Ok((rgb, identity));
+    }
+    let result = prepare_gpu_roto_analysis_frame_with_decoder(
         item,
         requested_time,
         cancelled,
         |path, time, cancel| media::decode_gpu_video_source_with_key_cancelable(path, time, cancel),
-    )
+    )?;
+    if result.1.fingerprint != fingerprint
+        || media::gpu_source_cache_key(path).map_err(|e| e.to_string())? != key
+        || cancel()
+    {
+        return Err("Source changed or was cancelled while preparing GPU analysis pixels".into());
+    }
+    if expected_prime.is_some_and(|(expected, size)| {
+        result.1.fingerprint != expected || result.1.full_size != size
+    }) {
+        return Err("Prepared Roto frame did not match the current viewer subject".into());
+    }
+    if result.0.rgb.len() <= 512 * 512 * 3 {
+        if let Ok(mut entries) = cache.lock() {
+            entries.retain(|p| p.key != key || p.identity.requested != requested_time);
+            if entries.len() == PREPARED_ROTO_FRAME_LIMIT {
+                entries.pop_front();
+            }
+            entries.push_back(PreparedFrameCacheEntry {
+                key, rgb: result.0.clone(), identity: result.1.clone(), primed_in_viewer: priming,
+            });
+        }
+    }
+    Ok(result)
+}
+
+/// Opportunistically fill the existing exact, bounded RGB cache after the
+/// first Roto Layer Viewer source draw. No helper/media job is submitted here.
+pub fn prime_roto_viewer_analysis_frame(
+    item: &ProjectItem, time: crate::document::Time, expected_fingerprint: &str,
+    expected_size: [u32; 2], cancel: &AtomicBool,
+) {
+    static SINGLE_PRIME: Mutex<()> = Mutex::new(());
+    let Ok(_exclusive) = SINGLE_PRIME.try_lock() else { return; };
+    let began = Instant::now();
+    let cancelled = || cancel.load(Ordering::Acquire);
+    if cancelled() || !matches!(item.kind.as_str(), "image" | "video")
+        || !media::fingerprint_cancelable(item, &cancelled).is_ok_and(|fingerprint| {
+            fingerprint == expected_fingerprint
+        })
+    {
+        return;
+    }
+    if let Ok((_, identity)) = prepare_gpu_roto_analysis_frame_inner(item, time, cancel, Some((expected_fingerprint, expected_size))) {
+        if !cancelled() && identity.fingerprint == expected_fingerprint && identity.full_size == expected_size {
+            crate::roto_broker::local_roto_stage("viewer_prime_frame", began.elapsed(), true);
+        }
+    }
 }
 
 fn prepare_gpu_roto_analysis_frame_with_decoder(
@@ -68,7 +272,7 @@ fn prepare_gpu_roto_analysis_frame_with_decoder(
     crate::gpu_analysis::PreparedAnalysisRgb8,
     media::FrameIdentity,
 )> {
-    let fingerprint = media::fingerprint(item).map_err(|error| error.to_string())?;
+    let fingerprint = media::fingerprint_cancelable(item, &|| cancelled.load(Ordering::Acquire)).map_err(|error| error.to_string())?;
     let path = Path::new(item.path.as_deref().ok_or("File source required")?);
     let prepared = match item.kind.as_str() {
         "image" => {
@@ -112,7 +316,7 @@ fn prepare_gpu_roto_analysis_frame_with_decoder(
     if cancelled.load(Ordering::Acquire) {
         return Err("Cancelled while preparing GPU analysis pixels".into());
     }
-    if media::fingerprint(item).map_err(|error| error.to_string())? != fingerprint {
+    if media::fingerprint_cancelable(item, &|| cancelled.load(Ordering::Acquire)).map_err(|error| error.to_string())? != fingerprint {
         return Err("Source changed while preparing GPU analysis pixels".into());
     }
     let identity = media::FrameIdentity {
@@ -276,6 +480,31 @@ pub fn model_copies() -> R<Vec<ModelCopy>> {
         Vec::new()
     };
     Ok(model_copies_for_binding(bound, candidates))
+}
+/// Resolve the standard local checkpoint for the enrolled model-free broker.
+/// A configured binding is authoritative; invalid bindings never fall back.
+#[cfg(target_os = "macos")]
+pub fn open_verified_broker_checkpoint(external: bool) -> R<Option<std::fs::File>> {
+    open_verified_broker_checkpoint_controlled(external, &AtomicBool::new(false))
+}
+#[cfg(target_os = "macos")]
+pub(crate) fn open_verified_broker_checkpoint_controlled(
+    external: bool, cancel: &AtomicBool,
+) -> R<Option<std::fs::File>> {
+    use crate::runtime_locations::{self, ComponentId};
+    runtime_locations::ensure_component_enabled(ComponentId::RotoSamSmall)?;
+    let path = match runtime_locations::component_binding(ComponentId::RotoSamSmall)? {
+        Some(path) => path,
+        None if external => {
+            let installed = model_directory()?.join(MODEL_FILE);
+            if !installed.is_file() {
+                return Err("The verified local Roto checkpoint is missing".into());
+            }
+            installed
+        }
+        None => return Ok(None),
+    };
+    runtime_locations::verified_roto_model_file_controlled(&path, cancel).map(Some)
 }
 pub fn location() -> R<(PathBuf, PathBuf)> {
     let runtime = runtime_location()?;
@@ -520,10 +749,72 @@ pub struct Analysis<'a> {
 /// independent of the separate plug-in sandbox policy.
 pub fn analyze_brokered(
     doc: &Document,
+    object: Object,
+    request: Analysis<'_>,
+    cancel: Arc<AtomicBool>,
+    progress: impl FnMut(String),
+) -> R<Completed> {
+    analyze_with_provisional(doc, object, request, cancel, progress, None)
+}
+
+/// Verified broker seed observer for a non-authoring Layer Viewer overlay.
+/// Publishing is advisory and never changes seed acceptance or GPU refinement.
+pub type ProvisionalObserver = Box<dyn Fn(Option<Arc<ProvisionalOverlay>>) + Send>;
+
+pub struct ProvisionalOverlay {
+    pub texture: Arc<crate::gpu_display::GpuDisplayTexture>,
+    source: Arc<ProvisionalSource>,
+}
+
+struct ProvisionalSource {
+    path: PathBuf,
+    generation: media::FingerprintFileIdentity,
+}
+
+impl ProvisionalSource {
+    fn unchanged(&self) -> bool {
+        std::fs::metadata(&self.path).ok()
+            .and_then(|meta| media::fingerprint_file_identity(&meta).ok())
+            .is_some_and(|generation| generation == self.generation)
+    }
+}
+
+impl ProvisionalOverlay {
+    pub fn source_is_current(&self) -> bool {
+        self.source.unchanged()
+    }
+}
+
+pub fn analyze_with_provisional(
+    doc: &Document,
+    object: Object,
+    request: Analysis<'_>,
+    cancel: Arc<AtomicBool>,
+    progress: impl FnMut(String),
+    observer: Option<ProvisionalObserver>,
+) -> R<Completed> {
+    analyze_scoped(doc, object, request, cancel, progress, observer, None)
+}
+
+pub fn analyze_playback(
+    doc: &Document,
+    object: Object,
+    request: Analysis<'_>,
+    cancel: Arc<AtomicBool>,
+    progress: impl FnMut(String),
+    session: u64,
+) -> R<Completed> {
+    analyze_scoped(doc, object, request, cancel, progress, None, Some(session))
+}
+
+fn analyze_scoped(
+    doc: &Document,
     mut object: Object,
     request: Analysis<'_>,
     cancel: Arc<AtomicBool>,
     mut progress: impl FnMut(String),
+    observer: Option<ProvisionalObserver>,
+    playback_session: Option<u64>,
 ) -> R<Completed> {
     crate::runtime_locations::ensure_component_enabled(
         crate::runtime_locations::ComponentId::RotoSamSmall,
@@ -592,14 +883,40 @@ pub fn analyze_brokered(
         .iter()
         .find(|asset| asset.id == object.source)
         .ok_or("Footage missing")?;
+    let provisional_source = observer.as_ref().and_then(|_| {
+        let path = PathBuf::from(source.path.as_deref()?);
+        let generation = media::fingerprint_file_identity(&std::fs::metadata(&path).ok()?).ok()?;
+        Some(Arc::new(ProvisionalSource { path, generation }))
+    });
     if media::fingerprint(source).map_err(|error| error.to_string())? != object.fingerprint {
         return Err("Analysis source changed".into());
     }
 
+    let playback_scope = playback_session.map(|session| -> R<_> {
+        let path = Path::new(source.path.as_deref().ok_or("File source required")?);
+        let scope = PlaybackScope {
+            session, composition: object.composition.clone(), layer: object.layer.clone(),
+            subject: object.id.clone(), generation: media::gpu_source_cache_key(path)
+                .map_err(|error| error.to_string())?, fingerprint: object.fingerprint.clone(),
+        };
+        if let Ok(mut cache) = PLAYBACK_PREPARED.get_or_init(|| Mutex::new(PlaybackPrepared::default())).lock() {
+            cache.bind(&scope);
+        }
+        Ok(scope)
+    }).transpose()?;
+    // The input loop used to derive this after building the full window, so
+    // its length is simply the already validated frame span here.
+    let refine_only = object.strokes.iter().rev().find(|stroke| stroke.frame == seed)
+        .is_some_and(|stroke| matches!(stroke.mode.as_str(), "unknown" | "known_foreground" | "known_background"))
+        && object.frames.iter().filter(|frame| (first..=last).contains(&frame.frame)).count()
+            == (last - first + 1) as usize;
+    let prepare_start=std::time::Instant::now();
     let mut input_frames = Vec::new();
     let mut retained_rgb = std::collections::BTreeMap::new();
     let mut identities = std::collections::BTreeMap::new();
     let mut dimensions = Vec::new();
+    let mut next_prores_window = first;
+    let mut eligible_prores_windows = source.kind == "video";
     for frame in first..=last {
         if cancel.load(Ordering::Acquire) {
             return Err("Cancelled while decoding".into());
@@ -611,7 +928,26 @@ pub fn analyze_brokered(
         ));
         let time = crate::tracking::source_time(doc, &object.layer, frame)
             .map_err(|error| error.to_string())?;
-        let (prepared, identity) = prepare_gpu_roto_analysis_frame(source, time, cancel.as_ref())?;
+        let prepared_hit = playback_scope.as_ref().is_some_and(|scope| exact_cached_for_playback(scope, time));
+        if eligible_prores_windows && !prepared_hit && frame >= next_prores_window && frame < last {
+            let path = Path::new(source.path.as_deref().ok_or("File source required")?);
+            let times = (frame..=frame.saturating_add(3).min(last)).map(|index| {
+                crate::tracking::source_time(doc, &object.layer, index)
+            }).collect::<crate::Result<Vec<_>>>().map_err(|error| error.to_string())?;
+            let uncached: Vec<_> = times.into_iter().take_while(|time| playback_scope.as_ref()
+                .is_none_or(|scope| !exact_cached_for_playback(scope, *time))).collect();
+            if uncached.len() >= 2 {
+                let prepared = media::prefill_roto_prores_window(path, &uncached, &|| cancel.load(Ordering::Acquire))
+                    .map_err(|error| error.to_string())?;
+                eligible_prores_windows = prepared > 0;
+                next_prores_window = frame.saturating_add(prepared as i64);
+            }
+        }
+        let (prepared, identity) = if let Some(scope) = playback_scope.as_ref() {
+            prepare_playback_frame(source, time, cancel.as_ref(), scope)?
+        } else {
+            prepare_gpu_roto_analysis_frame(source, time, cancel.as_ref())?
+        };
         if identity.full_size != object.source_size || identity.fingerprint != object.fingerprint {
             return Err("Captured source identity does not match this Roto subject".into());
         }
@@ -619,7 +955,9 @@ pub fn analyze_brokered(
         let rgb = prepared.rgb;
         let ordinal = u32::try_from(frame - first).map_err(|_| "Invalid frame ordinal")?;
         retained_rgb.insert(ordinal, rgb.clone());
-        let prior_mask = if let Some(old) = object.frames.iter().find(|old| old.frame == frame) {
+        let prior_expected = playback_scope.is_none()
+            || playback_requires_prior(refine_only, frame, seed, &object.strokes);
+        let prior_mask = if let Some(old) = object.frames.iter().find(|old| old.frame == frame && prior_expected) {
             let asset = doc
                 .assets
                 .iter()
@@ -650,20 +988,6 @@ pub fn analyze_brokered(
         crate::roto_broker::wire_strokes(&object.strokes, first, object.source_size, &dimensions)
             .map_err(|_| "Roto prompts exceed the broker bounds")?;
     let seed_ordinal = u32::try_from(seed - first).map_err(|_| "Invalid seed ordinal")?;
-    let refine_only = object
-        .strokes
-        .iter()
-        .rev()
-        .find(|stroke| stroke.frame == seed)
-        .is_some_and(|stroke| {
-            ["unknown", "known_foreground", "known_background"].contains(&stroke.mode.as_str())
-        })
-        && object
-            .frames
-            .iter()
-            .filter(|frame| (first..=last).contains(&frame.frame))
-            .count()
-            == input_frames.len();
     let expected = dimensions
         .iter()
         .filter(|(ordinal, _, _)| {
@@ -708,7 +1032,19 @@ pub fn analyze_brokered(
             let pixels = rgb
                 .get(&frame.ordinal)
                 .ok_or_else(|| std::io::Error::other("unknown seed RGB identity"))?;
-            match crate::gpu_roto_refine::refine_alpha(
+            let cancelled = || cancellation.load(Ordering::Acquire);
+            if let Some((observer, source)) = observer.as_ref().zip(provisional_source.as_ref())
+                .filter(|(_, source)| !cancelled() && source.unchanged())
+            {
+                let display = crate::gpu_display::prepare_provisional_roto_overlay(
+                    &frame.selection8, frame.width, frame.height, &cancelled,
+                ).ok().filter(|_| !cancelled() && source.unchanged()).map(|texture| {
+                    Arc::new(ProvisionalOverlay { texture: Arc::new(texture), source: source.clone() })
+                });
+                observer(display);
+            }
+            let refine_start=std::time::Instant::now();
+            let result=crate::gpu_roto_refine::refine_alpha(
                 frame.width,
                 frame.height,
                 pixels,
@@ -716,7 +1052,14 @@ pub fn analyze_brokered(
                 &constraints,
                 band,
                 cancellation.as_ref(),
-            ) {
+            );
+            crate::roto_broker::local_roto_stage("seed_refine",refine_start.elapsed(),result.is_ok());
+            if result.is_err() {
+                if let Some(observer) = &observer {
+                    observer(None);
+                }
+            }
+            match result {
                 Ok(alpha) => {
                     *accepted
                         .lock()
@@ -743,6 +1086,7 @@ pub fn analyze_brokered(
     };
     let token = crate::roto_broker::random_token().map_err(|_| "Roto broker token unavailable")?;
     progress("Starting the signed MPS Roto helper · CPU operator fallback disabled".into());
+    crate::roto_broker::local_roto_stage("host_prep",prepare_start.elapsed(),true);
     let response = crate::roto_broker::run_worker(
         token.clone(),
         seed_ordinal,
@@ -783,13 +1127,18 @@ pub fn analyze_brokered(
     {
         return Err("Roto source or binding changed; discarded".into());
     }
+    let persist_start=std::time::Instant::now();
     let mut staged = Vec::new();
     let mut validated_seed = accepted_seed
         .lock()
         .map_err(|_| "seed gate state poisoned")?
         .take();
     let mut inferred_absent = 0usize;
+    let mut retained_current = 0usize;
     for frame in response.frames {
+        if cancel.load(Ordering::Acquire) {
+            return Err("Roto analysis cancelled while receiving matte frames".into());
+        }
         let source_frame = first + i64::from(frame.ordinal);
         let identity = identities
             .get(&source_frame)
@@ -797,6 +1146,28 @@ pub fn analyze_brokered(
             .clone();
         if identity.fingerprint != object.fingerprint {
             return Err("Stale broker frame identity".into());
+        }
+        // The broker already validated this frame as part of the complete
+        // stamped result. The UI previously kept the exact current matte and
+        // discarded the new asset after doing its GPU solve, PNGs and fsyncs.
+        // Do not skip seed-gate/absence evidence, or any new/stale matte.
+        if playback_scope.is_some() && !refine_only && !frame.absent && frame.ordinal != seed_ordinal {
+            if let Some(old) = object.frames.iter().find(|old| old.frame == source_frame) {
+                let still_current = current_playback_matte(old, object.revision, &identity, || {
+                    for (id, expected) in [(&old.alpha, &old.alpha_hash), (&old.segmentation, &old.segmentation_hash)] {
+                        let path = doc.assets.iter().find(|item| &item.id == id)
+                            .and_then(|item| item.path.as_deref()).ok_or("Missing existing playback matte")?;
+                        if roto::hash(Path::new(path)).map_err(|error| error.to_string())? != *expected {
+                            return Err("Existing playback matte no longer matches its verified content".into());
+                        }
+                    }
+                    Ok(true)
+                })?;
+                if still_current && [frame.width,frame.height] == identity.analysis_size {
+                    retained_current += 1;
+                    continue;
+                }
+            }
         }
         let rgb = retained_rgb
             .get(&frame.ordinal)
@@ -898,7 +1269,7 @@ pub fn analyze_brokered(
             selection_png.into_inner(),
         ));
     }
-    if staged.is_empty() || staged.len() != expected_count {
+    if staged.is_empty() || staged.len() + retained_current != expected_count {
         return Err("Roto broker returned an incomplete frame set".into());
     }
 
@@ -969,6 +1340,7 @@ pub fn analyze_brokered(
         }
         return Err("Source changed while storing broker results; discarded".into());
     }
+    crate::roto_broker::local_roto_stage("host_persist",persist_start.elapsed(),true);
     Ok(Completed {
         object,
         assets,
@@ -1378,6 +1750,16 @@ fn analyze_legacy_reference(
     })
 }
 pub fn shutdown() {
+    if let Some(cache) = PLAYBACK_PREPARED.get() {
+        if let Ok(mut cache) = cache.lock() { *cache = PlaybackPrepared::default(); }
+    }
+    #[cfg(target_os = "macos")]
+    crate::roto_broker::shutdown_warm_owner();
+    if let Some(cache) = PREPARED_ROTO_FRAMES.get() {
+        if let Ok(mut cache) = cache.lock() {
+            cache.clear();
+        }
+    }
     if let Some(w) = WORKER.get() {
         if let Ok(mut w) = w.try_lock() {
             *w = None;
@@ -1492,6 +1874,50 @@ mod tests {
 
     #[test]
     fn standard_roto_analysis_rejects_cpu_before_inspecting_the_source() {
+        // Component enablement reads process-wide profile state. Other runtime
+        // tests temporarily disable SAM; satisfy this route test's prerequisites
+        // in its own profile under the existing shared environment lock.
+        let _env_guard = crate::runtime_locations::PROCESS_ENV_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let profile = std::env::temp_dir().join(format!(
+            "roto-cpu-route-profile-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&profile).unwrap();
+        let profile = profile.canonicalize().unwrap();
+        std::fs::write(
+            profile.join(".aetherflow-local-test-profile"),
+            b"AetherFlow local test profile v1\n",
+        )
+        .unwrap();
+        struct RestoreProfile {
+            previous: Option<std::ffi::OsString>,
+            root: PathBuf,
+        }
+        impl Drop for RestoreProfile {
+            fn drop(&mut self) {
+                match &self.previous {
+                    Some(value) => std::env::set_var("AETHERFLOW_LOCAL_TEST_PROFILE", value),
+                    None => std::env::remove_var("AETHERFLOW_LOCAL_TEST_PROFILE"),
+                }
+                let _ = std::fs::remove_dir_all(&self.root);
+            }
+        }
+        let _restore = RestoreProfile {
+            previous: std::env::var_os("AETHERFLOW_LOCAL_TEST_PROFILE"),
+            root: profile.clone(),
+        };
+        std::env::set_var("AETHERFLOW_LOCAL_TEST_PROFILE", &profile);
+        crate::runtime_locations::set_component_enabled(
+            crate::runtime_locations::ComponentId::RotoSamSmall,
+            true,
+        )
+        .unwrap();
         let document = Document {
             active_composition: None,
             format: "aetherflow".into(),
@@ -1787,6 +2213,177 @@ mod tests {
             media::decode_gpu_video_source_forced_ffmpeg_test,
         )
         .is_err());
+    }
+
+    #[test]
+    fn playback_span_reuses_exact_cpu_fixture_inputs_beyond_eight_and_retains_published_mattes() {
+        // The broker sees 512x288 after reducing a 4K source. Use the same
+        // shape with independent synthetic RGB PNGs; cold misses perform real
+        // CPU decode, and no installed runtime or GPU is opened.
+        let root = std::env::temp_dir().join(format!("afs-playback-span-{}", crate::roto_broker::random_token().unwrap()));
+        std::fs::create_dir(&root).unwrap();
+        let _cleanup = Temp(root.clone());
+        for frame in 0..24 {
+            let source = image::RgbImage::from_fn(512,288, |x,y| image::Rgb([
+                frame as u8, (x ^ y) as u8, (x * 11 + y * 7 + frame) as u8,
+            ]));
+            source.save(root.join(format!("{frame}.png"))).unwrap();
+        }
+        let scope = PlaybackScope {
+            session: 7, composition: "synthetic".into(), layer: "layer".into(),
+            subject: "subject".into(), generation: "approved-source-generation".into(), fingerprint: "fixture".into(),
+        };
+        let requested = |frame| crate::document::Time::new(i64::from(frame),24).unwrap();
+        let create = |frame| {
+            let time = requested(frame);
+            let rgb = image::open(root.join(format!("{frame}.png"))).unwrap().into_rgb8().into_raw();
+            PreparedFrameCacheEntry { key: scope.generation.clone(), primed_in_viewer: false,
+                rgb: crate::gpu_analysis::PreparedAnalysisRgb8 {
+                    width:512,height:288,admission_dimensions:[1920,1080],
+                    source:crate::gpu_analysis::AnalysisSource {
+                        decode_identity:scope.generation.clone(),requested_time:time,actual_pts:time,
+                        full_dimensions:[3840,2160],pixel_aspect:1.,orientation_degrees:0,
+                        orientation_applied:true,decoder:"synthetic-cpu-test".into(),
+                    },
+                    rgb,admission_rgba8:vec![],lanczos_rgb_f32:vec![],source_input_bytes:vec![],
+                },
+                identity:media::FrameIdentity {
+                    requested:time,pts:time,full_size:[3840,2160],analysis_size:[512,288],
+                    pixel_aspect:1.,fingerprint:scope.fingerprint.clone(),
+                },
+            }
+        };
+        let baseline_ref = (0..24).map(create).collect::<Vec<_>>();
+        let mut baseline_8: std::collections::VecDeque<(i32, PreparedFrameCacheEntry)> =
+            std::collections::VecDeque::new();
+        let mut playback = PlaybackPrepared::default();
+        playback.bind(&scope);
+        let mut passes = Vec::new();
+        for improved in [false,true] {
+            let started = Instant::now();
+            let mut misses = 0;
+            let mut submitted = 0;
+            for last in [3,7,11,15,19,23] {
+                // A clip span is still replayed from the same anchor. Only the
+                // normalized input reads/GPU preps are retained.
+                for frame in 0..=last {
+                    let time = requested(frame);
+                    let entry = if improved {
+                        if let Some(hit) = playback.get(&scope,time) { hit }
+                        else { misses+=1; let entry=create(frame); playback.insert(&scope,entry.clone()); entry }
+                    } else if let Some(i) = baseline_8.iter().position(|(ordinal,_)| *ordinal == frame as i32) {
+                        let hit = baseline_8.remove(i).unwrap();
+                        baseline_8.push_back(hit.clone());
+                        hit.1
+                    } else {
+                        misses+=1;
+                        let entry=create(frame);
+                        if baseline_8.len() == 8 { baseline_8.pop_front(); }
+                        baseline_8.push_back((frame as i32,entry.clone()));
+                        entry
+                    };
+                    assert_eq!(entry.identity,baseline_ref[frame as usize].identity);
+                    assert_eq!(entry.rgb.rgb,baseline_ref[frame as usize].rgb.rgb);
+                    submitted+=1;
+                }
+            }
+            passes.push((misses,submitted,started.elapsed()));
+        }
+        assert_eq!(passes[0].0,72);
+        assert_eq!(passes[1].0,24);
+        assert_eq!(passes[0].1,84);
+        assert_eq!(passes[1].1,84);
+        let mut replaced=scope.clone();replaced.generation.push_str("-replacement");
+        playback.bind(&replaced);
+        assert!(playback.get(&scope,requested(4)).is_none());
+        playback.insert(&replaced,baseline_ref[4].clone());
+        assert!(playback.get(&replaced,requested(4)).is_none());
+
+        let alpha = root.join("published-alpha.png");
+        image::ImageBuffer::<image::Luma<u16>, _>::from_fn(512,288,|x,y| image::Luma([(x*111+y*29) as u16]))
+            .save(&alpha).unwrap();
+        let stored = std::fs::read(&alpha).unwrap();
+        let stored_hash = roto::hash(&alpha).unwrap();
+        // A real immutable alpha survives playback untouched. Count actual
+        // retention decisions made by the production policy, not timing of a GPU mock.
+        let mut retained = 0usize;
+        let mut previous_end = -1;
+        let mut prior_old = 0;
+        let mut prior_new = 0;
+        let strokes = [roto::Stroke { id:"seed".into(),frame:0,mode:"foreground".into(),radius:4.,
+            points:vec![[4.,4.]] }];
+        for last in [3,7,11,15,19,23] {
+            for index in 0..=previous_end {
+                let identity = &baseline_ref[index as usize].identity;
+                prior_old += 1;
+                if playback_requires_prior(false,index,0,&strokes) { prior_new += 1; }
+                let old = roto::Frame { frame:index,identity:identity.clone(),alpha:"prior-alpha".into(),
+                    segmentation:"prior-seg".into(),alpha_hash:stored_hash.clone(),segmentation_hash:"test".into(),
+                    size:[512,288],revision:12,frozen:false,absent:false };
+                if index != 0 && current_playback_matte(&old,12,identity,|| {
+                    Ok(roto::hash(&alpha).unwrap()==stored_hash)
+                }).unwrap() { retained += 1; }
+                let mut stale=identity.clone();stale.fingerprint.push_str("-replaced");
+                assert!(!current_playback_matte(&old,12,&stale,|| panic!("stale identity must not reach storage")).unwrap());
+                assert!(!current_playback_matte(&old,13,identity,|| panic!("stale revision must not reach storage")).unwrap());
+                assert!(!current_playback_matte(&old,12,identity,|| Ok(false)).unwrap());
+            }
+            previous_end=last;
+        }
+        assert_eq!(prior_old,60);
+        assert_eq!(prior_new,5);
+        assert_eq!(retained,55);
+        assert_eq!(std::fs::read(&alpha).unwrap(),stored);
+        assert_eq!(roto::hash(&alpha).unwrap(),stored_hash);
+        eprintln!("CPU exact PNG replay: old/new misses {}→{}, broker frame submissions stay {}, elapsed {:?}→{:?}",
+            passes[0].0,passes[1].0,passes[1].1,passes[0].2,passes[1].2);
+        eprintln!("normal worker prior preparations {}→{}; {} of {} matte refine/PNG materializations skipped; published alpha hash unchanged",
+            prior_old,prior_new,retained,passes[0].1);
+    }
+
+    #[test]
+    #[ignore = "requires native GPU and exact generated 4K fixture; run only while editor is closed"]
+    fn viewer_primes_exact_4k_roto_analysis_without_changing_rgb_or_pts() {
+        let path = PathBuf::from(std::env::var_os("AFS_SYNTHETIC_4K_FIXTURE").expect("generated fixture required"));
+        let item = ProjectItem {
+            path_geometry: None, primitive: None, shape: None,
+            path: Some(path.to_string_lossy().into_owned()), duration: None,
+            id: "roto-priming-fixture".into(), name: "Synthetic 4K".into(), kind: "video".into(),
+            size: [3840., 2160.], color_linear: [0.; 4],
+        };
+        let cancel = AtomicBool::new(false);
+        let fingerprint = media::fingerprint(&item).unwrap();
+        let cache = PREPARED_ROTO_FRAMES.get_or_init(|| Mutex::new(Default::default()));
+        for frame in 0..3 {
+            let time = crate::document::Time::new(frame, 24).unwrap();
+            // Hold production media decode/GPU context state equal; this
+            // benchmark is prepared analysis RGB, not disk/import/first draw.
+            media::decode_gpu_video_source_with_key_cancelable(&path, time, &|| false).unwrap();
+            cache.lock().unwrap().clear();
+            let started = Instant::now();
+            let (reference, actual) = prepare_gpu_roto_analysis_frame(&item, time, &cancel).unwrap();
+            let no_prime = started.elapsed();
+            assert_eq!(actual.full_size, [3840,2160]);
+            assert_eq!(actual.analysis_size, [512,288]);
+            assert_eq!(actual.pts, time);
+            cache.lock().unwrap().clear();
+            let started = Instant::now();
+            prime_roto_viewer_analysis_frame(&item, time, &fingerprint, [3840,2160], &cancel);
+            let priming = started.elapsed();
+            assert!(cache.lock().unwrap().iter().any(|entry| entry.primed_in_viewer));
+            let started = Instant::now();
+            let (primed, identity) = prepare_gpu_roto_analysis_frame(&item, time, &cancel).unwrap();
+            let ready = started.elapsed();
+            assert_eq!(primed.rgb, reference.rgb);
+            assert_eq!(identity.pts, actual.pts);
+            assert_eq!(identity.fingerprint, actual.fingerprint);
+            eprintln!("frame {frame}: no_prime={no_prime:?} background={priming:?} ready={ready:?}");
+        }
+        cache.lock().unwrap().clear();
+        cancel.store(true, Ordering::Release);
+        prime_roto_viewer_analysis_frame(&item,
+            crate::document::Time::new(0,1).unwrap(), &fingerprint, [3840,2160], &cancel);
+        assert!(cache.lock().unwrap().is_empty());
     }
 
     #[test]

@@ -22,19 +22,15 @@ impl Segment {
             return None;
         }
         let base_rate = change(&left.value, &right.value)? / duration;
-        let easing = match interpolation {
-            "hold" => Easing::Hold,
-            "linear" => Easing::Linear,
-            "smooth" => Easing::Smooth,
-            "weighted" => {
-                let outgoing = left.tangents.unwrap_or_default().outgoing;
-                let incoming = right.tangents.unwrap_or_default().incoming;
-                Easing::Weighted {
-                    x: [outgoing[0], 1. - incoming[0]],
-                    y: [outgoing[1], 1. - incoming[1]],
-                }
+        use aetherflow_headless::evaluate::{segment_interpolation, SegmentInterpolation};
+        let easing = match segment_interpolation(interpolation, left, right)? {
+            SegmentInterpolation::Hold => Easing::Hold,
+            SegmentInterpolation::Linear => Easing::Linear,
+            SegmentInterpolation::Smooth => Easing::Smooth,
+            SegmentInterpolation::Weighted { outgoing, incoming } => Easing::Weighted {
+                x: [outgoing[0], 1. - incoming[0]],
+                y: [outgoing[1], 1. - incoming[1]],
             }
-            _ => return None,
         };
         Some(Self {
             start: left.time.seconds(),

@@ -1,0 +1,42 @@
+{
+  "format": "aetherflow.agent",
+  "schemaVersion": 1,
+  "id": "adaptive-lower-thirds",
+  "version": "1.2.0",
+  "name": "Adaptive Lower-third Production (Design Context Prototype)",
+  "description": "Internal context experiment; same 1.1.0 native grants and mandatory vision/approval. Pack e7dc88e77c752586e4f9642f32aee0e55cd12dd34542ac59130e123f8cf05a08",
+  "role": "Template Production Artist",
+  "model": "qwen2.5-coder:7b",
+  "tools": [
+    "composition.inspect",
+    "layer.inspect",
+    "text.bounds",
+    "production.lowerThird",
+    "production.review",
+    "production.correctMasks"
+  ],
+  "permissions": {
+    "rename": false,
+    "geometry": false,
+    "compositionSettings": false,
+    "createCompositions": true,
+    "textAssets": true,
+    "lowerThirds": true
+  },
+  "inputTypes": [
+    "compositionRef",
+    "layerRef",
+    "assetRef",
+    "data"
+  ],
+  "outputTypes": [
+    "compositionRef",
+    "text",
+    "data"
+  ],
+  "maxSteps": 32,
+  "maxRecoveries": 4,
+  "timeoutSeconds": 1200,
+  "approval": "always",
+  "validation": "latestScratchVision"
+}

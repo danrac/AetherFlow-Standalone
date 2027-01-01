@@ -1,5 +1,6 @@
 //! Optional system-codec helper. PNG export is independent of movie availability.
 use crate::{error, storage, Result};
+use crate::color_finishing::{self,OutputProfile};
 use std::{
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -14,15 +15,30 @@ pub enum Codec {
     Hevc,
     Prores422,
     Prores4444,
+    Prores422High,
+    Prores4444High,
+    HevcPq,
+    HevcHlg,
 }
 impl Codec {
     pub const ALL: [Self; 4] = [Self::H264, Self::Hevc, Self::Prores422, Self::Prores4444];
+    /// Explicit higher-precision SDR delivery choices. Existing four codec
+    /// IDs continue to use their original exact 8-bit path.
+    pub const DELIVERY_OPTIONS: [Self; 8] = [Self::H264,Self::Hevc,Self::Prores422,Self::Prores4444,Self::Prores422High,Self::Prores4444High,Self::HevcPq,Self::HevcHlg];
+    pub fn hdr_profile(self)->Option<OutputProfile>{match self{Self::HevcPq=>Some(OutputProfile::Rec2020Pq),Self::HevcHlg=>Some(OutputProfile::Rec2020Hlg),_=>None}}
+    pub fn default_output_profile(self)->OutputProfile{self.hdr_profile().unwrap_or_default()}
+    pub fn high_bit(self)->bool{matches!(self,Self::Prores422High|Self::Prores4444High)}
+    pub fn preserves_alpha(self)->bool{matches!(self,Self::Prores4444|Self::Prores4444High)}
     pub fn id(self) -> &'static str {
         match self {
             Self::H264 => "h264",
             Self::Hevc => "hevc",
             Self::Prores422 => "prores422",
             Self::Prores4444 => "prores4444",
+            Self::Prores422High => "prores422-high",
+            Self::Prores4444High => "prores4444-high",
+            Self::HevcPq => "hevc-pq",
+            Self::HevcHlg => "hevc-hlg",
         }
     }
     pub fn label(self) -> &'static str {
@@ -31,10 +47,14 @@ impl Codec {
             Self::Hevc => "HEVC · MP4",
             Self::Prores422 => "Apple ProRes 422 · MOV",
             Self::Prores4444 => "Apple ProRes 4444 · MOV + alpha",
+            Self::Prores422High => "Apple ProRes 422 · high precision SDR (10-bit)",
+            Self::Prores4444High => "Apple ProRes 4444 · high precision SDR (12-bit + alpha)",
+            Self::HevcPq => "HEVC Main10 · Rec.2020 PQ HDR",
+            Self::HevcHlg => "HEVC Main10 · Rec.2020 HLG HDR",
         }
     }
     pub fn extension(self) -> &'static str {
-        if matches!(self, Self::H264 | Self::Hevc) {
+        if matches!(self, Self::H264 | Self::Hevc|Self::HevcPq|Self::HevcHlg) {
             "mp4"
         } else {
             "mov"
@@ -58,6 +78,12 @@ pub fn encode_with_codec(
     cancel: &AtomicBool,
     codec: Codec,
 ) -> Result<String> {
+    encode_with_codec_profile(helper,destination,cancel,codec,OutputProfile::Legacy)
+}
+pub fn encode_with_codec_profile(
+    helper:&Path,destination:&Path,cancel:&AtomicBool,codec:Codec,profile:OutputProfile,
+)->Result<String> {
+    profile.validate_movie_codec(codec)?;
     let directory = destination
         .canonicalize()
         .map_err(|e| error("IO_ERROR", "movie", &e.to_string()))?;
@@ -67,7 +93,13 @@ pub fn encode_with_codec(
         return Err(error("EXISTING_OUTPUT", "movie", "preview already exists"));
     }
     let record = |status: &str, message: Option<String>| {
-        storage::atomic_write(&directory.join("movie.json"),&serde_json::to_vec_pretty(&serde_json::json!({"status":status,"format":codec.label(),"alpha":if codec==Codec::Prores4444 {"preserved"}else{"flattened over black in linear light"},"message":message})).unwrap(),storage::Fault::None)
+        let mut info=serde_json::json!({"status":status,"format":codec.label(),"alpha":if codec.preserves_alpha() {"preserved"}else{"flattened over black in linear light"},"message":message,
+            "renderOriginXml":if crate::provenance::sidecar_path(&output).is_file() {"sidecar"} else if directory.join(crate::provenance::SEQUENCE_XMP).is_file() && status=="complete" {"embedded"} else {"not confirmed"}
+        });
+        if profile!=OutputProfile::Legacy{info["outputColorProfile"]=profile.id().into();}
+        if codec.high_bit(){info["movieIntermediateDepth"]=16.into();}
+        if let Some(hdr)=profile.hdr_delivery(){info["movieIntermediateDepth"]=32.into();info["hdrDelivery"]=serde_json::to_value(hdr).unwrap();}
+        storage::atomic_write(&directory.join("movie.json"),&serde_json::to_vec_pretty(&info).unwrap(),storage::Fault::None)
     };
     record("encoding", None)?;
     let result = (|| {
@@ -79,11 +111,10 @@ pub fn encode_with_codec(
         let stderr = log
             .try_clone()
             .map_err(|e| error("IO_ERROR", "movie log", &e.to_string()))?;
-        let mut child = Command::new(helper)
-            .arg("encode")
-            .arg(&directory)
-            .arg(&partial)
-            .arg(codec.id())
+        let mut command=Command::new(helper);
+        command.arg("encode").arg(&directory).arg(&partial).arg(codec.id());
+        if profile!=OutputProfile::Legacy{command.arg(profile.id());}
+        let mut child=command
             .stdin(Stdio::null())
             .stdout(Stdio::from(log))
             .stderr(Stdio::from(stderr))
@@ -107,14 +138,51 @@ pub fn encode_with_codec(
             match child.try_wait() {
                 Ok(Some(status)) => {
                     if !status.success() {
+                        if codec.hdr_profile().is_some(){
+                            let _=std::fs::remove_file(&partial);
+                            // Temporary native export staging is removed by
+                            // video_only. Surface only our bounded, known
+                            // domain refusal strings, not arbitrary helper
+                            // output or private source paths.
+                            let path=directory.join("movie-encoder.log");
+                            if std::fs::metadata(&path).is_ok_and(|m|m.len()<=65536){
+                                if let Ok(log)=std::fs::read_to_string(path){
+                                    for message in [
+                                        "HDR source has invalid nonfinite pixels or alpha",
+                                        "HDR source contains negative out-of-Rec.2020 gamut radiance; explicitly correct gamut before export",
+                                        "HDR PQ radiance exceeds 10000 nit signal ceiling; no silent clipping",
+                                        "HDR HLG radiance exceeds assumed 1000 nit gamma-1.2 domain; no silent clipping",
+                                    ]{if log.contains(message){return Err(error("HDR_SIGNAL_REFUSED","movie",message));}}
+                                }
+                            }
+                        }
                         return Err(error(
                             "ENCODER_ERROR",
                             "movie",
                             "system encoder failed; see movie-encoder.log",
                         ));
                     }
-                    std::fs::rename(&partial, &output)
-                        .map_err(|e| error("IO_ERROR", "movie", &e.to_string()))?;
+                    let origin_file=directory.join(crate::provenance::SEQUENCE_XMP);
+                    let mut made_sidecar=None;
+                    if origin_file.is_file() {
+                        let xml=crate::provenance::read_xml_file(&origin_file)?;
+                        let expected=crate::provenance::Origin::from_xml(&xml)?;
+                        let actual=Command::new(helper).arg("project-origin").arg(&partial)
+                            .output().ok().filter(|p|p.status.success()).and_then(|p|String::from_utf8(p.stdout).ok())
+                            .and_then(|s|crate::provenance::Origin::from_xml(&s).ok());
+                        if actual.as_ref().is_some_and(|origin|origin!=&expected){
+                            return Err(error("RENDER_METADATA","movie","Encoded XML does not match the expected saved source"));
+                        }
+                        if actual.is_none() {
+                            let path=crate::provenance::sidecar_path(&output);
+                            storage::atomic_write_new(&path,xml.as_bytes())?;
+                            made_sidecar=Some(path);
+                        }
+                    }
+                    if let Err(e)=std::fs::rename(&partial, &output) {
+                        if let Some(path)=made_sidecar {let _=std::fs::remove_file(path);}
+                        return Err(error("IO_ERROR", "movie", &e.to_string()));
+                    }
                     return Ok("complete".to_string());
                 }
                 Ok(None) => std::thread::sleep(Duration::from_millis(50)),
@@ -167,6 +235,7 @@ fn video_only_using(
 ) -> Result<crate::export::Report> {
     let (doc, revision) = snapshot;
     let (helper, codec) = encoder;
+    let profile=color_finishing::output(doc);profile.validate_movie_codec(codec)?;
     crate::export::validate_range(doc, range.0, range.1)?;
     if output.exists() {
         return Err(error("EXISTING_OUTPUT", "movie", "output already exists"));
@@ -186,12 +255,14 @@ fn video_only_using(
     let owned = Staging(root);
     let sequence = owned.0.join("sequence");
     let mut report =
-        crate::export::sequence_gpu(doc, revision, &sequence, range.0, range.1, cancel, progress)?;
+        crate::export::sequence_gpu_movie_intermediates_for_codec(doc, revision, &sequence, range.0, range.1, cancel, progress,codec)?;
     report.format = "aetherflow.video.v1";
+    if codec.high_bit(){report.movie_intermediate_depth=Some(16);}
+    report.output_color_profile=(profile!=OutputProfile::Legacy).then(||profile.id());
     if report.status != "complete" {
         return Ok(report);
     }
-    let status = encode_with_codec(helper, &sequence, cancel, codec)?;
+    let status = encode_with_codec_profile(helper, &sequence, cancel, codec, profile)?;
     if status != "complete" || cancel.load(Ordering::Acquire) {
         report.status = "cancelled".into();
         return Ok(report);
@@ -208,7 +279,23 @@ fn video_only_using(
         let _ = std::fs::remove_file(output);
         return Err(error("IO_ERROR", "movie output", &e.to_string()));
     }
-    report.status = format!("complete; {}", codec.label());
+    let rendered=sequence.join(format!("Preview.{}",codec.extension()));
+    let fallback=crate::provenance::sidecar_path(&rendered);
+    if fallback.is_file() {
+        let result=(||->Result<()>{
+            let xml=crate::provenance::read_xml_file(&fallback)?;
+            crate::provenance::Origin::from_xml(&xml)?;
+            storage::atomic_write_new(&crate::provenance::sidecar_path(output),xml.as_bytes())
+        })();
+        if let Err(e)=result {
+            drop(dest);
+            let _=std::fs::remove_file(output);
+            return Err(e)
+        }
+        report.status = format!("complete; {}; render origin XML in adjacent sidecar", codec.label());
+    } else {
+        report.status = format!("complete; {}", codec.label());
+    }
     Ok(report)
 }
 

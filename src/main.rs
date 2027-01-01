@@ -100,6 +100,7 @@ fn run() -> Result<()> {
         }
     }
     for n in frames {
+        aetherflow_headless::provenance::update_range(&mut doc,n,n);
         aetherflow_headless::roto::preflight(&doc, n, n)?;
         let time = evaluate::frame_time(doc.composition(), n)?;
         let cancelled = std::sync::atomic::AtomicBool::new(false);

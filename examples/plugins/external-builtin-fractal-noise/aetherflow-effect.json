@@ -1,10 +1,10 @@
 {
   "apiVersion": 1,
   "id": "com.aetherflow.builtin.fractal-noise",
-  "version": "1.0.0",
+  "version": "1.3.0",
   "name": "Fractal Noise",
   "category": "Generate",
-  "description": "Deterministic monochrome fractal textures with transform, octave and evolution controls.",
+  "description": "Deterministic monochrome fractal textures with classic families, regular noise, ridged/billow/hybrid multi-fractals, seamless tiling, editable octave, tone and evolution controls. Pitting generates sparse irregular depressions on a white height field. Marble generates flowing mineral veins with multi-octave distortion, independent width, directional control and seamless tiling.",
   "inputs": [
     {
       "id": "image",
@@ -32,9 +32,9 @@
       "valueType": "integer",
       "default": 0,
       "minimum": 0,
-      "maximum": 8,
+      "maximum": 14,
       "units": "choice",
-      "description": "Fractal Type."
+      "description": "0 Basic fBm, 1\u20138 original families, 9 Regular single octave, 10 Ridged Multifractal, 11 Billow, 12 Hybrid Multifractal. 13 Pitting. 14 Marble."
     },
     {
       "id": "noise_type",
@@ -168,7 +168,7 @@
     },
     {
       "id": "complexity",
-      "name": "Complexity",
+      "name": "Complexity (Octaves)",
       "valueType": "number",
       "default": 6,
       "minimum": 1,
@@ -178,7 +178,7 @@
     },
     {
       "id": "influence",
-      "name": "Sub Influence",
+      "name": "Sub Influence (Gain)",
       "valueType": "number",
       "default": 70,
       "minimum": 0,
@@ -188,13 +188,13 @@
     },
     {
       "id": "sub_scale",
-      "name": "Sub Scaling",
+      "name": "Sub Scaling (%)",
       "valueType": "number",
       "default": 56,
       "minimum": 10,
       "maximum": 10000,
       "units": "percent",
-      "description": "Sub Scaling."
+      "description": "Next octave cell scale as percent: 50 = frequency multiplier 2 (lacunarity)."
     },
     {
       "id": "sub_rotation",
@@ -305,6 +305,186 @@
       "maximum": 100,
       "units": "percent",
       "description": "Blend With Original."
+    },
+    {
+      "id": "tile_cells",
+      "name": "Seamless Tile Cells",
+      "valueType": "integer",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 64,
+      "units": "cells",
+      "description": "0 uses the existing transform; 1\u201364 repeats exactly across image width and height. Tile mode uses axis-aligned integer lattice counts instead of scale, rotation or perspective. Offsets remain live."
+    },
+    {
+      "id": "output_low",
+      "name": "Output Low",
+      "valueType": "number",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "ratio",
+      "description": "Map 0 to this numeric value. Changing endpoints remaps clamped output; reversed endpoints invert."
+    },
+    {
+      "id": "output_high",
+      "name": "Output High",
+      "valueType": "number",
+      "default": 1,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "ratio",
+      "description": "Map 1 to this numeric value. Default 0/1 preserves original overflow behavior."
+    },
+    {
+      "id": "evolution_rate",
+      "name": "Evolution Rate",
+      "valueType": "number",
+      "default": 0,
+      "minimum": -3600,
+      "maximum": 3600,
+      "units": "degrees/s",
+      "description": "Automatic continuous evolution sampled from composition time; 0 preserves manually animated Evolution."
+    },
+    {
+      "id": "pit_density",
+      "name": "Pit Density",
+      "valueType": "number",
+      "default": 52,
+      "minimum": 0,
+      "maximum": 100,
+      "units": "percent",
+      "description": "Probability of one pit per jittered cell. Zero is exactly white; 100 occupies every cell."
+    },
+    {
+      "id": "pit_radius",
+      "name": "Pit Radius",
+      "valueType": "number",
+      "default": 26,
+      "minimum": 5,
+      "maximum": 43,
+      "units": "percent",
+      "description": "Mean pit radius as a percent of the scale lattice cell, independent of placement density."
+    },
+    {
+      "id": "pit_size_variation",
+      "name": "Size Variation",
+      "valueType": "number",
+      "default": 60,
+      "minimum": 0,
+      "maximum": 100,
+      "units": "percent",
+      "description": "Seeded variation in pit radius; zero uses the mean radius."
+    },
+    {
+      "id": "pit_aspect",
+      "name": "Shape Variation",
+      "valueType": "number",
+      "default": 55,
+      "minimum": 0,
+      "maximum": 100,
+      "units": "percent",
+      "description": "Seeded asymmetric elongation and orientation. Zero makes circular pits before rim irregularity."
+    },
+    {
+      "id": "pit_irregularity",
+      "name": "Rim Irregularity",
+      "valueType": "number",
+      "default": 45,
+      "minimum": 0,
+      "maximum": 100,
+      "units": "percent",
+      "description": "Seeded angular roughness of the pit boundary, continuous around each rim."
+    },
+    {
+      "id": "pit_softness",
+      "name": "Falloff Softness",
+      "valueType": "number",
+      "default": 45,
+      "minimum": 0,
+      "maximum": 100,
+      "units": "percent",
+      "description": "Fraction of radius occupied by the continuous radial transition. Zero is a sharp lip."
+    },
+    {
+      "id": "pit_softness_variation",
+      "name": "Falloff Variation",
+      "valueType": "number",
+      "default": 65,
+      "minimum": 0,
+      "maximum": 100,
+      "units": "percent",
+      "description": "Seeded variation of radial falloff per pit."
+    },
+    {
+      "id": "pit_depth_variation",
+      "name": "Depth Variation",
+      "valueType": "number",
+      "default": 20,
+      "minimum": 0,
+      "maximum": 100,
+      "units": "percent",
+      "description": "Seeded variation away from fully black pit cores."
+    },
+    {
+      "id": "marble_frequency",
+      "name": "Vein Frequency",
+      "valueType": "number",
+      "default": 1.0,
+      "minimum": 0.25,
+      "maximum": 8,
+      "units": "cycles/cell",
+      "description": "Mean vein frequency across the scale cell. Seamless mode quantizes the carrier to integer repeats."
+    },
+    {
+      "id": "marble_direction",
+      "name": "Vein Direction",
+      "valueType": "number",
+      "default": 35,
+      "minimum": -360,
+      "maximum": 360,
+      "units": "degrees",
+      "description": "Direction along veins. Rotation is additional outside Tile mode; tiled direction snaps to an integer repeat vector."
+    },
+    {
+      "id": "marble_distortion",
+      "name": "Vein Distortion",
+      "valueType": "number",
+      "default": 145,
+      "minimum": 0,
+      "maximum": 300,
+      "units": "percent",
+      "description": "Seeded multi-octave warp of vein paths. Zero produces unwarped linear veins."
+    },
+    {
+      "id": "marble_width",
+      "name": "Vein Width",
+      "valueType": "number",
+      "default": 20,
+      "minimum": 2,
+      "maximum": 75,
+      "units": "percent",
+      "description": "Fraction of the carrier distance occupied by the primary vein."
+    },
+    {
+      "id": "marble_softness",
+      "name": "Vein Softness",
+      "valueType": "number",
+      "default": 48,
+      "minimum": 0,
+      "maximum": 100,
+      "units": "percent",
+      "description": "Transition from dark vein core to pale surrounding stone."
+    },
+    {
+      "id": "marble_variation",
+      "name": "Mineral Variation",
+      "valueType": "number",
+      "default": 60,
+      "minimum": 0,
+      "maximum": 100,
+      "units": "percent",
+      "description": "Seeded variation in vein width, branching fine veins and pale mineral body."
     }
   ],
   "preconditions": [
@@ -333,3 +513,4 @@
     "abi": "rgba32f-effect.v1"
   }
 }
+

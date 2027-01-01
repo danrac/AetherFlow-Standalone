@@ -15,7 +15,7 @@ import subprocess
 import sys
 import time
 
-LEGACY_BASE = Path("/Volumes/FrameFusion_C/AetherFlow-Local-AI")
+LEGACY_BASE = (Path(os.environ.get("LOCALAPPDATA", str(Path.home() / "AppData" / "Local"))) / "AetherFlow" / "Models" if os.name == "nt" else Path.home() / "Library" / "Application Support" / "AetherFlow" / "Models" if sys.platform == "darwin" else Path(os.environ.get("XDG_CONFIG_HOME", str(Path.home() / ".config"))) / "AetherFlow" / "Models")
 MODEL_LIBRARY_ROOT_ENV = "AETHERFLOW_MODEL_LIBRARY_ROOT"
 
 

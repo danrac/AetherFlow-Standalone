@@ -31,7 +31,18 @@ REVISION = "860e87183ceb29e39627c0612ebd66d8ea66e68c"
 MFLUX_VERSION = "0.24.0"
 MLX_VERSION = "0.32.5"
 STEPS = 4
-SHAPES = {(128, 128), (512, 512)}
+MIN_SIDE = 128
+MAX_SIDE = 1024
+DIMENSION_MULTIPLE = 16
+MAX_PIXELS = 1_048_576
+
+
+def valid_dimensions(width, height):
+    return (type(width) is int and type(height) is int
+            and MIN_SIDE <= width <= MAX_SIDE and MIN_SIDE <= height <= MAX_SIDE
+            and width % DIMENSION_MULTIPLE == 0 and height % DIMENSION_MULTIPLE == 0
+            and width * height <= MAX_PIXELS)
+
 GIB = 2**30
 MIN_SYSTEM_FREE = 5 * GIB
 MEMORY_FLOOR = 10 * GIB
@@ -59,8 +70,8 @@ def validate_request(value: object) -> dict:
     if type(seed) is not int or not 0 <= seed < 2**32:
         raise ValueError("seed must be an unsigned 32-bit integer")
     width, height = value["width"], value["height"]
-    if type(width) is not int or type(height) is not int or (width, height) not in SHAPES:
-        raise ValueError("FLUX supports only its qualified 128×128 and 512×512 node shapes")
+    if not valid_dimensions(width, height):
+        raise ValueError("FLUX dimensions must be 128–1024 pixels per side, multiples of 16, at most 1,048,576 pixels")
     return {"version": 1, "kind": "image_generate", "prompt": prompt,
             "seed": seed, "width": width, "height": height}
 

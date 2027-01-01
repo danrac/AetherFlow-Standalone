@@ -27,6 +27,7 @@ pub fn evaluate(doc: &Document, w: &Workflow, node: &str) -> Result<Value, Strin
             .iter()
             .find(|n| n.id == id)
             .ok_or("Caption node missing")?;
+        if node.muted { return Err(format!("{} is muted; Caption output unavailable",node.name)); }
         match node.kind.as_str() {
             "captions" => {
                 let source = node.item.as_ref().ok_or("Choose a source composition")?;

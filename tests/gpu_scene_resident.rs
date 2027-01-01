@@ -119,9 +119,12 @@ fn textured_mesh_copies_mipped_atlas_directly_into_resident_scene_buffer() {
                     texture: Some("scene-chart".into()),
                     filter: mesh_texture::Filter::Trilinear,
                     mapping: mesh_texture::Mapping {
+            projection: Default::default(),
                         address: mesh_texture::Address::Repeat,
                         scale: [2., 3.],
                         offset: [-0.25, 0.5],
+            axis_address: None,
+            rotation_degrees: 0.,
                     },
                     maps: lighting::Maps {
                         normal: Some("scene-chart".into()),
@@ -142,6 +145,7 @@ fn textured_mesh_copies_mipped_atlas_directly_into_resident_scene_buffer() {
     doc.validate().unwrap();
 
     let time = Time::new(0, 1).unwrap();
+    aetherflow_headless::gpu_scene::purge();
     let actual = render::at_time_gpu_cancelable(&doc, time, &|| false)
         .expect("textured mesh should remain resident through its mip atlas copy");
     assert!(
@@ -159,6 +163,36 @@ fn textured_mesh_copies_mipped_atlas_directly_into_resident_scene_buffer() {
     );
 
     let actual = actual.readback_image().unwrap();
+    // A transform changes projected geometry and tile metadata, not the
+    // source texture. The independent atlas must remain resident and the
+    // warm result must exactly match a freshly allocated cold render.
+    let mut moved=doc.clone();
+    moved.composition_mut().layers[0].object_transform.as_mut().unwrap().position[0]+=3.;
+    let capture=aetherflow_headless::profile_capture::begin();
+    let warm=render::at_time_gpu_cancelable(&moved,time,&||false).unwrap().readback_image().unwrap();
+    let report=capture.finish_report();
+    assert!(report.counters.iter().any(|c|c.label=="3D resident atlas hit"&&c.sum>0));
+    assert_eq!(aetherflow_headless::gpu_scene::last_scene_atlas_transfer_bytes().1,0);
+    assert_ne!(warm.pixels,actual.pixels);
+    aetherflow_headless::gpu_scene::purge();
+    let cold=render::at_time_gpu_cancelable(&moved,time,&||false).unwrap().readback_image().unwrap();
+    assert!(aetherflow_headless::gpu_scene::last_scene_atlas_transfer_bytes().1>0);
+    assert_eq!(warm.pixels,cold.pixels);
+    // Swapping the underlying source must invalidate its identity, even
+    // though the atlas offset and the authored material ID have not changed.
+    let replacement=std::env::temp_dir().join(format!("af-atlas-replacement-{}.png",uuid::Uuid::new_v4()));
+    image::RgbaImage::from_pixel(2,2,image::Rgba([240,45,60,255])).save(&replacement).unwrap();
+    let mut changed=moved.clone();
+    changed.assets.iter_mut().find(|asset|asset.id=="scene-chart").unwrap().path=Some(replacement.to_string_lossy().into_owned());
+    let replaced=render::at_time_gpu_cancelable(&changed,time,&||false).unwrap().readback_image().unwrap();
+    assert!(aetherflow_headless::gpu_scene::last_scene_atlas_transfer_bytes().1>0);
+    assert_ne!(replaced.pixels,warm.pixels);
+    aetherflow_headless::gpu_scene::purge();
+    let cold_replaced=render::at_time_gpu_cancelable(&changed,time,&||false).unwrap().readback_image().unwrap();
+    assert_eq!(replaced.pixels,cold_replaced.pixels);
+    std::fs::remove_file(replacement).unwrap();
+
+
     assert!(actual.pixels.iter().any(|pixel| pixel[3] > 0.0));
     let layers: Vec<_> = doc
         .composition()

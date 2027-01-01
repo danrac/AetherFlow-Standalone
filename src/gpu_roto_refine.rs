@@ -625,24 +625,19 @@ pub fn refine_alpha(
         count_u32.div_ceil(PIXEL_WORKGROUP),
     );
     dispatch(&mut encoder, &pipelines.reduce_init, &group, 1);
-    let setup_submission = context.queue.submit([encoder.finish()]);
-    transient_reservation.track_submission(&setup_submission);
-    #[cfg(test)]
-    tests::run_after_setup_submission_hook();
     let status_readback = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("Roto small solver status readback"),
         size: STATE_WORDS * 4,
         usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
         mapped_at_creation: false,
     });
-    let mut status_encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-        label: Some("Roto solver status transfer"),
-    });
-    status_encoder.copy_buffer_to_buffer(&state_buffer, 0, &status_readback, 0, STATE_WORDS * 4);
-    let status_submission = context.queue.submit([status_encoder.finish()]);
-    transient_reservation.track_submission(&status_submission);
-    let mut status = read_state(&context, &state_buffer, &status_readback, status_submission)?;
-    let _ = setup_submission;
+    // The copy is ordered behind the compute in the same command buffer.
+    encoder.copy_buffer_to_buffer(&state_buffer, 0, &status_readback, 0, STATE_WORDS * 4);
+    let submission = context.queue.submit([encoder.finish()]);
+    transient_reservation.track_submission(&submission);
+    #[cfg(test)]
+    tests::run_after_setup_submission_hook();
+    let mut status = read_state(&context, &state_buffer, &status_readback, submission)?;
     if status[STATE_ERROR_INDEX] == 1 {
         return Err(fail(
             "ROTO_REFINEMENT_INVALID",
@@ -690,22 +685,12 @@ pub fn refine_alpha(
             );
             dispatch(&mut encoder, &pipelines.reduce_beta, &group, 1);
         }
+        // One submit for the exact iteration block plus its convergence copy.
+        // Keep the same map fence, convergence check and cancellation boundary.
+        encoder.copy_buffer_to_buffer(&state_buffer, 0, &status_readback, 0, STATE_WORDS * 4);
         let submission = context.queue.submit([encoder.finish()]);
         transient_reservation.track_submission(&submission);
-        let mut status_encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("Roto bounded CG convergence check"),
-        });
-        status_encoder.copy_buffer_to_buffer(
-            &state_buffer,
-            0,
-            &status_readback,
-            0,
-            STATE_WORDS * 4,
-        );
-        let status_submission = context.queue.submit([status_encoder.finish()]);
-        transient_reservation.track_submission(&status_submission);
-        status = read_state(&context, &state_buffer, &status_readback, status_submission)?;
-        let _ = submission;
+        status = read_state(&context, &state_buffer, &status_readback, submission)?;
         if status[7] != 0 {
             return Err(fail(
                 "ROTO_SOLVER_ERROR",

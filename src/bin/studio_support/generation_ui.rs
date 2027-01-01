@@ -8,9 +8,21 @@ pub struct State {
     started: Option<Instant>,
     pub message: String,
     long_video: bool,
+    prompt_drafts: Vec<PromptDraft>,
+}
+/// Prompt editing stays local until editing ends; the baseline protects
+/// a different node/project or a concurrently authored prompt from overwrite.
+#[derive(Clone,Debug)]
+struct PromptDraft{
+    session:u64,workflow:String,node:String,baseline:String,value:String,
+    shown_frame:u64,focused:bool,blocked:bool,
+}
+fn trim_prompt_bytes(value:&mut String){
+    if value.len()>4096{
+        let mut end=4096;while !value.is_char_boundary(end){end-=1;}value.truncate(end);
+    }
 }
 impl State {
-    #[cfg(test)]
     pub(super) fn is_running(&self) -> bool {
         self.job.is_some()
     }
@@ -31,23 +43,188 @@ impl Drop for State {
         self.stop();
     }
 }
-const IMAGE_GENERATION_SHAPES: [(u32, u32); 2] = [(128, 128), (512, 512)];
+const IMAGE_GENERATION_SHAPES: [(u32, u32); 6] = [
+    (128, 128),
+    (512, 512),
+    (640, 384),
+    (384, 640),
+    (768, 768),
+    (1024, 1024),
+];
 
-fn supported_image_generation_shape(width: u32, height: u32) -> bool {
-    IMAGE_GENERATION_SHAPES.contains(&(width, height))
+pub(super) fn bind_new_image_node(node:&mut wf::Node,snapshot:Option<&aetherflow_headless::runtime_locations::Snapshot>){
+    if node.kind!="image_generate" {return}
+    let Some(settings)=node.generation.as_mut() else{return};
+    if settings.image_workflow.is_none(){
+        settings.image_workflow=image_workflow_from_snapshot(settings,snapshot).filter(|&id|image_model_status(id,snapshot).0);
+    }
 }
 
+fn image_workflow_from_snapshot(
+    settings: &generation::Settings,
+    snapshot: Option<&aetherflow_headless::runtime_locations::Snapshot>,
+) -> Option<generation::ImageWorkflow> {
+    settings.image_workflow.or_else(|| {
+        let snapshot=snapshot?;
+        use generation::ImageWorkflow::{Flux2Klein,LegacyPackage};
+        let preferred=match snapshot.image_provider {
+            aetherflow_headless::runtime_locations::ImageProvider::Flux2Klein=>Flux2Klein,
+            aetherflow_headless::runtime_locations::ImageProvider::LegacySelectedPackage=>LegacyPackage,
+        };
+        [preferred,Flux2Klein,LegacyPackage].into_iter().find(|&id|image_model_status(id,Some(snapshot)).0).or(Some(preferred))
+    })
+}
+
+#[cfg(all(test, unix))]
+fn supported_image_generation_shape(width: u32, height: u32) -> bool {
+    generation::image_resolution_limits(generation::ImageWorkflow::Flux2Klein)
+        .accepts(width, height)
+}
+
+#[cfg(all(test, unix))]
 fn generation_shape_ready(kind: &str, width: u32, height: u32) -> bool {
     kind != "image_generate" || supported_image_generation_shape(width, height)
 }
 
-fn select_image_generation_shape(settings: &mut generation::Settings, shape: (u32, u32)) -> bool {
-    if !IMAGE_GENERATION_SHAPES.contains(&shape) {
+fn select_image_generation_shape(
+    settings: &mut generation::Settings,
+    workflow: generation::ImageWorkflow,
+    shape: (u32, u32),
+) -> bool {
+    if !generation::image_resolution_limits(workflow).accepts(shape.0, shape.1) {
         return false;
     }
     settings.width = shape.0;
     settings.height = shape.1;
     true
+}
+
+fn select_image_workflow(
+    settings: &mut generation::Settings,
+    workflow: Option<generation::ImageWorkflow>,
+) {
+    // Model selection is authored on this node; output history and typed sizes stay intact.
+    settings.image_workflow = workflow;
+}
+
+/// Narrow node inspectors stack labels above their fields so the shared
+/// property-row label column cannot place editable controls outside the panel.
+fn generation_property_row<R>(
+    ui: &mut egui::Ui,
+    label: &str,
+    body: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
+    let width = ui
+        .available_width()
+        .min(ui.clip_rect().right() - ui.cursor().left())
+        .max(1.);
+    if width < 260. {
+        ui.vertical(|ui| {
+            ui.set_min_width(0.);
+            ui.set_max_width(width);
+            if !label.is_empty() {
+                ui.add(egui::Label::new(label).wrap());
+            }
+            body(ui)
+        })
+        .inner
+    } else {
+        icons::property_row(ui, label, body)
+    }
+}
+
+fn pixel_dimension_controls(
+    ui: &mut egui::Ui,
+    settings: &mut generation::Settings,
+    fixed: bool,
+) -> [egui::Rect; 2] {
+    ui.add_enabled_ui(!fixed, |ui| {
+        let width = generation_property_row(ui, "Width (px)", |ui| {
+            ui.add_sized(
+                [ui.available_width().max(1.), 20.],
+                icons::Number::new(&mut settings.width).range(1..=4096),
+            )
+            .rect
+        });
+        let height = generation_property_row(ui, "Height (px)", |ui| {
+            ui.add_sized(
+                [ui.available_width().max(1.), 20.],
+                icons::Number::new(&mut settings.height).range(1..=4096),
+            )
+            .rect
+        });
+        [width, height]
+    })
+    .inner
+}
+
+fn image_model_status(
+    workflow: generation::ImageWorkflow,
+    snapshot: Option<&aetherflow_headless::runtime_locations::Snapshot>,
+) -> (bool, &'static str) {
+    use aetherflow_headless::runtime_locations::{ComponentId, ComponentStatus};
+    let Some(snapshot) = snapshot else {
+        return (false, "Checking installed models");
+    };
+    let status = |id| {
+        snapshot
+            .components
+            .iter()
+            .find(|component| component.id == id)
+            .map(|component| component.status)
+    };
+    match workflow {
+        generation::ImageWorkflow::Flux2Klein => {
+            if !snapshot.flux_enabled {
+                return (
+                    false,
+                    "Disabled · enable model and runtime in Runtime Manager",
+                );
+            }
+            if status(ComponentId::Flux2KleinModel) == Some(ComponentStatus::Qualified)
+                && status(ComponentId::MfluxRuntime) == Some(ComponentStatus::Verified)
+            {
+                (true, "Ready · local Metal")
+            } else if status(ComponentId::Flux2KleinModel)
+                .is_some_and(|status| status != ComponentStatus::Missing)
+            {
+                (
+                    false,
+                    "Installed · verify model and runtime in Runtime Manager",
+                )
+            } else {
+                (
+                    false,
+                    "Unavailable · install model and runtime in Runtime Manager",
+                )
+            }
+        }
+        generation::ImageWorkflow::LegacyPackage => {
+            if snapshot.legacy_image_available {
+                (true, "Ready · accepted image package")
+            } else {
+                (
+                    false,
+                    "Unavailable · select an accepted image package in Runtime Manager",
+                )
+            }
+        }
+        generation::ImageWorkflow::ZImageTurbo => {
+            if status(ComponentId::ZImageModel)
+                .is_some_and(|status| status != ComponentStatus::Missing)
+            {
+                (
+                    false,
+                    "Installed · image generation workflow is not available",
+                )
+            } else {
+                (
+                    false,
+                    "Unavailable · image generation workflow is not available",
+                )
+            }
+        }
+    }
 }
 
 fn import_reference_pose(settings: &mut generation::Settings, bytes: &[u8]) -> Result<(), String> {
@@ -59,7 +236,7 @@ fn import_reference_pose(settings: &mut generation::Settings, bytes: &[u8]) -> R
 
 fn normalized_crop_controls(ui: &mut egui::Ui, label: &str, crop: &mut [f64; 4]) -> bool {
     let mut changed = false;
-    icons::property_row(ui, label, |ui| {
+    generation_property_row(ui, label, |ui| {
         let width = icons::property_field_width(ui.available_width(), 2);
         for (axis, value) in ["Left ", "Top "].into_iter().zip(&mut crop[..2]) {
             changed |= ui
@@ -73,7 +250,7 @@ fn normalized_crop_controls(ui: &mut egui::Ui, label: &str, crop: &mut [f64; 4])
                 .changed();
         }
     });
-    icons::property_row(ui, "", |ui| {
+    generation_property_row(ui, "", |ui| {
         let width = icons::property_field_width(ui.available_width(), 2);
         for (axis, value) in ["Right ", "Bottom "].into_iter().zip(&mut crop[2..]) {
             changed |= ui
@@ -105,7 +282,7 @@ fn one_to_all_motion_controls(
     let mut start = motion.start_frame.saturating_add(1);
     let mut end = motion.end_frame.saturating_add(1);
     let mut changed = false;
-    icons::property_row(ui, "Source frames", |ui| {
+    generation_property_row(ui, "Source frames", |ui| {
         let width = icons::property_field_width(ui.available_width(), 2);
         changed |= ui
             .add_sized(
@@ -147,8 +324,10 @@ fn one_to_all_motion_controls(
     if normalized_crop_controls(ui, "Reference crop", &mut reference_crop) {
         settings.reference_subject_bbox = Some(reference_crop);
     }
-    icons::property_row(ui, "Reference pose", |ui| {
+    generation_property_row(ui, "Reference pose", |ui| {
         egui::ComboBox::from_id_salt(("reference-pose-mode", node_id))
+            .width(ui.available_width().max(1.))
+            .truncate()
             .selected_text(match settings.reference_pose_mode {
                 generation::ReferencePoseMode::Automatic => "Automatic",
                 generation::ReferencePoseMode::ManualImported => "Imported BODY18",
@@ -245,6 +424,83 @@ fn one_to_all_motion_controls(
 }
 
 impl Studio {
+    fn generation_prompt_field(&mut self,ui:&mut egui::Ui,node:&str,authored:&str){
+        let session=self.session.session_id();
+        let workflow=self.authoring.nodes.workflows.active.clone();
+        let drafts=&mut self.authoring.nodes.workflows.generation.prompt_drafts;
+        let index=drafts.iter().position(|d|d.session==session&&d.workflow==workflow&&d.node==node);
+        let mut value=index.map_or_else(||authored.into(),|i|drafts[i].value.clone());
+        let id=ui.id().with(("generation-prompt-draft",session,&workflow,node));
+        let response=ui.add(egui::TextEdit::multiline(&mut value).id(id)
+                .desired_width(ui.available_width().max(1.)).char_limit(4096)
+                .hint_text("Describe the image, environment or video"));
+        trim_prompt_bytes(&mut value);
+        #[cfg(test)]ui.data_mut(|d|d.insert_temp(egui::Id::new(("generation-prompt-rect",node)),response.rect));
+        let focused=response.has_focus()&&ui.input(|i|i.focused);
+        let cancel=(response.has_focus()||response.lost_focus())&&ui.input(|i|i.key_pressed(egui::Key::Escape));
+        if cancel{
+            if let Some(i)=index{drafts.remove(i);}
+            response.surrender_focus();return;
+        }
+        if let Some(i)=index{
+            let d=&mut drafts[i];
+            if d.value!=value{d.blocked=false;}
+            d.value=value;d.focused=focused;d.shown_frame=ui.ctx().cumulative_frame_nr();
+            if d.baseline!=authored{
+                ui.colored_label(Color32::from_rgb(235,184,95),"The authored prompt changed while editing.");
+                let mut discard=false;
+                ui.horizontal(|ui|{
+                    if ui.button("Use saved prompt").clicked(){discard=true;}
+                    if ui.button("Keep my draft").clicked(){d.baseline=authored.into();d.blocked=false;d.focused=false;}
+                });
+                if discard{drafts.remove(i);return;}
+            }
+            if drafts[i].value==drafts[i].baseline{drafts.remove(i);}
+        }else if value!=authored{
+            drafts.push(PromptDraft{session,workflow,node:node.into(),baseline:authored.into(),value,shown_frame:ui.ctx().cumulative_frame_nr(),focused,blocked:false});
+        }
+    }
+    /// Blur, hidden/switch owner or explicit save/undo/generate commits once.
+    /// Keep a failed draft visible; never start inference with an old prompt.
+    pub(super) fn flush_generation_prompts(&mut self,frame:Option<u64>)->bool{
+        let session=self.session.session_id();
+        let drafts=&mut self.authoring.nodes.workflows.generation.prompt_drafts;
+        drafts.retain(|d|d.session==session);
+        let pending:Vec<_>=drafts.iter().filter(|d|match frame{
+            None=>true,Some(frame)=>!d.blocked&&(!d.focused||d.shown_frame!=frame)
+        }).cloned().collect();
+        let mut success=true;
+        for draft in pending{
+            let snap=self.session.snapshot();
+            let result=(||->Result<bool,String>{
+                let mut book=wf::read(&snap.document)?;
+                let Some(n)=book.workflows.iter_mut().find(|w|w.id==draft.workflow).and_then(|w|w.nodes.iter_mut().find(|n|n.id==draft.node))else{return Ok(false)}; // explicitly deleted owner
+                let settings=n.generation.as_mut().ok_or("Prompt owner no longer supports generation")?;
+                if settings.prompt==draft.value{return Ok(false);}
+                if settings.prompt!=draft.baseline{return Err("Prompt changed elsewhere. Reopen its node and choose Keep my draft or Use saved prompt.".into());}
+                settings.prompt=draft.value.clone();
+                let mut d=snap.document.clone();wf::store(&mut d,&book)?;d.validate().map_err(|e|e.to_string())?;
+                self.session.apply(snap.revision,&[Command::ReplaceDocument{document:d}]).map_err(|e|e.to_string())?;
+                Ok(true)
+            })();
+            let drafts=&mut self.authoring.nodes.workflows.generation.prompt_drafts;
+            let scope=|d:&PromptDraft|d.session==draft.session&&d.workflow==draft.workflow&&d.node==draft.node;
+            match result{
+                Ok(changed)=>{
+                    drafts.retain(|d|!scope(d));
+                    if changed{
+                        self.playing=false;self.ensure_selection();self.fields_for=None;self.edit_started=Some(Instant::now());
+                        self.status="Prompt saved · Cmd+Z to undo".into();
+                    }
+                }
+                Err(error)=>{
+                    success=false;self.status=error;
+                    if let Some(d)=drafts.iter_mut().find(|d|scope(d)){d.blocked=true;}
+                }
+            }
+        }
+        success
+    }
     pub(super) fn generation_controls(
         &mut self,
         ui: &mut egui::Ui,
@@ -259,8 +515,10 @@ impl Studio {
                 .and_then(|settings| generation::video_provider(&n.kind, settings))
             {
                 let mut selected = provider.id;
-                icons::property_row(ui, "Workflow / Model", |ui| {
+                generation_property_row(ui, "Workflow / Model", |ui| {
                     egui::ComboBox::from_id_salt(("video-workflow", &n.id))
+                        .width(ui.available_width().max(1.))
+                        .truncate()
                         .selected_text(provider.label)
                         .show_ui(ui, |ui| {
                             for option in generation::VIDEO_PROVIDERS {
@@ -288,10 +546,62 @@ impl Studio {
         let Some(s) = n.generation.as_mut() else {
             return false;
         };
-        ui.add(
-            egui::TextEdit::multiline(&mut s.prompt)
-                .hint_text("Describe the image, environment or video"),
-        );
+        let mut image_model_ready = true;
+        let mut image_dimensions_ready = true;
+        if n.kind == "image_generate" {
+            let snapshot = self.cached_runtime_locations_snapshot();
+            let current = image_workflow_from_snapshot(s, snapshot);
+            let mut selected = s.image_workflow;
+            let selected_label = current
+                .and_then(|workflow| {
+                    generation::IMAGE_PROVIDERS
+                        .iter()
+                        .find(|provider| provider.id == workflow)
+                })
+                .map(|provider| provider.label)
+                .unwrap_or("Checking image model");
+            generation_property_row(ui, "Workflow / Model", |ui| {
+                egui::ComboBox::from_id_salt(("image-workflow", &n.id))
+                    .width(ui.available_width().max(1.))
+                    .truncate()
+                    .selected_text(if s.image_workflow.is_none() {
+                        format!("{selected_label} · default")
+                    } else {
+                        selected_label.to_owned()
+                    })
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut selected, None, "Auto · preferred available local model");
+                        for provider in generation::IMAGE_PROVIDERS {
+                            let (_, status) = image_model_status(provider.id, snapshot);
+                            ui.selectable_value(
+                                &mut selected,
+                                Some(provider.id),
+                                format!("{} · {status}", provider.label),
+                            );
+                        }
+                    });
+            });
+            if selected != s.image_workflow {
+                select_image_workflow(s, selected);
+            }
+            let effective = image_workflow_from_snapshot(s, snapshot);
+            if let Some(workflow) = effective {
+                let (ready, status) = image_model_status(workflow, snapshot);
+                image_model_ready = ready;
+                ui.small(status);
+                if let Some(reason) = generation::IMAGE_PROVIDERS
+                    .iter()
+                    .find(|provider| provider.id == workflow)
+                    .and_then(|provider| provider.blocked_reason)
+                {
+                    ui.small(reason);
+                }
+            } else {
+                image_model_ready = false;
+                ui.small("Model availability is loading");
+            }
+        }
+        self.generation_prompt_field(ui,&n.id,&s.prompt);
         if generation::is_video_kind(&n.kind) {
             let Some(provider) = generation::video_provider(&n.kind, s) else {
                 ui.colored_label(
@@ -349,11 +659,13 @@ impl Studio {
             }
             ui.small("Connected Text overrides the prompt textbox.");
             if !provider.resolutions.is_empty() {
-                icons::property_row(ui, "Seed", |ui| {
+                generation_property_row(ui, "Seed", |ui| {
                     ui.add(icons::Number::new(&mut s.seed));
                 });
-                icons::property_row(ui, "Resolution", |ui| {
+                generation_property_row(ui, "Size preset", |ui| {
                     egui::ComboBox::from_id_salt(("wan-resolution", &n.id))
+                        .width(ui.available_width().max(1.))
+                        .truncate()
                         .selected_text(format!("{} × {}", s.width, s.height))
                         .show_ui(ui, |ui| {
                             for &(width, height) in provider.resolutions {
@@ -370,11 +682,22 @@ impl Studio {
                             }
                         });
                 });
+                let resolution_limits = generation::video_resolution_limits(provider.id);
+                pixel_dimension_controls(ui, s, resolution_limits.fixed.is_some());
+                ui.small(resolution_limits.description());
+                if !resolution_limits.accepts(s.width, s.height) {
+                    ui.colored_label(
+                        Color32::from_rgb(235, 184, 95),
+                        "These pixel dimensions are not supported by the selected video model.",
+                    );
+                }
                 let limit =
                     generation::video_frame_limit_for(&n.kind, s, s.width, s.height).unwrap_or(0);
                 if let Some(video) = s.video.as_mut() {
-                    icons::property_row(ui, "Video length", |ui| {
+                    generation_property_row(ui, "Video length", |ui| {
                         egui::ComboBox::from_id_salt(("wan-length", &n.id))
+                            .width(ui.available_width().max(1.))
+                            .truncate()
                             .selected_text(format!(
                                 "{:.2} s · {} frames",
                                 video.frames as f64 / video.fps as f64,
@@ -392,8 +715,10 @@ impl Studio {
                                 }
                             });
                     });
-                    icons::property_row(ui, "Frame rate", |ui| {
+                    generation_property_row(ui, "Frame rate", |ui| {
                         egui::ComboBox::from_id_salt(("wan-fps", &n.id))
+                            .width(ui.available_width().max(1.))
+                            .truncate()
                             .selected_text(format!("{} fps", video.fps))
                             .show_ui(ui, |ui| {
                                 for &fps in provider.frame_rates {
@@ -424,57 +749,54 @@ impl Studio {
         } else if n.kind == "hdri_generate" {
             ui.small("Research HDRI · 256×128 · semantic lighting model, limited vocabulary · not production accepted");
         } else {
-            let label = match self.cached_runtime_locations_snapshot() {
-                None => "Runtime provider status is loading".to_owned(),
-                Some(snapshot) => match snapshot.image_provider {
-                    aetherflow_headless::runtime_locations::ImageProvider::LegacySelectedPackage => {
-                        "Legacy generation package selected · operation checked when generating".to_owned()
-                    }
-                    aetherflow_headless::runtime_locations::ImageProvider::Flux2Klein => {
-                        let status = |id| snapshot.components.iter().find(|component| component.id == id).map(|component| component.status);
-                        if status(aetherflow_headless::runtime_locations::ComponentId::Flux2KleinModel)
-                            == Some(aetherflow_headless::runtime_locations::ComponentStatus::Qualified)
-                            && status(aetherflow_headless::runtime_locations::ComponentId::MfluxRuntime)
-                                == Some(aetherflow_headless::runtime_locations::ComponentStatus::Verified)
-                        {
-                            "FLUX.2 Klein selected · GPU-qualified at 128×128 and 512×512".to_owned()
-                        } else {
-                            "FLUX.2 Klein selected · model/runtime verification or GPU qualification is incomplete".to_owned()
-                        }
-                    }
-                },
-            };
-            ui.small(format!("Image provider: {label}"));
-            icons::property_row(ui, "Output size", |ui| {
-                let current = (s.width, s.height);
-                let selected = format!("{} × {}", current.0, current.1);
-                egui::ComboBox::from_id_salt(("image-generation-size", &n.id))
-                    .width(ui.available_width().max(1.))
-                    .selected_text(selected)
-                    .show_ui(ui, |ui| {
-                        for shape in IMAGE_GENERATION_SHAPES {
-                            let label = format!("{} × {}", shape.0, shape.1);
-                            if ui.selectable_label(current == shape, label).clicked() {
-                                let _ = select_image_generation_shape(s, shape);
+            if let Some(workflow) =
+                image_workflow_from_snapshot(s, self.cached_runtime_locations_snapshot())
+            {
+                let limits = generation::image_resolution_limits(workflow);
+                generation_property_row(ui, "Size preset", |ui| {
+                    let current = (s.width, s.height);
+                    egui::ComboBox::from_id_salt(("image-generation-size", &n.id))
+                        .width(ui.available_width().max(1.))
+                        .truncate()
+                        .selected_text(format!("{} × {}", current.0, current.1))
+                        .show_ui(ui, |ui| {
+                            for shape in IMAGE_GENERATION_SHAPES {
+                                if limits.accepts(shape.0, shape.1)
+                                    && ui
+                                        .selectable_label(
+                                            current == shape,
+                                            format!("{} × {}", shape.0, shape.1),
+                                        )
+                                        .clicked()
+                                {
+                                    let _ = select_image_generation_shape(s, workflow, shape);
+                                }
                             }
-                        }
-                    });
-            });
-            icons::property_row(ui, "Seed", |ui| {
+                        });
+                });
+                pixel_dimension_controls(ui, s, limits.fixed.is_some());
+                ui.small(limits.description());
+                image_dimensions_ready = limits.accepts(s.width, s.height);
+                if !image_dimensions_ready {
+                    ui.colored_label(
+                        Color32::from_rgb(235, 184, 95),
+                        "These pixel dimensions are not supported by the selected image model.",
+                    );
+                }
+            } else {
+                pixel_dimension_controls(ui, s, false);
+                image_dimensions_ready = false;
+            }
+            generation_property_row(ui, "Seed", |ui| {
                 ui.add_sized(
                     [ui.available_width().max(1.), 18.],
                     icons::Number::new(&mut s.seed),
                 )
             });
-            if !supported_image_generation_shape(s.width, s.height) {
-                ui.colored_label(
-                    Color32::from_rgb(235, 184, 95),
-                    "Choose 128 × 128 or 512 × 512.",
-                );
-            }
         }
-        let active = self.authoring.nodes.workflows.generation.job.is_some();
-        let image_size_ready = generation_shape_ready(&n.kind, s.width, s.height)
+        let active = self.authoring.nodes.workflows.generation.is_running();
+        let image_size_ready = (n.kind != "image_generate"
+            || (image_model_ready && image_dimensions_ready))
             && (!generation::is_video_kind(&n.kind)
                 || generation::video_settings_ready(&n.kind, s));
         let image_size_ready = image_size_ready
@@ -496,8 +818,14 @@ impl Studio {
                 "Cancelled · saved versions kept".into();
         }
         ui.small(&self.authoring.nodes.workflows.generation.message);
-        if ui.button("Runtime Manager…").clicked() {
+        if ui
+            .add(egui::Button::new("Runtime Manager…").wrap())
+            .clicked()
+        {
             self.roto.manager_open = true;
+        }
+        if wf::flux_placeholder(n) {
+            ui.small("Output: neutral gray placeholder · not generated");
         }
         output_version_control(ui, doc, n);
         generate
@@ -515,6 +843,9 @@ impl Studio {
             &std::path::Path,
         ) -> Result<generation::Job, String>,
     ) {
+        if !self.flush_generation_prompts(None){
+            self.authoring.nodes.workflows.generation.message="Generation not started: resolve the pending prompt edit.".into();return;
+        }
         let snap = self.session.snapshot();
         let Ok(book) = wf::read(&snap.document) else {
             return;
@@ -530,13 +861,16 @@ impl Studio {
         if n.generation.is_none() {
             return;
         }
-        let settings = match generation::workflow_settings(&snap.document, workflow, node) {
+        let mut settings = match generation::workflow_settings(&snap.document, workflow, node) {
             Ok(settings) => settings,
             Err(error) => {
                 self.authoring.nodes.workflows.generation.message = error;
                 return;
             }
         };
+        if n.kind=="image_generate" && settings.image_workflow.is_none(){
+            settings.image_workflow=image_workflow_from_snapshot(&settings,self.cached_runtime_locations_snapshot());
+        }
         let scratch_root = match aetherflow_headless::runtime_locations::generation_scratch_root() {
             Ok(root) => root,
             Err(error) => {
@@ -663,9 +997,10 @@ fn output_version_control(
         .map(|index| format!("Version {}", index + 1))
         .unwrap_or_else(|| "Choose a saved output…".to_owned());
     let mut selected_asset = None;
-    icons::property_row(ui, "Output version", |ui| {
+    generation_property_row(ui, "Output version", |ui| {
         egui::ComboBox::from_id_salt(("generation-output-version", &node.id))
             .width(ui.available_width().max(1.))
+            .truncate()
             .selected_text(selected_label)
             .show_ui(ui, |ui| {
                 for (index, version) in settings.versions.iter().enumerate() {
@@ -699,6 +1034,75 @@ fn output_version_control(
 
 #[cfg(all(test, unix))]
 mod tests {
+    #[test]
+    fn native_image_prompt_pointer_typing_blur_switch_generate_undo_no_inference(){
+        let(tx,_)=mpsc::sync_channel(1);let(_,rx)=mpsc::sync_channel(1);let mut studio=Studio::from_parts(tx,rx,std::env::temp_dir());
+        studio.gpu_device_lost=Some("CPU prompt pointer test".into());
+        let mut doc=studio.session.snapshot().document;let mut w=wf::new_workflow("prompt-test","Image Prompt Test");
+        let mut node=wf::new_node(&w,"image_generate");node.generation.as_mut().unwrap().prompt="Stone".into();let id=node.id.clone();w.nodes.push(node);
+        let mut other=wf::new_node(&w,"image_generate");other.generation.as_mut().unwrap().prompt="Other".into();let other_id=other.id.clone();w.nodes.push(other);
+        wf::store(&mut doc,&wf::Book{version:1,workflows:vec![w.clone()]}).unwrap();studio.replace_project(doc);
+        let ctx=egui::Context::default();ctx.all_styles_mut(|s|s.animation_time=0.);
+        let screen=Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1400.,900.));
+        let draw=|studio:&mut Studio,events,visible:bool|{
+            let mut out=ctx.run_ui(egui::RawInput{screen_rect:Some(screen),events,focused:true,..Default::default()},|root|{
+                egui::CentralPanel::default().show(root,|ui|if visible{studio.node_editor(ui)});
+                studio.flush_generation_prompts(Some(ctx.cumulative_frame_nr()));
+            });out.textures_delta.clear();
+        };
+        let button=|pos,pressed|egui::Event::PointerButton{pos,button:egui::PointerButton::Primary,pressed,modifiers:Default::default()};
+        let click=|st:&mut Studio,p|{draw(st,vec![egui::Event::PointerMoved(p),button(p,true)],true);draw(st,vec![button(p,false)],true);};
+        let prompt=|st:&Studio,node:&str|wf::read(st.session.document()).unwrap().workflows.iter().find(|w|w.id=="prompt-test").unwrap().nodes.iter().find(|n|n.id==node).unwrap().generation.as_ref().unwrap().prompt.clone();
+        let key=|key|egui::Event::Key{key,physical_key:None,pressed:true,repeat:false,modifiers:Default::default()};
+        draw(&mut studio,vec![],true);studio.authoring.nodes.workflows.active=w.id.clone();studio.authoring.nodes.workflows.selected=Some(id.clone());
+        draw(&mut studio,vec![],true);draw(&mut studio,vec![],true);
+        let baseline=studio.session.snapshot();
+        let rect=ctx.data(|d|d.get_temp::<Rect>(egui::Id::new(("generation-prompt-rect",id.as_str())))).unwrap();
+        click(&mut studio,rect.center());draw(&mut studio,vec![key(egui::Key::End)],true);
+        for text in [" wall"," with"," cracks"]{
+            draw(&mut studio,vec![egui::Event::Text(text.into())],true);
+            assert_eq!(studio.session.revision(),baseline.revision,"No actual document change in focused prompt");
+            assert_eq!(prompt(&studio,&id),"Stone");assert!(!studio.authoring.nodes.workflows.generation.is_running());
+        }
+        assert_eq!(studio.authoring.nodes.workflows.generation.prompt_drafts[0].value,"Stone wall with cracks");
+        draw(&mut studio,vec![],false);assert_eq!(studio.session.revision(),baseline.revision+1);
+        assert_eq!(prompt(&studio,&id),"Stone wall with cracks");assert_eq!(prompt(&studio,&other_id),"Other");
+        studio.history(false);assert_eq!(studio.session.snapshot().document,baseline.document);
+        studio.authoring.nodes.workflows.selected=Some(id.clone());draw(&mut studio,vec![],true);
+        let rect=ctx.data(|d|d.get_temp::<Rect>(egui::Id::new(("generation-prompt-rect",id.as_str())))).unwrap();
+        click(&mut studio,rect.center());draw(&mut studio,vec![key(egui::Key::End),egui::Event::Text(" test".into())],true);
+        let revision=studio.session.revision();draw(&mut studio,vec![key(egui::Key::Escape)],true);
+        assert_eq!(studio.session.revision(),revision);assert_eq!(prompt(&studio,&id),"Stone");
+        assert!(studio.authoring.nodes.workflows.generation.prompt_drafts.is_empty());
+        click(&mut studio,rect.center());draw(&mut studio,vec![key(egui::Key::End),egui::Event::Text(" detailed".into())],true);
+        studio.authoring.nodes.workflows.selected=Some(other_id.clone());draw(&mut studio,vec![],true);
+        assert_eq!(prompt(&studio,&id),"Stone detailed");assert_eq!(prompt(&studio,&other_id),"Other");
+        let rect=ctx.data(|d|d.get_temp::<Rect>(egui::Id::new(("generation-prompt-rect",other_id.as_str())))).unwrap();
+        click(&mut studio,rect.center());draw(&mut studio,vec![key(egui::Key::End),egui::Event::Text(" prompt".into())],true);
+        let expected=studio.authoring.nodes.workflows.generation.prompt_drafts.iter().find(|d|d.node==other_id).unwrap().value.clone();
+        let mut seen=None;studio.start_generation_using(&w.id,&other_id,|_,settings,_|{seen=Some(settings.prompt.clone());Err("Fake no-inference fixture".into())});
+        assert_eq!(seen,Some(expected.clone()));assert_eq!(prompt(&studio,&other_id),expected);assert!(!studio.authoring.nodes.workflows.generation.is_running());
+        let target=std::env::temp_dir().join(format!("afs-prompt-save-{}-{}.afp",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        assert!(studio.save_project_to_new_path(target.clone()));
+        draw(&mut studio,vec![],true);let rect=ctx.data(|d|d.get_temp::<Rect>(egui::Id::new(("generation-prompt-rect",other_id.as_str())))).unwrap();
+        click(&mut studio,rect.center());draw(&mut studio,vec![key(egui::Key::End),egui::Event::Text(" saved".into())],true);
+        let expected=studio.authoring.nodes.workflows.generation.prompt_drafts.iter().find(|d|d.node==other_id).unwrap().value.clone();
+        assert!(studio.save(false));assert_eq!(prompt(&studio,&other_id),expected);assert!(!studio.session.dirty());
+        std::fs::remove_file(target).unwrap();
+    }
+    #[test]
+    fn generation_prompt_utf8_and_stale_drafts_refuse_overwrite(){
+        let mut long="é".repeat(2049);trim_prompt_bytes(&mut long);assert_eq!(long.len(),4096);
+        let(tx,_)=mpsc::sync_channel(1);let(_,rx)=mpsc::sync_channel(1);let mut s=Studio::from_parts(tx,rx,std::env::temp_dir());
+        let mut doc=s.session.snapshot().document;let mut w=wf::new_workflow("draft-cas","Draft CAS");
+        let mut node=wf::new_node(&w,"image_generate");node.generation.as_mut().unwrap().prompt="Newest authored".into();let id=node.id.clone();w.nodes.push(node);
+        wf::store(&mut doc,&wf::Book{version:1,workflows:vec![w.clone()]}).unwrap();s.replace_project(doc);
+        let revision=s.session.revision();let session=s.session.session_id();
+        s.authoring.nodes.workflows.generation.prompt_drafts.push(PromptDraft{session,workflow:w.id.clone(),node:id,baseline:"Old".into(),value:"Draft".into(),shown_frame:0,focused:true,blocked:false});
+        assert!(!s.flush_generation_prompts(None));assert_eq!(s.session.revision(),revision);assert!(s.authoring.nodes.workflows.generation.prompt_drafts[0].blocked);
+        assert!(s.flush_generation_prompts(Some(2)));assert_eq!(s.session.revision(),revision);
+    }
+
     use super::*;
     #[test]
     fn changed_document_cancels_unread_pending_generation_and_preserves_newer_edit() {
@@ -884,6 +1288,43 @@ mod tests {
         );
         assert!(!directory.exists());
     }
+    #[test]
+    #[ignore = "requires an isolated profile enrolled with qualified local FLUX"]
+    fn plume_local_image_generator(){
+        let out=PathBuf::from(std::env::var_os("PLUME_OUTPUT").unwrap());
+        std::fs::create_dir(&out).unwrap();
+        let (tx,_)=mpsc::sync_channel(1);
+        let (_,rx)=mpsc::sync_channel(1);
+        let mut studio=Studio::from_parts(tx,rx,out.clone());
+        studio.sync_fields();
+        let snap=aetherflow_headless::runtime_locations::snapshot().unwrap();
+        println!("FLUX {:?}",image_model_status(generation::ImageWorkflow::Flux2Klein,Some(&snap)));
+        let mut w=wf::new_workflow("generator","generator");
+        w.width=128;w.height=128;w.frames=1;
+        let mut n=wf::new_node(&w,"image_generate");
+        bind_new_image_node(&mut n,Some(&snap));
+        let settings=n.generation.as_mut().unwrap();
+        assert_eq!(settings.image_workflow,Some(generation::ImageWorkflow::Flux2Klein));
+        settings.width=128;settings.height=128;
+        settings.prompt="A copper bowl on black stone in a softly lit studio".into();
+        let id=n.id.clone();
+        w.nodes.push(n);
+        let mut doc=studio.session.snapshot().document;
+        wf::store(&mut doc,&wf::Book{version:1,workflows:vec![w]}).unwrap();
+        studio.replace_project(doc);
+        studio.sync_fields();
+        studio.start_generation("generator",&id);
+        let begin=Instant::now();
+        while studio.authoring.nodes.workflows.generation.job.is_some(){
+            assert!(begin.elapsed()<Duration::from_secs(240));
+            studio.poll_generation(&egui::Context::default());
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        println!("{} {:?}",studio.authoring.nodes.workflows.generation.message,begin.elapsed());
+        let book=wf::read(&studio.session.snapshot().document).unwrap();
+        assert_eq!(book.workflows[0].nodes[0].generation.as_ref().unwrap().versions.len(),1);
+    }
+
     #[test]
     #[ignore = "requires the installed offline generation package and actual GPU"]
     fn real_models_commit_through_live_editor_handlers() {
@@ -1143,7 +1584,7 @@ mod tests {
     #[test]
     fn image_size_selection_preserves_unsupported_saved_values_and_hdri_is_independent() {
         let mut settings = generation::Settings {
-            width: 256,
+            width: 257,
             height: 1024,
             ..Default::default()
         };
@@ -1152,21 +1593,29 @@ mod tests {
             settings.width,
             settings.height
         ));
-        assert!(!select_image_generation_shape(&mut settings, (256, 256)));
+        assert!(!select_image_generation_shape(
+            &mut settings,
+            generation::ImageWorkflow::Flux2Klein,
+            (257, 256)
+        ));
         assert_eq!(
             settings, saved,
             "unsupported dimensions stay intact until a user choice"
         );
-        assert!(select_image_generation_shape(&mut settings, (512, 512)));
+        assert!(select_image_generation_shape(
+            &mut settings,
+            generation::ImageWorkflow::Flux2Klein,
+            (512, 512)
+        ));
         assert_eq!((settings.width, settings.height), (512, 512));
         assert!(supported_image_generation_shape(128, 128));
-        assert!(!supported_image_generation_shape(256, 256));
+        assert!(supported_image_generation_shape(256, 256));
         let hdri = generation::Settings {
             width: 256,
             height: 128,
             ..Default::default()
         };
-        assert!(!supported_image_generation_shape(hdri.width, hdri.height));
+        assert!(supported_image_generation_shape(hdri.width, hdri.height));
         assert!(generation_shape_ready(
             "hdri_generate",
             hdri.width,
@@ -1620,5 +2069,345 @@ mod tests {
             settings, prior,
             "Invisible joints must remain explicit absence markers"
         );
+    }
+    #[test]
+    fn image_model_selection_is_per_node_and_preserves_custom_size_and_versions() {
+        use generation::ImageWorkflow;
+        let mut settings = generation::Settings {
+            width: 640,
+            height: 384,
+            prompt: "Preserve this prompt".into(),
+            versions: vec![generation::Version {
+                asset: "saved-result".into(),
+                prompt: "Earlier prompt".into(),
+                seed: 42,
+                provider: "earlier-provider".into(),
+            }],
+            ..Default::default()
+        };
+        let original = settings.clone();
+        select_image_workflow(&mut settings, Some(ImageWorkflow::LegacyPackage));
+        assert_eq!((settings.width, settings.height), (640, 384));
+        assert_eq!(settings.prompt, original.prompt);
+        assert_eq!(settings.versions, original.versions);
+        assert!(
+            !generation::image_resolution_limits(ImageWorkflow::LegacyPackage)
+                .accepts(settings.width, settings.height)
+        );
+        let bytes = serde_json::to_vec(&settings).unwrap();
+        let restored: generation::Settings = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(restored, settings);
+        select_image_workflow(&mut settings, Some(ImageWorkflow::Flux2Klein));
+        assert!(
+            generation::image_resolution_limits(ImageWorkflow::Flux2Klein)
+                .accepts(settings.width, settings.height)
+        );
+        select_image_workflow(&mut settings, None);
+        assert_eq!(
+            settings, original,
+            "Choosing the default retains every authored setting and result"
+        );
+    }
+
+    #[test]
+    fn image_model_availability_comes_from_cached_verified_components() {
+        use aetherflow_headless::runtime_locations::{
+            ComponentId, ComponentResolution, ComponentStatus, ImageProvider, Snapshot,
+        };
+        use generation::ImageWorkflow;
+        let mut snapshot = Snapshot {
+            models_root: Some(PathBuf::from("/model-library")),
+            image_provider: ImageProvider::Flux2Klein,
+            legacy_image_available: false,
+            flux_enabled: true,
+            components: vec![
+                ComponentResolution {
+                    id: ComponentId::Flux2KleinModel,
+                    path: None,
+                    status: ComponentStatus::Qualified,
+                    bytes: None,
+                    detail: String::new(),
+                },
+                ComponentResolution {
+                    id: ComponentId::MfluxRuntime,
+                    path: None,
+                    status: ComponentStatus::Verified,
+                    bytes: None,
+                    detail: String::new(),
+                },
+            ],
+            caption_transcribe: ComponentStatus::Missing,
+            caption_translate: ComponentStatus::Missing,
+        };
+        assert_eq!(
+            image_workflow_from_snapshot(&generation::Settings::default(), Some(&snapshot)),
+            Some(ImageWorkflow::Flux2Klein)
+        );
+        assert!(image_model_status(ImageWorkflow::Flux2Klein, Some(&snapshot)).0);
+        assert!(!image_model_status(ImageWorkflow::Flux2Klein, None).0);
+        snapshot.image_provider=ImageProvider::LegacySelectedPackage;
+        let workflow=wf::new_workflow("test","test");
+        let mut new=wf::new_node(&workflow,"image_generate");
+        bind_new_image_node(&mut new,Some(&snapshot));
+        assert_eq!(new.generation.as_ref().unwrap().image_workflow,Some(ImageWorkflow::Flux2Klein));
+        new.generation.as_mut().unwrap().image_workflow=Some(ImageWorkflow::LegacyPackage);
+        bind_new_image_node(&mut new,Some(&snapshot));
+        assert_eq!(new.generation.as_ref().unwrap().image_workflow,Some(ImageWorkflow::LegacyPackage));
+        snapshot.flux_enabled = false;
+        assert!(!image_model_status(ImageWorkflow::Flux2Klein, Some(&snapshot)).0);
+        snapshot.flux_enabled = true;
+        snapshot.components[0].status = ComponentStatus::Detected;
+        assert!(!image_model_status(ImageWorkflow::Flux2Klein, Some(&snapshot)).0);
+        assert!(!image_model_status(ImageWorkflow::LegacyPackage, Some(&snapshot)).0);
+        snapshot.legacy_image_available = true;
+        assert!(image_model_status(ImageWorkflow::LegacyPackage, Some(&snapshot)).0);
+        assert!(!image_model_status(ImageWorkflow::ZImageTurbo, Some(&snapshot)).0);
+        let explicit = generation::Settings {
+            image_workflow: Some(ImageWorkflow::LegacyPackage),
+            ..Default::default()
+        };
+        assert_eq!(
+            image_workflow_from_snapshot(&explicit, Some(&snapshot)),
+            Some(ImageWorkflow::LegacyPackage)
+        );
+    }
+    #[test]
+    fn custom_pixel_fields_accept_typed_dimensions_without_rounding_model_invalid_values() {
+        fn frame(
+            ctx: &egui::Context,
+            settings: &mut generation::Settings,
+            events: Vec<egui::Event>,
+            fixed: bool,
+        ) -> Vec<egui::epaint::ClippedShape> {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(700., 300.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    ui.set_width(500.);
+                    pixel_dimension_controls(ui, settings, fixed);
+                },
+            );
+            output.textures_delta.clear();
+            output.shapes
+        }
+        let mut settings = generation::Settings {
+            width: 512,
+            height: 384,
+            ..Default::default()
+        };
+        let ctx = egui::Context::default();
+        ctx.all_styles_mut(|style| style.animation_time = 0.);
+        let shapes = frame(&ctx, &mut settings, vec![], false);
+        let position = shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::epaint::Shape::Text(text) if text.galley.job.text == "512" => {
+                    Some(egui::Rect::from_min_size(text.pos, text.galley.size()).center())
+                }
+                _ => None,
+            })
+            .expect("Editable width field");
+        let pointer = |pressed| egui::Event::PointerButton {
+            pos: position,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        frame(
+            &ctx,
+            &mut settings,
+            vec![egui::Event::PointerMoved(position), pointer(true)],
+            false,
+        );
+        frame(&ctx, &mut settings, vec![pointer(false)], false);
+        frame(
+            &ctx,
+            &mut settings,
+            vec![
+                egui::Event::Text("257".into()),
+                egui::Event::Key {
+                    key: egui::Key::Enter,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Default::default(),
+                },
+            ],
+            false,
+        );
+        assert_eq!((settings.width, settings.height), (257, 384));
+        assert!(!generation::image_resolution_limits(generation::ImageWorkflow::Flux2Klein).accepts(settings.width, settings.height), "Misaligned authored values stay visible for correction instead of being silently rounded");
+        settings.width = 640;
+        assert!(
+            generation::image_resolution_limits(generation::ImageWorkflow::Flux2Klein)
+                .accepts(settings.width, settings.height)
+        );
+        assert!(
+            generation::video_resolution_limits(generation::VideoWorkflow::WanFast)
+                .accepts(settings.width, settings.height)
+        );
+        let prior = settings.clone();
+        frame(
+            &ctx,
+            &mut settings,
+            vec![egui::Event::PointerMoved(position), pointer(true)],
+            true,
+        );
+        frame(
+            &ctx,
+            &mut settings,
+            vec![pointer(false), egui::Event::Text("768".into())],
+            true,
+        );
+        assert_eq!(settings, prior, "Fixed model dimensions are read-only");
+    }
+    #[test]
+    fn narrow_generation_inspector_keeps_pixel_fields_visible_and_typeable() {
+        fn frame(
+            ctx: &egui::Context,
+            settings: &mut generation::Settings,
+            events: Vec<egui::Event>,
+        ) -> ([egui::Rect; 2], egui::Rect, egui::Rect) {
+            let mut result = None;
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(140., 600.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    ui.set_width(120.);
+                    let available = ui.available_rect_before_wrap();
+                    generation_property_row(ui, "Workflow / Model", |ui| {
+                        egui::ComboBox::from_id_salt("narrow-model-selector")
+                            .width(ui.available_width().max(1.))
+                            .truncate()
+                            .selected_text("FLUX.2 Klein 4B · MLX Metal · default")
+                            .show_ui(ui, |_| {});
+                    });
+                    ui.add(
+                        egui::TextEdit::multiline(&mut settings.prompt)
+                            .desired_width(ui.available_width().max(1.)),
+                    );
+                    let fields = pixel_dimension_controls(ui, settings, false);
+                    result = Some((fields, available, ui.min_rect()));
+                },
+            );
+            output.textures_delta.clear();
+            result.unwrap()
+        }
+        let ctx = egui::Context::default();
+        let mut settings = generation::Settings {
+            width: 512,
+            height: 384,
+            prompt: "A sailboat on a quiet lake beneath mountains".into(),
+            ..Default::default()
+        };
+        let (fields, available, bounds) = frame(&ctx, &mut settings, vec![]);
+        for field in fields {
+            assert!(
+                field.left() >= available.left() && field.right() <= available.right() + 0.01,
+                "Pixel control {field:?} must be entirely inside narrow inspector {available:?}"
+            );
+            assert!(field.width() >= 70., "The numeric field must remain usable");
+        }
+        assert!(
+            bounds.right() <= available.right() + 0.01,
+            "Long model/prompt text must not expand the inspector beyond its available width"
+        );
+        for typed in ["640", "257"] {
+            let (fields, _, _) = frame(&ctx, &mut settings, vec![]);
+            let position = fields[0].center();
+            let event = |pressed| egui::Event::PointerButton {
+                pos: position,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            };
+            frame(
+                &ctx,
+                &mut settings,
+                vec![egui::Event::PointerMoved(position), event(true)],
+            );
+            frame(&ctx, &mut settings, vec![event(false)]);
+            frame(
+                &ctx,
+                &mut settings,
+                vec![
+                    egui::Event::Text(typed.into()),
+                    egui::Event::Key {
+                        key: egui::Key::Enter,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers: Default::default(),
+                    },
+                ],
+            );
+            assert_eq!(settings.width, typed.parse::<u32>().unwrap());
+            assert_eq!(settings.height, 384);
+        }
+        let encoded = serde_json::to_vec(&settings).unwrap();
+        let restored: generation::Settings = serde_json::from_slice(&encoded).unwrap();
+        assert_eq!(
+            restored.width, 257,
+            "Invalid model multiples stay authored and visible for correction"
+        );
+        assert!(
+            !generation::image_resolution_limits(generation::ImageWorkflow::Flux2Klein)
+                .accepts(restored.width, restored.height)
+        );
+    }
+}
+
+#[cfg(test)]
+mod verified_review_enrollment {
+    use super::*;
+    #[test]
+    #[ignore = "requires artist-authorized local verified FLUX enrollment; no inference"]
+    fn artist_actual_enrolled_flux_defaults_and_generate_button_is_enabled() {
+        let snapshot=aetherflow_headless::runtime_locations::snapshot().unwrap();
+        assert!(image_model_status(generation::ImageWorkflow::Flux2Klein,Some(&snapshot)).0);
+        assert!(!image_model_status(generation::ImageWorkflow::LegacyPackage,Some(&snapshot)).0);
+        assert!(!image_model_status(generation::ImageWorkflow::ZImageTurbo,Some(&snapshot)).0);
+        assert!(matches!(aetherflow_headless::runtime_locations::resolve_image_provider().unwrap(),aetherflow_headless::runtime_locations::ResolvedImageProvider::Flux2Klein{..}));
+        let (tx,_) = mpsc::sync_channel(1);
+        let (_,rx) = mpsc::sync_channel(1);
+        let mut studio=Studio::from_parts(tx,rx,std::env::temp_dir());
+        let ctx=egui::Context::default();
+        for _ in 0..200 {
+            studio.poll_runtime_locations(&ctx);
+            if studio.cached_runtime_locations_snapshot().is_some() { break; }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(studio.cached_runtime_locations_snapshot(),Some(&snapshot));
+        let mut node=wf::new_node(&wf::new_workflow("enrollment","Enrollment"),"image_generate");
+        bind_new_image_node(&mut node,Some(&snapshot));
+        let settings=node.generation.as_mut().unwrap();
+        assert_eq!(settings.image_workflow,Some(generation::ImageWorkflow::Flux2Klein));
+        settings.prompt="Temporary local test".into(); settings.width=512; settings.height=512;
+        let doc=studio.session.snapshot().document;
+        let frame=|studio:&mut Studio,node:&mut wf::Node,events|{
+            let mut generate=false;
+            let mut out=ctx.run_ui(egui::RawInput{screen_rect:Some(Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(550.,1100.))),events,..Default::default()},|root|{
+                egui::CentralPanel::default().show(root,|ui|{generate=studio.generation_controls(ui,&doc,node);});
+            });
+            let center=out.shapes.iter().find_map(|s|if let egui::Shape::Text(t)=&s.shape{(t.galley.text()=="Generate").then_some(t.pos+t.galley.size()*0.5)}else{None}).unwrap();
+            out.textures_delta.clear(); (generate,center)
+        };
+        let (_,p)=frame(&mut studio,&mut node,vec![]);
+        let click=|pressed|egui::Event::PointerButton{pos:p,button:egui::PointerButton::Primary,pressed,modifiers:Default::default()};
+        frame(&mut studio,&mut node,vec![egui::Event::PointerMoved(p),click(true)]);
+        assert!(frame(&mut studio,&mut node,vec![click(false)]).0,"actual native Generate button must admit a click without launching inference");
+        assert!(!studio.authoring.nodes.workflows.generation.is_running());
     }
 }

@@ -1,0 +1,35 @@
+[
+  {
+    "version": 1,
+    "id": "opening",
+    "tags": [
+      "Opening title",
+      "motion"
+    ],
+    "authority": "professional_practice_only",
+    "note": "Set the opening hierarchy for the available reading time. Reserve a settled hold before the first spoken cut. Keep title copy separate from dialogue and account for its duration once.",
+    "source": "Original AetherFlow motion design guidance"
+  },
+  {
+    "version": 1,
+    "id": "speaker",
+    "tags": [
+      "Speaker identity",
+      "motion"
+    ],
+    "authority": "professional_practice_only",
+    "note": "Use verified spelling and role. Anchor the identification to the retained appearance. Check face and caption clearance on the underlying shot. A deleted appearance requires a new anchor or removal.",
+    "source": "Original AetherFlow motion design guidance"
+  },
+  {
+    "version": 1,
+    "id": "readability",
+    "tags": [
+      "Readability",
+      "motion"
+    ],
+    "authority": "professional_practice_only",
+    "note": "Measure the longest line with the actual font. Inspect entry, hold and exit at delivery size. Preserve protected type and timing when fitting backing shapes. Flag conflicts if measured copy cannot fit.",
+    "source": "Original AetherFlow motion design guidance"
+  }
+]

@@ -1,6 +1,6 @@
 # Local Storyboard Pilot
 
-Open the side-by-side Studio test app from the FrameFusion_C checkout. Choose **File → Storyboard Pilot**, enter a prompt, and optionally add up to two opaque sRGB or color-profiled PNG references. Turn on **Illustrate panels with FLUX.2** for image drafts. With that option off, the planner produces labeled placeholders with the same editable timing. Click **Open result in AetherFlow** once the job finishes.
+Open the side-by-side Studio test app from the the configured local model library checkout. Choose **File → Storyboard Pilot**, enter a prompt, and optionally add up to two opaque sRGB or color-profiled PNG references. Turn on **Illustrate panels with FLUX.2** for image drafts. With that option off, the planner produces labeled placeholders with the same editable timing. Click **Open result in AetherFlow** once the job finishes.
 
 The board opens as a 432 × 768, 24 fps composition with one layer per panel. Retiming uses the usual Timeline controls. Direction appears as layer markers and the full text is in the adjacent `Plan.json`. Keep the project beside its `Boards` folder.
 
@@ -8,7 +8,7 @@ For a motion preview, save the storyboard, select one illustrated clip of up to 
 
 ## Local runtime and evidence
 
-The test app uses the active checkout and the model store at `/Volumes/FrameFusion_C/AetherFlow-Local-AI`. Keep the SSD mounted. The local Qwen planner uses a temporary loopback-only runner. FLUX and LTX run as network-denied workers. Model and package downloads are separate provisioning steps. The workflow handles one storyboard job at a time.
+The test app uses the active checkout and the model store at `<local path omitted>`. Keep the SSD mounted. The local Qwen planner uses a temporary loopback-only runner. FLUX and LTX run as network-denied workers. Model and package downloads are separate provisioning steps. The workflow handles one storyboard job at a time.
 
 Measured on Apple M4 with 32 GB unified memory, macOS 26.5.2, December 4, 2026.
 
@@ -26,7 +26,7 @@ Wan VACE and ControlNet are local qualification experiments. The Studio panel cu
 
 ```sh
 AFS=.tooling/generation/venv/bin/python
-PILOTS=/Volumes/FrameFusion_C/AetherFlow-Local-AI/pilots/sugi-nawa
+PILOTS=<local path omitted>
 "$AFS" -B tools/generation/storyboard_workflow.py plan "$PILOTS/New Review" \
   --prompt "A vertical storyboard of Sugi walking in with a balloon" \
   --reference /absolute/path/to/reference.png --illustrate

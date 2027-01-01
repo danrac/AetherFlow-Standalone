@@ -28,6 +28,7 @@ fn deep_exports_preserve_alpha_precision_highlights_and_project_link() {
         version: 1,
         project_path: "/tmp/deep.afp".into(),
         composition: "comp".into(),
+        details: None,
     };
     let png = export::image_bytes(&image, export::ImageFormat::Png16, Some(&origin)).unwrap();
     let decoded = image::load_from_memory(&png).unwrap().to_rgba16();

@@ -645,3 +645,44 @@ fn capture_blur_effect_inspector_360() {
         out.join("blur-effect-inspector-360-final-2x.png").display()
     );
 }
+
+/// Actual native Properties panel, not a mockup or live artist window.
+/// Run only with an isolated profile and an available Metal lease.
+#[test]
+#[ignore = "explicit native-Metal offscreen Properties redesign capture"]
+fn capture_properties_basic_shape_cards_360() {
+    let out=capture_root();std::fs::create_dir_all(&out).unwrap();
+    for dedicated in [false,true] {
+        for state in ["default-collapsed","transform-open","effects-modifiers-open"] {
+            let (tx,_)=mpsc::sync_channel(1);let (_,rx)=mpsc::sync_channel(1);
+            let mut studio=Studio::from_parts(tx,rx,std::env::temp_dir());
+            let mut doc=editor::blank();
+            let id=if dedicated{
+                let (next,_,id)=aetherflow_headless::shape_contents::create_item_layer(&doc,false).unwrap();
+                doc=next;id
+            }else{
+                let l=&mut doc.composition_mut().layers[0];l.size=[240.,120.];
+                l.shape=Some(aetherflow_headless::document::Shape{kind:"rectangle".into(),points:vec![[0.,0.],[240.,120.]]});
+                let id=l.id.clone();editor::feature(&mut doc,"shape-masks.v1");id
+            };
+            studio.session=Session::new(doc).unwrap();studio.select_layer(&id);studio.sync_fields();
+            let context=capture_context();let scope=studio.properties_scope();
+            match state {
+                "transform-open" => properties_layout::set_section_open_for_test(&context,&scope,properties_layout::Section::Transform,true),
+                "effects-modifiers-open" => {
+                    properties_layout::set_section_open_for_test(&context,&scope,properties_layout::Section::Effects,true);
+                    properties_layout::set_section_open_for_test(&context,&scope,properties_layout::Section::Modifiers,true);
+                }
+                _=>{}
+            }
+            let width=360u32;let height=if state=="default-collapsed"{900u32}else{1500u32};
+            let output=context.run_ui(capture_raw_input(width,height,2.),|ui|{
+                egui::ScrollArea::vertical().show(ui,|ui|studio.inspector_ui(ui));
+            });
+            let name=format!("properties-{}-{}-360-2x.png",if dedicated{"dedicated-shape"}else{"inline-rectangle"},state);
+            let fields=context.data(|data|data.get_temp::<Vec<Rect>>(egui::Id::new("compact_transform_field_rects")).unwrap_or_default());
+            write_capture_metadata(&out,&name,[width,height],2.,&fields);
+            render_full_output_to_png(&context,output,width,height,&out.join(name));
+        }
+    }
+}

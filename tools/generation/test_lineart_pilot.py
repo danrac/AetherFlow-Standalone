@@ -9,7 +9,7 @@ import unittest
 
 from PIL import Image
 
-from lineart_pilot import decode_png, library_root_from_value, make_project, read_shot
+from lineart_pilot import LEGACY_ROOT, decode_png, library_root_from_value, make_project, read_shot
 
 
 def shot(frames):
@@ -23,7 +23,7 @@ class LineArtPilotTests(unittest.TestCase):
             self.assertEqual(library_root_from_value(str(root)), root)
             self.assertEqual(
                 library_root_from_value(None),
-                Path("/Volumes/FrameFusion_C/AetherFlow-Local-AI"),
+                LEGACY_ROOT,
             )
             missing = root / "missing"
             with self.assertRaises(FileNotFoundError):
@@ -47,7 +47,7 @@ class LineArtPilotTests(unittest.TestCase):
                 isolated = ast.Module(body=[resolver], type_ignores=[])
                 namespace = {
                     "Path": Path,
-                    "LEGACY_BASE": Path("/Volumes/FrameFusion_C/AetherFlow-Local-AI"),
+                    "LEGACY_BASE": Path("/configured/example/models"),
                 }
                 exec(compile(isolated, name, "exec"), namespace)
                 with tempfile.TemporaryDirectory() as folder:

@@ -7,7 +7,6 @@ use std::{
     sync::{Mutex, OnceLock},
 };
 
-const PILOT_ROOT: &str = "/Volumes/FrameFusion_C/AetherFlow-Local-AI";
 const OLLAMA_BIN: &str = "/opt/homebrew/bin/ollama";
 const FLUX_FILES: &[&str] = &[
     "README.md",
@@ -131,6 +130,8 @@ pub(super) struct LocalStore {
 #[derive(Clone, Debug)]
 pub(super) struct Catalog {
     pub(super) planner_model: RuntimeRow,
+    pub(super) creative_model: RuntimeRow,
+    pub(super) mistral_model: RuntimeRow,
     pub(super) planner_workflow: RuntimeRow,
     pub(super) flux: RuntimeRow,
     pub(super) ltx: RuntimeRow,
@@ -181,6 +182,7 @@ pub(super) fn snapshot(
                 &pilot_root,
                 &store_root,
                 Path::new(OLLAMA_BIN),
+                Path::new(aetherflow_headless::runtime_locations::creative_models::RUNNER_MACOS),
             );
             let mut state = cache().lock().unwrap_or_else(|e| e.into_inner());
             if state.loading_root.as_ref() == Some(&store_root) {
@@ -217,6 +219,7 @@ pub(super) fn refresh(
             &pilot_root,
             &store_root,
             Path::new(OLLAMA_BIN),
+            Path::new(aetherflow_headless::runtime_locations::creative_models::RUNNER_MACOS),
         );
         let mut state = cache().lock().unwrap_or_else(|e| e.into_inner());
         if state.loading_root.as_ref() == Some(&store_root) {
@@ -241,6 +244,7 @@ fn discover_at(project_root: &Path, pilot_root: &Path, store_root: &Path) -> Cat
         pilot_root,
         store_root,
         &store_root.join("ollama"),
+        &store_root.join("ollama"),
     )
 }
 
@@ -249,6 +253,7 @@ fn discover_with_ollama(
     pilot_root: &Path,
     store_root: &Path,
     ollama_bin: &Path,
+    creative_ollama_bin: &Path,
 ) -> Catalog {
     let scripts = project_root.join("tools/generation");
     let python = project_root.join(".tooling/generation/venv/bin/python");
@@ -262,7 +267,7 @@ fn discover_with_ollama(
         } else {
             ProbeStatus::Unavailable
         },
-        details: vec![scripts.join("storyboard_workflow.py"), python],
+        details: vec![scripts.join("storyboard_workflow.py"), python.clone()],
     };
 
     let qwen_root = pilot_root.join("models/ollama-storyboard");
@@ -328,7 +333,44 @@ fn discover_with_ollama(
         &[rife_adapter],
     );
 
+    let creative_root = pilot_root.join("models/ollama-library");
+    let creative_row = |relative_manifest: &str, name: &'static str| {
+        let manifest = pilot_root.join(relative_manifest);
+        let present = ollama_model_files_present(&creative_root, &manifest);
+        RuntimeRow {
+            name,
+            status: if present
+                && python.is_file()
+                && scripts.join("agent_qwen.py").is_file()
+                && scripts.join("storyboard_prompt.py").is_file()
+                && creative_ollama_bin.is_file()
+            {
+                ProbeStatus::AdapterWired
+            } else if present {
+                ProbeStatus::FilesDetected
+            } else if manifest.exists() {
+                ProbeStatus::FilesIncomplete
+            } else {
+                ProbeStatus::Unavailable
+            },
+            details: vec![
+                creative_root.clone(),
+                manifest,
+                creative_ollama_bin.to_path_buf(),
+            ],
+        }
+    };
+    let creative_model = creative_row(
+        aetherflow_headless::runtime_locations::creative_models::RELATIVE_MANIFEST,
+        "Qwen3.5 9B · Creative agent (experimental)",
+    );
+    let mistral_model = creative_row(
+        aetherflow_headless::runtime_locations::creative_models::MISTRAL_RELATIVE_MANIFEST,
+        "Mistral Small 3.2 24B · Creative agent (experimental)",
+    );
     Catalog {
+        creative_model,
+        mistral_model,
         planner_model,
         planner_workflow,
         flux,
@@ -627,7 +669,7 @@ fn scan_torch_checkpoints(
 }
 
 pub(super) fn pilot_root(configured_root: Option<PathBuf>) -> PathBuf {
-    configured_root.unwrap_or_else(|| PathBuf::from(PILOT_ROOT))
+    configured_root.unwrap_or_else(|| aetherflow_headless::runtime_locations::default_models_root().unwrap_or_else(|_|std::env::temp_dir().join("AetherFlow-Unconfigured-Models")))
 }
 
 #[cfg(test)]
@@ -704,6 +746,61 @@ mod tests {
         let _ = std::fs::remove_dir_all(project.parent().unwrap());
     }
 
+    #[test]
+    fn creative_model_discovery_requires_every_pinned_layout_blob_and_adapter() {
+        for (relative_manifest, mistral) in [
+            (
+                aetherflow_headless::runtime_locations::creative_models::RELATIVE_MANIFEST,
+                false,
+            ),
+            (
+                aetherflow_headless::runtime_locations::creative_models::MISTRAL_RELATIVE_MANIFEST,
+                true,
+            ),
+        ] {
+            let row = |catalog: Catalog| {
+                if mistral {
+                    catalog.mistral_model
+                } else {
+                    catalog.creative_model
+                }
+            };
+            let (project, pilot, store) = fixture();
+            put(&project, ".tooling/generation/venv/bin/python");
+            put(&project, "tools/generation/agent_qwen.py");
+            put(&project, "tools/generation/storyboard_prompt.py");
+            put(&store, "ollama");
+            let model = pilot.join("models/ollama-library");
+            let manifest = pilot.join(relative_manifest);
+            std::fs::create_dir_all(manifest.parent().unwrap()).unwrap();
+            let hash = "a".repeat(64);
+            let blob = model.join("blobs").join(format!("sha256-{hash}"));
+            std::fs::create_dir_all(blob.parent().unwrap()).unwrap();
+            std::fs::write(&blob, b"blob").unwrap();
+            std::fs::write(&manifest,serde_json::to_vec(&serde_json::json!({"config":{"digest":format!("sha256:{hash}"),"size":4},"layers":[{"digest":format!("sha256:{hash}"),"size":4}]})).unwrap()).unwrap();
+            assert_eq!(
+                row(discover_at(&project, &pilot, &store)).status,
+                ProbeStatus::AdapterWired
+            );
+            assert_eq!(
+                row(discover_with_ollama(
+                    &project,
+                    &pilot,
+                    &store,
+                    &store.join("ollama"),
+                    &store.join("missing-compatible-creative-runner")
+                ))
+                .status,
+                ProbeStatus::FilesDetected
+            );
+            std::fs::remove_file(blob).unwrap();
+            assert_eq!(
+                row(discover_at(&project, &pilot, &store)).status,
+                ProbeStatus::FilesIncomplete
+            );
+            let _ = std::fs::remove_dir_all(project.parent().unwrap());
+        }
+    }
     #[test]
     fn qwen_adapter_requires_workflow_ollama_and_all_manifest_blobs() {
         let (project, pilot, store) = fixture();
@@ -876,9 +973,9 @@ mod tests {
 
     #[test]
     fn configured_common_root_takes_precedence_for_pilot_paths() {
-        let configured = PathBuf::from("/Volumes/FrameFusion_C/Standalone-Library");
+        let configured=std::env::temp_dir().join("Explicit-Model-Library");
         assert_eq!(pilot_root(Some(configured.clone())), configured);
-        assert_eq!(pilot_root(None), PathBuf::from(PILOT_ROOT));
+        assert_eq!(pilot_root(None),aetherflow_headless::runtime_locations::default_models_root().unwrap_or_else(|_|std::env::temp_dir().join("AetherFlow-Unconfigured-Models")));
     }
 
     #[test]

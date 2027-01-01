@@ -160,6 +160,26 @@ pub fn store(doc: &mut Document, objects: &[Object]) -> Result<()> {
     migrate_effects(doc);
     validate(doc)
 }
+/// A subject is authored by the layer's Roto effect, not by its source
+/// footage. Detach only this layer's subject, leaving asset records and files
+/// intact for Undo and for any other references. Never touch legacy
+/// source-stage subjects until their effect migration has run.
+pub fn detach_layer_subjects(doc: &mut Document, composition: &str, layer: &str) -> Result<()> {
+    if !effect_mode(doc) {
+        return Ok(());
+    }
+    let Some(value) = doc.extensions.get_mut(EXT) else {
+        return Ok(());
+    };
+    let mut objects: Vec<Object> = serde_json::from_value(value.clone()).map_err(fail)?;
+    let old_len = objects.len();
+    objects.retain(|object| object.composition != composition || object.layer != layer);
+    if objects.len() != old_len {
+        *value = serde_json::to_value(&objects).map_err(fail)?;
+    }
+    Ok(())
+}
+
 pub fn validate(doc: &Document) -> Result<()> {
     let Some(v) = doc.extensions.get(EXT) else {
         return Ok(());

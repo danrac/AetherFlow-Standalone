@@ -1,6 +1,6 @@
 # Local video LoRA training
 
-This is an isolated experiment on the Mac mini M4 with 32 GiB unified memory, using AetherFlow Standalone's unpublished 1.02.33 checkout on December 4, 2026. It leaves Studio, its inference environments, and the approved animation library intact. Weights, cache, media and run receipts live under `/Volumes/FrameFusion_C/AetherFlow-Local-AI`. The test imposes macOS network denial and disables Hugging Face telemetry; it downloads no weights.
+This is an isolated experiment on the Mac mini M4 with 32 GiB unified memory, using AetherFlow Standalone's unpublished 1.02.33 checkout on December 4, 2026. It leaves Studio, its inference environments, and the approved animation library intact. Weights, cache, media and run receipts live under `<local path omitted>`. The test imposes macOS network denial and disables Hugging Face telemetry; it downloads no weights.
 
 ## Installed infrastructure
 
@@ -52,7 +52,7 @@ The mechanical smoke uses a single cached approved latent, a fixed noise level w
 
 The mechanical test fixed one noise level and used zero text and control conditioning. The adapter has no demonstrated character or performance improvement. Based on the warm median, **500 steps ≈ 20 minutes, 1,000 ≈ 40 minutes, 2,000 ≈ 80 minutes**, for this exact 192-pixel, nine-frame recipe. This excludes startup, latent preparation, checkpoint and validation time. Higher resolution, additional context and a useful training corpus can change throughput substantially. Treat these as lower-resolution capacity figures.
 
-The isolated runtime receipt, dataset catalog and associated run logs are in `pilots/sugi-nawa/wan-lora-mps-20261204` on FrameFusion_C. Open `AdapterAB/Nawa - Wan LoRA A-B.afp` to review the native comparison or `AdapterAB/Baseline vs Step 5.mp4` for quick playback. No weights were acquired or downloaded for this task.
+The isolated runtime receipt, dataset catalog and associated run logs are in `pilots/sugi-nawa/wan-lora-mps-20261204` on the configured local model library. Open `AdapterAB/Nawa - Wan LoRA A-B.afp` to review the native comparison or `AdapterAB/Baseline vs Step 5.mp4` for quick playback. No weights were acquired or downloaded for this task.
 
 ### Reproducing the checks
 

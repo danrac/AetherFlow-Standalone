@@ -697,6 +697,27 @@ pub fn draw_frame(
     depth: u8,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<(crate::gpu_frame::GpuFrame, ParticleGpuReport)> {
+    draw_impl(template,shader_source,instances,atlas,source_alpha_mask,depth,cancelled,None)
+}
+
+pub(crate) fn draw_3d(template:&crate::gpu_frame::GpuFrame,draw:crate::particles3d::Draw,depth:u8,cancelled:&dyn Fn()->bool)->Result<(crate::gpu_frame::GpuFrame,ParticleGpuReport)>{
+draw_impl(template,crate::particles3d::SHADER,&[],None,false,depth,cancelled,Some(draw))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_impl(
+    template: &crate::gpu_frame::GpuFrame,
+    shader_source: &str,
+    instances: &[ParticleDrawInstance],
+    atlas: Option<&ParticleSpriteTextureArray>,
+    source_alpha_mask: bool,
+    depth: u8,
+    cancelled: &dyn Fn() -> bool,
+draw:Option<crate::particles3d::Draw>,
+) -> Result<(crate::gpu_frame::GpuFrame, ParticleGpuReport)> {
+
+let count=draw.as_ref().map_or(instances.len(),|d|d.count);
+let effect_id=if draw.is_some(){"particles3d"}else{"com.aetherflow.builtin.particles"};
     let started = Instant::now();
     let ctx = template.context();
     let device_limits = ctx.device.limits();
@@ -711,7 +732,7 @@ pub fn draw_frame(
     {
         return Err(fail("invalid or oversized resident color target"));
     }
-    if instances.len() > MAX_INSTANCES {
+    if count > MAX_INSTANCES {
         return Err(fail("particle instance budget exceeded"));
     }
     if !matches!(depth, 8 | 16 | 32) {
@@ -748,7 +769,7 @@ pub fn draw_frame(
     let render_pipeline = pipeline(&ctx, shader_source)?;
     let device = &ctx.device;
     let queue = &ctx.queue;
-    let instance_bytes = encode_instances(instances);
+    let instance_bytes = draw.map_or_else(||encode_instances(instances), |d|d.bytes);
     if instance_bytes.len() as u64 > device.limits().max_storage_buffer_binding_size
         || instance_bytes.len() as u64 > device.limits().max_buffer_size
     {
@@ -821,7 +842,7 @@ pub fn draw_frame(
     let header = [
         width,
         height,
-        instances.len() as u32,
+        count as u32,
         sprite_width,
         sprite_height,
         sprite_layers,
@@ -934,8 +955,8 @@ pub fn draw_frame(
         });
         pass.set_pipeline(&render_pipeline);
         pass.set_bind_group(0, &bind_group, &[]);
-        if !instances.is_empty() {
-            pass.draw(0..6, 0..instances.len() as u32);
+        if count>0 {
+            pass.draw(0..6, 0..count as u32);
         }
     }
     if let Some((pp, _uniform, bind_group)) = precision_resources.as_ref() {
@@ -963,10 +984,10 @@ pub fn draw_frame(
         template.hdr(),
     )?;
     let report = ParticleGpuReport {
-        effect_id: "com.aetherflow.builtin.particles".into(),
+        effect_id: effect_id.into(),
         effect_passes: 1,
         precision_passes: u32::from(depth != 32),
-        particle_count: instances.len(),
+        particle_count: count,
         upload_bytes: instance_bytes.len() as u64
             + header.len() as u64
             + if atlas.is_none() { 16 } else { 0 },

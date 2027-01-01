@@ -1,8 +1,50 @@
 use super::*;
 use aetherflow_headless::document::{Effect, ProjectItem};
 use std::collections::BTreeSet;
-const PROJECT_BROWSER_EXTENSION: &str = "org.aetherflow.project-browser";
+use aetherflow_headless::project_folders::{PROJECT_BROWSER_EXTENSION, ProjectFolder, ProjectFolders, project_folders, store_project_folders};
 const ROOT_FOLDER: &str = "__root__";
+
+type ImportResult = (Vec<aetherflow_headless::media::PreparedImport>, Vec<String>);
+
+pub(super) struct ProjectDeleteDraft {
+    session: u64,
+    revision: u64,
+    document: Document,
+    ids: BTreeSet<String>,
+    layers: BTreeSet<(String, String)>,
+    items: Vec<String>,
+    compositions: Vec<(String, usize)>,
+    active_removed: bool,
+}
+
+fn project_delete_references(value: &serde_json::Value, ids: &BTreeSet<String>) -> bool {
+    match value {
+        serde_json::Value::String(value) => ids.contains(value),
+        serde_json::Value::Array(values) => {
+            values.iter().any(|value| project_delete_references(value, ids))
+        }
+        serde_json::Value::Object(values) => values.iter().any(|(key, value)| {
+            ids.contains(key) || project_delete_references(value, ids)
+        }),
+        _ => false,
+    }
+}
+
+
+pub(super) struct PendingMediaImport {
+    session: u64,
+    project_path: String,
+    folder: String,
+    names: Vec<String>,
+    progress: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    receiver: std::sync::mpsc::Receiver<ImportResult>,
+    ready: Option<ImportResult>,
+}
+
+// Only called with newly minted managed copies from this import, never the input paths.
+fn discard_managed_import(items: Vec<aetherflow_headless::media::PreparedImport>) {
+    for item in items { item.discard(); }
+}
 
 #[cfg(test)]
 pub(super) fn record_transform_field(ui: &egui::Ui, response: &egui::Response) {
@@ -92,6 +134,33 @@ fn compact_transform_row_with_leading<R>(
         },
         body,
     )
+}
+
+/// Supported expression menus share the same fixed property label/value
+/// layout in Inspector and expanded Timeline. No new animation or expression
+/// capability is introduced, and the label column does not widen.
+fn compact_transform_row_with_expression<R>(
+    ui: &mut egui::Ui,
+    label: &str,
+    layer: Option<&Layer>,
+    property: &str,
+    time: Time,
+    leading: impl FnOnce(&mut egui::Ui),
+    body: impl FnOnce(&mut egui::Ui) -> R,
+) -> (R, Option<super::expressions_ui::TemplateChoice>) {
+    let mut chosen = None;
+    let result = icons::property_columns(
+        ui,
+        PROPERTY_ANIMATION_GUTTER,
+        leading,
+        |ui, width| {
+            chosen = super::expressions_ui::property_template_label(
+                ui, width, label, layer, property, time, false,
+            ).1;
+        },
+        body,
+    );
+    (result, chosen)
 }
 
 /// Constrain interactive edits around the current proportions. Bound the
@@ -432,6 +501,97 @@ fn ramp_pick_button(ui: &mut egui::Ui, pick: Option<&RampPick>, label: &str) {
     }
 }
 
+pub(super) struct ProxyVerification {
+    session: u64,
+    revision: u64,
+    cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    reply: std::sync::mpsc::Receiver<
+        Result<aetherflow_headless::editorial_media::VerifiedProxy, String>,
+    >,
+}
+
+impl Drop for ProxyVerification {
+    fn drop(&mut self) {
+        self.cancel
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+}
+
+impl Studio {
+    fn verify_linked_original(&mut self, proxy: String, ctx: &egui::Context) {
+        if self.proxy_verification.is_some() || !self.flush_fields() {
+            return;
+        }
+        let snapshot = self.session.snapshot();
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let worker_cancel = cancel.clone();
+        let (send, reply) = std::sync::mpsc::sync_channel(1);
+        let context = ctx.clone();
+        let origin = (snapshot.session_id, snapshot.revision);
+        let worker = std::thread::Builder::new()
+            .name("verify-proxy-original".into())
+            .spawn(move || {
+                let result = aetherflow_headless::editorial_media::verify_proxy_alignment(
+                    &snapshot.document,
+                    &proxy,
+                    &worker_cancel,
+                );
+                let _ = send.send(result);
+                context.request_repaint();
+            });
+        match worker {
+            Ok(_) => {
+                self.proxy_verification = Some(ProxyVerification {
+                    session: origin.0,
+                    revision: origin.1,
+                    cancel,
+                    reply,
+                });
+                self.status = "Verifying source alignment and original media bytes…".into();
+            }
+            Err(error) => self.status = error.to_string(),
+        }
+    }
+
+    pub(super) fn poll_proxy_verification(&mut self, ctx: &egui::Context) {
+        let Some(job) = self.proxy_verification.as_ref() else {
+            return;
+        };
+        if (job.session, job.revision) != (self.session.session_id(), self.session.revision()) {
+            self.proxy_verification.take();
+            self.status = "Project changed during verification. Verify the original again.".into();
+            return;
+        }
+        let verified = match job.reply.try_recv() {
+            Ok(result) => result,
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                ctx.request_repaint_after(std::time::Duration::from_millis(100));
+                return;
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                Err("Original verification ended without a result.".into())
+            }
+        };
+        self.proxy_verification.take();
+        let result = verified.and_then(|verified| {
+            let mut document = self.session.snapshot().document;
+            aetherflow_headless::editorial_media::store_proxy_verification(
+                &mut document,
+                &verified,
+            )?;
+            self.session
+                .apply(
+                    self.session.revision(),
+                    &[Command::ReplaceDocument { document }],
+                )
+                .map_err(|e| e.to_string())
+        });
+        self.status = result
+            .map(|_| "Verified original recorded. Save the project to keep the receipt.".into())
+            .unwrap_or_else(|e| e);
+    }
+}
+
 impl Studio {
     pub(super) fn cancel_stale_ramp_pick(&mut self, ctx: &egui::Context, composition: &str) {
         if let Some(pick) = ctx.data(|data| data.get_temp::<RampPick>(ramp_pick_id())) {
@@ -567,8 +727,9 @@ impl Studio {
                     )
                 }
                 .map_err(|error| error.to_string())?;
-                aetherflow_headless::gpu_display::prepare_sized(
-                    &rendered, size[0], size[1], None, &cancelled,
+                aetherflow_headless::gpu_display::prepare_viewer_sized_with_tone(
+                    &rendered, size[0], size[1], aetherflow_headless::color_finishing::proof(&draft,&draft.composition().id),
+                    aetherflow_headless::color_finishing::display_tone(&draft),&cancelled,
                 )
                 .map(Arc::new)
                 .map_err(|error| error.to_string())
@@ -821,67 +982,6 @@ fn particle_bake_job_matches_snapshot(
             .and_then(|layer| layer.effects.get(job.effect_index))
             .is_some_and(|effect| effect.kind == "particles")
 }
-#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ProjectFolders {
-    #[serde(default = "project_folder_version")]
-    version: u32,
-    #[serde(default)]
-    folders: Vec<ProjectFolder>,
-    #[serde(default)]
-    memberships: std::collections::BTreeMap<String, String>,
-}
-fn project_folder_version() -> u32 {
-    1
-}
-#[derive(Clone, serde::Serialize, serde::Deserialize)]
-struct ProjectFolder {
-    id: String,
-    name: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    parent: Option<String>,
-}
-fn project_folders(doc: &Document) -> Result<ProjectFolders, String> {
-    let folders: ProjectFolders = match doc.extensions.get(PROJECT_BROWSER_EXTENSION) {
-        Some(value) => serde_json::from_value(value.clone())
-            .map_err(|e| format!("Project folders need repair: {e}")),
-        None => Ok(ProjectFolders {
-            version: 1,
-            ..Default::default()
-        }),
-    }?;
-    let mut ids = std::collections::BTreeSet::new();
-    for folder in &folders.folders {
-        if !ids.insert(&folder.id) {
-            return Err("Duplicate Project folder ID".into());
-        }
-        let mut seen = std::collections::BTreeSet::new();
-        seen.insert(&folder.id);
-        let mut parent = folder.parent.as_ref();
-        while let Some(id) = parent {
-            if !seen.insert(id) {
-                return Err("Project folders contain a cycle".into());
-            }
-            let source = folders
-                .folders
-                .iter()
-                .find(|f| &f.id == id)
-                .ok_or("Project folder parent is missing")?;
-            parent = source.parent.as_ref();
-        }
-    }
-    Ok(folders)
-}
-fn store_project_folders(doc: &mut Document, folders: &ProjectFolders) -> Result<(), String> {
-    if folders.folders.iter().any(|f| f.parent.is_some()) {
-        editor::feature(doc, "project-folders.v2");
-    }
-    doc.extensions.insert(
-        PROJECT_BROWSER_EXTENSION.into(),
-        serde_json::to_value(folders).map_err(|e| e.to_string())?,
-    );
-    Ok(())
-}
 #[derive(Clone)]
 struct ProjectRow {
     depth: usize,
@@ -909,6 +1009,9 @@ impl ProjectRow {
                 "solid" => "SOL",
                 "null" => "NULL",
                 "shape" => "SHP",
+                "adjustment" => "ADJ",
+                "camera" => "CAM",
+                "light" => "LGT",
                 "folder" => "DIR",
                 _ => "ITEM",
             }
@@ -923,6 +1026,8 @@ impl ProjectRow {
     }
 }
 pub struct ItemDraft {
+    pub session:u64,
+    pub revision:u64,
     pub id: String,
     pub name: String,
     pub size: [f64; 2],
@@ -1057,7 +1162,7 @@ pub(super) fn is_audio(doc: &Document, layer: &Layer) -> bool {
         .as_ref()
         .is_some_and(|id| doc.assets.iter().any(|a| &a.id == id && a.kind == "audio"))
 }
-fn layer_color(doc: &Document, id: &str) -> Color32 {
+pub(super) fn layer_color(doc: &Document, id: &str) -> Color32 {
     let c = LABELS[editor::label_index(doc, id)].1;
     Color32::from_rgb(c[0], c[1], c[2])
 }
@@ -1084,6 +1189,8 @@ impl Studio {
             c.name = name.into();
         } else if let Some(a) = doc.assets.iter_mut().find(|a| a.id == id) {
             a.name = name.into();
+        } else if let Some(layer) = doc.compositions.iter_mut().flat_map(|c| &mut c.layers).find(|l| l.id == id) {
+            layer.name = name.into();
         } else if let Ok(mut folders) = project_folders(&doc) {
             if let Some(f) = folders.folders.iter_mut().find(|f| f.id == id) {
                 f.name = name.into();
@@ -1100,11 +1207,12 @@ impl Studio {
     }
 
     fn remove_project_items(&mut self, item: &str) {
-        if item.is_empty() || item == ROOT_FOLDER || !self.flush_fields() {
+        if item.is_empty() || item == ROOT_FOLDER || self.ux.project_delete.is_some() {
             return;
         }
 
-        let mut doc = self.session.snapshot().document;
+        let snapshot = self.session.snapshot();
+        let mut doc = snapshot.document;
         let mut ids: BTreeSet<_> = self.project_drag_ids(item).into_iter().collect();
         let mut folders = match project_folders(&doc) {
             Ok(folders) => folders,
@@ -1113,6 +1221,10 @@ impl Studio {
                 return;
             }
         };
+        if ids.iter().any(|id| folders.layer_items.contains(id)) {
+            self.status = "Remove generated layer entries from the Timeline".into();
+            return;
+        }
         ids.retain(|id| {
             doc.compositions.iter().any(|comp| &comp.id == id)
                 || doc.assets.iter().any(|asset| &asset.id == id)
@@ -1127,15 +1239,35 @@ impl Studio {
             self.status = "Keep at least one composition in the project".into();
             return;
         };
-        if let Some(comp) = std::iter::once(replacement).chain(remaining).find(|c| {
-            c.layers
-                .iter()
-                .any(|layer| layer.source.as_ref().is_some_and(|id| ids.contains(id)))
-        }) {
-            self.status = format!(
-                "An item is still used in {}. Remove its layers before deleting it.",
-                comp.name
-            );
+        let replacement_id = replacement.id.clone();
+        let target_comps: BTreeSet<_> = doc.compositions.iter()
+            .filter(|comp| ids.contains(&comp.id)).map(|comp| comp.id.clone()).collect();
+        let mut layers = BTreeSet::new();
+        let mut compositions = Vec::new();
+        for comp in std::iter::once(replacement).chain(remaining) {
+            let mut count = 0;
+            for layer in &comp.layers {
+                if layer.modifiers.iter().any(|m|m.surface_density_map.as_ref().is_some_and(|id|ids.contains(id))){
+                    self.status = format!("A density map is used by {} in {}. Unlink its Surface Density map before deleting the asset.",layer.name,comp.name);
+                    return;
+                }
+                if let Some(source) = layer.source.as_ref().filter(|source| ids.contains(*source)) {
+                    if target_comps.contains(source) {
+                        self.status = format!("A composition is still used in {}. Remove its layers before deleting it.", comp.name);
+                        return;
+                    }
+                    layers.insert((comp.id.clone(), layer.id.clone()));
+                    count += 1;
+                }
+            }
+            if count > 0 {
+                compositions.push((comp.name.clone(), count));
+            }
+        }
+        // Report exact layer and item dependencies instead of silently deleting a linked
+        // node, clearing a surviving layer's matte/parent, or removing generated items.
+        if !layers.is_empty() && !target_comps.is_empty() {
+            self.status = "Delete used footage separately from selected compositions.".into();
             return;
         }
         if let Err(error) = Self::check_workflow_project_deletion(&doc, &ids) {
@@ -1154,9 +1286,29 @@ impl Studio {
             self.status = "Move or select the folder contents before deleting the folder".into();
             return;
         }
+        let removed_assets: BTreeSet<_> = doc.assets.iter().filter(|asset| ids.contains(&asset.id))
+            .map(|asset| asset.id.clone()).collect();
+        let mut items: Vec<_> = doc.assets.iter().filter(|asset| removed_assets.contains(&asset.id))
+            .map(|asset| asset.name.clone()).collect();
+        items.extend(folders.folders.iter().filter(|folder| ids.contains(&folder.id))
+            .map(|folder| folder.name.clone()));
+        let layers_in: std::collections::BTreeMap<_, BTreeSet<_>> = {
+            let mut by_comp = std::collections::BTreeMap::<_, BTreeSet<_>>::new();
+            for (comp, layer) in &layers {
+                by_comp.entry(comp.clone()).or_default().insert(layer.clone());
+            }
+            by_comp
+        };
+        for comp in &mut doc.compositions {
+            if let Some(removed) = layers_in.get(&comp.id) {
+                comp.layers.retain(|layer| !removed.contains(&layer.id));
+                comp.layer_order.retain(|layer| !removed.contains(layer));
+            }
+        }
+
         let active_removed = ids.contains(&doc.composition().id);
         if active_removed {
-            doc.active_composition = Some(replacement.id.clone());
+            doc.active_composition = Some(replacement_id);
         }
         let deleted_comps: BTreeSet<_> = doc
             .compositions
@@ -1164,8 +1316,14 @@ impl Studio {
             .filter(|comp| ids.contains(&comp.id))
             .map(|comp| comp.id.clone())
             .collect();
+        let removed_imported_mesh=ids.iter().any(|id|aetherflow_headless::glb_import::has_source(&doc,id)||aetherflow_headless::glb_import::has_assembly(&doc,id));
+        for id in &removed_assets { aetherflow_headless::source_color::remove(&mut doc,id);aetherflow_headless::video_input_color::remove(&mut doc,id); }
         doc.assets.retain(|a| !ids.contains(&a.id));
         doc.compositions.retain(|c| !ids.contains(&c.id));
+        if removed_imported_mesh {
+            aetherflow_headless::glb_import::prune_sources(&mut doc);
+            aetherflow_headless::lighting::prune(&mut doc);
+        }
         for extension in [
             aetherflow_headless::text::EXT,
             aetherflow_headless::node_graph::EXT,
@@ -1191,9 +1349,13 @@ impl Studio {
                 .and_then(|v| v.as_array_mut())
             {
                 entries.retain(|entry| {
-                    !entry["composition"]
-                        .as_str()
-                        .is_some_and(|id| deleted_comps.contains(id))
+                    !entry["composition"].as_str().is_some_and(|id| {
+                        deleted_comps.contains(id)
+                            || (extension == aetherflow_headless::roto::EXT
+                                && entry["layer"].as_str().is_some_and(|layer| {
+                                    layers_in.get(id).is_some_and(|set| set.contains(layer))
+                                }))
+                    })
                 });
             }
         }
@@ -1204,10 +1366,102 @@ impl Studio {
             self.status = error;
             return;
         }
-        let revision = self.session.revision();
-        self.replace_project(doc);
-        if self.session.revision() == revision {
+        // Keep this conservative for unsupported extension/effect links. An exact
+        // identifier in unknown metadata may be a reference. Block instead of guessing.
+        let deleted_layer_ids: BTreeSet<_> = layers.iter().map(|(_, id)| id.clone()).collect();
+        if doc.compositions.iter().any(|c| c.layers.iter().any(|l| deleted_layer_ids.contains(&l.id))) {
+            self.status = "A surviving layer shares an identifier with a layer to delete. No changes made.".into();
             return;
+        }
+        let candidates: BTreeSet<_> = removed_assets.union(&deleted_layer_ids).cloned().collect();
+        if !candidates.is_empty() {
+            for comp in &doc.compositions {
+                if comp.layers.iter().any(|layer| serde_json::to_value(layer).map_or(
+                    true, |value| project_delete_references(&value, &candidates),
+                )) {
+                    self.status = format!("A surviving layer in {} depends on this deletion. Remove that link first.", comp.name);
+                    return;
+                }
+            }
+            // Roto subjects owned by deleted layers have already been removed. Roto-generated
+            // assets, unrelated trackers/solves and all other resources stay unchanged.
+            if doc.extensions.values().any(|value| project_delete_references(value, &candidates)) {
+                self.status = "A project dependency still uses this item or one of its layers. Remove that link first.".into();
+                return;
+            }
+        }
+        if let Err(error) = doc.validate() {
+            self.status = format!("Cannot delete this selection: {error}");
+            return;
+        }
+        let draft = ProjectDeleteDraft {
+            session: snapshot.session_id, revision: snapshot.revision, document: doc,
+            ids, layers, items, compositions, active_removed,
+        };
+        if draft.layers.is_empty() {
+            self.commit_project_deletion(draft);
+        } else {
+            self.ux.project_delete = Some(draft);
+        }
+    }
+
+    pub(super) fn project_delete_ui(&mut self, ctx: &egui::Context) {
+        let Some(draft) = self.ux.project_delete.take() else { return };
+        let modal = egui::Modal::new(egui::Id::new("project-delete-confirmation")).show(ctx, |ui| {
+            ui.set_width(360.);
+            ui.heading("Delete used project items?");
+            ui.label(format!("Delete {} selected project item(s) and {} layer(s)?", draft.ids.len(), draft.layers.len()));
+            egui::ScrollArea::vertical().max_height(240.).show(ui, |ui| {
+                for item in &draft.items {
+                    ui.label(format!("Item: {item}"));
+                }
+                for (composition, count) in &draft.compositions {
+                    ui.label(format!("Composition: {composition} · {count} layer(s)"));
+                }
+            });
+            ui.label("Original files stay on disk. You can undo this in AetherFlow.");
+            ui.horizontal(|ui| {
+                let cancel = ui.button("Cancel").clicked();
+                let confirm = ui.button("Yes, Delete").clicked();
+                (confirm, cancel)
+            }).inner
+        });
+        let (confirm, cancel) = modal.inner;
+        if confirm && !cancel {
+            self.commit_project_deletion(draft);
+        } else if !cancel && !modal.should_close() {
+            self.ux.project_delete = Some(draft);
+        }
+    }
+
+    fn commit_project_deletion(&mut self, draft: ProjectDeleteDraft) {
+        let snap = self.session.snapshot();
+        if snap.session_id != draft.session || snap.revision != draft.revision || self.inspector_field_dirty {
+            self.status = "The project changed. Select the items and start Delete again.".into();
+            return;
+        }
+        let ProjectDeleteDraft { document, ids, layers, active_removed, .. } = draft;
+        // The project list is the focused editor. Do not flush any detached Inspector
+        // field buffer into a second edit or merge this edit with an older gesture.
+        self.fields_for = None;
+        let gesture = self.history_gesture.take();
+        if layers.is_empty() {
+            self.replace_project(document);
+        } else {
+            // This candidate is already validated. Do not run legacy source
+            // materialization here: it can add sources to unrelated inline layers.
+            self.apply(vec![Command::ReplaceDocument { document }]);
+        }
+        self.history_gesture = gesture;
+        if self.session.revision() == snap.revision {
+            return;
+        }
+        if let Some((comp, layer)) = self.alpha.item_layer.clone() {
+            if layers.contains(&(comp.clone(), layer.clone())) || ids.contains(&comp) {
+                self.reset_roto_for_detached_layer(&comp, &layer);
+                self.alpha.item_layer = None;
+                self.alpha.item_view = false;
+            }
         }
         self.ux.project_selected.retain(|id| !ids.contains(id));
         if ids.contains(&self.project_selection) {
@@ -1234,7 +1488,11 @@ impl Studio {
         if active_removed {
             self.frame = 0;
         }
-        self.status = format!("Deleted {} project item(s) · Cmd+Z to undo", ids.len());
+        self.status = if layers.is_empty() {
+            format!("Deleted {} project item(s) · Cmd+Z to undo", ids.len())
+        } else {
+            format!("Deleted {} project item(s) and {} layer(s) · Cmd+Z to undo", ids.len(), layers.len())
+        };
     }
 
     fn check_workflow_project_deletion(
@@ -1271,6 +1529,7 @@ impl Studio {
         Ok(())
     }
     pub(super) fn replace_project(&mut self, mut doc: Document) {
+        if let Err(e)=aetherflow_headless::light_linking::prune_deleted(&mut doc,self.session.document()){self.status=e.to_string();return;}
         // Remove deleted-layer material bindings before materialization validates the document.
         aetherflow_headless::lighting::prune(&mut doc);
         let remaining: std::collections::BTreeSet<_> = doc
@@ -1339,6 +1598,8 @@ impl Studio {
             return;
         }
         self.playing = false;
+        let unavailable=aetherflow_headless::media_relink::offline_items(&self.session.snapshot().document);
+        if !unavailable.is_empty(){self.status=format!("Cannot collect: {}. Locate the sources in Project first.",aetherflow_headless::media_relink::offline_summary(&unavailable));return;}
         let Some(folder) = rfd::FileDialog::new()
             .set_title("Collect project and media")
             .pick_folder()
@@ -1402,40 +1663,129 @@ impl Studio {
         let draft = self.settings.take().unwrap();
         self.commit_composition_dialog(&draft).unwrap();
     }
+    pub(super) fn composition_tab_suspended(&self) -> bool {
+        self.ux.comp_tabs_suspended && self.ux.comp_session==Some(self.session.session_id())
+    }
     pub(super) fn sync_comp_tabs(&mut self) {
-        let snap = self.session.snapshot();
-        if self.ux.comp_session != Some(snap.session_id) {
+        let session_id=self.session.session_id();
+        let doc=self.session.document();
+        if self.ux.comp_session != Some(session_id) {
             self.ux.open_comps.clear();
             self.ux.comp_frames.clear();
-            self.ux.comp_session = Some(snap.session_id);
+            self.ux.comp_tabs_suspended=false;
+            self.ux.comp_session = Some(session_id);
         }
-        self.ux
-            .open_comps
-            .retain(|id| snap.document.compositions.iter().any(|c| &c.id == id));
-        let active = &snap.document.composition().id;
+        self.ux.open_comps.retain(|id| doc.compositions.iter().any(|c| &c.id == id));
+        if self.ux.comp_tabs_suspended {return;}
+        let active = &doc.composition().id;
         if !self.ux.open_comps.contains(active) {
             self.ux.open_comps.push(active.clone());
         }
     }
-    fn close_comp_tab(&mut self, id: &str) {
+    pub(super) fn timeline_tab_close_context(&self)->bool {
+        // The pointer may move over another panel or the native menu; use
+        // the last clicked/docked Timeline focus rather than hover.
+        self.ux.selected_panel=="Timeline" && !self.ux.prefs.hidden_panels.contains("Timeline")
+    }
+    pub(super) fn close_active_comp_tab(&mut self) {
         self.sync_comp_tabs();
-        if self.ux.open_comps.len() <= 1 {
+        if self.composition_tab_suspended() {
+            self.status="No composition tab is open".into();
             return;
         }
-        if self.session.snapshot().document.composition().id == id {
-            let index = self
-                .ux
-                .open_comps
-                .iter()
-                .position(|open| open == id)
-                .unwrap_or(0);
-            let next = self.ux.open_comps[if index > 0 { index - 1 } else { 1 }].clone();
-            self.activate_comp(&next);
-            if self.session.snapshot().document.composition().id != next {
+        let active=self.session.document().composition().id.clone();
+        self.close_comp_tab(&active);
+    }
+    /// Clear transient editor/display state at an actual composition boundary.
+    /// No authored source, project document, or undo entry is modified here.
+    fn reset_comp_view_boundary(&mut self) {
+        self.authoring.live_layer=None;
+        self.authoring.text=None;
+        self.authoring.live_focus=false;
+        self.authoring.live_caret_point=None;
+        self.authoring.text_error.clear();
+        self.authoring.live_history_edits=0;
+        self.authoring.live_history_redos=0;
+        self.authoring.views.editor=Default::default();
+        self.ux.selected.clear();
+        self.authoring.selected_keys.clear();
+        self.authoring.shape_key=None;self.authoring.reveal_shape_key=false;
+        self.authoring.effect_selection.clear();
+        self.authoring.effect_selection_ids.clear();
+        self.authoring.inline_effect_focus=false;
+        self.authoring.effect_reveal=None;
+        self.playing=false;
+        self.cache_intent=preview::CacheIntent::Idle;
+        self.audio=None;
+        self.audio_key=None;
+        self.render_epochs.new_scope();
+        self.render_scope=None;
+        self.requested=None;
+        self.background_requested=None;
+        self.foreground_demand=None;
+        self.failed_preview=None;
+        self.shown=None;
+        self.shown_editor=None;
+        self.preview_composition=None;
+        self.native_preview_key=None;
+        self.resident_preview_frame=None;
+        self.preview_cache.purge();
+        self.preview_cache_document=None;
+        self.texture=None;
+        let preview=self.native_preview.take();
+        self.release_native_preview(preview);
+    }
+    pub(super) fn close_comp_tab(&mut self, id: &str) {
+        self.sync_comp_tabs();
+        let Some(index)=self.ux.open_comps.iter().position(|open|open==id) else {return;};
+        if self.session.document().composition().id==id {
+            if self.authoring.views.editor.drag.is_some()
+                || self.authoring.comp_gizmo.is_dragging() || self.pen.drawing || self.mask_transform.is_some()
+                || self.layer_drag.is_some() || self.clip_drag.is_some() || self.key_drag.is_some()
+            {
+                self.status="Finish the current composition edit before closing its tab".into();
                 return;
             }
+            if !self.flush_fields(){return;}
+            if self.ux.open_comps.len()==1 {
+                self.ux.comp_frames.insert(id.into(),self.frame);
+                self.deselect_layers();
+                self.reset_comp_view_boundary();
+                self.layer_drag=None;
+                self.clip_drag=None;
+                self.key_drag=None;
+                self.layer_marquee=None;
+                self.timeline_scrub=false;
+                self.alpha.item_view=false;
+                if self.alpha.item_layer.take().is_some(){
+                    if let Some(cancel)=self.alpha.item_cancel.take(){cancel.store(true,std::sync::atomic::Ordering::Release);}
+                    self.alpha.item_pending=None;
+                    self.alpha.item_pending_key=None;
+                    self.alpha.item_key=None;
+                    self.alpha.item_texture=None;
+                    let preview=self.native_item_preview.take();
+                    self.release_native_preview(preview);
+                }
+                self.alpha.project_canvas_drop=None;
+                self.alpha.item_canvas_drop=None;
+                self.ux.viewer_rect=None;
+                self.ux.viewer_layer=None;
+                self.ux.timeline_ruler=None;
+                self.ux.timeline_layer=None;
+                self.timeline_drop=Rect::NOTHING;
+                // Only UI state changes; document identity, revision, saved
+                // baseline, all compositions/assets and Undo remain intact.
+                self.ux.open_comps.clear();
+                self.ux.comp_tabs_suspended=true;
+                self.status="Composition tab closed · double-click a composition in Project to reopen".into();
+                return;
+            }
+            let next=self.ux.open_comps[if index>0 {index-1}else{1}].clone();
+            self.open_authored_comp(&next);
+            if self.session.document().composition().id!=next{return;}
         }
-        self.ux.open_comps.retain(|open| open != id);
+        self.ux.open_comps.retain(|open|open!=id);
+        self.status="Composition tab closed · composition stays in Project".into();
     }
     fn composition_tabs(&mut self, ui: &mut egui::Ui) {
         self.sync_comp_tabs();
@@ -1469,8 +1819,7 @@ impl Studio {
                                     {
                                         switch = Some(id.clone());
                                     }
-                                    if self.ux.open_comps.len() > 1
-                                        && ui
+                                    if ui
                                             .small_button("×")
                                             .on_hover_text(
                                                 "Close tab · composition stays in Project",
@@ -1492,11 +1841,28 @@ impl Studio {
                 });
             });
         if let Some(id) = switch {
-            self.activate_comp(&id);
-            self.alpha.item_view = false;
+            self.open_authored_comp(&id);
         }
         if let Some(id) = close {
             self.close_comp_tab(&id);
+        }
+    }
+    /// Explicit timeline/tab/project opens reveal the authored composition
+    /// rather than inheriting an unrelated Item/Node viewer route.
+    pub(super) fn open_authored_comp(&mut self,id:&str) {
+        self.activate_comp(id);
+        if self.composition_tab_suspended() || self.session.document().composition().id!=id {return;}
+        self.alpha.item_view=false;
+        self.alpha.item_layer=None;
+        self.ux.viewer_focus="Timeline".into();
+        self.ux.prefs.hidden_panels.remove("Composition");
+        if self.smart_viewer_is_node() {
+            self.ux.prefs.smart_viewer_mode=ux::SmartViewerMode::Timeline;
+        }
+        let doc=self.session.document();
+        if !doc.composition().layers.iter().any(|l|l.scene_3d)
+            && doc.composition().layers.iter().any(|l|l.source.as_ref().is_some_and(|source|aetherflow_headless::text::source(doc,source).is_some())) {
+            self.authoring.views.enabled=false;
         }
     }
     pub(super) fn activate_comp(&mut self, id: &str) {
@@ -1510,10 +1876,16 @@ impl Studio {
             return;
         }
         self.sync_comp_tabs();
-        let previous = self.session.snapshot().document.composition().id.clone();
-        self.ux.comp_frames.insert(previous, self.frame);
+        let previous = self.session.document().composition().id.clone();
+        let was_suspended=self.composition_tab_suspended();
+        if !was_suspended {self.ux.comp_frames.insert(previous.clone(), self.frame);}
         match self.session.activate(id) {
             Ok(()) => {
+                if previous!=id || was_suspended {
+                    self.reset_comp_view_boundary();
+                }
+                if was_suspended {self.alpha.item_view=false;}
+                self.ux.comp_tabs_suspended=false;
                 if !self.ux.open_comps.iter().any(|open| open == id) {
                     self.ux.open_comps.push(id.into());
                 }
@@ -1562,68 +1934,140 @@ impl Studio {
         if !self.flush_fields() {
             return;
         }
-        let mut doc = self.session.snapshot().document;
-        let mut errors = vec![];
-        let mut count = 0;
-        let mut imported = std::collections::BTreeSet::new();
-        for path in paths {
-            let id = editor::unique_layer_id(&doc);
-            match aetherflow_headless::media::import(
-                &path,
-                &aetherflow_headless::media::media_directory(&self.path),
-                id,
-            ) {
-                Ok(item) => {
-                    self.project_selection = item.id.clone();
-                    imported.insert(item.id.clone());
-                    doc.assets.push(item);
-                    count += 1;
+        if paths.is_empty() {
+            return;
+        }
+        if self.ux.media_import.is_some() {
+            self.status = "An import is already preparing. Wait before dropping another batch.".into();
+            return;
+        }
+        let session = self.session.session_id();
+        let directory = aetherflow_headless::media::media_directory(&self.path);
+        let assumption_active=aetherflow_headless::assumed_input::active(self.session.document());
+        let names: Vec<_> = paths.iter().map(|p| p.file_name().unwrap_or_default().to_string_lossy().into_owned()).collect();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let progress = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let worker_progress = progress.clone();
+        let spawned = std::thread::Builder::new().name("media-import".into()).spawn(move || {
+            let mut items = Vec::new();
+            let mut errors = Vec::new();
+            for path in paths {
+                match aetherflow_headless::media::PreparedImport::prepare_with_input_color(&path,&directory,assumption_active) {
+                    Ok(item) => items.push(item),
+                    Err(e) => errors.push(format!("{}: {e}", path.file_name().unwrap_or_default().to_string_lossy())),
                 }
-                Err(e) => errors.push(format!(
-                    "{}: {e}",
-                    path.file_name().unwrap_or_default().to_string_lossy()
-                )),
+                worker_progress.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+            if let Err(unsent) = sender.send((items, errors)) {
+                discard_managed_import(unsent.0.0);
+            }
+        });
+        if let Err(error) = spawned {
+            self.status = format!("Could not start media import: {error}");
+            return;
+        }
+        self.status = format!("Preparing {} project items in the background…", names.len());
+        self.ux.media_import = Some(PendingMediaImport {
+            session,
+            project_path: self.path.clone(),
+            folder: self.alpha.project_folder_filter.clone(),
+            names, progress, receiver, ready: None,
+        });
+    }
+
+    pub(super) fn poll_media_import(&mut self, ctx: &egui::Context) {
+        let Some(mut pending) = self.ux.media_import.take() else { return; };
+        if pending.ready.is_none() {
+            match pending.receiver.try_recv() {
+                Ok(result) => pending.ready = Some(result),
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    self.ux.media_import = Some(pending);
+                    ctx.request_repaint_after(std::time::Duration::from_millis(100));
+                    return;
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.status = "Media import stopped unexpectedly.".into();
+                    return;
+                }
             }
         }
-        if count > 0 {
-            editor::feature(&mut doc, "project-items.v1");
-            editor::feature(&mut doc, "media-sources.v1");
+        if self.session.session_id() != pending.session || self.path != pending.project_path {
+            discard_managed_import(pending.ready.take().unwrap().0);
+            return;
+        }
+        if self.dialog_open() || !self.flush_fields() {
+            self.ux.media_import = Some(pending);
+            ctx.request_repaint_after(std::time::Duration::from_millis(250));
+            return;
+        }
+        let (items, mut errors) = pending.ready.take().unwrap();
+        let mut doc = self.session.snapshot().document;
+        let mut imported = std::collections::BTreeSet::new();
+        let mut selectable = std::collections::BTreeSet::new();
+        let mut installed = Vec::new();
+        for item in items {
+            match item.install(&doc) {
+                Ok((next,main,asset_ids)) => {
+                    doc=next;
+                    if let Some(notice)=aetherflow_headless::assumed_input::import_notice(&doc,&main){errors.push(notice);}
+                    selectable.insert(main.clone());
+                    imported.extend(asset_ids);
+                    installed.push(item);
+                }
+                Err(error) => {
+                    errors.push(error.to_string());
+                    item.discard();
+                }
+            }
+        }
+        let mut count=installed.len();
+        if count>0 {
             if let Ok(mut folders) = project_folders(&doc) {
-                if folders
-                    .folders
-                    .iter()
-                    .any(|f| f.id == self.alpha.project_folder_filter)
-                {
+                if folders.folders.iter().any(|f| f.id == pending.folder) {
                     for id in &imported {
-                        folders
-                            .memberships
-                            .insert(id.clone(), self.alpha.project_folder_filter.clone());
+                        folders.memberships.insert(id.clone(), pending.folder.clone());
                     }
                     let _ = store_project_folders(&mut doc, &folders);
                 }
             }
+            let revision=self.session.revision();
             self.replace_project(doc);
-            self.ux.project_selected = imported;
+            if self.session.revision() == revision {
+                errors.push(format!("Import was not committed: {}",self.status));
+                discard_managed_import(installed);
+                count=0;
+            } else {
+                for item in installed { item.commit(); }
+                self.ux.project_selected=selectable.clone();
+                if let Some(id)=selectable.last() { self.project_selection=id.clone(); }
+            }
         }
         self.status = if errors.is_empty() {
-            format!("Imported {count} project items. Select an item and Add to composition.")
+            format!("Imported {count} files and their project items. Select an item and Add to composition.")
         } else {
             format!("Imported {count}; {}", errors.join(" · "))
         };
     }
     pub(super) fn edit_item(&mut self) {
-        let doc = self.session.snapshot().document;
+        let snapshot=self.session.snapshot();let doc = snapshot.document;
         if let Some(item) = doc.assets.iter().find(|a| a.id == self.project_selection) {
             self.item_editor = Some(ItemDraft {
+                session:snapshot.session_id,revision:snapshot.revision,
                 id: item.id.clone(),
                 name: item.name.clone(),
                 size: item.size,
-                color: solid_color_to_srgb(item.color_linear),
+                color: item.color_linear.map(|value| value as f32),
                 original_color: item.color_linear,
                 lock_aspect: true,
                 error: String::new(),
             });
         }
+    }
+    pub(super)fn edit_selected_solid_source(&mut self){
+        if !self.flush_fields(){return;}
+        let ids=self.selected_ids();let doc=self.session.snapshot().document;
+        let source=if ids.len()==1{doc.composition().layers.iter().find(|l|ids.contains(&l.id)&&!l.scene_3d).and_then(|l|l.source.as_ref()).and_then(|id|doc.assets.iter().find(|a|&a.id==id&&a.kind=="solid"&&a.primitive.is_none()&&a.shape.is_none()&&a.path.is_none()&&a.path_geometry.is_none())).map(|a|a.id.clone())}else{None};
+        if let Some(source)=source{self.project_selection=source;self.edit_item();}else{self.status="Select one native Solid layer with an editable Solid source.".into();}
     }
     pub(super) fn make_source(&mut self) {
         if !self.flush_fields() {
@@ -1666,11 +2110,12 @@ impl Studio {
         let Some(mut draft) = self.item_editor.take() else {
             return;
         };
-        let mut doc = self.session.snapshot().document;
+        let snapshot=self.session.snapshot();if snapshot.session_id!=draft.session||snapshot.revision!=draft.revision{self.status="Project changed; reopen Solid Settings to edit the current source.".into();return;}
+        let mut doc = snapshot.document;
         let Some(item) = doc.assets.iter().find(|item| item.id == draft.id) else {
             return;
         };
-        let solid = item.kind == "solid";
+        let solid = matches!(item.kind.as_str(), "solid" | "shape");
         let comp = doc.composition();
         let comp_size = [f64::from(comp.width), f64::from(comp.height)];
         let modal = egui::Modal::new(egui::Id::new("project_item_editor")).show(ctx, |ui| {
@@ -1683,7 +2128,7 @@ impl Studio {
                     &mut draft.lock_aspect,
                     comp_size,
                 );
-                ui.small("Changes apply to every layer using this solid.");
+                ui.small("Changes apply to every layer using this source.");
             } else {
                 ui.heading("Project Item");
                 ui.text_edit_singleline(&mut draft.name);
@@ -1694,7 +2139,7 @@ impl Studio {
             if !draft.error.is_empty() {
                 ui.colored_label(Color32::LIGHT_RED, &draft.error);
             }
-            settings_dialog_actions(ui)
+            settings_dialog_actions(ui,true)
         });
         let (confirm, cancel) = modal.inner;
         if confirm {
@@ -1704,10 +2149,10 @@ impl Studio {
                 .unwrap()
                 .name = draft.name.trim().to_owned();
             let result = if solid {
-                let color = if solid_color_to_srgb(draft.original_color) == draft.color {
+                let color = if draft.original_color.map(|value| value as f32) == draft.color {
                     draft.original_color
                 } else {
-                    solid_color_to_linear(draft.color)
+                    draft.color.map(f64::from)
                 };
                 editor::visual_item(&doc, &draft.id, draft.size, color)
             } else {
@@ -1725,7 +2170,18 @@ impl Studio {
             self.item_editor = Some(draft);
         }
     }
-    fn project_item_response(
+    fn reveal_project_layer(&mut self, id: &str) {
+        let snapshot = self.session.snapshot();
+        if let Some(comp) = snapshot.document.compositions.iter().find(|c| c.layers.iter().any(|l| l.id == id)) {
+            if comp.id != snapshot.document.composition().id {
+                self.activate_comp(&comp.id);
+            }
+            self.alpha.item_view = false;
+            self.select_layer(id);
+            self.project_selection = id.into();
+        }
+    }
+    pub(super) fn project_item_response(
         &mut self,
         ui: &mut egui::Ui,
         response: &egui::Response,
@@ -1779,6 +2235,8 @@ impl Studio {
                             })
                             .map(|(id, _, _)| id.clone());
                         if pos.distance(d.origin) > 4. && !self.dialog_open() {
+                            let ids=self.project_drag_ids(&d.id);
+                            if self.queue_assistant_project_image_drop(ui.ctx(),pos,ids){continue;}
                             if let Some(folder) = folder {
                                 if self.flush_fields() {
                                     let fresh = self.session.snapshot().document;
@@ -1806,6 +2264,7 @@ impl Studio {
                                 continue;
                             }
                         }
+                        if self.composition_tab_suspended(){continue;}
                         if pos.distance(d.origin) > 4.
                             && self.authoring.nodes.open
                             && !self.ux.prefs.hidden_panels.contains("Node Editor")
@@ -1851,6 +2310,13 @@ impl Studio {
             let doc = self.session.snapshot().document;
             let folders = project_folders(&doc).unwrap_or_default();
             let folder = folders.folders.iter().find(|folder| folder.id == id);
+            if folders.layer_items.contains(id) {
+                if ui.button("Reveal in Timeline").clicked() {
+                    self.reveal_project_layer(id);
+                    ui.close();
+                }
+                return;
+            }
             let comp = doc.compositions.iter().find(|comp| comp.id == id);
             let asset = doc.assets.iter().find(|asset| asset.id == id);
             let name = folder
@@ -1897,8 +2363,7 @@ impl Studio {
                     match editor::composition_from_item(&self.session.snapshot().document, id) {
                         Ok((next, composition)) => {
                             self.replace_project(next);
-                            self.activate_comp(&composition);
-                            self.alpha.item_view = false;
+                            self.open_authored_comp(&composition);
                         }
                         Err(e) => self.status = e.to_string(),
                     }
@@ -1917,11 +2382,25 @@ impl Studio {
                 ui.close();
             }
             if composition && ui.button("Open composition").clicked() {
-                self.activate_comp(id);
-                self.alpha.item_view = false;
+                self.open_authored_comp(id);
                 ui.close();
             }
             if let Some(path) = path {
+                if self.session.snapshot().document.assets.iter().find(|a|a.id==id).is_some_and(aetherflow_headless::media_relink::eligible){
+                    if ui.button(if self.ux.media_relink.offline(id){"Locate Missing File…"}else{"Relink File…"}).clicked(){
+                        self.locate_project_media(id,ui.ctx());ui.close();
+                    }
+                }
+                if aetherflow_headless::provenance::supported_render(std::path::Path::new(path)) {
+                    if ui.button("Open Source Composition…").on_hover_text("Read a local AetherFlow render link; does not import or overwrite this project.").clicked() {
+                        self.open_source_from_render(std::path::Path::new(path),false,ui.ctx());
+                        ui.close();
+                    }
+                    if ui.button("Relink Source Project and Open…").clicked() {
+                        self.open_source_from_render(std::path::Path::new(path),true,ui.ctx());
+                        ui.close();
+                    }
+                }
                 if ui.button("Reveal in Finder").clicked() {
                     self.status = match std::process::Command::new("/usr/bin/open")
                         .arg("-R")
@@ -1966,7 +2445,9 @@ impl Studio {
             egui::Order::Tooltip,
             egui::Id::new("project-drag-feedback"),
         ));
-        let target = if self.authoring.nodes.open
+        let target = if self.attachment_drop_matches(ui.ctx(),point,true) {
+            "Attach image to Creative Assistant".to_owned()
+        } else if self.authoring.nodes.open
             && self
                 .authoring
                 .nodes
@@ -2197,10 +2678,152 @@ impl Studio {
         self.replace_project(next);
         self.status = "Project item organized".into();
     }
+    // Filing belongs to the creation transaction. Reveal the new item's actual
+    // destination without selecting it or resetting unrelated Project filters.
+    pub(super) fn reveal_new_project_item(&mut self, before: &Document) {
+        let doc = self.session.document();
+        use aetherflow_headless::project_folders::PROJECT_BROWSER_EXTENSION as KEY;
+        if doc.extensions.get(KEY) == before.extensions.get(KEY) {
+            return;
+        }
+        let Ok(folders) = project_folders(doc) else { return };
+        let old = project_folders(before).unwrap_or_default();
+        let new = |id: &&String| folders.memberships.contains_key(*id)
+            && !old.memberships.contains_key(*id);
+        let source = doc.assets.iter().rev().filter(|a| a.path.is_none())
+            .map(|a| &a.id).filter(new)
+            .find(|id| !before.assets.iter().any(|a| &a.id == *id));
+        let shortcut = doc.composition().layer_order.iter().rev().filter(new)
+            .find(|id| folders.layer_items.contains(*id) && !old.layer_items.contains(*id));
+        let Some(id) = source.or(shortcut) else { return };
+        let mut parent = folders.memberships.get(id);
+        while let Some(folder) = parent {
+            self.ux.closed_folders.remove(folder);
+            parent = folders.folders.iter().find(|f| &f.id == folder).and_then(|f| f.parent.as_ref());
+        }
+        self.ux.reveal_generated = Some((self.session.session_id(), id.clone()));
+    }
     pub(super) fn project_contents(&mut self, ui: &mut egui::Ui, doc: &Document) {
-        self.project_preview_header(ui, doc);
-        self.ux.project_rect = Some(ui.max_rect());
+        // The footer owns a fixed strip at the panel bottom. Only the body
+        // scrolls; resizing or selecting a different item cannot displace it.
+        let rect = ui.available_rect_before_wrap();
+        let footer_height = 25.0_f32.min(rect.height().max(0.));
+        let footer = Rect::from_min_max(egui::pos2(rect.left(), rect.bottom() - footer_height), rect.max);
+        let body = Rect::from_min_max(rect.min, egui::pos2(rect.right(), footer.top()));
+        let mut body_ui = ui.new_child(egui::UiBuilder::new().id_salt("project-body").max_rect(body).layout(egui::Layout::top_down(egui::Align::Min)));
+        body_ui.set_clip_rect(body.intersect(ui.clip_rect()));
+        self.project_body(&mut body_ui, doc);
+        let mut footer_ui = ui.new_child(egui::UiBuilder::new().id_salt("project-footer").max_rect(footer).layout(egui::Layout::top_down(egui::Align::Min)));
+        footer_ui.set_clip_rect(footer.intersect(ui.clip_rect()));
+        footer_ui.painter().hline(footer.x_range(), footer.top(), egui::Stroke::new(1., Color32::from_gray(53)));
+        footer_ui.add_space(3.);
+        self.project_footer(&mut footer_ui);
+        self.ux.project_rect = Some(rect);
         self.ux.project_layer = Some(ui.layer_id());
+        #[cfg(test)]
+        ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("project-footer-test"), (rect, footer, footer_ui.min_rect())));
+        ui.allocate_rect(rect, egui::Sense::hover());
+    }
+    fn project_body(&mut self, ui: &mut egui::Ui, doc: &Document) {
+        if let Some(pending) = self.ux.media_import.as_ref().filter(|p| p.project_path == self.path && p.session == self.session.session_id()) {
+            let done = pending.progress.load(std::sync::atomic::Ordering::Relaxed);
+            ui.small(format!("Preparing footage · {done}/{}", pending.names.len()));
+            for name in pending.names.iter().take(4) {
+                ui.add_enabled(false, egui::Label::new(name));
+            }
+            if pending.names.len() > 4 {
+                ui.small(format!("…and {} more", pending.names.len() - 4));
+            }
+        }
+        self.media_relink_status(ui,doc);
+        self.project_preview_header(ui, doc);
+        // Proxy controls are properties of the selected footage, not the footer.
+        if let Some(item) = doc.assets.iter().find(|a| a.id == self.project_selection) {
+            if matches!(item.kind.as_str(), "audio" | "video") {
+                let original = aetherflow_headless::editorial_media::inspect_proxy(&doc, &item.id);
+                if let Err(error) = &original {
+                    ui.small(error);
+                }
+                let original = original.ok().flatten();
+                let label = original
+                    .as_ref()
+                    .and_then(|status| {
+                        doc.assets
+                            .iter()
+                            .find(|asset| asset.id == status.original_id)
+                    })
+                    .map_or("Link original for this proxy", |asset| asset.name.as_str());
+                let mut change = None;
+                egui::ComboBox::from_id_salt(("project-proxy-original", &item.id))
+                    .selected_text(label)
+                    .show_ui(ui, |ui| {
+                        if original.is_some()
+                            && ui.selectable_label(false, "Remove original link").clicked()
+                        {
+                            change = Some(None);
+                        }
+                        for asset in doc
+                            .assets
+                            .iter()
+                            .filter(|asset| asset.id != item.id && asset.kind == item.kind)
+                        {
+                            let linked = original
+                                .as_ref()
+                                .is_some_and(|status| status.original_id == asset.id);
+                            if ui.selectable_label(linked, &asset.name).clicked() && !linked {
+                                change = Some(Some(asset.id.clone()));
+                            }
+                        }
+                    });
+                if let Some(status) = original {
+                    use aetherflow_headless::editorial_media::OriginalAvailability;
+                    if status.availability == OriginalAvailability::LocalFile {
+                        let ctx = ui.ctx().clone();
+                        if self.proxy_verification.is_some() {
+                            if ui.small_button("Cancel original verification").clicked() {
+                                self.proxy_verification.take();
+                                self.status = "Original verification cancelled.".into();
+                            }
+                        } else {
+                            ui.menu_button("Verify original for final output…", |ui| {
+                                ui.label("Confirm that time zero refers to the same moment in both files.");
+                                ui.small("Studio checks file hashes, track spans, and frame rate. It does not infer editorial alignment.");
+                                if ui.button("Confirm alignment and verify").clicked() {
+                                    self.verify_linked_original(item.id.clone(), &ctx);
+                                    ui.close();
+                                }
+                            });
+                        }
+                    }
+
+                    ui.small(match status.availability {
+                        OriginalAvailability::LocalFile => {
+                            "Original file present · conform still required for final delivery"
+                        }
+                        OriginalAvailability::MissingAsset => {
+                            "Linked original is missing from the project"
+                        }
+                        OriginalAvailability::UnavailablePath => {
+                            "Linked original file is unavailable"
+                        }
+                        OriginalAvailability::Incompatible => {
+                            "Linked original no longer matches the source requirements"
+                        }
+                    });
+                }
+                if let Some(original) = change.filter(|_| self.flush_fields()) {
+                    let command = Command::SetEditorialProxyOriginal {
+                        proxy: item.id.clone(),
+                        original,
+                    };
+                    self.status = match self.session.apply(self.session.revision(), &[command]) {
+                        Ok(_) => "Editorial source link updated".into(),
+                        Err(error) => error.to_string(),
+                    };
+                }
+            }
+        }
+
         self.alpha.project_folder_targets.clear();
         let folders = match project_folders(doc) {
             Ok(folders) => folders,
@@ -2243,6 +2866,7 @@ impl Studio {
                         "Audio",
                         "Vectors",
                         "3D",
+                        "Shapes",
                         "Solids",
                     ] {
                         let value = if filter == "All items" { "" } else { filter };
@@ -2251,7 +2875,7 @@ impl Studio {
                 });
             ui.small(format!(
                 "{} items",
-                doc.compositions.len() + doc.assets.len()
+                doc.compositions.len() + doc.assets.len() + folders.layer_items.len()
             ));
         });
         ui.separator();
@@ -2304,6 +2928,26 @@ impl Studio {
                 composition: false,
             });
         }
+        for layer in doc.compositions.iter().flat_map(|c| &c.layers).filter(|l| folders.layer_items.contains(&l.id)) {
+            let kind = if layer.source.as_ref().is_some_and(|id| aetherflow_headless::text::source(doc, id).is_some()) {
+                "text"
+            } else if layer.shape.is_some() {
+                "shape"
+            } else {
+                layer.kind.as_str()
+            };
+            rows.push(ProjectRow {
+                depth: 0,
+                id: layer.id.clone(),
+                name: layer.name.clone(),
+                kind: kind.into(),
+                size: layer.size,
+                duration: None,
+                uses: 1,
+                path: None,
+                composition: false,
+            });
+        }
         let search = self.alpha.project_search.trim().to_lowercase();
         rows.retain(|row| {
             let matches_search = search.is_empty()
@@ -2312,12 +2956,13 @@ impl Studio {
                 || row.id.to_lowercase().contains(&search);
             let matches_filter = match self.alpha.project_filter.as_str() {
                 "Compositions" => row.composition,
-                "Footage" => !row.composition && row.kind != "solid",
+                "Footage" => !row.composition && !matches!(row.kind.as_str(), "solid" | "shape"),
                 "Images" => row.kind == "image",
                 "Video" => row.kind == "video",
                 "Audio" => row.kind == "audio",
                 "Vectors" => row.kind == "vector",
                 "3D" => row.kind == "mesh",
+                "Shapes" => row.kind == "shape",
                 "Solids" => row.kind == "solid",
                 _ => true,
             };
@@ -2402,7 +3047,7 @@ impl Studio {
                 }
             }
         }
-        let project_rows_height = (ui.available_height() - 64.).max(60.);
+        let project_rows_height = ui.available_height().max(0.);
         egui::ScrollArea::vertical()
             .max_height(project_rows_height)
             .auto_shrink([false, false])
@@ -2411,8 +3056,13 @@ impl Studio {
                 let mut item_responses = Vec::new();
                 for (index, row) in rows.iter().enumerate() {
                     let folder = row.kind == "folder";
+                    let linked_layer = folders.layer_items.contains(&row.id);
                     let (rect, response) = ui
                         .allocate_exact_size(Vec2::new(width, 24.), egui::Sense::click_and_drag());
+                    if self.ux.reveal_generated.as_ref().is_some_and(|(session,id)|*session==self.session.session_id() && id==&row.id){
+                        ui.scroll_to_rect(rect,None);
+                        self.ux.reveal_generated=None;
+                    }
                     let selected = self.ux.project_selected.contains(&row.id)
                         || self.project_selection == row.id;
                     let fill = if selected {
@@ -2502,6 +3152,7 @@ impl Studio {
                             "vector" => icons::Icon::Vector,
                             "mesh" => icons::Icon::Cube,
                             "shape" => icons::Icon::Ellipse,
+                            "camera" => icons::Icon::Camera,
                             _ => icons::Icon::Solid,
                         }
                     };
@@ -2559,9 +3210,9 @@ impl Studio {
                             .text(
                                 text_rect.left_center(),
                                 egui::Align2::LEFT_CENTER,
-                                &row.name,
+                                if self.ux.media_relink.offline(&row.id){format!("[Offline] {}",row.name)}else{row.name.clone()},
                                 egui::FontId::proportional(11.),
-                                Color32::from_gray(218),
+                                if self.ux.media_relink.offline(&row.id){Color32::LIGHT_RED}else{Color32::from_gray(218)},
                             );
                     }
                     ui.painter().text(
@@ -2605,24 +3256,33 @@ impl Studio {
                         && response.interact_pointer_pos().is_some_and(|p| {
                             p.x >= rect.left() + 19. + indent && p.x <= rect.left() + 37. + indent
                         });
-                    if (icon_clicked || response.double_clicked()) && !folder {
+                    // Egui may classify a quick close-tab then double-click
+                    // on another row as a triple click (it carries the prior
+                    // click time across widgets). Both are explicit opens.
+                    if (icon_clicked || response.double_clicked()
+                        || (row.composition && response.triple_clicked())) && !folder {
                         self.ux.project_rename = None;
                         self.project_selection = row.id.clone();
                         if row.composition {
-                            self.activate_comp(&row.id);
-                            self.alpha.item_view = false;
+                            self.open_authored_comp(&row.id);
+                        } else if linked_layer {
+                            self.reveal_project_layer(&row.id);
                         } else {
                             self.open_source_view();
                         }
                     }
-                    response.on_hover_text(format!(
+                    if linked_layer {
+                        response.on_hover_text("Double-click to reveal this layer in its composition");
+                    } else {
+                        response.on_hover_text(format!(
                         "{}\n{} · {} × {} · {} instances",
                         row.name,
                         row.type_name(),
                         row.size[0],
                         row.size[1],
                         row.uses
-                    ));
+                        ));
+                    }
                 }
                 for (response, id, path) in item_responses {
                     self.project_item_response(ui, &response, &id, path.as_deref());
@@ -2642,26 +3302,6 @@ impl Studio {
                     self.project_selection.clear();
                 }
             });
-        ui.separator();
-        self.project_footer(ui);
-        let selected = doc.assets.iter().find(|a| a.id == self.project_selection);
-        let comp = doc
-            .compositions
-            .iter()
-            .find(|c| c.id == self.project_selection);
-        if let Some(item) = selected {
-            ui.small(format!(
-                "{} × {} · {}",
-                item.size[0], item.size[1], item.kind
-            ));
-        } else if let Some(comp) = comp {
-            ui.small(format!(
-                "{} × {} · {:.2} fps",
-                comp.width,
-                comp.height,
-                comp.fps.seconds()
-            ));
-        }
     }
 
     pub(super) fn object_controls(&mut self, ui: &mut egui::Ui) {
@@ -2691,6 +3331,72 @@ impl Studio {
                         .unwrap()
                         .zoom = zoom;
                     self.replace_project(next);
+                }
+            });
+            use aetherflow_headless::scene_render_settings::{self as rs,CameraDepthOfField,DepthOfFieldMethod};
+            let settings=doc.composition().render_engine;
+            let legacy=camera.depth_of_field.is_none();
+            let mut lens=camera.depth_of_field.unwrap_or_else(||CameraDepthOfField::from_legacy(settings.final_render.lens));
+            let old_lens=lens;
+            // Method choice remains editable even when the previous physical
+            // lens is engine-inactive. The chosen state is not auto-mutated.
+            let mut method=lens.method;
+            icons::property_row(ui,"DOF Method",|ui|{
+                let shown=egui::ComboBox::from_id_salt(("camera-dof-method",&layer.id)).selected_text(method.label()).show_ui(ui,|ui|{
+                    for choice in [DepthOfFieldMethod::PhysicalAperture,DepthOfFieldMethod::HardwareDepthBlur]{
+                        let label=if settings.engine.supports(choice.capability()){choice.label().to_owned()}else{format!("{} (inactive in Fast Raster)",choice.label())};
+                        let item=ui.selectable_value(&mut method,choice,label);
+                        #[cfg(test)] ui.data_mut(|d|d.insert_temp(egui::Id::new(("camera-dof-method-option",choice.label())),item.rect));
+                        #[cfg(not(test))] let _=item;
+                    }
+                });
+                #[cfg(test)] ui.data_mut(|d|d.insert_temp(egui::Id::new("camera-dof-method-test"),shown.response.rect));
+                #[cfg(not(test))] let _=shown;
+            });
+            if method!=lens.method{
+                self.apply(vec![Command::CreativeCameraDofMethod{composition:doc.composition().id.clone(),layer:layer.id.clone(),method}]);
+                return;
+            }
+            let supported=settings.engine.supports(lens.method.capability());
+            if !supported{ui.small("Physical Aperture is inactive in Fast Raster; camera settings are preserved. Choose Hardware Depth Blur for the supported approximate lens.");}
+            if lens.method==DepthOfFieldMethod::HardwareDepthBlur{
+                ui.small("Approximate GPU depth-map blur of the fully lit opaque 3D view in Preview and Final; maximum 24 rendered pixels of circle-of-confusion plus overscan. Supports AO, traced reflections and ordinary diffuse GI including their reconstruction. Hidden geometry, transparency, refraction, subsurface and wavefront/banded GI are not reconstructed; unsupported scenes require Physical Aperture.");
+            }
+            ui.add_enabled_ui(supported,|ui|{
+                let toggle=ui.checkbox(&mut lens.enabled,"Depth of field");
+                #[cfg(test)] ui.data_mut(|d|d.insert_temp(egui::Id::new("camera-dof-toggle-test"),toggle.rect));
+                if toggle.changed(){
+                    let mut next=self.session.snapshot().document;
+                    editor::feature(&mut next,rs::CAMERA_DOF_FEATURE);
+                    next.composition_mut().layers.iter_mut().find(|l|l.id==layer.id).unwrap().camera.as_mut().unwrap().depth_of_field=Some(lens);
+                    self.replace_project(next);
+                    return;
+                }
+                if lens.enabled{
+                    if legacy{
+                        ui.small("Inherited legacy lens. Editing makes this camera the owner; other cameras retain their existing settings.");
+                        if ui.button("Use camera-specific lens").clicked(){
+                            let mut next=self.session.snapshot().document;
+                            editor::feature(&mut next,rs::CAMERA_DOF_FEATURE);
+                            next.composition_mut().layers.iter_mut().find(|l|l.id==layer.id).unwrap().camera.as_mut().unwrap().depth_of_field=Some(lens);
+                            self.replace_project(next);return;
+                        }
+                    }
+                    for (property,label) in [(rs::CAMERA_DOF_PROPERTIES[0],"Aperture radius / Blur"),(rs::CAMERA_DOF_PROPERTIES[1],"Focus distance")] {
+                        let mut value=if legacy{lens.base(property).unwrap()}else{evaluate::value(&layer,property,self.time()).ok().and_then(|v|v.as_f64()).unwrap_or(lens.base(property).unwrap())};
+                        let edited=compact_transform_row_with_leading(ui,label,|ui|{
+                            if !legacy{self.transform_key_controls(ui,&layer,property);}
+                        },|ui|ui.add_sized([64.,18.],icons::Number::new(&mut value).range(rs::camera_dof_bounds(property).unwrap()).speed(1.)).changed());
+                        if edited {
+                            if legacy{lens.set(property,value);}else{self.apply(vec![editor::property(&layer,property,serde_json::json!(value),self.time(),false)]);}
+                        }
+                    }
+                    ui.small(if lens.method==DepthOfFieldMethod::PhysicalAperture{"Scene units. Larger aperture increases real out-of-focus blur; focus distance is measured along the camera axis."}else{"Scene units. Blur is derived from the native depth buffer and camera focus; hardware mode does not trace additional aperture positions."});
+                    if legacy&&lens!=old_lens{
+                        let mut next=self.session.snapshot().document;editor::feature(&mut next,rs::CAMERA_DOF_FEATURE);
+                        next.composition_mut().layers.iter_mut().find(|l|l.id==layer.id).unwrap().camera.as_mut().unwrap().depth_of_field=Some(lens);
+                        self.replace_project(next);
+                    }
                 }
             });
         } else {
@@ -2816,7 +3522,50 @@ impl Studio {
                                 aetherflow_headless::scene_lights::Kind::Point,
                                 "Point",
                             );
+                            ui.selectable_value(&mut next.kind, aetherflow_headless::scene_lights::Kind::Spot, "Spotlight");
+                            ui.selectable_value(&mut next.kind,aetherflow_headless::scene_lights::Kind::Area,"Area");
+                            ui.selectable_value(&mut next.kind,aetherflow_headless::scene_lights::Kind::Ambient,"Ambient");
                         });
+                    let ambient=next.kind==aetherflow_headless::scene_lights::Kind::Ambient;
+                    if ambient {
+                        next.shadows=false;next.softness=0.;next.shadow_samples=1;
+                        ui.small("Constant diffuse fill. Position moves only the editor marker.");
+                    }
+                    let area=next.kind==aetherflow_headless::scene_lights::Kind::Area;
+                    if area {
+                        next.softness=0.;next.shadow_samples=1;
+                        ui.small("One-sided planar emitter · local −Z · Width/Height or shared size in world units. Transform Scale does not resize emitter.");
+                        use aetherflow_headless::scene_lights::AreaShape;
+                        let height_keyed=layer.tracks.iter().any(|t|t.property=="lightAreaHeight");
+                        icons::property_row(ui,"Shape",|ui|{
+                            let combo=egui::ComboBox::from_id_salt(("area-emitter-shape",&layer.id))
+                                .selected_text(match next.area_shape{AreaShape::Rectangle=>"Rectangle",AreaShape::Square=>"Square",AreaShape::Disk=>"Disk"})
+                                .show_ui(ui,|ui|{
+                                    ui.selectable_value(&mut next.area_shape,AreaShape::Rectangle,"Rectangle / Plane");
+                                    ui.add_enabled_ui(!height_keyed,|ui|{
+                                        let square=ui.selectable_value(&mut next.area_shape,AreaShape::Square,"Square");
+                                        let disk=ui.selectable_value(&mut next.area_shape,AreaShape::Disk,"Circle / Disk");
+                                        #[cfg(test)]
+                                        ui.ctx().data_mut(|d|{d.insert_temp(egui::Id::new("test-area-square"),square.rect);d.insert_temp(egui::Id::new("test-area-disk"),disk.rect);});
+                                    });
+                                });
+                            #[cfg(test)]
+                            ui.ctx().data_mut(|d|d.insert_temp(egui::Id::new("test-area-shape-combo"),combo.response.rect));
+                        });
+                        if height_keyed {ui.small("Remove independent Height keys before choosing a linked square or disk.");}
+                        if !next.area_shape.is_rectangle(){ui.small("One shared size; previous rectangular Height is retained if you switch back.");}
+                    } else {
+                        let defaults=aetherflow_headless::scene_lights::Source::default();
+                        next.area_width=defaults.area_width;next.area_height=defaults.area_height;next.area_shape=defaults.area_shape;
+                    }
+                    if next.kind != aetherflow_headless::scene_lights::Kind::Spot {
+                        next.cone_angle = aetherflow_headless::scene_lights::Source::default().cone_angle;
+                        next.cone_feather = 0.;
+                        next.barn_doors=Default::default();
+                    } else {
+                        ui.small("Aim with 3D rotation · local −Z");
+                        ui.checkbox(&mut next.barn_doors.enabled,"Barn doors").on_hover_text("Four independent local-axis cuts; off restores the circular cone without discarding animation.");
+                    }
                     let properties = ["lightRed", "lightGreen", "lightBlue"];
                     let time = self.time();
                     let mut color = properties
@@ -2888,7 +3637,10 @@ impl Studio {
                     {
                         if (1..=3).contains(&i)
                             || (i == 4
-                                && next.kind != aetherflow_headless::scene_lights::Kind::Point)
+                                && next.kind == aetherflow_headless::scene_lights::Kind::Directional)
+                            || (i == 4 && (area||ambient)) || ((7..=8).contains(&i) && !area) || (i==8 && !next.area_shape.is_rectangle())
+                            || (i>=9 && (next.kind!=aetherflow_headless::scene_lights::Kind::Spot || !next.barn_doors.enabled))
+                            || ((5..=6).contains(&i) && next.kind != aetherflow_headless::scene_lights::Kind::Spot)
                         {
                             continue;
                         }
@@ -2898,13 +3650,13 @@ impl Studio {
                             .unwrap();
                         let edited = compact_transform_row_with_leading(
                             ui,
-                            ["Intensity", "Red", "Green", "Blue", "Falloff distance"][i],
+                            if i==7 {match next.area_shape{aetherflow_headless::scene_lights::AreaShape::Square=>"Size",aetherflow_headless::scene_lights::AreaShape::Disk=>"Diameter",_=>"Width"}} else {["Intensity", "Red", "Green", "Blue", "Falloff distance", "Cone angle (°)", "Cone feather (%)","Width","Height","Barn door left (%)","Barn door right (%)","Barn door top (%)","Barn door bottom (%)","Barn door feather (°)"][i]},
                             |ui| self.transform_key_controls(ui, &layer, property),
                             |ui| {
                                 ui.add_sized(
                                     [64., 18.],
                                     icons::Number::new(&mut value)
-                                        .speed(if i == 4 { 1. } else { 0.01 })
+                                        .speed(if i == 4 || (7..=12).contains(&i) { 1. } else { 0.01 })
                                         .range(aetherflow_headless::scene_lights::bounds(i)),
                                 )
                                 .changed()
@@ -2920,10 +3672,11 @@ impl Studio {
                             )]);
                         }
                     }
-                    ui.checkbox(&mut next.shadows, "Opaque shadows");
+                    if !ambient {ui.checkbox(&mut next.shadows, "Opaque shadows");}
                     if next.shadows {
+                        if !area {
                         let before = next.softness;
-                        let point = next.kind == aetherflow_headless::scene_lights::Kind::Point;
+                        let point = next.kind != aetherflow_headless::scene_lights::Kind::Directional;
                         icons::property_row(
                             ui,
                             if point {
@@ -2950,6 +3703,7 @@ impl Studio {
                                 }
                             });
 
+                        }
                         icons::property_row(ui, "Shadow bias", |ui| {
                             ui.add(
                                 icons::Number::new(&mut next.bias)
@@ -2958,7 +3712,7 @@ impl Studio {
                             );
                         });
                         ui.small(
-                            "Opaque untextured mesh/text casters · max 4096 triangles per 3D group",
+                            "Opaque untextured casters · max 65,535 triangles per 3D group",
                         );
                     }
                     if &next != source {
@@ -2972,7 +3726,8 @@ impl Studio {
         if layer.camera.is_none() {
             ui.small("3D position offsets · X / Y / Z rotation and scale");
         }
-        if (layer.kind == "solid"
+        let direct_photo = aetherflow_headless::lighting::direct_photo(&doc, &layer);
+        if direct_photo || (layer.kind == "solid"
             && layer.shape.is_none()
             && layer.masks.is_empty()
             && layer.effects.iter().all(|e| !e.enabled)
@@ -2994,7 +3749,9 @@ impl Studio {
                 .show(ui, |ui| {
                     let existing = aetherflow_headless::lighting::surface(&doc, &layer.id);
                     let mut surface = existing.clone().unwrap_or_else(|| {
-                        if layer.kind == "solid" && !layer.source.as_ref().is_some_and(|id|doc.assets.iter().any(|a|&a.id==id && a.kind=="mesh")) {
+                        if direct_photo {
+                            aetherflow_headless::lighting::Surface { color: [1.; 3], ..Default::default() }
+                        } else if layer.kind == "solid" && !layer.source.as_ref().is_some_and(|id|doc.assets.iter().any(|a|&a.id==id && a.kind=="mesh")) {
                             let color=evaluate::material(&doc,&layer).1;
                             aetherflow_headless::lighting::Surface {color:[color[0],color[1],color[2]],specular:0.,..Default::default()}
                         } else if layer.extrusion.is_some() {
@@ -3006,7 +3763,9 @@ impl Studio {
                     surface.enabled = existing.as_ref().map_or(layer.kind=="solid" && layer.source.as_ref().is_none_or(|id|doc.assets.iter().any(|a|&a.id==id && a.kind=="solid")) && doc.composition().layers.iter().any(|l|l.light.is_some()),|s|s.enabled);
                     let mut light = aetherflow_headless::lighting::light(&doc);
                     let before = (surface.clone(), light.clone());
-                    ui.checkbox(&mut surface.enabled, "Use authored material");
+                    let shared=layer.material.is_some();
+                    if shared { ui.small("Shared material: edit color, maps and optical properties in Assigned Material."); }
+                    else { ui.checkbox(&mut surface.enabled, "Use authored material"); }
                     ui.add_enabled_ui(surface.enabled, |ui| {
                         if layer.source.as_ref().and_then(|id| doc.assets.iter().find(|a| &a.id == id)).is_some_and(|a| a.primitive.is_some()) {
                             ui.checkbox(&mut surface.smooth, "Smooth curved surfaces").on_hover_text("Smooth sphere and cylinder lighting; cylinder caps and cubes stay sharp. Does not add geometry.");
@@ -3014,7 +3773,12 @@ impl Studio {
                         if layer.source.as_ref().and_then(|id|doc.assets.iter().find(|a|&a.id==id)).is_some_and(|a|a.kind=="mesh" && a.primitive.is_none()) {
                             ui.checkbox(&mut surface.imported_normals,"Use imported normals").on_hover_text("Use OBJ corner normals. Faces without complete normal data remain flat. Does not generate missing normals.");
                         }
-                        if layer.source.as_ref().and_then(|id|doc.assets.iter().find(|a|&a.id==id)).is_some_and(|a|a.kind=="mesh") {
+                        if !shared {
+                        if direct_photo || layer.source.as_ref().and_then(|id|doc.assets.iter().find(|a|&a.id==id)).is_some_and(|a|a.kind=="mesh") {
+                            if direct_photo || existing.is_none() {
+                            if direct_photo {
+                                ui.small("Source image supplies color and shadow alpha. Color tints the photo.");
+                            } else {
                             icons::property_row(ui,"Base image",|ui| {
                                 let name=surface.texture.as_ref().and_then(|id|doc.assets.iter().find(|a|&a.id==id)).map_or("None",|a|a.name.as_str());
                                 egui::ComboBox::from_id_salt("material-base-image").selected_text(name).show_ui(ui,|ui| {
@@ -3022,6 +3786,7 @@ impl Studio {
                                     for image in doc.assets.iter().filter(|a|a.kind=="image") {ui.selectable_value(&mut surface.texture,Some(image.id.clone()),&image.name);}
                                 });
                             });
+                            }
                             let old_maps=surface.maps.clone();
                             for (label,value) in [("Normal map (+Y)",&mut surface.maps.normal),("Roughness map",&mut surface.maps.roughness),("Metallic map",&mut surface.maps.metallic),("Occlusion map",&mut surface.maps.occlusion)] {
                                 icons::property_row(ui,label,|ui| {
@@ -3032,37 +3797,25 @@ impl Studio {
                                     });
                                 });
                             }
+                            if surface.maps.occlusion!=old_maps.occlusion {
+                                surface.maps.recipes.remove("Occlusion");
+                                if surface.maps.occlusion.is_none(){surface.maps.cavity_strength=None;}
+                            }
+                            super::shader_panel::local_cavity_fields(ui,&mut surface);
                             if surface.maps!=old_maps && !surface.maps.is_empty() {surface.model=aetherflow_headless::lighting::Model::MetallicRoughness;}
-                            if !surface.maps.is_empty() {ui.small("Map red channel replaces its scalar · alpha ignored · AO affects ambient/diffuse environment only");}
-                            if surface.texture.is_some() || !surface.maps.is_empty() {use aetherflow_headless::mesh_texture::Filter;
+                            if !surface.maps.is_empty() {ui.small("Numeric map red channel · AO/Local Cavity affect ambient and diffuse environment only");}
+                            }
+                            if !direct_photo && (surface.texture.is_some() || !surface.maps.is_empty()) {use aetherflow_headless::mesh_texture::Filter;
                                 icons::property_row(ui,"Filtering",|ui| {
                                     egui::ComboBox::from_id_salt("texture-filter").selected_text(match surface.filter {Filter::Bilinear=>"Bilinear",Filter::Trilinear=>"Trilinear"}).show_ui(ui,|ui| {
                                         ui.selectable_value(&mut surface.filter,Filter::Bilinear,"Bilinear");
                                         ui.selectable_value(&mut surface.filter,Filter::Trilinear,"Trilinear");
                                     });
                                 });
-                                use aetherflow_headless::mesh_texture::Address;
-                                icons::property_row(ui,"Edges",|ui| {
-                                    egui::ComboBox::from_id_salt("texture-address").selected_text(match surface.mapping.address {Address::Clamp=>"Clamp",Address::Repeat=>"Repeat",Address::Mirror=>"Mirror"}).show_ui(ui,|ui| {
-                                        for (mode,label) in [(Address::Clamp,"Clamp"),(Address::Repeat,"Repeat"),(Address::Mirror,"Mirror")] {ui.selectable_value(&mut surface.mapping.address,mode,label);}
-                                    });
-                                });
-                                for (label,values,limit) in [("UV scale",&mut surface.mapping.scale,64.),("UV offset",&mut surface.mapping.offset,1024.)] {
-                                    icons::property_row(ui, label, |ui| {
-                                        let width = icons::property_field_width(ui.available_width(), 2);
-                                        for (axis, value) in values.iter_mut().enumerate() {
-                                            ui.add_sized(
-                                                [width, PROPERTY_ROW_HEIGHT],
-                                                icons::Number::new(value)
-                                                    .prefix(["U ", "V "][axis])
-                                                    .range(-limit..=limit)
-                                                    .speed(0.01),
-                                            );
-                                        }
-                                    });
-                                }
+                                if existing.is_none(){super::shader_panel::texture_transform_fields(ui,&mut surface);}
                                 ui.small("Native or OBJ UVs · GPU within scene limits");}
                         }
+                        if direct_photo || existing.is_none(){
                         icons::property_row(ui, "Color", |ui| {
                             icons::color_picker(ui, &mut surface.color);
                         });
@@ -3071,20 +3824,22 @@ impl Studio {
                             ("Roughness", &mut surface.roughness, 1.),
                             ("Specular", &mut surface.specular, 1.),
                             ("Emission", &mut surface.emission, 100.),
-                            ("Transmission", &mut surface.transmission, 1.),
                         ] {
                             if label=="Specular" && surface.model==aetherflow_headless::lighting::Model::MetallicRoughness {continue;}
                             icons::property_row(ui, label, |ui| {
                                 ui.add(icons::Number::new(value).range(0.0..=maximum).speed(0.01));
                             });
                         }
+                        }
+                        icons::property_row(ui,"Transmission",|ui|{ui.add(icons::Number::new(&mut surface.transmission).range(0. ..=1.).speed(0.01));});
                         if surface.emission > 0. {
                             icons::property_row(ui, "Emission color", |ui| {
                                 icons::color_picker(ui, &mut surface.emission_color);
                             });
                         }
                         if surface.transmission > 0. {
-                            ui.small("Screen-space background refraction; same-group geometry and transparent shadows are not traced");
+                            if direct_photo { ui.small("Transmission reduces shadow strength. Refraction samples the background outside this 3D group."); } else { ui.small("Choose Traced scene refraction in Render Engine Properties for closed native dielectric solids, including scratch normal maps. Roughness affects surface highlights; traced transmission is smooth, no caustics."); }
+                        }
                         }
                         egui::CollapsingHeader::new("Environment").show(ui,|ui| {
                             let mut source=light.environment.as_ref().map(|e|e.source.clone());
@@ -3210,7 +3965,16 @@ impl Studio {
                     values[axis] *= 100.;
                 }
             }
+            if let Some(draft)=self.inspector_object_value(&layer){
+                values=match label{
+                    "Position"=>draft.position,
+                    "Rotation"=>draft.rotation,
+                    _=>draft.scale.map(|v|v*100.),
+                };
+            }
             let mut commands = Vec::new();
+            let mut drag_field=None;
+            let mut finished_field=None;
             let mut scale_edited = false;
             let current_time = self.time();
             compact_transform_row_with_leading(
@@ -3237,6 +4001,12 @@ impl Studio {
                         );
                         #[cfg(test)]
                         record_transform_field(ui, &response);
+                        #[cfg(test)]
+                        ui.ctx().data_mut(|d|d.insert_temp(egui::Id::new(("object-transform-field",label,axis)),response.rect));
+                        if response.drag_started()||response.dragged(){
+                            drag_field=Some(response.id);
+                        }
+                        if response.drag_stopped(){finished_field=Some(response.id);}
                         if response.changed() {
                             if percent {
                                 edit_scale(
@@ -3258,6 +4028,7 @@ impl Studio {
                                     ));
                                 }
                             } else {
+                                values[axis]=display;
                                 commands.push(editor::property(
                                     &layer,
                                     property,
@@ -3286,6 +4057,13 @@ impl Studio {
                         false,
                     )
                 }));
+            }
+            if let Some(field)=drag_field.or(finished_field.filter(|id|self.inspector_object_drag_field(*id))){
+                if self.stage_inspector_object_drag(field,label,values){
+                    if finished_field==Some(field){self.finish_inspector_object_drag(Some(field));}
+                    ui.ctx().request_repaint();
+                    continue;
+                }
             }
             if !commands.is_empty() && self.flush_fields() {
                 self.apply(commands);
@@ -3373,9 +4151,12 @@ impl Studio {
 
         let mut position_fields = Vec::new();
         let mut position_changed = false;
-        compact_transform_row_with_leading(
+        let (_, position_template) = compact_transform_row_with_expression(
             ui,
             "Position",
+            layer.as_ref(),
+            "position",
+            self.time(),
             |ui| {
                 if let Some(layer) = &layer {
                     if combined {
@@ -3432,15 +4213,18 @@ impl Studio {
             for (id, property) in position_fields {
                 self.apply_inline_expression_submission(ui, id, layer, property);
             }
-            self.inline_expressions(ui, layer, "position");
+            self.inline_expressions(ui, layer, "position", position_template);
         }
 
         let mut scale_fields = Vec::new();
         let mut scale_changed = false;
         let mut toggle_scale_link = false;
-        compact_transform_row_with_leading(
+        let (_, scale_template) = compact_transform_row_with_expression(
             ui,
             "Scale",
+            layer.as_ref(),
+            "scale",
+            self.time(),
             |ui| {
                 if let Some(layer) = &layer {
                     if combined {
@@ -3512,14 +4296,17 @@ impl Studio {
             for (id, property) in scale_fields {
                 self.apply_inline_expression_submission(ui, id, layer, property);
             }
-            self.inline_expressions(ui, layer, "scale");
+            self.inline_expressions(ui, layer, "scale", scale_template);
         }
 
         let mut rotation_field = None;
         let mut rotation_changed = false;
-        compact_transform_row_with_leading(
+        let (_, rotation_template) = compact_transform_row_with_expression(
             ui,
             "Rotation",
+            layer.as_ref(),
+            "rotation",
+            self.time(),
             |ui| {
                 if let Some(layer) = &layer {
                     self.transform_key_controls(ui, layer, "rotation");
@@ -3556,14 +4343,17 @@ impl Studio {
             if let Some(id) = rotation_field {
                 self.apply_inline_expression_submission(ui, id, layer, "rotation");
             }
-            self.inline_expressions(ui, layer, "rotation");
+            self.inline_expressions(ui, layer, "rotation", rotation_template);
         }
 
         let mut opacity_field = None;
         let mut opacity_changed = false;
-        compact_transform_row_with_leading(
+        let (_, opacity_template) = compact_transform_row_with_expression(
             ui,
             "Opacity",
+            layer.as_ref(),
+            "opacity",
+            self.time(),
             |ui| {
                 if let Some(layer) = &layer {
                     self.transform_key_controls(ui, layer, "opacity");
@@ -3600,32 +4390,40 @@ impl Studio {
             if let Some(id) = opacity_field {
                 self.apply_inline_expression_submission(ui, id, layer, "opacity");
             }
-            self.inline_expressions(ui, layer, "opacity");
+            self.inline_expressions(ui, layer, "opacity", opacity_template);
         }
         (focused, dragging, finished)
     }
-    pub(super) fn transform_action_buttons(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            if ui.button("Center").clicked() && self.flush_fields() {
+    fn transform_context_actions(&mut self,ui:&mut egui::Ui,id:&str){
+            if !self.session.document().composition().layers.iter().any(|l|l.id==id){return;}
+            if ui.button("Center in Comp").clicked() && self.flush_fields() {
+                self.focus_layer_context(id);
                 let doc = self.session.snapshot().document;
-                let l = self.layer().unwrap();
-                let (size, _) = evaluate::material(&doc, &l);
+                let Some(l)=self.layer().filter(|l|l.id==id)else{return;};
+                let Ok(Some((min,max)))=aetherflow_headless::shape_contents::layer_bounds(&doc,&l,self.time()) else{self.status="Shape has no visible bounds".into();return;};
                 let tr = evaluate::transform(&l, self.time()).unwrap();
-                let offset = evaluate::world([size[0] / 2., size[1] / 2.], [0., 0.], &tr);
+                let offset = evaluate::world([(min[0]+max[0])*0.5,(min[1]+max[1])*0.5], [0., 0.], &tr);
                 let composition = doc.composition();
                 self.set_position([
                     composition.width as f64 / 2. - offset[0],
                     composition.height as f64 / 2. - offset[1],
                 ]);
+                ui.close();
             }
-            let supports_2d_anchor = self.layer().is_some_and(|layer| !layer.scene_3d);
-            if supports_2d_anchor && ui.button("Center anchor").clicked() && self.flush_fields() {
+            let supports_2d_anchor=self.session.document().composition().layers.iter().any(|l|l.id==id&&!l.scene_3d);
+            if supports_2d_anchor && ui.button("Center Anchor").clicked() && self.flush_fields() {
+                self.focus_layer_context(id);
                 let doc = self.session.snapshot().document;
-                let l = self.layer().unwrap();
-                let (size, _) = evaluate::material(&doc, &l);
+                let Some(l)=self.layer().filter(|l|l.id==id)else{return;};
+                let dedicated=l.source.as_deref().is_some_and(|id|doc.assets.iter().any(|a|a.id==id&&a.kind=="shape"));
+                if dedicated&&(l.tracks.iter().any(|t|["position","positionX","positionY","anchor","scale","scaleX","scaleY","rotation"].contains(&t.property.as_str()))
+                    ||!l.expressions.is_empty()||!l.modifiers.is_empty()){
+                    self.status="Center Anchor would alter this animated Shape transform. Edit its anchor explicitly at the playhead.".into();return;
+                }
+                let Ok(Some((min,max)))=aetherflow_headless::shape_contents::layer_bounds(&doc,&l,self.time()) else{self.status="Shape has no visible bounds".into();return;};
                 let tr = evaluate::transform(&l, self.time()).unwrap();
                 let (p, _) = evaluate::layer_values(&l, self.time()).unwrap();
-                let anchor = [size[0] / 2., size[1] / 2.];
+                let anchor = [(min[0]+max[0])*0.5,(min[1]+max[1])*0.5];
                 let position = evaluate::world(anchor, p, &tr);
                 self.apply(vec![
                     editor::property(&l, "anchor", serde_json::json!(anchor), self.time(), false),
@@ -3637,10 +4435,12 @@ impl Studio {
                         false,
                     ),
                 ]);
+                ui.close();
             }
-            if ui.button("Fill canvas").clicked() && self.flush_fields() {
+            if ui.button("Fill Canvas").clicked() && self.flush_fields() {
+                self.focus_layer_context(id);
                 let doc = self.session.snapshot().document;
-                let l = self.layer().unwrap();
+                let Some(l)=self.layer().filter(|l|l.id==id)else{return;};
                 let (size, _) = evaluate::material(&doc, &l);
                 let composition = doc.composition();
                 self.apply(vec![
@@ -3670,15 +4470,40 @@ impl Studio {
                         false,
                     ),
                 ]);
+                ui.close();
             }
-        });
     }
+    pub(super) fn show_effects_panel(&mut self) {
+        self.ux.effects_open = true;
+        self.ux.prefs.hidden_panels.remove("Effects");
+        self.ux.prefs.collapsed_panels.remove("Effects");
+        if self.ux.maximized_panel.as_deref() != Some("Effects") {
+            self.ux.maximized_panel = None;
+        }
+        self.ux.selected_panel = "Effects".into();
+    }
+
     pub(super) fn effects_controls(&mut self, ui: &mut egui::Ui) {
+        egui::Frame::new().inner_margin(8).show(ui, |ui| self.effect_stack_contents(ui));
+    }
+    fn effect_stack_contents(&mut self, ui: &mut egui::Ui) {
         let Some(layer) = self.layer() else {
             ui.label("Select a layer to edit effects.");
             return;
         };
-        self.layer_effect_controls(ui, &layer);
+        let mut focus = self.ux.focused_effect.as_ref().and_then(|(session, comp, owner, identity)| {
+            if *session != self.session.session_id() || comp != &self.session.document().composition().id || owner != &layer.id {
+                return None;
+            }
+            effect_reveal_index_by_identity(&layer.effects, identity, self.session.revision())
+        });
+        if focus.is_some() && ui.small_button("← All layer effects").clicked() {
+            focus = None;
+        }
+        if focus.is_none() {
+            self.ux.focused_effect = None;
+        }
+        self.layer_effect_controls_impl(ui, &layer, None, focus);
     }
     pub(super) fn layer_effects_inspector(&mut self, ui: &mut egui::Ui) {
         let Some(layer) = self.layer() else {
@@ -3687,13 +4512,15 @@ impl Studio {
         egui::CollapsingHeader::new(format!("Effects ({})", layer.effects.len()))
             .id_salt((layer.id.clone(), "inspector-effects"))
             .default_open(true)
-            .show_unindented(ui, |ui| {
-                if layer.effects.is_empty() {
-                    ui.weak("No effects on this layer. Add one from the Effects menu.");
-                } else {
-                    self.layer_effect_controls(ui, &layer);
-                }
-            });
+            .show_unindented(ui, |ui| self.layer_effects_inspector_body(ui));
+    }
+    pub(super) fn layer_effects_inspector_body(&mut self,ui:&mut egui::Ui){
+        let Some(layer)=self.layer() else{return;};
+        if layer.effects.is_empty(){
+            ui.weak("No effects on this layer. Add one from the Effects menu.");
+        }else{
+            self.layer_effect_controls(ui,&layer);
+        }
     }
     fn open_nested_layer_composition(&mut self, id: &str) -> bool {
         let doc = self.session.snapshot().document;
@@ -3707,7 +4534,7 @@ impl Studio {
         else {
             return false;
         };
-        self.activate_comp(source);
+        self.open_authored_comp(source);
         if self.session.snapshot().document.composition().id == source {
             self.tracking.viewing = false;
             self.alpha.item_view = false;
@@ -3721,11 +4548,39 @@ impl Studio {
         true
     }
 
+    pub(super) fn open_layer_text_inline(&mut self, doc: &Document, layer: &Layer) -> bool {
+        if self.alpha.tool == alpha::Tool::RotoBrush
+            || layer.source.as_ref().is_none_or(|source| {
+                aetherflow_headless::text::source(doc, source).is_none()
+            })
+        {
+            return false;
+        }
+        self.select_layer(&layer.id);
+        self.begin_live_text();
+        true
+    }
+
+    pub(super) fn reveal_composition_for_timeline_input(&mut self) {
+        self.yield_roto_viewer_to_timeline();
+        // The shared viewer uses this tab flag; split/floating viewers keep
+        // their own panel. Do not clear the layer, source, transport or marks.
+        self.alpha.item_view = false;
+    }
+
     pub(super) fn open_layer_source(&mut self, id: &str) {
+        self.discard_provisional_roto();
         self.tracking.viewing = false;
         self.select_layer(id);
         if self.alpha.tool == alpha::Tool::RotoBrush {
-            self.apply_effect_to_selection("roto_brush");
+            // Reopening a painted layer must not reapply the existing effect
+            // or replace the project while a propagation is in flight.
+            if !self
+                .layer()
+                .is_some_and(|l| l.effects.iter().any(|e| e.kind == "roto_brush"))
+            {
+                self.apply_effect_to_selection("roto_brush");
+            }
             if !self
                 .layer()
                 .is_some_and(|l| l.effects.iter().any(|e| e.kind == "roto_brush"))
@@ -3749,6 +4604,10 @@ impl Studio {
             self.alpha.item_frame = self.frame;
             self.ux.prefs.hidden_panels.remove("Composition");
             self.ux.prefs.hidden_panels.remove("Item viewer");
+            // An explicit layer open enters Roto when that layer already has
+            // the effect, even if it was opened from the effect controls.
+            // warm_view_key rejects plain footage and non-Roto views.
+            self.prewarm_explicit_roto_entry();
         }
     }
     fn effect_timeline_lane(
@@ -3759,10 +4618,14 @@ impl Studio {
         property: &str,
         timeline: &mut EffectTimelineState<'_>,
     ) {
-        let (lane, row_response) = ui.allocate_exact_size(
-            egui::vec2(ui.available_width().max(40.), 22.),
-            egui::Sense::click(),
-        );
+        let (lane,row_response)=if timeline_layout::OutlineSplit::current(ui).is_some(){
+            let top=ui.cursor().top();
+            let lane=Rect::from_min_max(egui::pos2(timeline.ruler.left(),top),
+                egui::pos2(timeline.ruler.right(),top+PROPERTY_ROW_HEIGHT));
+            (lane,ui.allocate_rect(lane,egui::Sense::click()))
+        }else{
+            ui.allocate_exact_size(egui::vec2(ui.available_width().max(40.),PROPERTY_ROW_HEIGHT),egui::Sense::click())
+        };
         let track = effect.animation.get(property);
         let clicked_key = timeline
             .events
@@ -3781,9 +4644,7 @@ impl Studio {
                     track.keys.iter().any(|key| {
                         let frame = key.time.seconds()
                             * self.session.snapshot().document.composition().fps.seconds();
-                        let x = timeline.ruler.left()
-                            + timeline.ruler.width() * (frame - timeline.view_start) as f32
-                                / timeline.view_span.max(f64::EPSILON) as f32;
+                        let x = timeline_layout::frame_x(timeline.ruler,frame,timeline.view_start,timeline.view_span);
                         Rect::from_center_size(egui::pos2(x, lane.center().y), Vec2::splat(14.))
                             .intersect(ui.clip_rect())
                             .contains(pointer)
@@ -3840,9 +4701,7 @@ impl Studio {
                 egui::Stroke::new(0.5, Color32::from_gray(40)),
             );
         }
-        let playhead = timeline.ruler.left()
-            + timeline.ruler.width() * (self.frame as f64 - timeline.view_start) as f32
-                / timeline.view_span.max(f64::EPSILON) as f32;
+        let playhead = timeline_layout::frame_x(timeline.ruler,self.frame as f64,timeline.view_start,timeline.view_span);
         ui.painter().with_clip_rect(clip).line_segment(
             [
                 egui::pos2(playhead, lane.top()),
@@ -3876,9 +4735,7 @@ impl Studio {
                 continue;
             }
             let center = egui::pos2(
-                (timeline.ruler.left()
-                    + timeline.ruler.width() * (shown - timeline.view_start) as f32
-                        / timeline.view_span.max(f64::EPSILON) as f32)
+                timeline_layout::frame_x(timeline.ruler,shown,timeline.view_start,timeline.view_span)
                     .clamp(timeline.ruler.left(), timeline.ruler.right()),
                 lane.center().y,
             );
@@ -3929,6 +4786,12 @@ impl Studio {
                     .clamp(0., (timeline.frames - 1).max(0) as f64)
                     as i64;
                 self.playing = false;
+            }
+            if !self.authoring.graph && response.secondary_clicked() {
+                self.select_effect_key(timeline.layer_id, effect_index, property, key.time, egui::Modifiers::NONE);
+            }
+            if !self.authoring.graph {
+                response.context_menu(|ui| self.key_ease_menu(ui));
             }
             if response.double_clicked() {
                 self.open_effect_key(timeline.layer_id, effect_index, property, track, key);
@@ -4023,10 +4886,14 @@ impl Studio {
         timeline: &mut EffectTimelineState<'_>,
         path_edit: &mut Option<usize>,
     ) {
-        let (lane, row_response) = ui.allocate_exact_size(
-            egui::vec2(ui.available_width().max(40.0), 22.0),
-            egui::Sense::click(),
-        );
+        let (lane,row_response)=if timeline_layout::OutlineSplit::current(ui).is_some(){
+            let top=ui.cursor().top();
+            let lane=Rect::from_min_max(egui::pos2(timeline.ruler.left(),top),
+                egui::pos2(timeline.ruler.right(),top+PROPERTY_ROW_HEIGHT));
+            (lane,ui.allocate_rect(lane,egui::Sense::click()))
+        }else{
+            ui.allocate_exact_size(egui::vec2(ui.available_width().max(40.),PROPERTY_ROW_HEIGHT),egui::Sense::click())
+        };
         let property = property.unwrap_or_default();
         let track = (!property.is_empty())
             .then(|| layer.tracks.iter().find(|track| track.property == property))
@@ -4075,9 +4942,7 @@ impl Studio {
                 egui::Stroke::new(0.5, Color32::from_gray(40)),
             );
         }
-        let playhead = timeline.ruler.left()
-            + timeline.ruler.width() * (self.frame as f64 - timeline.view_start) as f32
-                / timeline.view_span.max(f64::EPSILON) as f32;
+        let playhead = timeline_layout::frame_x(timeline.ruler,self.frame as f64,timeline.view_start,timeline.view_span);
         ui.painter().with_clip_rect(clip).line_segment(
             [
                 egui::pos2(playhead, lane.top()),
@@ -4111,9 +4976,7 @@ impl Studio {
                 continue;
             }
             let center = egui::pos2(
-                (timeline.ruler.left()
-                    + timeline.ruler.width() * (shown - timeline.view_start) as f32
-                        / timeline.view_span.max(f64::EPSILON) as f32)
+                timeline_layout::frame_x(timeline.ruler,shown,timeline.view_start,timeline.view_span)
                     .clamp(timeline.ruler.left(), timeline.ruler.right()),
                 lane.center().y,
             );
@@ -4147,6 +5010,12 @@ impl Studio {
                     },
                     egui::Stroke::NONE,
                 ));
+            if !self.authoring.graph && response.secondary_clicked() {
+                self.select_key(layer_id, property, key.time, egui::Modifiers::NONE);
+            }
+            if !self.authoring.graph {
+                response.context_menu(|ui| self.key_ease_menu(ui));
+            }
             if response.double_clicked() {
                 if property.ends_with("/path") {
                     let rounded = original.round();
@@ -4281,20 +5150,21 @@ impl Studio {
                                     && track.keys.iter().any(|key| key.time == timeline.time)
                             })
                         });
+                        let paint_target=timeline_columns::PaintTarget::Mask{index:mask_index,leaf:leaf.into()};
+                        let shown=self.timeline_paint_preview(layer_id,timeline_columns::PaintColumn::Key,&paint_target,key_here,timeline.document.composition().id.as_str());
                         let response = row
                             .add_enabled_ui(!layer.scene_3d, |ui| {
                                 icons::animation_key(
                                     ui,
-                                    icons::keyframe_icon(key_here),
+                                    icons::keyframe_icon(shown),
                                     &format!("Toggle {label} key at the playhead"),
                                 )
                             })
                             .inner;
                         #[cfg(test)]
                         record_transform_key(row, &response);
-                        if response.clicked() {
-                            *key_toggle = Some((mask_index, leaf.to_owned()));
-                        }
+                        if !timeline_columns::register_row(row,&response,layer_id,timeline_columns::PaintColumn::Key,paint_target,key_here,shown)
+                            && response.clicked() {*key_toggle=Some((mask_index,leaf.to_owned()));}
                     },
                     |row, width| {
                         row.add_sized(
@@ -4318,7 +5188,7 @@ impl Studio {
                             let suffix = if leaf == "opacity" { "%" } else { " px" };
                             let range = match leaf {
                                 "opacity" => 0.0..=100.0,
-                                "feather" => 0.0..=500.0,
+                                "feather" | "featherY" => 0.0..=500.0,
                                 "expansion" => -500.0..=500.0,
                                 _ => unreachable!(),
                             };
@@ -4423,7 +5293,7 @@ impl Studio {
     }
 
     pub(super) fn layer_effect_controls(&mut self, ui: &mut egui::Ui, layer: &Layer) {
-        self.layer_effect_controls_impl(ui, layer, None);
+        self.layer_effect_controls_impl(ui, layer, None, None);
     }
     #[allow(clippy::too_many_arguments)] // Carries the current Timeline geometry and event context into shared effect controls.
     fn layer_effect_controls_timeline(
@@ -4457,7 +5327,7 @@ impl Studio {
             events,
             key_hits,
         };
-        self.layer_effect_controls_impl(ui, layer, Some(&mut timeline));
+        self.layer_effect_controls_impl(ui, layer, Some(&mut timeline), None);
     }
     fn keyed_effects_in_timeline(
         &mut self,
@@ -4472,6 +5342,7 @@ impl Studio {
             if effect.animation.is_empty() {
                 continue;
             }
+            ui.ctx().data_mut(|d|d.insert_temp(egui::Id::new("effect-reveal-current-owner"),(layer.id.clone(),index,self.session.revision())));
             ui.push_id(index, |ui| {
                 let manifest = plugin_api::external_effect_manifest(&effect.kind)
                     .or_else(|| plugin_api::shipped_gpu_effect_manifest(&effect.kind).cloned())
@@ -4554,6 +5425,7 @@ impl Studio {
                     }
                 }
             });
+            ui.ctx().data_mut(|d|d.remove_temp::<(String,usize,u64)>(egui::Id::new("effect-reveal-current-owner")));
         }
         if changed {
             let mut document = self.session.snapshot().document;
@@ -4582,8 +5454,14 @@ impl Studio {
         ui: &mut egui::Ui,
         layer: &Layer,
         mut timeline: Option<&mut EffectTimelineState<'_>>,
+        focus: Option<usize>,
     ) {
-        if self.timeline_property_filter(&layer.id) == "animated"
+        if timeline.is_none() && layer.effects.iter().any(|e| matches!(e.kind.as_str(),"particles3d"|"density3d"|"density_instance"|"rain_glass")) {
+            self.atmosphere_cache_controls(ui,layer);
+        }
+        let filter = self.timeline_property_filter(&layer.id);
+        if filter.split('|').any(|part| part == "animated")
+            && !filter.split('|').any(|part| part == "effects")
             && self
                 .authoring
                 .effect_reveal
@@ -4693,6 +5571,7 @@ impl Studio {
             self.authoring.effect_selection.clear();
             self.authoring.effect_selection_ids.clear();
             self.authoring.effect_drag = None;
+            self.authoring.effect_anchor = None;
             self.authoring.effect_context = Some(context);
         }
         let effect_ui = ui.id();
@@ -4724,6 +5603,9 @@ impl Studio {
             })
             .collect();
         for (index, effect) in effects.iter_mut().enumerate() {
+            if focus.is_some_and(|target| target != index) {
+                continue;
+            }
             let input_layer = &input_layers[index];
             ui.ctx().data_mut(|data| {
                 data.insert_temp(
@@ -4734,7 +5616,7 @@ impl Studio {
             let row=ui.push_id(index, |ui| {
                 let in_timeline = timeline.is_some();
                 let border = if in_timeline { egui::Stroke::NONE } else { egui::Stroke::new(1.,Color32::from_rgb(62,68,78)) };
-                let padding = egui::Margin::symmetric(if in_timeline { 0 } else { 4 }, 4);
+                let padding = egui::Margin::symmetric(if in_timeline { 6 } else { 3 }, 4);
                 egui::Frame::new().fill(if self.selected==layer.id && self.authoring.effect_selection.contains(&index){Color32::from_rgb(43,48,57)}else{Color32::from_rgb(27,30,37)}).stroke(border).corner_radius(4.).inner_margin(padding).show(ui,|ui| {
                     let label=aetherflow_headless::effects::display_name(&effect.kind);
                     egui::Frame::new().fill(Color32::from_rgb(39,44,53)).inner_margin(egui::Margin::symmetric(4,2)).show(ui,|ui| ui.horizontal(|ui| {
@@ -4742,23 +5624,58 @@ impl Studio {
                         let disclosure = icons::button(ui,if closed{icons::Icon::DisclosureRight}else{icons::Icon::DisclosureDown},false,if closed{"Expand effect"}else{"Collapse effect"});
                         #[cfg(test)]
                         ui.ctx().data_mut(|data| data.insert_temp(egui::Id::new(("effect-disclosure-test", label.as_ref(), !closed)), disclosure.rect.center()));
-                        if disclosure.clicked(){self.toggle_effect_module(&layer.id,index,effect.id.as_deref());}
+                        if disclosure.clicked() && focus.is_some(){self.ux.focused_effect=None;} else if disclosure.clicked(){self.toggle_effect_module(&layer.id,index,effect.id.as_deref());}
                         if icons::visibility(ui,effect.enabled).clicked(){effect.enabled = !effect.enabled;changed=true;}
                         let name_width = timeline.as_deref().map_or(ui.available_width(), |timeline| (timeline.label_width - 72.).max(30.));
-                        let name=ui.add_sized([name_width,22.],egui::Button::new(egui::RichText::new(label).strong()).frame(false).sense(egui::Sense::click_and_drag()));
-                        if name.clicked() || name.drag_started(){
+                        let (title_rect,name)=ui.allocate_exact_size(egui::vec2(name_width,22.),egui::Sense::click_and_drag());
+                        ui.painter().with_clip_rect(title_rect.intersect(ui.clip_rect())).text(
+                            title_rect.left_center()+egui::vec2(3.,0.),egui::Align2::LEFT_CENTER,label.as_ref(),
+                            egui::TextStyle::Button.resolve(ui.style()),ui.visuals().strong_text_color());
+                        #[cfg(test)]
+                        ui.ctx().data_mut(|data|data.insert_temp(egui::Id::new(("stack-header",index,in_timeline)),name.rect.center()));
+                        if name.clicked() || name.secondary_clicked() || name.drag_started(){
                             if self.selected!=layer.id {self.select_layer(&layer.id);self.authoring.effect_selection.clear();self.authoring.effect_context=Some((self.session.snapshot().session_id,layer.id.clone(),layer.effects.len()));}
                             self.authoring.inline_effect_focus=true;self.authoring.selected_keys.clear();
                         }
-                        if name.clicked(){
-                            if !ui.input(|i|i.modifiers.shift||i.modifiers.command){self.authoring.effect_selection.clear();self.authoring.effect_selection_ids.clear();}
-                            self.authoring.effect_selection.insert(index);
-                            if let Some(id)=effect.id.as_deref(){self.authoring.effect_selection_ids.entry(layer.id.clone()).or_default().insert(id.into());}
+                        if name.clicked() || (name.secondary_clicked() && !self.authoring.effect_selection.contains(&index)){
+                            let mods=ui.input(|i|i.modifiers);
+                            let range=mods.shift && !name.secondary_clicked();
+                            let toggle=mods.command && !name.secondary_clicked();
+                            if !toggle {self.authoring.effect_selection.clear();}
+                            if range {
+                                let start=self.authoring.effect_anchor.filter(|&n|n<layer.effects.len()).unwrap_or(index);
+                                self.authoring.effect_selection.extend(start.min(index)..=start.max(index));
+                            } else {
+                                self.authoring.effect_anchor=Some(index);
+                                if !toggle || !self.authoring.effect_selection.remove(&index) {
+                                    self.authoring.effect_selection.insert(index);
+                                }
+                            }
+                            self.authoring.effect_selection_ids.clear();
+                            for selected in &self.authoring.effect_selection {
+                                if let Some(id)=layer.effects[*selected].id.as_ref(){
+                                    self.authoring.effect_selection_ids.entry(layer.id.clone()).or_default().insert(id.clone());
+                                }
+                            }
+                            self.authoring.inline_effect_focus=!self.authoring.effect_selection.is_empty();
                         }
-                        if name.drag_started(){if !self.authoring.effect_selection.contains(&index){self.authoring.effect_selection.clear();self.authoring.effect_selection.insert(index);}self.authoring.effect_drag=Some((self.session.revision(),index));self.authoring.effect_drag_ui=Some(effect_ui);}
-                        name.on_hover_text("Click to select · Shift/Cmd-click to add · Drag to reorder effects").on_hover_cursor(egui::CursorIcon::Grab);
+                        name.context_menu(|ui|{
+                            if ui.button(if self.authoring.effect_selection.len()>1{"Copy Effects"}else{"Copy Effect"}).clicked(){
+                                self.copy_selected_effects(); ui.close();
+                            }
+                            if self.paste_effect_button(ui){self.paste_effect_stack();ui.close();}
+                        });
+                        if name.double_clicked() {
+                            let identity = effect.id.clone().map(EffectRevealIdentity::Id)
+                                .unwrap_or(EffectRevealIdentity::Legacy { index, revision: self.session.revision() });
+                            self.ux.focused_effect = Some((session_id, active_composition_id.clone(), layer.id.clone(), identity));
+                            self.show_effects_panel();
+                            ui.ctx().request_repaint();
+                        }
+                        if focus.is_none() && name.drag_started(){if !self.authoring.effect_selection.contains(&index){self.authoring.effect_selection.clear();self.authoring.effect_selection.insert(index);}self.authoring.effect_drag=Some((self.session.revision(),index));self.authoring.effect_drag_ui=Some(effect_ui);}
+                        name.on_hover_text("Double-click to edit in Effects · Shift-click range · Cmd-click toggle · Drag to reorder effects").on_hover_cursor(egui::CursorIcon::Grab);
                     }));
-                    if !self.effect_module_closed(&layer.id,index,effect.id.as_deref()) {
+                    if focus.is_some() || !self.effect_module_closed(&layer.id,index,effect.id.as_deref()) {
                         if matches!(effect.kind.as_str(),"chroma_key"|"luma_key") && timeline.is_none() {self.chroma_controls(ui,layer,index,effect,&mut changed);}
                         else if effect.kind=="roto_brush" {
                             let identity = ui.id().with((
@@ -4839,7 +5756,9 @@ impl Studio {
                             }
                             if effect.kind == "particles"
                                 && aetherflow_headless::effects::particle_system_enabled(effect)
+                                && group_header(ui,timeline.as_deref().map(|t|t.label_width),"Emitter & Sprite Sources",true,false)
                             {
+    effect_section_body(ui, |ui|{
                                 particle_curve_source_picker(
                                     ui,
                                     effect,
@@ -4862,10 +5781,13 @@ impl Studio {
                                     &active_composition_id,
                                     &mut changed,
                                 );
-                            }
+                                });
+}
                             if effect.kind == "particles"
                                 && aetherflow_headless::effects::particle_system_enabled(effect)
+                                && group_header(ui,timeline.as_deref().map(|t|t.label_width),"Bake / Cache",true,false)
                             {
+    effect_section_body(ui, |ui|{
                                 let snapshot = self.session.snapshot();
                                 let project_path = self.path.clone();
                                 self.particle_bake_controls(
@@ -4880,7 +5802,8 @@ impl Studio {
                                     index,
                                     &mut changed,
                                 );
-                            }
+                                });
+}
                         }
                     }
                 }).response
@@ -5053,6 +5976,12 @@ impl Studio {
                     .unwrap_or_default();
                 self.capture_effect_identity_ui_state(&layer.id, &committed_effects);
             }
+            if let Some(index) = focus {
+                if let Some(id) = doc.composition().layers.iter().find(|l| l.id == layer.id)
+                    .and_then(|l| l.effects.get(index)).and_then(|e| e.id.clone()) {
+                    self.ux.focused_effect = Some((session_id, active_composition_id.clone(), layer.id.clone(), EffectRevealIdentity::Id(id)));
+                }
+            }
             editor::feature(&mut doc, "color-effects.v1");
             editor::feature(&mut doc, "image-effects.v1");
             self.replace_project(doc);
@@ -5135,6 +6064,7 @@ impl Studio {
         } else {
             self.capture_effect_identity_ui_state(layer_id, effects);
         }
+        if self.selected != layer_id {return;}
         if self
             .authoring
             .effect_selection_ids
@@ -5145,11 +6075,11 @@ impl Studio {
             let selected = effects
                 .iter()
                 .enumerate()
-                .filter(|(_, effect)| {
-                    effect
-                        .id
-                        .as_ref()
-                        .is_some_and(|id| selected_ids.contains(id))
+                .filter(|(i, effect)| {
+                    effect.id.as_ref().map_or_else(
+                        || self.authoring.effect_selection.contains(i),
+                        |id| selected_ids.contains(id),
+                    )
                 })
                 .map(|(index, _)| index)
                 .collect();
@@ -5356,7 +6286,9 @@ impl Studio {
         }
     }
     pub(super) fn hit_layer(&self, doc: &Document, l: &Layer, point: [f64; 2]) -> bool {
-        if l.camera.is_some() {
+        // A hidden layer can still supply a matte, but isn't a visible
+        // canvas click target. It remains selectable in the Timeline.
+        if !evaluate::layer_enabled_in_scope(doc,l,self.time()) || l.camera.is_some() {
             return false;
         }
         if l.scene_3d {
@@ -5392,8 +6324,45 @@ impl Studio {
             parenting::inverse(parenting::world(doc, l, self.time()).unwrap()).unwrap(),
             point,
         );
-        let (size, _) = evaluate::material(doc, l);
-        q[0] >= 0. && q[1] >= 0. && q[0] < size[0] && q[1] < size[1] && render::coverage(l, q)
+        let in_bounds=aetherflow_headless::shape_contents::layer_bounds(doc,l,self.time())
+            .is_ok_and(|b|b.is_some_and(|(min,max)|(0..2).all(|axis|min[axis]<=q[axis]&&q[axis]<max[axis])));
+        if !in_bounds || l.shape.as_ref().is_some_and(|shape| !render::inside(shape, q)) {
+            return false;
+        }
+        if !l.masks.iter().any(|mask| mask.enabled) {
+            return true;
+        }
+        let evaluated = match l.tracks.iter().any(|track| {
+            aetherflow_headless::mask_animation::address(&track.property).is_some()
+        }) {
+            true => match aetherflow_headless::mask_animation::evaluated_masks(l, self.time()) {
+                Ok(masks) => Some(masks),
+                Err(_) => return false,
+            },
+            false => None,
+        };
+        // Geometry-only picking: follow the masks' stack order and modes,
+        // without doing a GPU readback or treating the feather fringe as a hit.
+        let mut coverage: Option<f64> = None;
+        for mask in aetherflow_headless::mask_animation::render_order(evaluated.as_deref().unwrap_or(&l.masks)) {
+            let next = if render::inside(&mask.shape, q) != mask.inverted {
+                mask.opacity
+            } else {
+                0.
+            };
+            let combined = match (coverage, mask.render_mode()) {
+                (None, "occlusion")=>1.-next,
+                (None, _) => next,
+                (Some(a), "add") => a + next - a * next,
+                (Some(a), "subtract"|"occlusion") => a * (1. - next),
+                (Some(a), "difference") => a + next - 2. * a * next,
+                (Some(a), "lighten") => a.max(next),
+                (Some(a), "darken") => a.min(next),
+                (Some(a), _) => a * next,
+            };
+            coverage = Some((combined.clamp(0., 1.) * 255.).round() / 255.);
+        }
+        coverage.is_some_and(|alpha| alpha > 0.)
     }
     fn open_key(
         &mut self,
@@ -5498,13 +6467,15 @@ impl Studio {
             track.is_some_and(|t| t.keys.iter().any(|k| k.time.compare(self.time()).is_eq()));
         let previous_label = format!("Previous {property} keyframe");
         let next_label = format!("Next {property} keyframe");
+        let paint_target=timeline_columns::PaintTarget::Property(property.into());
+        let shown=self.timeline_paint_preview(&l.id,timeline_columns::PaintColumn::Key,&paint_target,here,doc.composition().id.as_str());
         let key_label = format!(
             "{} {property} keyframe",
-            if here { "Remove" } else { "Add" }
+            if shown { "Remove" } else { "Add" }
         );
         let buttons = icons::animation_controls(
             ui,
-            icons::keyframe_icon(here),
+            icons::keyframe_icon(shown),
             &key_label,
             Some([
                 (prev.is_some(), &previous_label),
@@ -5512,6 +6483,11 @@ impl Studio {
             ]),
         );
         for (i, (response, key)) in buttons.into_iter().zip([prev, None, next]).enumerate() {
+            #[cfg(test)]
+            if i==1 && property==aetherflow_headless::footage_time::PROPERTY{
+                ui.data_mut(|d|d.insert_temp(egui::Id::new("source-time-key-test"),response.rect));
+            }
+            if i==1 && timeline_columns::register_row(ui,&response,&l.id,timeline_columns::PaintColumn::Key,paint_target.clone(),here,shown){continue;}
             if response.clicked() && self.flush_fields() {
                 if let Some(key) = key {
                     self.playing = false;
@@ -5521,7 +6497,8 @@ impl Studio {
                         || target.round() >= frames as f64
                     {
                         if let Some(track) = track {
-                            self.open_key(l, track, key);
+                            if property==aetherflow_headless::text_animation::PROPERTY {self.status="Source Text key is outside frame-aligned timeline".into();}
+                            else{self.open_key(l, track, key);}
                         }
                     } else {
                         self.frame = target.round() as i64;
@@ -5529,7 +6506,9 @@ impl Studio {
                 } else if i == 1 {
                     let fresh = self.session.snapshot().document;
                     if let Some(layer) = fresh.composition().layers.iter().find(|x| x.id == l.id) {
-                        match editor::toggle_key(layer, property, self.time()) {
+                        match if property==aetherflow_headless::text_animation::PROPERTY {
+                            aetherflow_headless::text_animation::toggle_key(&fresh,layer,self.time())
+                        } else { editor::toggle_key(layer, property, self.time()) } {
                             Ok(commands) => self.apply(commands),
                             Err(e) => self.status = e.to_string(),
                         }
@@ -5696,6 +6675,39 @@ impl Studio {
         }
     }
 
+    /// Actual Timeline layer-context submenu, also used by input regression.
+    fn footage_time_menu(&mut self,ui:&mut egui::Ui,doc:&Document,id:&str){
+            if let Some(layer)=doc.composition().layers.iter().find(|layer|layer.id==id) {
+                use aetherflow_headless::footage_time as ft;
+                    ui.menu_button("Time",|ui|{
+                        let remapped=ft::enabled(layer);
+                        let eligible=ft::eligible(doc,layer);
+                        for (action,label,enabled) in [
+                            (ft::Action::Enable,"Enable Time Remapping",eligible&&!remapped),
+                            (ft::Action::Freeze,"Freeze Frame at Playhead (replace remap)",eligible),
+                            (ft::Action::Reverse,"Reverse Visible Footage (replace remap)",eligible),
+                            (ft::Action::Disable,"Disable Time Remapping",remapped),
+                        ] {
+                            if ui.add_enabled(enabled,egui::Button::new(label)).clicked(){
+                                match ft::command(doc,id,self.time(),action){
+                                    Ok(command)=>{self.select_layer(id);self.apply(vec![command]);if action!=ft::Action::Disable{
+                                        self.expanded_layers.insert(id.into());
+                                        self.status="Time Remapping active · source audio muted".into();
+                                    }},
+                                    Err(e)=>self.status=e.to_string(),
+                                }
+                                ui.close();
+                            }
+                        }
+                        let mut mix=ft::frame_mix(doc,layer);
+                        if ui.add_enabled(eligible&&remapped,egui::Checkbox::new(&mut mix,"Frame Mix · adjacent frames")).changed(){
+                            match ft::set_frame_mix(doc,id,mix){Ok(command)=>self.apply(vec![command]),Err(e)=>self.status=e.to_string()}
+                        }
+                        ui.small("Frame Mix uses verified presentation intervals (no optical flow). Unsupported fractional samples report an error.");
+                        ui.small("Remapped video audio is muted in playback and export.");
+                    });
+            }
+    }
     fn layer_context_menu(&mut self, response: &egui::Response, id: &str) {
         if response.secondary_clicked() {
             self.focus_layer_context(id);
@@ -5713,9 +6725,30 @@ impl Studio {
                         .iter()
                         .any(|a| &a.id == source && a.kind == "video")
                 });
+            if self.paste_effect_button(ui){ self.paste_effect_stack(); ui.close(); }
             if ui.button("Open in Item Viewer").clicked() {
                 self.open_layer_source(id);
                 ui.close();
+            }
+            if doc.composition().layers.iter().find(|l|l.id==id).is_some_and(|l|aetherflow_headless::curve3d::convertible_2d_layer(&doc,l)){
+                if ui.button("Convert to 3D Curve").on_hover_text("Create an independent 3D guide at the playhead; keep the original 2D Shape.").clicked(){
+                    self.new_spatial_item(aetherflow_headless::curve3d::convert_2d_layer(&doc,id,self.time()));ui.close();
+                }
+            }
+            if let Some(layer)=doc.composition().layers.iter().find(|layer|layer.id==id) {
+                let eligible=aetherflow_headless::guide_layer::eligible(&doc,layer);
+                let response=ui.add_enabled(layer.guide_layer||eligible.is_ok(),
+                    egui::Button::new("Guide Layer").selected(layer.guide_layer));
+                #[cfg(test)] ui.data_mut(|d|d.insert_temp(egui::Id::new(("guide-layer-menu",id.to_owned())),response.rect));
+                if response.on_disabled_hover_text(eligible.err().map_or(String::new(),|e|e.to_string()))
+                    .on_hover_text("Editor-only reference overlay; excluded from RAM Preview, render and export").clicked(){
+                    if self.flush_fields(){let current=self.session.snapshot().document;
+                        match aetherflow_headless::guide_layer::set(&current,id,!layer.guide_layer){
+                            Ok(next)=>self.replace_project(next),Err(e)=>self.status=e.to_string()
+                        }
+                    }
+                    ui.close();
+                }
             }
             ui.menu_button("Transform", |ui| {
                 for (axis, label) in [
@@ -5728,7 +6761,10 @@ impl Studio {
                         ui.close();
                     }
                 }
+                ui.separator();
+                self.transform_context_actions(ui,id);
             });
+            if video {self.footage_time_menu(ui,&doc,id);}
             ui.separator();
             if ui.button("Split at Playhead").clicked() {
                 self.split_selected();
@@ -5758,16 +6794,287 @@ impl Studio {
             }
         });
     }
+    /// Timeline shape controls address the row's actual layer, even when a
+    /// different layer is selected. Transform and mask controls stay separate.
+    fn select_shape_modifier_key(&mut self,layer:&str,modifier:&str,property:&str,time:Time){
+        if self.selected!=layer{self.select_layer(layer);}
+        self.authoring.selected_keys.clear();
+        self.authoring.inline_effect_focus=false;
+        let snapshot=self.session.snapshot();
+        self.authoring.shape_key=Some(super::authoring::ShapeKeySelection{session:snapshot.session_id,
+            composition:snapshot.document.composition().id.clone(),layer:layer.into(),modifier:modifier.into(),property:property.into(),time});
+        self.playing=false;
+    }
+    pub(super) fn reveal_shape_modifier_key(&mut self,layer:&str,modifier:&str,property:&str,time:Time){
+        self.reveal_timeline_property_for_layer(layer,"animated");
+        self.select_shape_modifier_key(layer,modifier,property,time);
+        self.authoring.reveal_shape_key=true;
+        let doc=self.session.snapshot().document;let (start,span)=self.timeline_view(&doc);
+        let frame=time.seconds()*doc.composition().fps.seconds();
+        if frame<start||frame>start+span {self.time_view.start=(frame-span*0.5).max(0.);}
+    }
+    pub(super) fn delete_shape_modifier_key(&mut self){
+        let Some(selected)=self.authoring.shape_key.take() else{return};
+        if !self.flush_fields(){return;}
+        let snapshot=self.session.snapshot();
+        if selected.session!=snapshot.session_id||selected.composition!=snapshot.document.composition().id{return;}
+        let mut doc=snapshot.document;
+        let Some(layer)=doc.composition().layers.iter().find(|l|l.id==selected.layer) else{return};
+        let Some(source)=layer.source.as_ref().and_then(|id|doc.assets.iter().find(|a|&a.id==id&&a.kind=="shape")).and_then(|a|a.path_geometry.as_ref()) else{return};
+        let mut stack=aetherflow_headless::shape_contents::effective_modifiers(source,layer).to_vec();
+        let Some(m)=stack.iter_mut().find(|m|m.id==selected.modifier) else{return};
+        if !m.track(&selected.property).is_some_and(|t|t.keys.iter().any(|k|k.time.compare(selected.time).is_eq())){return;}
+        let result=m.toggle_key(&selected.property,selected.time).and_then(|_|aetherflow_headless::shape_contents::set_layer_stack(&mut doc,&selected.layer,stack)).and_then(|_|doc.validate());
+        match result{Ok(())=>self.replace_project(doc),Err(e)=>self.status=e.to_string()}
+    }
+
+    /// Full-width editor. Modifier parameter name/value/key toggle and its
+    /// native time lane are the same row, not a second key-only hierarchy.
+    fn timeline_shape_contents(&mut self,ui:&mut egui::Ui,doc:&Document,layer:&Layer,label_width:f32,
+        ruler:Rect,view_start:f64,view_span:f64,frames:i64,reveal:bool){
+        use aetherflow_headless::shape_contents::{self as contents,Operator};
+        let Some(source)=layer.source.as_ref().and_then(|id|doc.assets.iter().find(|a|&a.id==id&&a.kind=="shape")) else{return};
+        let Some(base)=source.path_geometry.as_ref() else{return};
+        let original_local=layer.path_style.as_ref().and_then(|s|s.instance_geometry_modifiers.clone());
+        let mut geometry=base.clone();
+        if let Some(stack)=&original_local{geometry.geometry_modifiers=stack.clone();}
+        let original=geometry.clone();
+        if reveal&&geometry.geometry_modifiers.iter().all(|m|m.tracks.is_empty()){return;}
+        let time=self.time();let fps=doc.composition().fps.seconds();let mut failure=None;
+        let mut move_or_remove=None;
+        let mut created_key=None;
+        let center=contents::evaluated_bounds_at(&geometry,0.,time).ok().flatten().map(|(a,b)|[(a[0]+b[0])*0.5,(a[1]+b[1])*0.5]).unwrap_or(source.size.map(|v|v*0.5));
+        egui::CollapsingHeader::new("Shape Contents")
+            .id_salt((&layer.id,"shape-contents-timeline"))
+            .open(reveal.then_some(true)).default_open(true).show_unindented(ui,|ui|{
+                fixed_timeline_column(ui,label_width,PROPERTY_ROW_HEIGHT,|ui|{
+                    ui.horizontal(|ui|{
+                        ui.small("Geometry modifiers · this Shape layer");
+                    });
+                });
+                if !reveal {
+                    fixed_timeline_column(ui,label_width,PROPERTY_ROW_HEIGHT,|ui|{
+                        let mut add=None;ui.add_enabled_ui(geometry.geometry_modifiers.len()<contents::MAX_MODIFIERS,|ui|{
+                            ui.menu_button("+ Add Modifier",|ui|{
+                                if ui.button("Geometry Transform").clicked(){add=Some(Operator::transform(center));ui.close();}
+                                if ui.button("Trim Path").clicked(){add=Some(Operator::trim());ui.close();}
+                            });
+                        });
+                        if let Some(op)=add{contents::append_modifier(&mut geometry,op);}
+                    });
+                }
+                let len=geometry.geometry_modifiers.len();
+                for (index,modifier) in geometry.geometry_modifiers.iter_mut().enumerate(){
+                    if reveal&&modifier.tracks.is_empty(){continue;}
+                    let modifier_id=modifier.id.clone();
+                    egui::CollapsingHeader::new(format!("{} · {}",modifier.operator.label(),index+1))
+                        .id_salt((&layer.id,&modifier_id,"shape-parameter-rows"))
+                        .open(reveal.then_some(true)).default_open(true).show_unindented(ui,|ui|{
+                            if !reveal{
+                                fixed_timeline_column(ui,label_width,PROPERTY_ROW_HEIGHT,|ui|{ui.horizontal(|ui|{
+                                    ui.checkbox(&mut modifier.enabled,"Enabled");
+                                    if ui.add_enabled(index>0,egui::Button::new("↑")).clicked(){move_or_remove=Some((index,Some(index-1)));}
+                                    if ui.add_enabled(index+1<len,egui::Button::new("↓")).clicked(){move_or_remove=Some((index,Some(index+1)));}
+                                    if ui.small_button("Remove").clicked(){move_or_remove=Some((index,None));}
+                                });});
+                            }
+                            for &(label,property,min,max,suffix) in modifier.operator.parameters(){
+                                if reveal&&modifier.track(property).is_none(){continue;}
+                                let track=modifier.track(property).cloned();
+                                let active=track.as_ref().is_some_and(|t|t.keys.iter().any(|k|k.time.compare(time).is_eq()));
+                                let mut value=match modifier.scalar_at(property,time){Ok(v)=>v,Err(e)=>{failure=Some(e.to_string());continue}};
+                                ui.push_id((&modifier_id,property),|ui|ui.horizontal(|ui|{
+                                    let mut toggle=false;let mut edit=false;
+                                    fixed_timeline_column(ui,label_width,PROPERTY_ROW_HEIGHT,|ui|{
+                                        icons::property_columns(ui,PROPERTY_ANIMATION_GUTTER,|ui|{
+                                            toggle=ui.small_button(if active{"◆"}else{"◇"}).on_hover_text(format!("Toggle {label} key at playhead")).clicked();
+                                        },|ui,_|{
+                                            let response=ui.add(egui::Label::new(label).truncate()).on_hover_text(format!("{} · {label}",modifier.operator.label()));
+                                            if self.authoring.reveal_shape_key&&self.authoring.shape_key.as_ref().is_some_and(|k|k.layer==layer.id&&k.modifier==modifier_id&&k.property==property){
+                                                response.scroll_to_me(Some(egui::Align::Center));self.authoring.reveal_shape_key=false;
+                                            }
+                                        },|ui|{
+                                            edit=ui.add(icons::Number::new(&mut value).range(min..=max).suffix(suffix)).changed();
+                                        });
+                                    });
+                                    if toggle{if let Err(e)=modifier.toggle_key(property,time){failure=Some(e.to_string());}
+                                        else if !active{created_key=Some((modifier_id.clone(),property.to_owned(),time));}
+                                        else{self.authoring.shape_key=None;self.authoring.reveal_shape_key=false;}}
+                                    if edit{if let Err(e)=modifier.edit_scalar(property,time,value,false){failure=Some(e.to_string());}
+                                        else if track.is_some()&&!active{created_key=Some((modifier_id.clone(),property.to_owned(),time));}}
+                                    let r=Rect::from_min_max(egui::pos2(ruler.left(),ui.cursor().top()),egui::pos2(ruler.right(),ui.cursor().top()+22.));
+                                    let lane=ui.allocate_rect(r,egui::Sense::click());ui.painter().rect_filled(r,1.,Color32::from_rgb(23,25,32));
+                                    let seek=|x:f32| (view_start+(x-r.left())as f64/r.width()as f64*view_span).round().clamp(0.,(frames-1)as f64)as i64;
+                                    let x=timeline_layout::frame_x(r,self.frame as f64,view_start,view_span);
+                                    ui.painter().with_clip_rect(r.intersect(ui.clip_rect())).line_segment([egui::pos2(x,r.top()),egui::pos2(x,r.bottom())],egui::Stroke::new(1.5,Color32::from_rgb(237,162,105)));
+                                    if lane.clicked(){if let Some(p)=lane.interact_pointer_pos(){self.frame=seek(p.x);self.playing=false;self.authoring.shape_key=None;}}
+                                    for key in track.iter().flat_map(|t|&t.keys){
+                                        let f=key.time.seconds()*fps;
+                                        if f<view_start||f>view_start+view_span||f<0.||f>=frames as f64{continue;}
+                                        let center=egui::pos2(timeline_layout::frame_x(r,f,view_start,view_span),r.center().y);
+                                        let hit=timeline_layout::key_hit(r,ui.clip_rect(),center);
+                                        let response=ui.interact(hit,ui.id().with(("shape-modifier-key",&modifier_id,property,key.time.num,key.time.den)),egui::Sense::click_and_drag()).on_hover_text(format!("{label} · frame {:.0}",f));
+                                        response.widget_info(||egui::WidgetInfo::labeled(egui::WidgetType::Button,true,format!("{label} instance modifier key {:.0}",f)));
+                                        let selected=self.authoring.shape_key.as_ref().is_some_and(|k|k.layer==layer.id&&k.modifier==modifier_id&&k.property==property&&k.time.compare(key.time).is_eq());
+                                        ui.painter().with_clip_rect(r.intersect(ui.clip_rect())).add(egui::Shape::convex_polygon(vec![center+egui::vec2(0.,-5.),center+egui::vec2(5.,0.),center+egui::vec2(0.,5.),center+egui::vec2(-5.,0.)],if selected{Color32::WHITE}else{Color32::from_rgb(156,194,237)},egui::Stroke::NONE));
+                                        if response.clicked()||response.drag_started(){self.select_shape_modifier_key(&layer.id,&modifier_id,property,key.time);}
+                                        if response.clicked(){self.frame=(f.round()as i64).clamp(0,frames-1);}
+                                        if response.drag_started(){
+                                            if let Some(press)=ui.input(|i|i.pointer.press_origin()){
+                                                ui.ctx().data_mut(|d|d.insert_temp(response.id.with("shape-key-drag-origin"),press.x));
+                                            }
+                                        }
+                                        if response.drag_stopped(){if let Some(p)=ui.input(|i|i.pointer.interact_pos()){
+                                            let press=ui.ctx().data_mut(|d|d.remove_temp::<f32>(response.id.with("shape-key-drag-origin"))).unwrap_or(center.x);
+                                            let target=seek(center.x+p.x-press);
+                                            if let Ok(to)=evaluate::frame_time(doc.composition(),target){
+                                                if let Err(e)=modifier.move_key(property,key.time,to){failure=Some(e.to_string());}
+                                                else{self.frame=target;self.select_shape_modifier_key(&layer.id,&modifier_id,property,to);}
+                                            }
+                                        }}
+                                        response.context_menu(|ui|{if ui.button("Remove key").clicked(){
+                                            if let Err(e)=modifier.toggle_key(property,key.time){failure=Some(e.to_string());}
+                                            self.authoring.shape_key=None;ui.close();
+                                        }});
+                                    }
+                                }));
+                            }
+                        });
+                }
+            });
+        if let Some((index,destination))=move_or_remove{if let Some(to)=destination{geometry.geometry_modifiers.swap(index,to);}else{geometry.geometry_modifiers.remove(index);}}
+        if let Some(e)=failure{self.status=e;return;}
+        if geometry!=original&&self.flush_fields(){
+            let mut next=self.session.snapshot().document;
+            if let Some(current)=next.composition().layers.iter().find(|l|l.id==layer.id&&l.source.as_deref()==Some(source.id.as_str())){
+                let current_local=current.path_style.as_ref().and_then(|s|s.instance_geometry_modifiers.as_ref());
+                let current_source=next.assets.iter().find(|a|a.id==source.id).and_then(|a|a.path_geometry.as_ref());
+                if current_local!=original_local.as_ref()||current_source!=Some(base){self.status="Shape instance/source changed; retry".into();return;}
+                let res=contents::set_layer_stack(&mut next,&layer.id,geometry.geometry_modifiers)
+                    .and_then(|_|next.validate());
+                match res{Ok(())=>{self.replace_project(next);if let Some((m,p,t))=created_key{self.reveal_shape_modifier_key(&layer.id,&m,&p,t);}},Err(e)=>self.status=e.to_string()}
+            }
+        }
+    }
+    fn timeline_shape_controls(
+        &mut self,
+        ui: &mut egui::Ui,
+        doc: &Document,
+        layer: &Layer,
+        label_width: f32,
+    ) {
+        let shape = aetherflow_headless::document::can_feather_shape_edge(doc, layer);
+        let path = !layer.scene_3d && layer.path_style.is_some();
+        if !shape && !path {
+            return;
+        }
+        egui::CollapsingHeader::new("Shape Properties")
+            .id_salt((&layer.id, "timeline-shape-properties"))
+            .show_unindented(ui, |ui| {
+                timeline_outline_block(ui,label_width,|ui| {
+                        let (mut size, fill) = evaluate::source_material(doc, layer);
+                        let mut color = inspector_color_rgba8(fill);
+                        let mut commands = Vec::new();
+                        if shape {
+                            if layer.source.is_none() {
+                                icons::property_row(ui, "Size", |ui| {
+                                    let width = icons::property_field_width(ui.available_width(), 2);
+                                    ui.horizontal(|ui| {
+                                        for (value, label) in size.iter_mut().zip(["W ", "H "]) {
+                                            ui.add_sized([width, PROPERTY_ROW_HEIGHT],
+                                                icons::Number::new(value).prefix(label).range(1.0..=10000.));
+                                        }
+                                    });
+                                });
+                                commands.extend(timeline_inline_shape_resize(doc, layer, size));
+                                icons::property_row(ui, "Fill", |ui| {
+                                    ui.color_edit_button_srgba_unmultiplied(&mut color);
+                                });
+                                if color != inspector_color_rgba8(fill) {
+                                    commands.push(Command::Color {
+                                        layer: layer.id.clone(),
+                                        value: [
+                                            linear(color[0] as f64 / 255.),
+                                            linear(color[1] as f64 / 255.),
+                                            linear(color[2] as f64 / 255.),
+                                            color[3] as f64 / 255.,
+                                        ],
+                                    });
+                                }
+                            } else {
+                                // Don't silently recolor or resize other instances of
+                                // a shared solid source while editing this layer.
+                                icons::property_row(ui, "Source Size", |ui| {
+                                    ui.label(format!("{} × {}", size[0], size[1]))
+                                        .on_hover_text("Edit size and fill on the shared source in Properties");
+                                });
+                                icons::property_row(ui, "Source Fill", |ui| {
+                                    let _ = ui.add_enabled_ui(false, |ui| {
+                                        ui.color_edit_button_srgba_unmultiplied(&mut color);
+                                    }).response.on_hover_text("Shared source fill");
+                                });
+                            }
+                            let mut feather = layer.edge_feather;
+                            icons::property_row(ui, "Edge Feather", |ui| {
+                                ui.add(icons::Number::new(&mut feather)
+                                    .range(0.0..=aetherflow_headless::document::SHAPE_EDGE_FEATHER_MAX)
+                                    .suffix(" px"))
+                                    .on_hover_text("Soften this shape edge independently of layer masks");
+                            });
+                            if feather != layer.edge_feather {
+                                commands.push(Command::Property {
+                                    layer: layer.id.clone(),
+                                    property: "edgeFeather".into(),
+                                    value: serde_json::json!(feather),
+                                });
+                            }
+                        }
+                        if !commands.is_empty() && self.flush_fields() {
+                            self.playing = false;
+                            self.apply(commands);
+                        }
+                        if path || layer.shape.as_ref().is_some_and(|s| s.kind == "bezier") {
+                            if ui.small_button("Edit Path").on_hover_text("Edit the original contour; Geometry Transform and Trim remain applied to the rendered shape.").clicked() {
+                                self.select_layer(&layer.id);
+                                self.edit_pen_path(layer, None);
+                            }
+                        } else if shape && ui.small_button("Convert to Editable Path").clicked() {
+                            self.select_layer(&layer.id);
+                            self.convert_path(layer, None);
+                        }
+                        if path {
+                            self.shape_stroke_and_trim_controls_without_contents(ui, layer);
+                        }
+                    },
+                );
+            });
+    }
+
     pub(super) fn timeline_panel(
         &mut self,
         ui: &mut egui::Ui,
         ctx: &egui::Context,
         doc: &Document,
     ) {
+        self.sync_comp_tabs();
+        if self.composition_tab_suspended() {
+            self.timeline_scrub=false;
+            self.time_view.scrub_drag=None;
+            self.visibility_paint=None;
+            self.ux.timeline_ruler=None;
+            self.ux.timeline_layer=None;
+            self.timeline_drop=Rect::NOTHING;
+            ui.vertical_centered(|ui|{
+                ui.add_space(20.);
+                ui.strong("No composition open");
+                ui.label("Double-click a composition in Project to open its timeline.");
+            });
+            return;
+        }
         self.marker_state.busy = false;
         self.reconcile_effect_key_targets();
-        self.timeline_tools(ui, doc);
         self.timeline_navigation(ui, doc);
+        self.timeline_tools(ui, doc);
         let (view_start, view_span) = self.timeline_view(doc);
         let c = doc.composition();
         let frames = editor::timeline_frames(doc).unwrap();
@@ -5836,28 +7143,38 @@ impl Studio {
         let mut zones: Vec<(String, Rect, Rect)> = vec![];
         let mut drag_clip = Rect::NOTHING;
         let mut ruler = Rect::NOTHING;
+        let mut ruler_response=None;
+        let mut header_claimed=false;
         let has_solo = c.layers.iter().any(|layer| layer.solo);
         let mut bars: Vec<(String, Rect, Rect, i64, i64)> = vec![];
         let mut key_hits = Vec::new();
         let mut layer_cards = Vec::new();
+        timeline_columns::begin_rows(ctx);
         if self.dialog_open() {
             self.layer_drag = None;
             self.clip_drag = None;
             self.timeline_scrub = false;
+            self.time_view.scrub_drag=None;
         }
         egui::Frame::new().show(ui,|ui|{
             ui.style_mut().always_scroll_the_only_direction=false;
             self.composition_tabs(ui);
+            // Tab switching/closing may have changed the live composition
+            // after the caller's UI snapshot. Do not draw stale controls.
+            if self.composition_tab_suspended() || self.session.document().composition().id!=c.id {return;}
             self.timeline_header_divider(ui);
-            self.timeline_divider(ui);
-            self.timeline_range_strip(ui,doc,self.ux.prefs.timeline_width+6.);
-            ui.add_space(4.);
-            let label_width=self.ux.prefs.timeline_width;
-            let columns = timeline_columns::Columns::fitting(label_width,
+            let split=self.timeline_divider(ui);
+            let split=self.timeline_outline_scroll(ui,split);
+            ui.ctx().data_mut(|d|d.insert_temp(timeline_layout::OutlineSplit::scope_id(),split));
+            let label_width=split.visible;
+            header_claimed=self.timeline_range_strip(ui,doc,label_width);
+            ui.add_space(3.);
+            let columns = timeline_columns::Columns::fitting(split.content,
                 self.ux.prefs.timeline_columns, self.ux.prefs.timeline_toggle_width, self.ux.show_modes);
-            ui.horizontal(|ui|{fixed_timeline_column(ui,label_width+6.,22.,|ui|self.timeline_column_headers(ui,columns));let(r,_)=ui.allocate_exact_size(egui::vec2((ui.available_width()-6.).max(40.),22.),egui::Sense::click_and_drag());ruler=r;ui.painter().rect_filled(r,2.,Color32::from_rgb(32,35,44));let ticks=if project_properties::timecode(doc){(r.width()/110.).floor().clamp(1.,8.)as i64}else{8};for tick in 0..=ticks{ui.painter().text(egui::pos2(r.left()+r.width()*tick as f32/ticks as f32,r.center().y),if tick==ticks{egui::Align2::RIGHT_CENTER}else{egui::Align2::LEFT_CENTER},project_properties::frame_label(doc,(view_start+view_span*tick as f64/ticks as f64).round() as i64),egui::FontId::monospace(11.),Color32::GRAY);}});
+            ui.horizontal(|ui|{fixed_timeline_column(ui,label_width,timeline_columns::ROW_HEIGHT,|ui|self.timeline_column_headers(ui,columns));let(r,response)=ui.allocate_exact_size(egui::vec2((ui.available_width()-16.).max(1.),timeline_layout::RULER_HEIGHT),egui::Sense::click_and_drag());ruler=r;ruler_response=Some(response);ui.painter().rect_filled(r,2.,Color32::from_rgb(32,35,44));let ticks=if project_properties::timecode(doc){(r.width()/110.).floor().clamp(1.,8.)as i64}else{8};for tick in 0..=ticks{ui.painter().text(egui::pos2(r.left()+r.width()*tick as f32/ticks as f32,r.center().y),if tick==ticks{egui::Align2::RIGHT_CENTER}else{egui::Align2::LEFT_CENTER},project_properties::frame_label(doc,(view_start+view_span*tick as f64/ticks as f64).round() as i64),egui::FontId::monospace(11.),Color32::GRAY);}});
             let layer_scroll = egui::ScrollArea::vertical().id_salt("timeline-layers").auto_shrink([false,false]).show(ui,|ui|{
                 drag_clip=ui.clip_rect();
+                ui.spacing_mut().item_spacing.y=1.;
                 if self.authoring.graph { ui.set_clip_rect(Rect::from_min_max(drag_clip.min,egui::pos2(ruler.left(),drag_clip.bottom()))); }
                 if let Some(drag)=&self.layer_drag {
                     if drag.position.distance(drag.origin)>4. && ui.clip_rect().contains(drag.position) {
@@ -5870,24 +7187,25 @@ impl Studio {
                     let selected=self.selected_ids().contains(id);
                     let card=egui::Frame::new().fill(if selected {Color32::from_rgb(44,56,73)}
                         else if index % 2 == 0 {Color32::from_rgb(29,34,43)} else {Color32::from_rgb(26,30,38)})
-                        .inner_margin(egui::Margin::symmetric(7,1)).show(ui,|ui|{
+                        .inner_margin(egui::Margin::ZERO).show(ui,|ui|{
                     let mut drag_rect=Rect::NOTHING;
                     let header=ui.horizontal(|ui|{
-                        fixed_timeline_column(ui,label_width,22.,|ui|{
-                        ui.set_min_width(label_width);ui.spacing_mut().item_spacing.x=0.;
+                        fixed_timeline_column(ui,label_width,timeline_columns::ROW_HEIGHT,|ui|{
+                        ui.spacing_mut().item_spacing.x=0.;
+                        ui.spacing_mut().interact_size.y=timeline_columns::ROW_HEIGHT;
                         timeline_columns::cell(ui,columns.av,|ui|{
-                        if timeline_columns::switch(ui, if l.visible {icons::Icon::Eye}else{icons::Icon::EyeOff}, l.visible, if l.visible {"Hide layer"}else{"Show layer"}).clicked(){
-                            self.apply(vec![Command::Visible{layer:id.clone(),value:!l.visible}]);
-                        }
-                        if ui.add_enabled_ui(l.camera.is_none() && l.light.is_none() && l.kind != "null", |ui| {
-                            timeline_columns::switch(ui, icons::Icon::Solo, l.solo, if l.solo {"Unsolo layer"} else {"Solo layer"})
-                        }).inner.clicked() {
-                            self.apply(vec![Command::Solo{layer:id.clone(),value:!l.solo}]);
-                        }
+                        let shown=self.timeline_visibility_preview(id,l.visible,c.id.as_str());
+                        let response=timeline_columns::visibility_switch(ui,shown);
+                        timeline_columns::register_row(ui,&response,id,timeline_columns::PaintColumn::Visibility,timeline_columns::PaintTarget::Layer,l.visible,shown);
+                        let solo=self.timeline_paint_preview(id,timeline_columns::PaintColumn::Solo,&timeline_columns::PaintTarget::Layer,l.solo,c.id.as_str());
+                        let response=ui.add_enabled_ui(!l.guide_layer && l.camera.is_none() && l.light.is_none() && l.kind != "null", |ui| {
+                            timeline_columns::switch_with_sense(ui,icons::Icon::Solo,solo,if solo {"Unsolo layer"} else {"Solo layer"},egui::Sense::click_and_drag())
+                        }).inner;
+                        timeline_columns::register_row(ui,&response,id,timeline_columns::PaintColumn::Solo,timeline_columns::PaintTarget::Layer,l.solo,solo);
                         });
                         timeline_columns::cell(ui,columns.layer,|ui|{
                         let expanded=self.expanded_layers.contains(id);
-                        let response=ui.add_sized([18.,24.],egui::Button::new("").frame(false));
+                        let response=ui.add_sized([18.,timeline_columns::ROW_HEIGHT],egui::Button::new("").frame(false));
                         response.widget_info(||egui::WidgetInfo::labeled(egui::WidgetType::Button,true,if expanded {"Collapse layer"} else {"Expand layer"}));
                         let p=response.rect.center();
                         let triangle=if expanded {vec![p+egui::vec2(-4.,-2.),p+egui::vec2(4.,-2.),p+egui::vec2(0.,3.)]} else {vec![p+egui::vec2(-2.,-4.),p+egui::vec2(-2.,4.),p+egui::vec2(3.,0.)]};
@@ -5901,25 +7219,24 @@ impl Studio {
                         ui.painter().rect_filled(swatch.rect.shrink(4.),2.,color);
                         let mut ordinal=index+1;
                         if ui.add(icons::Number::new(&mut ordinal).range(1..=c.layers.len()).prefix("#")).on_hover_text("Stack index · 1 is frontmost").changed(){if let Ok(cmd)=editor::move_to_index(doc,id,ordinal){self.apply(vec![cmd]);}}
-                        let icon=timeline_columns::source_icon(doc,l);
-                        let (icon_rect,icon_response) = ui.allocate_exact_size(egui::vec2(18.,22.),egui::Sense::click_and_drag());
-                        drag_rect = icon_rect;
+                        let icon=if l.guide_layer{icons::Icon::Guides}else{timeline_columns::source_icon(doc,l)};
+                        let (icon_rect,icon_response) = ui.allocate_exact_size(egui::vec2(18.,timeline_columns::ROW_HEIGHT),egui::Sense::click_and_drag());
+                        drag_rect = icon_rect.intersect(ui.clip_rect());
                         icon_response.on_hover_text("Drag to reorder layer").on_hover_cursor(egui::CursorIcon::Grab);
-                        icons::paint(ui,icon_rect,icon,icons::project_item_color(icon));
-                        let name=ui.add_sized([ui.available_width().max(20.),22.],egui::Button::new("").left_text(&l.name).truncate().frame(false).sense(egui::Sense::click_and_drag()));
+                        icons::paint(ui,icon_rect,icon,if l.guide_layer{Color32::from_rgb(91,209,225)}else{icons::project_item_color(icon)});
+                        #[cfg(test)] ui.data_mut(|data|data.insert_temp(egui::Id::new(("timeline-layer-source-icon",id.clone())),(icon,icon_rect)));
+
+                        let name=ui.add_sized([ui.available_width().max(20.),timeline_columns::ROW_HEIGHT],egui::Button::new("").left_text(&l.name).truncate().frame(false).sense(egui::Sense::click_and_drag()));
                         // The name and dedicated grip both start a layer drag; controls do not.
-                        zones.push((id.clone(),name.rect,name.rect));
+                        let name_hit=name.rect.intersect(ui.clip_rect());
+                        zones.push((id.clone(),name_hit,name_hit));
                         self.layer_context_menu(&name,id);
                         if name.double_clicked() {
-                            if !self.open_nested_layer_composition(id) {
-                                if self.alpha.tool != alpha::Tool::RotoBrush
-                                    && l.source.as_ref().is_some_and(|source| aetherflow_headless::text::source(doc, source).is_some())
-                                {
-                                    self.select_layer(id);
-                                    self.begin_live_text();
-                                } else {
-                                    self.open_layer_source(id);
-                                }
+                            if !self.open_mograph_controller(id)
+                                && !self.open_nested_layer_composition(id)
+                                && !self.open_layer_text_inline(doc, l)
+                            {
+                                self.open_layer_source(id);
                             }
                         } else if name.clicked() {
                             self.authoring.inline_effect_focus=false;self.authoring.selected_keys.clear();self.select_with_modifiers(id,ctx.input(|i|i.modifiers));
@@ -5929,7 +7246,7 @@ impl Studio {
                         self.timeline_toggle_cells(ui,l,columns.switches);
                         if self.ux.show_modes{self.timeline_mode_cells(ui,l,columns);}
                         });
-                        let track=Rect::from_min_max(egui::pos2(ruler.left(),ui.cursor().top()),egui::pos2(ruler.right(),ui.cursor().top()+22.));let response=ui.allocate_rect(track,egui::Sense::click_and_drag());
+                        let track=Rect::from_min_max(egui::pos2(ruler.left(),ui.cursor().top()),egui::pos2(ruler.right(),ui.cursor().top()+timeline_columns::ROW_HEIGHT));let response=ui.allocate_rect(track,egui::Sense::click_and_drag());
                         ui.painter().rect_filled(track,0.,if selected {Color32::from_rgb(31,41,55)} else {Color32::from_rgb(23,28,36)});
                         for tick in 1..8 {
                             let x = egui::lerp(track.x_range(), tick as f32 / 8.);
@@ -5942,13 +7259,24 @@ impl Studio {
                         lane_painter.rect_filled(clip,2.,color.gamma_multiply(if l.visible && (l.solo || !has_solo){0.65}else{0.25}));
                         if selected { lane_painter.rect_stroke(clip,2.,egui::Stroke::new(1.,color),egui::StrokeKind::Inside); }
                         for x in [clip.left()+3.,clip.right()-3.] {lane_painter.line_segment([egui::pos2(x,clip.top()+3.),egui::pos2(x,clip.bottom()-3.)],egui::Stroke::new(2.,color));}
-                        if clip.width()>if project_properties::timecode(doc){205.}else{95.} {lane_painter.text(clip.center(),egui::Align2::CENTER_CENTER,format!("{}  –  {}",project_properties::frame_label(doc,shown_first),project_properties::frame_label(doc,shown_last)),egui::FontId::monospace(11.),Color32::WHITE);}
                         self.layer_context_menu(&response,id);
                         if response.double_clicked()
                             && response.interact_pointer_pos().is_some_and(|pos| clip.contains(pos))
-                            && self.open_nested_layer_composition(id)
                         {
-                            self.clip_drag = None;
+                            if self.alpha.tool == alpha::Tool::RotoBrush
+                                && ctx.input(|i| i.modifiers.is_none())
+                                && !l.scene_3d
+                                && l.source.as_ref().is_some_and(|source| doc.assets.iter().any(|asset|
+                                    &asset.id == source && matches!(asset.kind.as_str(), "image" | "video")))
+                            {
+                                self.clip_drag = None;
+                                self.open_layer_source(id);
+                            } else if self.open_mograph_controller(id)
+                                || self.open_nested_layer_composition(id)
+                                || self.open_layer_text_inline(doc, l)
+                            {
+                                self.clip_drag = None;
+                            }
                         }
                         response.on_hover_text("Drag the bar to move this layer in time. Drag either edge to trim. Click to select. Shift-click adds to selection.");
                         bars.push((id.clone(),track,clip,first,last));
@@ -5959,16 +7287,16 @@ impl Studio {
                     zones.push((id.clone(),header.response.rect,drag_rect));
                     zones.push((id.clone(),header.response.rect,name_zone.2));
                     if self.expanded_layers.contains(id){
-                        let filter = if revealed_layer.as_ref().is_some_and(|layer_id| layer_id == id) {
+                        let filter = if revealed_layer.as_ref().is_some_and(|layer_id| layer_id == id) || self.authoring.source_expression_reveal.as_deref()==Some(id.as_str()) {
                             String::new()
                         } else {
                             self.timeline_property_filter(id).to_owned()
                         };
-                        let keyed_only = filter == "animated";
-                        let show_transforms = !matches!(filter.as_str(), "effects" | "masks" | "feather")
-                            && (filter != "audio" || is_audio(doc,l));
+                        let reveals = |name: &str| filter.split('|').any(|part| part == name);
+                        let animated = reveals("animated");
+                        let audio = is_audio(doc,l);
                         let mut groups=vec![(if is_audio(doc,l){"Audio".to_string()}else{"Transform".to_string()},timeline_properties(l,self.ux.prefs.combined_dimensions).into_iter().map(str::to_string).collect::<Vec<_>>())];
-                        if keyed_only {
+                        if animated {
                             let properties = &mut groups[0].1;
                             for base in ["position", "scale"] {
                                 if let Some(axes) = aetherflow_headless::channels::names(base) {
@@ -5987,46 +7315,83 @@ impl Studio {
                                 }
                             }
                         }
-                        for m in &l.modifiers {groups.push((format!("{} · {}",m.kind,m.id),aetherflow_headless::modifiers::PARAMETERS.iter().filter(|(p,_,_,_,_)|m.tracks.iter().any(|t|t.property==*p) || ((l.scene_3d || !aetherflow_headless::modifiers::spatial_parameter(p)) && !((*p=="frequency" && m.kind!="wiggle") || (*p=="scale" && ["wiggle","drift"].contains(&m.kind.as_str())) || (*p=="delay" && !m.per_instance)))).map(|(p,_,_,_,_)|aetherflow_headless::modifiers::channel(&m.id,p)).collect()));}
-                        for (group, mut properties) in groups.into_iter().filter(|_| show_transforms) {
+                        if aetherflow_headless::text_animation::eligible(doc,l) {groups.push(("Text".into(),vec![aetherflow_headless::text_animation::PROPERTY.into()]));}
+                        if aetherflow_headless::footage_time::enabled(l){groups.push(("Time Remap".into(),vec![aetherflow_headless::footage_time::PROPERTY.into()]));}
+                        for m in &l.modifiers {if m.kind=="input"{continue;} groups.push((format!("{} · {}",m.kind,m.id),aetherflow_headless::modifiers::PARAMETERS.iter().filter(|(p,_,_,_,_)|aetherflow_headless::mograph::parameter(m,p)).filter(|(p,_,_,_,_)|!aetherflow_headless::modifiers::instance_axis_parameter(p)||(aetherflow_headless::mograph3d::generator(l)&&aetherflow_headless::modifiers::uses_instance_transform(m)&&(m.per_instance||m.tracks.iter().any(|t|t.property==*p)))).filter(|(p,_,_,_,_)|m.tracks.iter().any(|t|t.property==*p) || ((l.scene_3d || !aetherflow_headless::modifiers::spatial_parameter(p)) && !((*p=="frequency" && m.kind!="wiggle") || (*p=="scale" && ["wiggle","drift"].contains(&m.kind.as_str())) || (*p=="delay" && !m.per_instance)))).map(|(p,_,_,_,_)|aetherflow_headless::modifiers::channel(&m.id,p)).collect()));}
+                        for (group, mut properties) in groups {
                         properties.retain(|property| {
-                            if is_audio(doc,l) && property!="opacity" {return false;}
-                            if keyed_only {
-                                l.tracks.iter().any(|track| track.property==*property)
-                            } else {
-                                matches!(filter.as_str(), "" | "audio")
-                                    || property.to_ascii_lowercase().starts_with(&filter)
-                                    || (l.scene_3d && property.to_ascii_lowercase().starts_with(&format!("object{filter}")))
-                            }
+                            if audio && property != "opacity" { return false; }
+                            let lower = property.to_ascii_lowercase();
+                            filter.is_empty()
+                                || (audio && reveals("audio"))
+                                || (animated && l.tracks.iter().any(|track| track.property == *property))
+                                || filter.split('|').filter(|part| !matches!(*part,
+                                    "" | "animated" | "audio" | "effects" | "masks" | "feather"
+                                )).any(|part| {
+                                    lower.starts_with(part)
+                                        || (l.scene_3d && lower.strip_prefix("object").is_some_and(|suffix| suffix.starts_with(part)))
+                                })
                         });
                         if properties.is_empty() { continue; }
                         egui::CollapsingHeader::new(&group)
                             .id_salt((self.session.snapshot().session_id,id,&group))
-                            .open(if filter.is_empty(){None}else{Some(true)})
+                            .default_open(group=="Text"||group=="Time Remap")
+                            .open(if group=="Text" && self.authoring.source_expression_reveal.as_deref()==Some(id.as_str()){Some(true)}else if filter.is_empty(){None}else{Some(true)})
                             .show_unindented(ui,|ui| {
-                        for property in properties.iter().map(String::as_str) { let value=evaluate::value(l,property,self.time()).unwrap();let mut expression_fields=Vec::<(egui::Id,String)>::new();let toggle_scale=std::cell::Cell::new(false);ui.push_id(property,|ui|{ui.horizontal(|ui|{
+                        for property in properties.iter().map(String::as_str) { let value=if property==aetherflow_headless::text_animation::PROPERTY {match aetherflow_headless::text_animation::authored_at(doc,l,self.time()){Ok(s)=>serde_json::json!(s),Err(e)=>{self.status=e.to_string();continue;}}}else{evaluate::value(l,property,self.time()).unwrap()};let mut expression_fields=Vec::<(egui::Id,String)>::new();let mut template_choice=None;let toggle_scale=std::cell::Cell::new(false);ui.push_id(property,|ui|{ui.horizontal(|ui|{
                             fixed_timeline_column(ui,label_width,PROPERTY_ROW_HEIGHT,|ui|{
-                                let title=match property {"position"=>"Position","positionX"=>"Position X","positionY"=>"Position Y","scaleX"=>"Scale X","scaleY"=>"Scale Y","anchor"=>"Anchor Point","scale"=>"Scale","rotation"=>"Rotation","opacity"=>if is_audio(doc,l){"Volume"}else{"Opacity"},"lightIntensity"=>"Intensity","lightRed"=>"Light R","lightGreen"=>"Light G","lightBlue"=>"Light B","lightDistance"=>"Falloff","objectPositionX"=>"3D Pos X","objectPositionY"=>"3D Pos Y","objectPositionZ"=>"3D Pos Z","objectRotationX"=>"3D Rot X","objectRotationY"=>"3D Rot Y","objectRotationZ"=>"3D Rot Z","objectScaleX"=>"3D Scale X","objectScaleY"=>"3D Scale Y","objectScaleZ"=>"3D Scale Z","pathTrimStart"=>"Trim Start","pathTrimEnd"=>"Trim End","pathTrimOffset"=>"Trim Offset","pathTaperStartLength"=>"Start Taper Length","pathTaperEndLength"=>"End Taper Length","pathStartTipWidth"=>"Start Tip Width","pathEndTipWidth"=>"End Tip Width",other=>other.rsplit('/').next().unwrap_or(other)};
+                                let title=match property {"sourceText"=>"Source Text","sourceTime"=>"Source Time","position"=>"Position","positionX"=>"Position X","positionY"=>"Position Y","scaleX"=>"Scale X","scaleY"=>"Scale Y","anchor"=>"Anchor Point","scale"=>"Scale","rotation"=>"Rotation","opacity"=>if is_audio(doc,l){"Volume"}else{"Opacity"},"cameraApertureRadius"=>"Aperture radius","cameraFocusDistance"=>"Focus distance","lightIntensity"=>"Intensity","lightRed"=>"Light R","lightGreen"=>"Light G","lightBlue"=>"Light B","lightDistance"=>"Falloff","lightAreaWidth"=>"Emitter Width","lightAreaHeight"=>"Emitter Height","lightConeAngle"=>"Cone angle (°)","lightConeFeather"=>"Cone feather (%)","lightBarnDoorLeft"=>"Barn door left (%)","lightBarnDoorRight"=>"Barn door right (%)","lightBarnDoorTop"=>"Barn door top (%)","lightBarnDoorBottom"=>"Barn door bottom (%)","lightBarnDoorFeather"=>"Barn door feather (°)","objectPositionX"=>"3D Pos X","objectPositionY"=>"3D Pos Y","objectPositionZ"=>"3D Pos Z","objectRotationX"=>"3D Rot X","objectRotationY"=>"3D Rot Y","objectRotationZ"=>"3D Rot Z","objectScaleX"=>"3D Scale X","objectScaleY"=>"3D Scale Y","objectScaleZ"=>"3D Scale Z","pathTrimStart"=>"Trim Start","pathTrimEnd"=>"Trim End","pathTrimOffset"=>"Trim Offset","pathTaperStartLength"=>"Start Taper Length","pathTaperEndLength"=>"End Taper Length","pathStartTipWidth"=>"Start Tip Width","pathEndTipWidth"=>"End Tip Width",other=>other.rsplit('/').next().unwrap_or(other)};
                                 let mut select_keys=false;
+                                let mut open_source_text=false;
+                                let mut open_source_expression=false;
+                                let expression_time=self.time();
                                 let (value,changed)=icons::property_columns(
                                     ui,
                                     PROPERTY_ANIMATION_GUTTER,
                                     |ui| self.transform_key_controls(ui,l,property),
                                     |ui,width| {
-                                        if ui.add_sized([width,20.],egui::Button::new("").left_text(title).truncate().frame(false)).on_hover_text("Select all keyframes for this property").clicked(){
-                                            select_keys=true;
-                                        }
+                                        let swatches=graph_multi::row_swatches(property,l.tracks.iter().find(|t|t.property==property));
+                                        let (clicked,chosen)=if swatches.is_empty(){
+                                            super::expressions_ui::property_template_label(ui,width,title,Some(l),property,expression_time,true)
+                                        }else{
+                                            ui.horizontal(|ui|{
+                                                let (r,swatch)=ui.allocate_exact_size(egui::vec2(swatches.len()as f32*7.+2.,18.),egui::Sense::click());
+                                                for (i,color) in swatches.iter().enumerate(){ui.painter().circle_filled(egui::pos2(r.left()+4.+i as f32*7.,r.center().y),3.,*color);}
+                                                let (clicked,chosen)=super::expressions_ui::property_template_label(ui,(width-r.width()-ui.spacing().item_spacing.x).max(20.),title,Some(l),property,expression_time,true);
+                                                (clicked||swatch.clicked(),chosen)
+                                            }).inner
+                                        };
+                                        select_keys=clicked;template_choice=chosen;
                                     },
                                     |ui| {
                                 let mut value=value.clone();let mut changed=false;
                                 let is_scale = matches!(property, "scale" | "scaleX" | "scaleY") || property.starts_with("objectScale");
-                                if let Some(x)=value.as_f64(){let percent_property=property=="opacity" || property=="scaleX" || property=="scaleY" || property.starts_with("objectScale");let mut x=x*if percent_property{100.}else{1.};let range=if let Some((_,p))=aetherflow_headless::modifiers::address(property){let spec=aetherflow_headless::modifiers::PARAMETERS.iter().find(|s|s.0==p).unwrap();spec.3..=spec.4}else if let Some(i)=aetherflow_headless::scene_lights::property(property){aetherflow_headless::scene_lights::bounds(i)}else if property=="opacity"{0.0..=100.0}else if let Some((lo,hi))=aetherflow_headless::document::path_track_bounds(property){lo..=hi}else if percent_property{0.0001..=100000.}else{-1e6..=1e6};let mut field=icons::Number::new(&mut x).range(range).suffix(if percent_property{"%"}else if property=="rotation"{"°"}else{""}).speed(if percent_property{1.}else if property.starts_with("light"){0.01}else{1.});if aetherflow_headless::expressions::PROPERTIES.contains(&property){field=field.expression(l.expressions.get(property).map(|e|e.source.as_str()));}let response=ui.add(field);changed=response.changed();if aetherflow_headless::expressions::PROPERTIES.contains(&property){expression_fields.push((response.id,property.to_owned()));}value=serde_json::json!(x/if percent_property{100.}else{1.});}
+                                if let Some(text)=value.as_str(){
+                                    let expression=l.expressions.get(aetherflow_headless::text_animation::PROPERTY);
+                                    ui.horizontal(|ui|{
+                                        let enabled=expression.is_some_and(|e|e.enabled);
+                                        let label=if enabled {"fx ON"}else if expression.is_some(){"fx OFF"}else{"fx"};
+                                        if ui.button(egui::RichText::new(label).color(if enabled{Color32::from_rgb(237,162,105)}else{ui.visuals().text_color()}))
+                                            .on_hover_text("Open Source Text expression editor directly below this property").clicked(){open_source_expression=true;}
+                                        if ui.button(if enabled{"Generated"}else{"Edit"}).on_hover_text(text).clicked(){
+                                            if enabled{open_source_expression=true;}else{open_source_text=true;}
+                                        }
+                                    });
+                                } else if let Some(x)=value.as_f64(){let percent_property=property=="opacity" || property=="scaleX" || property=="scaleY" || property.starts_with("objectScale");let mut x=x*if percent_property{100.}else{1.};let range=if let Some((_,p))=aetherflow_headless::modifiers::address(property){let spec=aetherflow_headless::modifiers::PARAMETERS.iter().find(|s|s.0==p).unwrap();spec.3..=spec.4}else if let Some(bounds)=aetherflow_headless::scene_render_settings::camera_dof_bounds(property){bounds}else if let Some(i)=aetherflow_headless::scene_lights::property(property){aetherflow_headless::scene_lights::bounds(i)}else if property=="opacity"{0.0..=100.0}else if property==aetherflow_headless::footage_time::PROPERTY{0.0..=(aetherflow_headless::footage_time::source_duration(doc,l).unwrap_or(1.)-0.000000001).max(0.)}else if let Some((lo,hi))=aetherflow_headless::document::path_track_bounds(property){lo..=hi}else if percent_property{0.0001..=100000.}else{-1e6..=1e6};let mut field=icons::Number::new(&mut x).range(range).suffix(if percent_property{"%"}else if property=="rotation"{"°"}else if property==aetherflow_headless::footage_time::PROPERTY{" s"}else{""}).speed(if percent_property{1.}else if property.starts_with("light")||property==aetherflow_headless::footage_time::PROPERTY{0.01}else{1.});if aetherflow_headless::expressions::PROPERTIES.contains(&property){field=field.expression(l.expressions.get(property).map(|e|e.source.as_str()));}let response=ui.add(field);changed=response.changed();if aetherflow_headless::expressions::PROPERTIES.contains(&property){expression_fields.push((response.id,property.to_owned()));}value=serde_json::json!(x/if percent_property{100.}else{1.});}
                                 else{let mut p:[f64;2]=serde_json::from_value(value.clone()).unwrap();let width=icons::property_field_width(ui.available_width() - if is_scale { 27. } else { 0. },2);for (axis,prefix) in ["X ","Y "].into_iter().enumerate(){let percent_property=property=="scale";let mut display=p[axis]*if percent_property{100.}else{1.};let mut field=icons::Number::new(&mut display).prefix(prefix).suffix(if percent_property{"%"}else{""}).range(if percent_property{0.0001..=100000.}else{-1e9..=1e9}).speed(1.);let channel=match (property,axis){("position",0)=>Some("positionX"),("position",1)=>Some("positionY"),("scale",0)=>Some("scaleX"),("scale",1)=>Some("scaleY"),_=>None};if let Some(channel)=channel{field=field.expression(l.expressions.get(channel).map(|e|e.source.as_str()));}let response=ui.add_sized([width,20.],field);if response.changed(){changed=true;if percent_property {edit_scale(&mut p,axis,display/100.,!l.scale_unlinked,0.000001,1000.);}else{p[axis]=display;}}
                                 if let Some(channel)=channel{expression_fields.push((response.id,channel.to_owned()));}}value=serde_json::json!(p);}
                                 if is_scale { toggle_scale.set(scale_link_button(ui,l)); }
                                 (value,changed)
                                     },
                                 );
+                                if open_source_text {
+                                    self.select_layer(id);self.begin_live_text();
+                                }
+                                if open_source_expression {
+                                    self.select_layer(id);
+                                    self.authoring.source_expression_reveal=if self.authoring.source_expression_reveal.as_deref()==Some(id.as_str()){None}else{Some(id.clone())};
+                                    self.playing=false;
+                                }
                                 if select_keys{
                                     self.select_property_keys(id,property,ctx.input(|i|i.modifiers.shift||i.modifiers.command));
                                 }
@@ -6039,10 +7404,18 @@ impl Studio {
                             });
                             let r=Rect::from_min_max(egui::pos2(ruler.left(),ui.cursor().top()),egui::pos2(ruler.right(),ui.cursor().top()+22.));let response=ui.allocate_rect(r,egui::Sense::click());ui.painter().rect_filled(r,1.,Color32::from_rgb(23,25,32));
                             for tick in 0..=8{let x=r.left()+r.width()*tick as f32/8.;ui.painter().line_segment([egui::pos2(x,r.top()),egui::pos2(x,r.bottom())],egui::Stroke::new(1.,Color32::from_gray(40)));}
-                            let x=r.left()+r.width()*(self.frame as f64-view_start) as f32/view_span as f32;ui.painter().with_clip_rect(r.intersect(ui.clip_rect())).line_segment([egui::pos2(x,r.top()),egui::pos2(x,r.bottom())],egui::Stroke::new(1.5,Color32::from_rgb(237,162,105)));
+                            let x=timeline_layout::frame_x(r,self.frame as f64,view_start,view_span);ui.painter().with_clip_rect(r.intersect(ui.clip_rect())).line_segment([egui::pos2(x,r.top()),egui::pos2(x,r.bottom())],egui::Stroke::new(1.5,Color32::from_rgb(237,162,105)));
                             if response.clicked() && !ui.input(|i|i.modifiers.shift) && self.authoring.key_marquee.is_none(){if let Some(p)=response.interact_pointer_pos(){self.frame=(view_start as f32+((p.x-r.left())/r.width())*view_span as f32).round().clamp(0.,(frames-1)as f32)as i64;self.playing=false;}}
-                            if let Some(track)=l.tracks.iter().find(|t|t.property==property){for key in &track.keys{let original=key.time.seconds()*c.fps.seconds();if original<0. || original>frames as f64 {continue;}let shown=self.key_drag.as_ref().filter(|_|self.selected_key(id,property,key.time)).map_or(original,|d|original+d.frame as f64-d.original);if (shown<view_start || shown>view_start+view_span) && self.key_drag.is_none() {continue;}let center=egui::pos2((r.left()+r.width()*(shown-view_start) as f32/view_span as f32).clamp(r.left()+7.,r.right()-7.),r.center().y);let kr=Rect::from_center_size(center,Vec2::splat(14.));if !self.authoring.graph && r.intersect(ui.clip_rect()).contains(center){key_hits.push((key_selection::key_id(id,property,key.time),kr.intersect(ui.clip_rect())));}let response=ui.put(kr,egui::Button::new("").sense(egui::Sense::click_and_drag()));response.widget_info(||egui::WidgetInfo::labeled(egui::WidgetType::Button,true,format!("{property} key {original}")));ui.painter().add(egui::Shape::convex_polygon(vec![center+egui::vec2(0.,-5.),center+egui::vec2(5.,0.),center+egui::vec2(0.,5.),center+egui::vec2(-5.,0.)],if self.selected_key(id,property,key.time){Color32::WHITE}else{color},egui::Stroke::NONE));
-                                if response.double_clicked(){self.open_key(l,track,key);}
+                            if let Some(track)=l.tracks.iter().find(|t|t.property==property){for key in &track.keys{let original=key.time.seconds()*c.fps.seconds();if original<0. || original>frames as f64 {continue;}let shown=self.key_drag.as_ref().filter(|_|self.selected_key(id,property,key.time)).map_or(original,|d|original+d.frame as f64-d.original);if (shown<view_start || shown>view_start+view_span) && self.key_drag.is_none() {continue;}let center=egui::pos2(timeline_layout::frame_x(r,shown,view_start,view_span).clamp(r.left(),r.right()),r.center().y);let kr=timeline_layout::key_hit(r,ui.clip_rect(),center);
+                                #[cfg(test)]
+                                ctx.data_mut(|d|d.insert_temp(egui::Id::new(("timeline-layer-key-layout",id,property,key.time.num,key.time.den)),(center,kr)));
+                                if !self.authoring.graph && r.intersect(ui.clip_rect()).contains(center){key_hits.push((key_selection::key_id(id,property,key.time),kr));}let response=ui.interact(kr,ui.id().with(("layer-key",id,property,key.time.num,key.time.den)),egui::Sense::click_and_drag());response.widget_info(||egui::WidgetInfo::labeled(egui::WidgetType::Button,true,format!("{property} key {original}")));ui.painter().with_clip_rect(r.intersect(ui.clip_rect())).add(egui::Shape::convex_polygon(vec![center+egui::vec2(0.,-5.),center+egui::vec2(5.,0.),center+egui::vec2(0.,5.),center+egui::vec2(-5.,0.)],if self.selected_key(id,property,key.time){Color32::WHITE}else{color},egui::Stroke::NONE));
+                                if !self.authoring.graph && response.secondary_clicked() { self.select_key(id,property,key.time,egui::Modifiers::NONE); }
+                                if !self.authoring.graph && property!=aetherflow_headless::text_animation::PROPERTY { response.context_menu(|ui| self.key_ease_menu(ui)); }
+                                if response.double_clicked(){if property==aetherflow_headless::text_animation::PROPERTY {
+                                    self.frame=(original.round() as i64).clamp(0,frames-1);self.select_layer(id);
+                                    self.begin_live_text();
+                                }else{self.open_key(l,track,key);}}
                                 if response.clicked(){self.frame=(original.round()as i64).clamp(0,frames-1);self.playing=false;}
                                 for event in &events {match event {
                                     egui::Event::PointerButton{pos,button:egui::PointerButton::Primary,pressed:true,..} if !self.authoring.graph && kr.contains(*pos)&&ui.clip_rect().contains(*pos)&&ctx.layer_id_at(*pos)==Some(ui.layer_id())=>{self.select_key(id,property,key.time,ctx.input(|i|i.modifiers));self.playing=false;self.key_drag=Some(KeyDrag{layer:id.clone(),target:key_selection::TrackTarget::Layer,revision:self.session.revision(),track:track.clone(),key_time:key.time,original,origin_x:pos.x,frame:original.round()as i64});},
@@ -6058,33 +7431,47 @@ impl Studio {
                         for (field_id,expression_property) in expression_fields.drain(..) {
                             self.apply_inline_expression_submission(ui,field_id,l,&expression_property);
                         }
-                        ui.allocate_ui_with_layout(egui::vec2(label_width, 0.), egui::Layout::top_down(egui::Align::Min), |ui| {
-                            ui.set_max_width(label_width); if aetherflow_headless::modifiers::address(property).is_none(){self.inline_expressions(ui,l,property);}
-                        });
+                        if property==aetherflow_headless::text_animation::PROPERTY {
+                            timeline_outline_block(ui,label_width,|ui| {
+                                self.source_text_value_controls(ui,doc,l);
+                                if self.authoring.source_expression_reveal.as_deref()==Some(id.as_str()){self.source_expression_controls(ui,doc,l);}
+                            });
+                        } else if aetherflow_headless::modifiers::address(property).is_none()
+                            && (template_choice.is_some() || super::expressions_ui::has_authored_expression(l,property)) {
+                            // Only an authored formula needs an extra editor
+                            // row. A template selection on an empty channel
+                            // uses the same command without allocating a row.
+                            timeline_outline_block(ui,label_width,|ui| {
+                                self.inline_expressions(ui,l,property,template_choice);
+                            });
+                        }
                         });}
                         });
                         }
                         if filter.is_empty() && !is_audio(doc,l) {
+                            self.timeline_shape_controls(ui, doc, l, label_width);
+                        }
+                        if filter.is_empty()||animated {
+                            self.timeline_shape_contents(ui,doc,l,label_width,ruler,view_start,view_span,frames,animated);
+                        }
+                        if filter.is_empty() && !is_audio(doc,l) {
                             ui.push_id((id,"timeline-modifiers"),|ui| {
-                                ui.allocate_ui_with_layout(egui::vec2(label_width,0.),egui::Layout::top_down(egui::Align::Min),|ui| {
-                                    ui.set_max_width(label_width);
-                                    let clip=ui.clip_rect();
-                                    ui.set_clip_rect(clip.intersect(Rect::from_min_max(ui.cursor().min,egui::pos2(ui.cursor().left()+label_width,clip.bottom()))));
+                                timeline_outline_block(ui,label_width,|ui| {
                                     self.modifier_controls(ui,l);
                                 });
                             });
                         }
-                        if !is_audio(doc,l) && (matches!(filter.as_str(), "" | "effects")
-                            || (keyed_only && l.effects.iter().any(|effect| !effect.animation.is_empty()))
+                        if !is_audio(doc,l) && ((filter.is_empty() || reveals("effects"))
+                            || (animated && l.effects.iter().any(|effect| !effect.animation.is_empty()))
                             || revealed_layer.as_ref().is_some_and(|layer_id| layer_id == id))
-                        {egui::CollapsingHeader::new(format!("Effects ({})",l.effects.len())).id_salt((id,"effects")).open((keyed_only || filter == "effects" || revealed_layer.as_ref().is_some_and(|layer_id| layer_id == id)).then_some(true)).show_unindented(ui,|ui|{
+                        {egui::CollapsingHeader::new(format!("Effects ({})",l.effects.len())).id_salt((id,"effects")).open((animated || reveals("effects") || revealed_layer.as_ref().is_some_and(|layer_id| layer_id == id)).then_some(true)).show_unindented(ui,|ui|{
                             ui.push_id((id,"inline-effects"),|ui| {
                                 ui.allocate_ui_with_layout(egui::vec2(ui.available_width(),0.),egui::Layout::top_down(egui::Align::Min),|ui| {self.layer_effect_controls_timeline(ui,l,id,ruler,label_width,view_start,view_span,frames,doc,ctx,&events,&mut key_hits);});
                             });
                         });}
                         if !is_audio(doc,l) && !l.masks.is_empty()
-                            && (matches!(filter.as_str(), "" | "masks" | "feather")
-                                || (keyed_only && l.tracks.iter().any(|track| aetherflow_headless::mask_animation::address(&track.property).is_some()))) {
+                            && ((filter.is_empty() || reveals("masks") || reveals("feather"))
+                                || (animated && l.tracks.iter().any(|track| aetherflow_headless::mask_animation::address(&track.property).is_some()))) {
                             let mut masks = l.masks.clone();
                             let expected_masks = masks.clone();
                             let mut masks_changed = false;
@@ -6103,18 +7490,21 @@ impl Studio {
                                 .open(reveal_masks.then_some(true))
                                 .show_unindented(ui,|ui| {
                                     for (mask_index, mask) in masks.iter_mut().enumerate() {
-                                        let selected = self.pen.target.as_ref().is_some_and(|(layer, index)| layer == id && *index == Some(mask_index));
+                                        let selected = self.pen.target.as_ref().is_some_and(|(layer, index)| layer == id && *index == Some(mask_index))
+                                            || self.mask_transform_contains(id, mask_index);
                                         let mask_identity = mask.id.clone().unwrap_or_else(|| format!("legacy-index-{mask_index}"));
                                         let mask_row_id = ui.make_persistent_id(("timeline-mask-module",id,mask_identity));
                                         let has_key = |leaf: &str| mask.id.as_deref().is_some_and(|mask_id| {
                                             l.tracks.iter().any(|track| aetherflow_headless::mask_animation::address(&track.property) == Some((mask_id, leaf)))
                                         });
-                                        let visible = ["opacity","feather","expansion","path"].map(|leaf| {
-                                            if keyed_only { has_key(leaf) } else { filter != "feather" || leaf == "feather" }
+                                        let unlinked = mask.feather_y.is_some() || has_key("featherY");
+                                        let visible = ["opacity","feather","featherY","expansion","path"].map(|leaf| {
+                                            (leaf!="featherY" || unlinked) &&
+                                            (filter.is_empty() || reveals("masks") || (reveals("feather") && matches!(leaf,"feather"|"featherY")) || (animated && has_key(leaf)))
                                         });
                                         if !visible.into_iter().any(|show| show) { continue; }
                                         let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(),mask_row_id,false);
-                                        if keyed_only || filter == "feather" { state.set_open(true); }
+                                        if animated || reveals("feather") { state.set_open(true); }
                                         let row = state.show_header(ui,|ui| {
                                                 let editing = self.ux.mask_rename.as_ref().is_some_and(|draft| draft.layer_id == *id && draft.index == mask_index && draft.mask_id == mask.id);
                                                 let label = if editing {
@@ -6163,13 +7553,13 @@ impl Studio {
                                                     Ok(masks) => masks,
                                                     Err(error) => { self.status = error.to_string(); l.masks.clone() }
                                                 };
-                                                let (sampled_opacity, sampled_feather, sampled_expansion) =
+                                                let (sampled_opacity, sampled_feather,sampled_feather_y, sampled_expansion) =
                                                     sampled_masks
                                                         .get(mask_index)
                                                         .map(|sampled| {
-                                                            (sampled.opacity, sampled.feather, sampled.expansion)
+                                                            (sampled.opacity, sampled.feather,sampled.feather_y.unwrap_or(sampled.feather),sampled.expansion)
                                                         })
-                                                        .unwrap_or((mask.opacity, mask.feather, mask.expansion));
+                                                        .unwrap_or((mask.opacity,mask.feather,mask.feather_y.unwrap_or(mask.feather),mask.expansion));
                                                 let mut timeline = EffectTimelineState {
                                                     layer_id: id,
                                                     ruler,
@@ -6185,16 +7575,20 @@ impl Studio {
                                                     events: &events,
                                                     key_hits: &mut key_hits,
                                                 };
-                                                ui.horizontal(|ui| {
+                                                ui.horizontal_wrapped(|ui| {
                                                     masks_changed |= ui.checkbox(&mut mask.inverted,"Invert").changed();
-                                                    egui::ComboBox::from_id_salt(("timeline-mask-mode",id,mask_index))
-                                                        .selected_text(&mask.mode)
-                                                        .width(82.)
-                                                        .show_ui(ui,|ui| {
-                                                            for mode in ["add","subtract","intersect","difference","lighten","darken"] {
+                                                    let mut occlusion=mask.is_occlusion();
+                                                    if ui.add_enabled(!l.scene_3d&&l.kind=="solid",egui::Checkbox::new(&mut occlusion,"Occlusion"))
+                                                        .on_hover_text("Hide this replacement layer behind the drawn blocker. Does not change tracker analysis. Off restores its ordinary mode.").changed(){
+                                                        mask.set_occlusion(occlusion);masks_changed=true;
+                                                    }
+                                                    ui.add_enabled_ui(!occlusion,|ui|{
+                                                        egui::ComboBox::from_id_salt(("timeline-mask-mode",id,mask_index))
+                                                            .selected_text(mask.ordinary_mode().to_owned()).width(82.)
+                                                            .show_ui(ui,|ui| {for mode in ["add","subtract","intersect","difference","lighten","darken"] {
                                                                 masks_changed |= ui.selectable_value(&mut mask.mode,mode.into(),mode).changed();
-                                                            }
-                                                        });
+                                                            }});
+                                                    });
                                                     if ui.small_button(if selected {"Editing"} else {"Edit path"}).clicked() {
                                                         self.select_layer(id);
                                                         self.edit_pen_path(l,Some(mask_index));
@@ -6205,7 +7599,8 @@ impl Studio {
                                                 });
                                                 for (show, (leaf, label, value)) in visible.into_iter().zip([
                                                     ("opacity", "Opacity", sampled_opacity),
-                                                    ("feather", "Feather", sampled_feather),
+                                                    ("feather", if unlinked {"Feather X"} else {"Feather"}, sampled_feather),
+                                                    ("featherY", "Feather Y", sampled_feather_y),
                                                     ("expansion", "Expansion", sampled_expansion),
                                                     ("path", "Mask Path", 0.0),
                                                 ]) {
@@ -6222,8 +7617,13 @@ impl Studio {
                                                 ui.close();
                                             }
                                         });
-                                        if row.1.inner.clicked() && self.select_pen_path(l, Some(mask_index)) {
-                                            self.select_layer(id);
+                                        if row.1.inner.clicked() {
+                                            let additive = ui.input(|input| input.modifiers.shift);
+                                            if !additive || !self.select_mask_points(doc, l, mask_index, true) {
+                                                if self.select_mask_points(doc, l, mask_index, false) {
+                                                    self.select_layer(id);
+                                                }
+                                            }
                                         }
                                     }
                                 });
@@ -6281,6 +7681,7 @@ impl Studio {
                                 }
                             } else if masks_changed && self.flush_fields() {
                                 let mut next = self.session.snapshot().document;
+                                if masks.iter().any(|m|m.is_occlusion()){editor::feature(&mut next,aetherflow_headless::mask_animation::FEATURE_OCCLUSION);}
                                 if let Some(layer) = next.composition_mut().layers.iter_mut().find(|layer| layer.id == *id) {
                                     layer.masks = masks;
                                     self.replace_project(next);
@@ -6302,14 +7703,30 @@ impl Studio {
                 }
             });
             self.time_view.vertical_offset=layer_scroll.state.offset.y;
+            ui.ctx().data_mut(|d|d.remove::<timeline_layout::OutlineSplit>(timeline_layout::OutlineSplit::scope_id()));
         });
+        let visibility_rows=timeline_columns::end_rows(ctx);
+        if self.composition_tab_suspended() || self.session.document().composition().id!=c.id {
+            self.visibility_paint=None;return;
+        }
+        // Resolve the clipped eye-column hit targets once, before any late
+        // timeline body handlers can interpret this owned pointer gesture.
+        self.timeline_visibility_input(ui,ctx,doc,&visibility_rows,&mut events);
         ctx.data_mut(|data| {
             data.remove::<(String, EffectRevealIdentity, String)>(egui::Id::new(
                 "effect-reveal-scroll-target",
             ));
         });
         self.timeline_markers(ui, doc, None, ruler);
-        if self.marker_state.busy || self.marker_state.drag.is_some() {
+        if let Some(response)=ruler_response.as_ref(){
+            let marker_owned=self.marker_state.busy||self.marker_state.drag.is_some();
+            header_claimed|=self.timeline_header_scrub(ui,doc,response,
+                timeline_layout::ScrubOwner::Ruler,ruler,None,marker_owned);
+        }
+        // A owned header gesture must not be reinterpreted by the late raw
+        // body input, even on the release frame. Marker ownership still wins
+        // on a fresh press over a marker in the compact ruler.
+        if header_claimed || self.marker_state.busy || self.marker_state.drag.is_some() {
             events.clear();
         }
         // Empty timeline space is a selection target, independent of the playhead.
@@ -6475,7 +7892,8 @@ impl Studio {
                 } if !marquee_busy
                     && !layer_marquee_busy
                     && timeline.contains(*pos)
-                    && (!self.authoring.graph || ruler.contains(*pos))
+                    && !ruler.contains(*pos)
+                    && !self.authoring.graph
                     && ctx.layer_id_at(*pos) == Some(ui.layer_id())
                     && self.key_drag.is_none()
                     && self.flush_fields() =>
@@ -6514,6 +7932,7 @@ impl Studio {
                         let _ = track;
                     } else {
                         self.timeline_scrub = true;
+                        self.reveal_composition_for_timeline_input();
                         self.last_timeline_scrub = Some(Instant::now());
                         self.frame = seek(pos.x);
                     }
@@ -6539,6 +7958,9 @@ impl Studio {
                         self.timeline_scrub = false;
                     }
                     if let Some(d) = self.clip_drag.take() {
+                        if !ctx.input(|i| i.pointer.button_double_clicked(egui::PointerButton::Primary)) {
+                            self.reveal_composition_for_timeline_input();
+                        }
                         if d.session == self.session.snapshot().session_id
                             && d.revision == self.session.revision()
                             && d.composition == c.id
@@ -6575,8 +7997,7 @@ impl Studio {
                 _ => (),
             }
         }
-        let playhead = ruler.left()
-            + ruler.width() * (self.frame as f64 - view_start) as f32 / view_span as f32;
+        let playhead = timeline_layout::frame_x(ruler,self.frame as f64,view_start,view_span);
         let painter = ui.painter().with_clip_rect(timeline);
         painter.line_segment(
             [
@@ -6585,16 +8006,8 @@ impl Studio {
             ],
             egui::Stroke::new(1.5, Color32::from_rgb(245, 180, 113)),
         );
-        painter.add(egui::Shape::convex_polygon(
-            vec![
-                egui::pos2(playhead - 5., ruler.top()),
-                egui::pos2(playhead + 5., ruler.top()),
-                egui::pos2(playhead, ruler.bottom()),
-            ],
-            Color32::from_rgb(245, 180, 113),
-            egui::Stroke::NONE,
-        ));
-        if self.timeline_scrub || self.clip_drag.is_some() {
+        // The only arrow is painted by the upper, dedicated scrub lane.
+        if (self.timeline_scrub && self.time_view.scrub_drag.is_none()) || self.clip_drag.is_some() {
             ctx.request_repaint();
         }
         for event in events {
@@ -6654,7 +8067,13 @@ impl Studio {
         }
     }
     pub(super) fn sync_audio(&mut self) {
-        if !self.playing {
+        // RAM fill intentionally resets the timeline clock while a frame is missing.
+        // Don't fork and kill the audio helper for each such reset. Resume from
+        // the current timeline time after one stable run of the preview clock.
+        let unstable_fill=matches!(self.cache_intent,
+            preview::CacheIntent::SpaceFillAndPlay { .. } | preview::CacheIntent::RamFillAndPlay { .. })
+            && self.play_start.elapsed() < Duration::from_millis(120);
+        if !self.playing || unstable_fill {
             self.audio = None;
             self.audio_key = None;
             return;
@@ -6721,15 +8140,37 @@ fn fixed_timeline_column<R>(
     height: f32,
     body: impl FnOnce(&mut egui::Ui) -> R,
 ) -> R {
+    let split=timeline_layout::OutlineSplit::current(ui);
+    let width=split.map_or(width,|split|width.min(split.visible));
     let (rect, _) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
+    let content=split.map_or(rect,|split|split.body_rect(rect));
     let mut child = ui.new_child(
         egui::UiBuilder::new()
-            .max_rect(rect)
+            .max_rect(content)
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
     );
     child.set_clip_rect(rect.intersect(ui.clip_rect()));
     child.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
     body(&mut child)
+}
+
+/// Multi-line controls (Source Text, inline expressions, shape/modifier
+/// controls) use the same horizontal outline offset without affecting the
+/// adjacent time lane. Reserve their measured height in the shared scroll.
+fn timeline_outline_block<R>(ui:&mut egui::Ui,width:f32,body:impl FnOnce(&mut egui::Ui)->R)->R{
+    let split=timeline_layout::OutlineSplit::current(ui);
+    // Off-screen rows still need a valid layout rectangle to measure height
+    // for the synchronized vertical scroll. The painter/hit clip stays viewport-bounded.
+    let physical=Rect::from_min_size(ui.cursor().min,egui::vec2(width,
+        (ui.max_rect().bottom()-ui.cursor().top()).max(1.)));
+    let content=split.map_or(physical,|split|split.body_rect(physical));
+    let mut child=ui.new_child(egui::UiBuilder::new().max_rect(content).layout(egui::Layout::top_down(egui::Align::Min)));
+    child.set_clip_rect(physical.intersect(ui.clip_rect()));
+    child.set_max_width(content.width());
+    let result=body(&mut child);
+    let height=child.min_rect().height();
+    if height>0.{ui.allocate_exact_size(egui::vec2(width,height),egui::Sense::hover());}
+    result
 }
 
 impl Studio {
@@ -6745,35 +8186,7 @@ impl Studio {
                     .any(|l| l.id == *id && !is_audio(&doc, l))
             })
             .collect();
-        let result =
-            aetherflow_headless::scene3d::toggle(&doc, &ids, enabled).and_then(|mut next| {
-                if enabled {
-                    for id in &ids {
-                        let is_text = next
-                            .composition()
-                            .layers
-                            .iter()
-                            .find(|l| &l.id == id)
-                            .is_some_and(|l| {
-                                l.extrusion.is_none()
-                                    && l.source.as_ref().is_some_and(|source| {
-                                        next.extensions
-                                            .get(aetherflow_headless::text::EXT)
-                                            .and_then(|v| v.get(source))
-                                            .is_some()
-                                    })
-                            });
-                        if is_text {
-                            next = aetherflow_headless::text3d::set(
-                                &next,
-                                id,
-                                Some(Default::default()),
-                            )?;
-                        }
-                    }
-                }
-                Ok(next)
-            });
+        let result=timeline_toggle_3d_document(&doc,&ids,enabled);
         match result {
             Ok(next) => self.replace_project(next),
             Err(e) => self.status = e.to_string(),
@@ -6806,6 +8219,59 @@ impl Studio {
             }
         }
     }
+}
+
+pub(super) fn timeline_mask_key_commands(doc:&Document,layer_id:&str,index:usize,leaf:&str,time:Time)->aetherflow_headless::Result<Vec<Command>>{
+    let mut next=doc.clone();
+    if leaf=="featherY"{editor::feature(&mut next,aetherflow_headless::mask_animation::FEATURE_FEATHER_AXES);}
+    editor::feature(&mut next,aetherflow_headless::mask_animation::FEATURE_IDENTITIES);
+    editor::feature(&mut next,aetherflow_headless::mask_animation::FEATURE_ANIMATED);
+    if leaf=="path"{editor::feature(&mut next,"bezier-paths.v1");}
+    let property={
+        let l=next.composition_mut().layers.iter_mut().find(|l|l.id==layer_id).ok_or_else(||aetherflow_headless::error("MISSING_OBJECT",layer_id,"Mask layer is missing"))?;
+        aetherflow_headless::mask_animation::ensure_all_ids(l)?;
+        let mask=l.masks.get_mut(index).ok_or_else(||aetherflow_headless::error("MISSING_OBJECT",layer_id,"Mask is missing"))?;
+        let property=aetherflow_headless::mask_animation::property(mask.id.as_deref().unwrap(),leaf);
+        if leaf=="path"&&!l.tracks.iter().any(|track|track.property==property)&&mask.shape.kind!="bezier"{
+            let points=super::pen::shape_editor_points(&mask.shape).unwrap_or_default();
+            if points.len()<6||!points.len().is_multiple_of(3){return Err(aetherflow_headless::error("INVALID_PROPERTY",layer_id,"Convert this mask to a Bezier path before animating it"));}
+            mask.shape=aetherflow_headless::document::Shape{kind:"bezier".into(),points};
+        }
+        property
+    };
+    let l=next.composition().layers.iter().find(|l|l.id==layer_id).unwrap();
+    let commands=editor::toggle_key(l,&property,time)?;
+    let mut transaction=vec![Command::ReplaceDocument{document:next}];transaction.extend(commands);Ok(transaction)
+}
+pub(super) fn timeline_effect_key_commands(doc:&Document,layer_id:&str,index:usize,properties:&[String],time:Time,target:bool)->aetherflow_headless::Result<Vec<Command>>{
+    use aetherflow_headless::effects;
+    let mut next=doc.clone();
+    let l=next.composition_mut().layers.iter_mut().find(|l|l.id==layer_id).ok_or_else(||aetherflow_headless::error("MISSING_OBJECT",layer_id,"Missing effect layer"))?;
+    let e=l.effects.get_mut(index).ok_or_else(||aetherflow_headless::error("MISSING_OBJECT",layer_id,"Missing effect"))?;
+    let sampled=effects::animated(e,time);let mut edited=false;
+    for property in properties{
+        if effects::parameter_bounds(e,property).is_none(){return Err(aetherflow_headless::error("INVALID_PROPERTY",property,"Unavailable effect key"));}
+        let here=e.animation.get(property).is_some_and(|t|t.keys.iter().any(|k|k.time.compare(time).is_eq()));
+        if here==target{continue;}
+        let value=if property=="amount"{sampled.amount}else{effects::parameter(&sampled,property)};
+        if target{set_effect_numeric_key(e,property,time,serde_json::json!(value));}
+        else{remove_effect_numeric_key(e,property,time,value);}
+        edited=true;
+    }
+    if !edited{return Ok(vec![]);}
+    if editor::ensure_effect_ids(l){editor::feature(&mut next,"effect-identities.v1");}
+    editor::feature(&mut next,"color-effects.v1");editor::feature(&mut next,"image-effects.v1");
+    Ok(vec![Command::ReplaceDocument{document:next}])
+}
+pub(super) fn timeline_toggle_3d_document(doc:&Document,ids:&[String],enabled:bool)->aetherflow_headless::Result<Document>{
+    aetherflow_headless::scene3d::toggle(doc,ids,enabled).and_then(|mut next|{
+        if enabled{for id in ids{
+            let is_text=next.composition().layers.iter().find(|l|&l.id==id).is_some_and(|l|l.extrusion.is_none()&&l.source.as_ref().is_some_and(|source|
+                next.extensions.get(aetherflow_headless::text::EXT).and_then(|v|v.get(source)).is_some()));
+            if is_text{next=aetherflow_headless::text3d::set(&next,id,Some(Default::default()))?;}
+        }}
+        Ok(next)
+    })
 }
 
 fn timeline_property_edit(
@@ -6861,8 +8327,18 @@ fn timeline_property_edit(
 pub(super) fn timeline_properties(layer: &Layer, combined: bool) -> Vec<&'static str> {
     if layer.scene_3d {
         let mut p = aetherflow_headless::document::OBJECT_PROPERTIES.to_vec();
-        if layer.light.is_some() {
-            p.extend(aetherflow_headless::scene_lights::PROPERTIES);
+        if let Some(dof)=layer.camera.as_ref().and_then(|c|c.depth_of_field){
+            if dof.enabled||layer.tracks.iter().any(|t|aetherflow_headless::scene_render_settings::camera_dof_bounds(&t.property).is_some()){p.extend(aetherflow_headless::scene_render_settings::CAMERA_DOF_PROPERTIES);}
+        } else if layer.light.is_some() {
+            let count = if layer.light.as_ref().is_some_and(|s| s.kind == aetherflow_headless::scene_lights::Kind::Spot) { 7 } else { 5 };
+            let props=aetherflow_headless::scene_lights::PROPERTIES;
+            if layer.light.as_ref().is_some_and(|s|s.kind==aetherflow_headless::scene_lights::Kind::Ambient) {
+                p.extend(props[..4].iter().copied());
+            }else if layer.light.as_ref().is_some_and(|s|s.kind==aetherflow_headless::scene_lights::Kind::Area) {
+                p.extend(props[..4].iter().chain(&props[7..=8]).copied());
+            } else {p.extend(props.into_iter().take(count));
+                if layer.light.as_ref().is_some_and(|s|s.kind==aetherflow_headless::scene_lights::Kind::Spot && (s.barn_doors.enabled||!s.barn_doors.is_default()||layer.tracks.iter().any(|t|aetherflow_headless::scene_lights::property(&t.property).is_some_and(|i|i>=9)))){p.extend(props[9..].iter().copied());}
+            }
         } else {
             p.push("opacity");
         }
@@ -7032,6 +8508,7 @@ impl Studio {
             return;
         }
         let history_before = self.session.history().current;
+        let revision_before = self.session.revision();
         let effects_before = layer.effects.clone();
         let closed_before = self
             .authoring
@@ -7068,6 +8545,17 @@ impl Studio {
             .filter(|(_, effect)| effect.id.as_ref().is_some_and(|id| closed_ids.contains(id)))
             .map(|(index, _)| index)
             .collect::<BTreeSet<_>>();
+        let remove_roto = effects_before.iter().any(|effect| effect.kind == "roto_brush")
+            && !remaining_effects.iter().any(|effect| effect.kind == "roto_brush");
+        let composition = next.composition().id.clone();
+        if remove_roto {
+            if let Err(e) = aetherflow_headless::roto::detach_layer_subjects(
+                &mut next, &composition, &layer.id,
+            ) {
+                self.status = e.to_string();
+                return;
+            }
+        }
         let identity_feature_required = !remaining_effects.is_empty();
         next.composition_mut()
             .layers
@@ -7088,6 +8576,9 @@ impl Studio {
         }
         self.replace_project(next);
         let history_after = self.session.history().current;
+        if remove_roto && revision_before != self.session.revision() {
+            self.reset_roto_for_detached_layer(&composition, &layer.id);
+        }
         self.remember_effect_module_snapshot(
             &layer.id,
             history_before,
@@ -7221,7 +8712,7 @@ pub(super) fn effect_number_row_with_lane_leading<R>(
             ui,
             PROPERTY_ANIMATION_GUTTER,
             |ui| leading(ui, &mut effect.borrow_mut()),
-            |ui, width| {
+            |ui, _| {
                 let widget = egui::Label::new(label)
                     .truncate()
                     .halign(egui::Align::LEFT)
@@ -7230,7 +8721,7 @@ pub(super) fn effect_number_row_with_lane_leading<R>(
                     } else {
                         egui::Sense::hover()
                     });
-                let response = ui.add_sized([width, PROPERTY_ROW_HEIGHT], widget);
+                let response = ui.add(widget);
                 if let Some((_, identity)) = identity {
                     effect_reveal_label(
                         ui,
@@ -7269,18 +8760,18 @@ pub(super) fn effect_number_row_with_lane_leading<R>(
     }
     let effect = std::cell::RefCell::new(effect);
     ui.horizontal(|ui| {
-        let width = timeline_width.min((ui.available_width() - 50.).max(180.));
+        let width = timeline_layout::OutlineSplit::current(ui).map_or_else(
+            || timeline_width.min((ui.available_width()-50.).max(180.)),|split|split.visible);
         let result = fixed_timeline_column(ui, width, PROPERTY_ROW_HEIGHT, |controls| {
             icons::property_columns(
                 controls,
                 PROPERTY_ANIMATION_GUTTER,
                 |ui| leading(ui, &mut effect.borrow_mut()),
-                |ui, width| {
-                    let response = ui.add_sized(
-                        [width, PROPERTY_ROW_HEIGHT],
+                |ui, _| {
+                    let response = ui.add(
                         egui::Label::new(label)
                             .halign(egui::Align::LEFT)
-                            .wrap_mode(egui::TextWrapMode::Extend),
+                            .truncate(),
                     );
                     scroll_to_revealed_effect_row(ui, &effect.borrow(), property, response.rect);
                 },
@@ -7395,6 +8886,7 @@ pub(super) fn effect_numeric_key_button(
     let button = icons::animation_key(ui, icons::keyframe_icon(key_exists), &action_label);
     #[cfg(test)]
     record_transform_key(ui, &button);
+    if timeline_columns::register_effect_row(ui,&button,&[id],key_exists){return false;}
     if button.clicked() {
         if key_exists {
             remove_effect_numeric_key(effect, id, time, sampled);
@@ -7461,6 +8953,13 @@ pub(super) fn effect_parameter_field_at_time_with_lane_scale(
                 FAST_BOX_BLUR_ID, FRACTAL_NOISE_ID, GAUSSIAN_BLUR_ID,
             };
             let choices: Option<&[&str]> = match (effect.kind.as_str(), id) {
+                ("density3d","grid")=>Some(&["32³ · Draft","64³ · Preview","96³ · Full"]),
+                ("density3d","source_shape")=>Some(&["Round","Box","Disc","Procedural fog"]),
+                ("density3d","depth_clip")=>Some(&["Off","Opaque scene depth"]),
+                ("rain_glass","quality")=>Some(&["Draft","Full"]),
+                ("particles3d","material")=>Some(&["Unlit","Lit","Emissive"]),
+                ("particles3d","sprite")=>Some(&["Disc","Glow","Star","Input","Cloud"]),
+                ("particles3d","shape")=>Some(&["Point","Box","Sphere","Plane"]),
                 (aetherflow_headless::effects::ARITHMETIC_ID, "operator") => Some(&[
                     "And",
                     "Or",
@@ -8146,7 +9645,7 @@ pub(super) fn effect_parameter_field_at_time_with_lane_scale(
                     Some(&["Horizontal and Vertical", "Horizontal", "Vertical"])
                 }
                 (FRACTAL_NOISE_ID, "fractal_type") => Some(&[
-                    "Basic",
+                    "Basic (fBm)",
                     "Turbulent Smooth",
                     "Turbulent Basic",
                     "Turbulent Sharp",
@@ -8155,6 +9654,12 @@ pub(super) fn effect_parameter_field_at_time_with_lane_scale(
                     "Dynamic Progressive",
                     "Max",
                     "Strings",
+                    "Regular (one octave)",
+                    "Ridged Multifractal",
+                    "Billow",
+                    "Hybrid Multifractal",
+                    "Pitting",
+                    "Marble",
                 ]),
                 (FRACTAL_NOISE_ID, "noise_type") => {
                     Some(&["Block", "Linear", "Soft Linear", "Spline"])
@@ -8176,14 +9681,22 @@ pub(super) fn effect_parameter_field_at_time_with_lane_scale(
             let response = if let Some(labels) = choices {
                 let mut choice = sampled.round().clamp(0., (labels.len() - 1) as f64) as usize;
                 let original = choice;
-                let response = egui::ComboBox::from_id_salt(id)
-                    .selected_text(labels[choice])
-                    .show_ui(ui, |ui| {
+                let mut combo = egui::ComboBox::from_id_salt(id).selected_text(labels[choice]);
+                // The 14 Fractal families fit in a taller popup when the
+                // screen permits; normal egui scrolling still handles small
+                // viewports. Keep other controls' original popup sizing.
+                if effect.kind==FRACTAL_NOISE_ID && id=="fractal_type" {
+                    combo=combo.height(420.);
+                }
+                let response = combo.show_ui(ui, |ui| {
                         for (value, label) in labels.iter().copied().enumerate() {
-                            ui.selectable_value(&mut choice, value, label);
+                            let row=ui.selectable_value(&mut choice, value, label);
+                            #[cfg(test)]if effect.kind==FRACTAL_NOISE_ID&&id=="fractal_type"{ui.ctx().data_mut(|d|d.insert_temp(egui::Id::new(("fractal-family-option-test",value)),row.rect));}
+                            let _=row;
                         }
                     })
                     .response;
+                #[cfg(test)]if effect.kind==FRACTAL_NOISE_ID&&id=="fractal_type"{ui.ctx().data_mut(|d|d.insert_temp(egui::Id::new("fractal-family-combo-test"),response.rect));}
                 if choice != original {
                     if let (true, Some(time)) = (has_track, time) {
                         set_effect_numeric_key(effect, id, time, serde_json::json!(choice));
@@ -8197,7 +9710,7 @@ pub(super) fn effect_parameter_field_at_time_with_lane_scale(
                 && !matches!(
                     (effect.kind.as_str(), id),
                     (FAST_BOX_BLUR_ID, "iterations")
-                        | (FRACTAL_NOISE_ID, "cycle" | "seed")
+                        | (FRACTAL_NOISE_ID, "cycle" | "seed" | "tile_cells")
                         | (aetherflow_headless::effects::POSTERIZE_ID, "level")
                         | (aetherflow_headless::effects::FILM_BURN_ID, "seed")
                         | (
@@ -8291,9 +9804,22 @@ pub(super) fn effect_parameter_field_at_time_with_lane_scale(
                 response
             } else {
                 let mut value = sampled * display_scale;
+                let mut slider_changed=false;
+                if matches!(effect.kind.as_str(),"density3d"|"density_instance"|"rain_glass"|aetherflow_headless::effects::VIGNETTE_ID) && timeline_value_width.is_none() && ui.available_width()>120. {
+                    let width=(ui.available_width()-78.).min(175.);
+                    slider_changed=ui.scope(|ui|{
+                        ui.spacing_mut().slider_width=width;
+                        let slider=egui::Slider::new(&mut value,minimum..=maximum).show_value(false).smart_aim(false);
+                        let r=ui.add(slider);
+                        #[cfg(test)]
+                        ui.ctx().data_mut(|d|d.insert_temp(egui::Id::new(("plume-slider",id)),r.rect));
+                        r.changed()
+                    }).inner;
+                }
                 let mut number = icons::Number::new(&mut value)
                     .range(minimum * display_scale..=maximum * display_scale)
                     .speed(0.1);
+                if effect.kind=="density3d"{number=number.speed(((maximum-minimum)/300.).min(1.));}
                 let percent = (effect.kind == aetherflow_headless::effects::FILL_ID
                     && id == "opacity")
                     || effect.kind == aetherflow_headless::effects::CHANNEL_MIXER_ID
@@ -8309,9 +9835,11 @@ pub(super) fn effect_parameter_field_at_time_with_lane_scale(
                                 | "sub_scale"
                                 | "opacity"
                                 | "blend_original"
-                        ));
+                        )) || (effect.kind==aetherflow_headless::effects::FRACTAL_NOISE_ID && (id.starts_with("pit_")||matches!(id,"marble_distortion"|"marble_width"|"marble_softness"|"marble_variation")));
                 if percent {
                     number = number.suffix("%").speed(0.5);
+                } else if effect.kind==aetherflow_headless::effects::FRACTAL_NOISE_ID&&id=="marble_direction" {
+                    number=number.suffix("°").speed(0.5);
                 }
                 if time.is_some() {
                     number = number.expression(
@@ -8321,11 +9849,12 @@ pub(super) fn effect_parameter_field_at_time_with_lane_scale(
                             .map(|formula| formula.source.as_str()),
                     );
                 }
-                let response = if let Some(width) = timeline_value_width {
+                let mut response = if let Some(width) = timeline_value_width {
                     ui.add_sized([width, ui.spacing().interact_size.y], number)
                 } else {
                     ui.add(number)
                 };
+                if slider_changed{response.mark_changed();}
                 if response.changed() {
                     let stored = value / display_scale;
                     if let (true, Some(time)) = (has_track, time) {
@@ -8341,6 +9870,11 @@ pub(super) fn effect_parameter_field_at_time_with_lane_scale(
         },
     );
     *changed = changed_cell.get();
+    if response.dragged()&&response.changed()&&ui.input(|i|i.pointer.primary_down()){
+        ui.ctx().data_mut(|d|d.insert_temp(egui::Id::new("native-graph-numeric-drag-parameter"),id.to_owned()));
+    }
+    #[cfg(test)]
+    ui.ctx().data_mut(|d|d.insert_temp(egui::Id::new(("workflow-preview-param-rect",id)),response.rect));
     response
 }
 
@@ -8358,6 +9892,111 @@ fn update_effect_formula(
         }
     }
     response
+}
+
+// Both the timeline and panel render these same typed fields. The order here
+// is independent of the storage ABI used by the compute shaders.
+type Group = (&'static str, &'static str, &'static str);
+const GLASS_GROUPS:&[Group]=&[
+ ("Glass Bounds","left top right bottom",""),
+ ("Droplets","density radius_min radius_max mobile shape_variation bead_aspect","seed"),
+ ("Motion & Contact","direction speed min_speed gravity coalescence flow_coupling","wander preroll"),
+ ("Wet Trails","trail width film_width width_variation wetness persistence","evaporation"),
+ ("Optics","refraction lens_power reflection highlight","tint_r tint_g tint_b"),
+ ("Focus & Quality","background_blur glass_blur quality opacity water_map",""),
+ ("Bake / Cache","freeze_frame",""),
+];
+const VOLUME_GROUPS:&[Group]=&[
+ ("Volume Container","span center_x center_y center_z grid","aspect_x aspect_z pitch yaw bank"),
+ ("Emitter / Source","source_shape source width source_y","pulse wander"),
+ ("Simulation","time_scale buoyancy swirl wind decay jet","seed pre_roll evolution roll scale shear damping diffusion"),
+ ("Appearance / Material","fire flicker red green blue",""),
+ ("Lighting & Shadows","opacity scattering shadow shadow_steps","ambient anisotropy shafts depth_clip"),
+ ("Preview & Render Quality","steps skip",""),
+ ("Bake / Cache","freeze_state freeze_frame",""),
+];
+const INSTANCE_GROUPS:&[Group]=&[
+ ("Volume Container","offset_x offset_y offset_z scale",""),
+ ("Appearance / Material","density_gain red_gain green_gain blue_gain",""),
+ ("Depth","depth_clip",""),
+ ("Bake / Cache","freeze_state freeze_frame",""),
+];
+const PARTICLE_GROUPS:&[Group]=&[
+ ("Emission","rate life burst seed","start duration pre_roll"),
+ ("Emitter","shape origin_x origin_y origin_z extent_x extent_y extent_z",""),
+ ("Simulation","vx vy vz spread gravity drag swirl","frequency spin rotation"),
+ ("Appearance","sprite radius end_radius variation aspect","soft tilt tumble shutter world"),
+ ("Color over life","birth_r birth_g birth_b birth_alpha death_r death_g death_b death_alpha","fade_in fade_out twinkle"),
+ ("Lighting & Shadows","material ambient gain occlude","shade near far"),
+ ("Bake / Cache","freeze_state freeze_frame",""),
+];
+pub(super) fn effect_section_body(ui:&mut egui::Ui,body:impl FnOnce(&mut egui::Ui)){
+    egui::Frame::new().stroke(egui::Stroke::new(1.,Color32::from_rgb(53,61,72)))
+        .inner_margin(egui::Margin::symmetric(6,5)).corner_radius(3.).show(ui,|ui|{
+            ui.set_min_width(ui.available_width());
+            body(ui);
+        });
+}
+pub(super) fn group_header(ui:&mut egui::Ui,width:Option<f32>,label:&str,default:bool,force:bool)->bool{
+    let owner=ui.ctx().data(|d|d.get_temp::<(String,usize,u64)>(egui::Id::new("effect-reveal-current-owner"))).map(|(l,i,_)|(l,i));
+    let id=ui.id().with(("section",owner,width.is_some(),label));
+    let mut open=ui.data_mut(|d|d.get_persisted::<bool>(id)).unwrap_or(default)||force;
+    let clicked=paint_group_header(ui,width,label,open);
+    if clicked{open=!open;ui.data_mut(|d|d.insert_persisted(id,open));}
+    open
+}
+/// Modal sections own their open state in the transient draft instead of
+/// sharing persisted effect/property panel IDs.
+pub(super) fn draft_group_header(ui:&mut egui::Ui,label:&str,open:&mut bool)->bool{
+    if paint_group_header(ui,None,label,*open){*open=!*open;}
+    *open
+}
+fn paint_group_header(ui:&mut egui::Ui,width:Option<f32>,label:&str,mut open:bool)->bool{
+    let advanced=label.starts_with("Advanced");
+    let color=if advanced {Color32::from_rgb(43,49,59)} else {Color32::from_rgb(48,64,80)};
+    let w=width.unwrap_or(ui.available_width()).min(ui.available_width()).max(1.);
+    ui.add_space(4.);
+    let (rect,r)=ui.allocate_exact_size(egui::vec2(w,24.),egui::Sense::click());
+    if r.clicked(){ open=!open; }
+    let ink=Color32::from_rgb(211,228,244);
+    let painter=ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
+    painter.rect_filled(rect,3.,if r.hovered(){color.gamma_multiply(1.17)}else{color});
+    let p=rect.left_center()+egui::vec2(12.,0.);
+    let vertices=if open {[(-4.,-2.),(4.,-2.),(0.,3.)]}else{[(-2.,-4.),(-2.,4.),(3.,0.)]};
+    painter.add(egui::Shape::convex_polygon(vertices.map(|(x,y)|p+egui::vec2(x,y)).to_vec(),ink,egui::Stroke::NONE));
+    painter.text(rect.left_center()+egui::vec2(24.,0.),egui::Align2::LEFT_CENTER,label,egui::TextStyle::Button.resolve(ui.style()),ink);
+    r.clone().on_hover_text(label).on_hover_cursor(egui::CursorIcon::PointingHand);
+    #[cfg(test)]
+    ui.ctx().data_mut(|d|d.insert_temp(egui::Id::new(("plume-header",label,width.is_some())),(r.rect.center(),open)));
+    r.clicked()
+}
+fn atmosphere_groups(ui:&mut egui::Ui,effect:&mut aetherflow_headless::document::Effect,changed:&mut bool,time:Option<aetherflow_headless::document::Time>,width:Option<f32>,target:Option<&str>,lane:&mut Option<EffectLaneDraw<'_>>){
+    use aetherflow_headless::effects;
+    let volume=effect.kind=="density3d";
+    let params=effects::parameters(&effect.kind);
+    for &(name,primary,advanced) in if effect.kind=="rain_glass"{GLASS_GROUPS}else if volume{VOLUME_GROUPS}else if effect.kind=="density_instance"{INSTANCE_GROUPS}else{PARTICLE_GROUPS}{
+        let reveal=|fields:&str|fields.split_whitespace().any(|id|Some(id)==target);
+        if !group_header(ui,width,name,true,reveal(primary)||reveal(advanced)){continue}
+        effect_section_body(ui,|ui|{
+        if name=="Volume Container"{
+            let key=egui::Id::new("volume-domain-visible");
+            let mut show=ui.data_mut(|d|d.get_persisted::<bool>(key)).unwrap_or(true);
+            if ui.checkbox(&mut show,"Show domain outline").changed(){ui.data_mut(|d|d.insert_persisted(key,show));}
+        }
+        for fields in [primary,advanced] {
+            if fields.is_empty(){continue}
+            if fields==advanced && !group_header(ui,width,&format!("Advanced · {name}"),false,reveal(fields)){continue}
+            for id in fields.split_whitespace(){
+                let Some(&(_,label,default,min,max))=params.iter().find(|v|v.0==id) else{continue};
+                let integer=effects::parameter_is_integer(&effect.kind,id);
+                let r=effect_parameter_field_at_time_with_lane(ui,effect,changed,id,label,default,min,max,integer,time,width,lane);
+                #[cfg(test)]
+                ui.ctx().data_mut(|d|d.insert_temp(egui::Id::new(("plume-control",id,width.is_some())),r.rect.center()));
+                let _=r;
+            }
+        }
+        });
+    }
 }
 
 fn effect_section_heading(ui: &mut egui::Ui, label: &str, timeline_width: Option<f32>) {
@@ -8411,6 +10050,11 @@ fn effect_parameter_section(kind: &str, id: &str) -> Option<&'static str> {
             "influence" => Some("Sub Settings"),
             "evolution" => Some("Evolution Options"),
             "opacity" => Some("Output"),
+            "tile_cells" => Some("Seamless material tiling · replaces scale and orientation"),
+            "output_low" => Some("Numeric output remap"),
+            "evolution_rate" => Some("Automatic evolution"),
+            "pit_density" => Some("Pitting · sparse depressions"),
+            "marble_frequency" => Some("Marble · mineral veins"),
             _ => None,
         };
     }
@@ -8968,7 +10612,7 @@ fn effect_color_group_key_button(
     let controls = icons::animation_controls(ui, icon, &tip, navigation);
     #[cfg(test)]
     record_transform_key(ui, &controls[1]);
-    if controls[1].clicked() {
+    if !timeline_columns::register_effect_row(ui,&controls[1],&channels,full)&&controls[1].clicked() {
         toggle_effect_color_group_key(effect, channels, time);
     }
     controls
@@ -9118,6 +10762,34 @@ pub(super) fn effect_parameters_with_context(
         None
     } else {
         use super::color_adjustments_ui::InputSource;
+        if effect.kind=="rain_glass" {
+            if let Some(InputSource::Layer{document,layer,..})=&source{
+                if group_header(ui,controls_width,"Layer Inputs",true,false){
+    effect_section_body(ui, |ui|{
+                    for (id,label,fallback) in aetherflow_headless::rain_glass::INPUTS{
+                        let layers=&document.composition().layers;
+                        let mut current=effect.rain_inputs.get(id).cloned();
+                        let text=layers.iter().find(|l|Some(&l.id)==current.as_ref()).map(|l|l.name.as_str()).unwrap_or(fallback);
+                        ui.horizontal(|ui|{
+                            ui.label(label);
+                            egui::ComboBox::from_id_salt((identity,id)).width(ui.available_width().min(180.)).selected_text(text).show_ui(ui,|ui|{
+                                ui.selectable_value(&mut current,None,fallback);
+                                for other in layers.iter().filter(|l|aetherflow_headless::rain_glass::eligible(l,&layer.id)){
+                                    ui.selectable_value(&mut current,Some(other.id.clone()),&other.name);
+                                }
+                            });
+                        });
+                        if effect.rain_inputs.get(id)!=current.as_ref(){
+                            if let Some(value)=current{effect.rain_inputs.insert(id.into(),value);}else{effect.rain_inputs.remove(id);}
+                            *changed=true;
+                        }
+                    }
+                    });
+}
+            }
+            atmosphere_groups(ui,effect,changed,time,controls_width,target_property,lane);
+            return None;
+        }
         let extent = match &source {
             Some(InputSource::Workflow { workflow, .. }) => [workflow.width, workflow.height],
             Some(
@@ -9808,10 +11480,39 @@ fn effect_parameters_at_time(
         });
     if let Some(manifest) = manifest {
         let curves_effect = matches!(effect.kind.as_str(), "curves" | "studio.aetherflow.curves");
-        let mut section = None;
-        for parameter in manifest
-            .parameters
-            .iter()
+        let mut rows=manifest.parameters.iter().collect::<Vec<_>>();
+        if effect.kind==effects::FRACTAL_NOISE_ID {
+            let sampled=time.map(|t|effects::animated(effect,t));
+            let family=effects::parameter(sampled.as_ref().unwrap_or(effect),"fractal_type");
+            if timeline_width.is_none()&&target_property.is_none(){
+                ui.weak(match family as u32 {
+                    13=>"Pitting: dark irregular depressions on a white Height field. Pit controls replace octave/noise-basis controls.",
+                    14=>"Marble: directional multi-octave mineral veins. Seamless Tile Cells > 0 quantizes vein frequency and direction to an integer repeat lattice.",
+                    _=>"Seamless Tile Cells > 0 replaces scale and rotation with an integer repeat lattice. Offsets remain live.",
+                });
+            }
+
+            rows.retain(|p|target_property==Some(p.id.as_str()) || if family==13.0 {
+                !p.id.starts_with("marble_")&&!matches!(p.id.as_str(),"noise_type"|"complexity"|"influence"|"sub_scale"|"sub_rotation"|"sub_offset_x"|"sub_offset_y"|"center_subscale"|"perspective")
+            } else if family==14.0 { !p.id.starts_with("pit_") }
+              else { !p.id.starts_with("pit_")&&!p.id.starts_with("marble_") });
+        }
+        let vignette=effect.kind==effects::VIGNETTE_ID;
+        let section_for=|id:&str| match id {
+            "intensity"|"angle_of_view"|"pin_highlights" => (0,"Lens"),
+            "centerx"|"centery" => (1,"Center"),
+            _ => (2,"Shape & Feather"),
+        };
+        if vignette { rows.sort_by_key(|p| section_for(&p.id).0); }
+        let kind=effect.kind.clone();
+        for chunk in rows.chunk_by(|a,b| if vignette { section_for(&a.id)==section_for(&b.id) }
+            else {effect_parameter_section(&kind,&b.id).is_none()}) {
+            let heading=effect_parameter_section(&kind,&chunk[0].id);
+            if let Some(label)=heading{effect_section_heading(ui,label,timeline_width);}
+            let group=section_for(&chunk[0].id);
+            if vignette && !group_header(ui,timeline_width,group.1,true,target_property.is_some_and(|id|section_for(id)==group)){continue;}
+            let mut draw=|ui:&mut egui::Ui|{
+        for parameter in chunk.iter().copied()
             .filter(|parameter| parameter.id != "amount")
             .filter(|parameter| !gradient || !parameter.id.starts_with("ramp_"))
             .filter(|parameter| {
@@ -9828,12 +11529,7 @@ fn effect_parameters_at_time(
             {
                 continue;
             }
-            if let Some(next_section) = effect_parameter_section(&effect.kind, &parameter.id) {
-                if section != Some(next_section) {
-                    effect_section_heading(ui, next_section, timeline_width);
-                    section = Some(next_section);
-                }
-            }
+
             let default = parameter.default.as_f64().unwrap_or(0.);
             let minimum = parameter
                 .minimum
@@ -9910,10 +11606,31 @@ fn effect_parameters_at_time(
                 );
             }
         }
+            };
+            if vignette || heading.is_some() {effect_section_body(ui,draw);} else {draw(ui);}
+        }
     } else {
-        let mut section = None;
-        for (id, label, default, min, max) in aetherflow_headless::effects::parameters(&effect.kind)
-        {
+        if effect.kind=="particles3d" {
+            ui.menu_button("Particle starting points",|ui|{
+                for &(name,values) in &aetherflow_headless::particles3d::LOOKS[..8] {
+                    if ui.button(name).clicked(){
+                        effect.params=aetherflow_headless::effects::new_effect("particles3d").params;
+                        effect.params.extend(values.iter().map(|&(k,v)|(k.into(),v)));
+                        *changed=true;
+                        ui.close();
+                    }
+                }
+            });
+        }
+        if matches!(effect.kind.as_str(),"particles3d"|"density3d"|"density_instance"){
+            atmosphere_groups(ui,effect,changed,time,timeline_width,target_property,lane);
+            return navigate;
+        }
+        let kind=effect.kind.clone();
+        let parameters=aetherflow_headless::effects::parameters(&kind);
+        for chunk in parameters.chunk_by(|_,next|effect_parameter_section(&kind,next.0).is_none()){
+            let mut draw=|ui:&mut egui::Ui|{
+            for &(id,label,default,min,max) in chunk {
             if gradient && id.starts_with("ramp_") {
                 continue;
             }
@@ -9923,12 +11640,7 @@ fn effect_parameters_at_time(
             {
                 continue;
             }
-            if let Some(next_section) = effect_parameter_section(&effect.kind, id) {
-                if section != Some(next_section) {
-                    effect_section_heading(ui, next_section, timeline_width);
-                    section = Some(next_section);
-                }
-            }
+
             let integer = aetherflow_headless::effects::parameter_is_integer(&effect.kind, id);
             let row_label = if target_property == Some(id) {
                 format!("● {label}")
@@ -9950,8 +11662,41 @@ fn effect_parameters_at_time(
                 lane,
             );
         }
+            };
+            if let Some(label)=effect_parameter_section(&kind,chunk[0].0){
+                effect_section_heading(ui,label,timeline_width);
+                effect_section_body(ui,draw);
+            } else {draw(ui);}
+        }
     }
     navigate
+}
+
+/// Change authored geometry, not Transform Scale. Resize the source-local
+/// vertices together with their content box, in one undoable batch.
+pub(super) fn timeline_inline_shape_resize(doc: &Document, layer: &Layer, size: [f64; 2]) -> Vec<Command> {
+    if layer.source.is_some() || layer.size == size
+        || !layer.size.iter().all(|v| *v > 0. && v.is_finite())
+        || !size.iter().all(|v| v.is_finite() && (1.0..=10000.).contains(v))
+    {
+        return Vec::new();
+    }
+    let Some(mut shape) = layer.shape.clone() else {
+        return Vec::new();
+    };
+    for point in &mut shape.points {
+        for axis in 0..2 {
+            point[axis] *= size[axis] / layer.size[axis];
+        }
+    }
+    vec![
+        Command::Size { layer: layer.id.clone(), value: size },
+        Command::SetLayerShape {
+            composition: doc.composition().id.clone(),
+            layer: layer.id.clone(),
+            shape: Some(shape),
+        },
+    ]
 }
 
 fn ramp_shape_control(
@@ -10024,7 +11769,7 @@ fn ramp_point_row(
                 let key_button = icons::animation_key(ui, icon, tip);
                 #[cfg(test)]
                 record_transform_key(ui, &key_button);
-                if key_button.clicked() {
+                if !timeline_columns::register_effect_row(ui,&key_button,&axes,keyed)&&key_button.clicked() {
                     for (id, value) in axes.into_iter().zip(point) {
                         if keyed {
                             remove_effect_numeric_key(effect, id, time, value);
@@ -10282,6 +12027,7 @@ fn particle_effect_parameters(
     }
     ui.separator();
     if !system_enabled {
+        if !group_header(ui,timeline_width,"Legacy Particles",true,false){return;}
         effect_number_row(ui, "Count", |ui| {
             *changed |= ui
                 .add(
@@ -10291,7 +12037,7 @@ fn particle_effect_parameters(
                 )
                 .changed();
         });
-        ui.strong("Legacy Particles");
+
         for id in ["size", "speed", "seed"] {
             if let Some((_, label, default, min, max)) = effects::parameters("particles")
                 .into_iter()
@@ -10333,7 +12079,8 @@ fn particle_effect_parameters(
     );
 
     ui.small("Generates premultiplied white round dots and replaces the incoming effect image. Time is in composition seconds.");
-    ui.strong("Emitter");
+    if group_header(ui,timeline_width,"Emitter",true,false){
+    effect_section_body(ui, |ui|{
     particle_enum_row(
         ui,
         "Shape",
@@ -10386,6 +12133,8 @@ fn particle_effect_parameters(
     if shape == 3.0 {
         ui.small("Birth positions are sampled from alpha in the selected image layer.");
     }
+        });
+}
     let one_per_pixel = effect.emitter_source.as_ref().is_some_and(|binding| {
         matches!(
             binding.sampling,
@@ -10397,7 +12146,8 @@ fn particle_effect_parameters(
     }
 
     ui.separator();
-    ui.strong("Emission");
+    if group_header(ui,timeline_width,"Emission",true,false){
+    effect_section_body(ui, |ui|{
     if one_per_pixel {
         ui.label("One particle per eligible pixel (burst)");
         let _ = particle_param_row_with_lane(
@@ -10450,7 +12200,10 @@ fn particle_effect_parameters(
     }
 
     ui.separator();
-    ui.strong("Particle");
+    });
+}
+    if group_header(ui,timeline_width,"Appearance",true,false){
+    effect_section_body(ui, |ui|{
     for id in ["seed", "lifetime", "sprite_size"] {
         let _ = particle_param_row_with_lane(ui, effect, changed, id, time, timeline_width, lane);
     }
@@ -10458,10 +12211,15 @@ fn particle_effect_parameters(
     particle_over_life_controls(ui, effect, changed);
 
     ui.separator();
-    ui.strong("Motion");
+    });
+}
+    if group_header(ui,timeline_width,"Motion",true,false){
+    effect_section_body(ui, |ui|{
     for id in ["velocity_x", "velocity_y"] {
         let _ = particle_param_row_with_lane(ui, effect, changed, id, time, timeline_width, lane);
     }
+        });
+}
 }
 
 fn particle_over_life_controls(
@@ -12116,6 +13874,7 @@ mod drag_regressions {
             mode: "intersect".into(),
             opacity: 1.0,
             feather: 0.0,
+            feather_y: None,
             expansion: 0.0,
         });
         let layer_id = layer.id.clone();
@@ -12242,6 +14001,127 @@ mod drag_regressions {
         s.timeline_drop = Rect::from_min_max(egui::pos2(200., 300.), egui::pos2(1000., 600.));
         s
     }
+    #[test]
+    fn managed_glb_file_import_worker_and_project_insertion_are_undoable() {
+        let root=std::env::temp_dir().join(format!("afs-glb-ui-{}",uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir(&root).unwrap();
+        let file=root.join("Static Triangle.glb");
+        use serde_json::json;
+        let mut bin=vec![];
+        for n in [0f32,0.,0.,1.,0.,0.,0.,1.,0.] {bin.extend_from_slice(&n.to_le_bytes());}
+        let spec=json!({
+            "asset":{"version":"2.0"},"scenes":[{"nodes":[0]}],"scene":0,
+            "nodes":[{"mesh":0}],"meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],
+            "buffers":[{"byteLength":36}],"bufferViews":[{"buffer":0,"byteLength":36}],
+            "accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"}]
+        });
+        let mut spec=serde_json::to_vec(&spec).unwrap();
+        while spec.len()%4!=0 {spec.push(b' ');}
+        let mut glb=vec![];
+        glb.extend(b"glTF");glb.extend(2u32.to_le_bytes());
+        glb.extend(((12+8+spec.len()+8+bin.len()) as u32).to_le_bytes());
+        glb.extend((spec.len() as u32).to_le_bytes());glb.extend(b"JSON");glb.extend(spec);
+        glb.extend((bin.len() as u32).to_le_bytes());glb.extend(b"BIN\0");glb.extend(bin);
+        std::fs::write(&file,&glb).unwrap();
+        let mut studio=setup();
+        studio.path=root.join("Test.afp").display().to_string();
+        studio.show_splash=false;
+        assert!(studio.flush_fields());
+        let before=studio.session.snapshot().document;
+        assert!(aetherflow_headless::media::IMPORT_EXTENSIONS.contains(&"glb"));
+        studio.import_paths(vec![file.clone()]);
+        let ctx=egui::Context::default();
+        let deadline=std::time::Instant::now()+std::time::Duration::from_secs(5);
+        while studio.ux.media_import.is_some() && std::time::Instant::now()<deadline {
+            studio.poll_media_import(&ctx);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(studio.ux.media_import.is_none(),"background import did not finish");
+        let imported=studio.session.snapshot().document;
+        let source=studio.project_selection.clone();
+        let item=imported.assets.iter().find(|a|a.id==source).unwrap();
+        assert_eq!(item.kind,"mesh");
+        assert_eq!(item.name,"Static Triangle");
+        assert!(aetherflow_headless::glb_import::has_source(&imported,&source));
+        assert_eq!(std::fs::read(&file).unwrap(),glb);
+        studio.history(false);
+        assert_eq!(studio.session.snapshot().document,before);
+        studio.history(true);
+        assert_eq!(studio.session.snapshot().document,imported);
+        studio.select_project_items(&source,egui::Modifiers::NONE);
+        studio.add_instance();
+        let instanced=studio.session.snapshot().document;
+        let layer=instanced.composition().layers.iter().find(|l|l.source.as_deref()==Some(source.as_str())).unwrap();
+        assert!(layer.scene_3d && layer.object_transform.is_some());
+        assert!(layer.material.as_ref().is_some_and(|id|aetherflow_headless::text3d::materials::get(&instanced,id).is_some()));
+        studio.history(false);
+        assert_eq!(studio.session.snapshot().document,imported);
+        let _=std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn glb_assembly_worker_add_and_viewport_drop_are_one_native_edit(){
+        let root=std::env::temp_dir().join(format!("afs-glb-assembly-ui-{}",uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir(&root).unwrap();
+        let file=root.join("Two Meshes.glb");
+        use serde_json::json;
+        let mut bin=vec![];
+        for n in [0f32,0.,0.,1.,0.,0.,0.,1.,0.]{bin.extend_from_slice(&n.to_le_bytes());}
+        let spec=json!({
+            "asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0,1]}],
+            "nodes":[{"mesh":0,"translation":[-1,0,0]},{"mesh":0,"translation":[2,0,0]}],
+            "meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],
+            "buffers":[{"byteLength":bin.len()}],
+            "bufferViews":[{"buffer":0,"byteOffset":0,"byteLength":bin.len()}],
+            "accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]}]
+        });
+        let mut encoded=serde_json::to_vec(&spec).unwrap();
+        while encoded.len()%4!=0{encoded.push(b' ');}
+        let mut glb=b"glTF".to_vec();glb.extend(2u32.to_le_bytes());
+        glb.extend(((28+encoded.len()+bin.len())as u32).to_le_bytes());
+        glb.extend((encoded.len()as u32).to_le_bytes());glb.extend(b"JSON");glb.extend(encoded);
+        glb.extend((bin.len()as u32).to_le_bytes());glb.extend(b"BIN\0");glb.extend(bin);
+        std::fs::write(&file,glb).unwrap();
+        let mut studio=setup();
+        studio.path=root.join("Test.afp").display().to_string();studio.show_splash=false;assert!(studio.flush_fields());
+        let before=studio.session.snapshot().document;
+        studio.import_paths(vec![file]);
+        let ctx=egui::Context::default();let deadline=std::time::Instant::now()+std::time::Duration::from_secs(5);
+        while studio.ux.media_import.is_some()&&std::time::Instant::now()<deadline{studio.poll_media_import(&ctx);std::thread::sleep(std::time::Duration::from_millis(5));}
+        assert!(studio.ux.media_import.is_none());
+        let imported=studio.session.snapshot().document;
+        let source=studio.project_selection.clone();
+        assert!(aetherflow_headless::glb_import::has_assembly(&imported,&source));
+        // The normal project replacement route upgrades legacy inline
+        // background solids into reusable sources. Compare against that
+        // exact baseline, not a blind asset count.
+        let mut materialized_before=before.clone();
+        editor::materialize_sources(&mut materialized_before).unwrap();
+        assert_eq!(imported.compositions,materialized_before.compositions);
+        for asset in &materialized_before.assets{
+            assert_eq!(imported.assets.iter().find(|a|a.id==asset.id),Some(asset));
+        }
+        let new_assets:Vec<_>=imported.assets.iter().filter(|a|!materialized_before.assets.iter().any(|old|old.id==a.id)).collect();
+        assert_eq!(new_assets.len(),3);
+        assert_eq!(new_assets.iter().filter(|a|a.id==source&&a.kind=="null"&&a.path.is_none()).count(),1);
+        assert_eq!(new_assets.iter().filter(|a|a.kind=="mesh"&&a.path.is_some()&&aetherflow_headless::glb_import::has_source(&imported,&a.id)).count(),2);
+        studio.history(false);assert_eq!(studio.session.snapshot().document,before);
+        studio.history(true);assert_eq!(studio.session.snapshot().document,imported);
+        studio.select_project_items(&source,egui::Modifiers::NONE);studio.add_instance();
+        let placed=studio.session.snapshot().document;
+        assert_eq!(placed.composition().layers.len(),imported.composition().layers.len()+3);
+        studio.history(false);assert_eq!(studio.session.snapshot().document,imported);
+        studio.insert_project_items(&source,0,Some([220.,140.]));
+        let dropped=studio.session.snapshot().document;
+        let parent=dropped.composition().layers.iter().find(|l|l.source.as_deref()==Some(source.as_str())).unwrap();
+        assert_eq!(parent.object_transform.as_ref().unwrap().position,[220.,140.,0.]);
+        let children:Vec<_>=dropped.composition().layers.iter().filter(|l|
+            aetherflow_headless::parenting3d::link(&dropped,&l.id).is_some_and(|v|v.parent.as_deref()==Some(parent.id.as_str()))).collect();
+        assert_eq!(children.len(),2);
+        studio.history(false);assert_eq!(studio.session.snapshot().document,imported);
+        let _=std::fs::remove_dir_all(root);
+    }
+
     #[test]
     fn gradient_ramp_canvas_click_places_exact_key_and_undoes() {
         use aetherflow_headless::effects;
@@ -12617,7 +14497,7 @@ mod drag_regressions {
     }
 
     #[test]
-    fn project_delete_refuses_used_items_without_removing_other_selected_items() {
+    fn project_delete_waits_for_confirmation_when_selection_includes_used_items() {
         let mut s = setup();
         let mut doc = s.session.snapshot().document;
         let mut spare = doc.assets[0].clone();
@@ -12638,7 +14518,181 @@ mod drag_regressions {
         s.remove_project_selection();
         assert_eq!(s.session.snapshot().document, before);
         assert_eq!(s.ux.project_selected.len(), 2);
-        assert!(s.status.contains("still used"), "{}", s.status);
+        assert!(s.ux.project_delete.is_some());
+    }
+
+    #[test]
+    fn project_delete_modal_cancel_confirm_and_undo_across_two_compositions() {
+        use aetherflow_headless::roto;
+        let mut s = setup();
+        s.show_splash = false;
+        let root = std::env::temp_dir().join(format!("af-delete-test-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        let source = root.join("plate.png");
+        image::save_buffer(&source, &[255u8; 32 * 32 * 4], 32, 32, image::ColorType::Rgba8).unwrap();
+        let original = std::fs::read(&source).unwrap();
+        let mut doc = editor::blank();
+        editor::feature(&mut doc, "media-sources.v1");
+        editor::feature(&mut doc, "project-items.v1");
+        editor::feature(&mut doc, "composition-instances.v1");
+        doc.assets.push(ProjectItem {
+            id: "used-plate".into(), name: "Shared plate".into(), kind: "image".into(),
+            size: [32., 32.], color_linear: [1.; 4], path: Some(source.display().to_string()),
+            path_geometry: None, primitive: None, shape: None, duration: None,
+        });
+        doc.composition_mut().name = "Opening".into();
+        doc.composition_mut().layers[0].source = Some("used-plate".into());
+        let mut unrelated = doc.composition().layers[0].clone();
+        unrelated.id = "unrelated-layer".into();
+        unrelated.source = None;
+        doc.composition_mut().layer_order.push(unrelated.id.clone());
+        doc.composition_mut().layers.push(unrelated);
+        let first_layer = doc.composition().layers[0].id.clone();
+        let mut subject = roto::new(&doc, &first_layer, 0).unwrap();
+        subject.strokes.push(roto::Stroke {
+            id: "prior-roto-stroke".into(), frame: 0, mode: "foreground".into(),
+            radius: 12., points: vec![[10., 10.], [13., 10.]],
+        });
+        // This generated asset is not selected: neither its bytes nor its item may be removed.
+        let matte_id = "preserve-undo-matte";
+        let matte_path = root.join("matte.png");
+        std::fs::write(&matte_path, &original).unwrap();
+        let mut matte = doc.assets[0].clone();
+        matte.id = matte_id.into();
+        matte.name = "Retained matte".into();
+        matte.path = Some(matte_path.display().to_string());
+        doc.assets.push(matte);
+        let first_time = Time::new(0, 1).unwrap();
+        let digest = roto::hash(&matte_path).unwrap();
+        subject.frames.push(roto::Frame {
+            frame: 0,
+            identity: aetherflow_headless::media::FrameIdentity {
+                requested: first_time, pts: first_time, full_size: [32, 32],
+                analysis_size: [32, 32], pixel_aspect: 1.,
+                fingerprint: subject.fingerprint.clone(),
+            },
+            alpha: matte_id.into(), segmentation: matte_id.into(),
+            alpha_hash: digest.clone(), segmentation_hash: digest,
+            size: [32, 32], revision: subject.revision, frozen: true, absent: false,
+        });
+        roto::store(&mut doc, &[subject]).unwrap();
+        roto::migrate_effects(&mut doc);
+        let mut second = doc.composition().clone();
+        second.layers[0].effects.clear();
+        second.id = "second-comp".into();
+        second.name = "Closing".into();
+        for layer in &mut second.layers {
+            layer.id = format!("second-{}", layer.id);
+        }
+        second.layer_order = second.layers.iter().map(|layer| layer.id.clone()).collect();
+        doc.compositions.push(second);
+        s.session = Session::new(doc).unwrap();
+        s.fields_for = None;
+        let before = s.session.snapshot().document;
+        let revision = s.session.revision();
+        let ctx = egui::Context::default();
+        let run = |s: &mut Studio, events| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640., 720.))),
+                    events, ..Default::default()
+                },
+                |ui| {
+                    s.app_shortcuts(ui.ctx());
+                    s.project_contents(ui, &s.session.snapshot().document);
+                    s.project_delete_ui(ui.ctx());
+                },
+            );
+            output.textures_delta.clear();
+            output
+        };
+        let find_label = |ui: &egui::FullOutput, label: &str| {
+            ui.shapes.iter().find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.text() == label => {
+                    Some(text.pos + text.galley.size() * 0.5)
+                }
+                _ => None,
+            }).unwrap_or_else(|| panic!("missing visible dialog or row label: {label}"))
+        };
+        let click = |s: &mut Studio, label| {
+            let at = find_label(&run(s, vec![]), label);
+            for pressed in [true, false] {
+                run(s, vec![egui::Event::PointerMoved(at), button(at, pressed)]);
+            }
+        };
+        let delete = |s: &mut Studio| {
+            for pressed in [true, false] {
+                run(s, vec![egui::Event::Key {
+                    key: egui::Key::Delete, physical_key: Some(egui::Key::Delete),
+                    pressed, repeat: false, modifiers: egui::Modifiers::NONE,
+                }]);
+            }
+        };
+        click(&mut s, "Shared plate");
+        assert_eq!(s.project_selection, "used-plate");
+        delete(&mut s);
+        let view = run(&mut s, vec![]);
+        for label in ["Item: Shared plate", "Composition: Opening · 1 layer(s)", "Composition: Closing · 1 layer(s)"] {
+            find_label(&view, label);
+        }
+        click(&mut s, "Cancel");
+        assert!(s.ux.project_delete.is_none());
+        assert_eq!(s.session.revision(), revision);
+        assert_eq!(*s.session.document(), before);
+
+        delete(&mut s);
+        click(&mut s, "Yes, Delete");
+        let after = s.session.document();
+        assert_eq!(s.session.revision(), revision + 1);
+        assert_eq!(after.assets.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), vec![matte_id]);
+        for (new_comp, old_comp) in after.compositions.iter().zip(&before.compositions) {
+            assert_eq!(new_comp.layers, old_comp.layers[1..]);
+            assert_eq!(new_comp.layer_order, old_comp.layer_order[1..]);
+        }
+        assert!(roto::read(after).is_empty());
+        assert_eq!(std::fs::read(&source).unwrap(), original);
+        assert_eq!(std::fs::read(&matte_path).unwrap(), original);
+        s.history(false);
+        assert_eq!(*s.session.document(), before);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn project_delete_confirmation_does_not_commit_a_stale_snapshot() {
+        let mut s = setup();
+        let id = s.session.document().composition().layers.iter()
+            .find_map(|layer| layer.source.as_ref().filter(|source| {
+                s.session.document().assets.iter().any(|asset| &asset.id == *source)
+            })).unwrap().clone();
+        s.remove_project_items(&id);
+        let draft = s.ux.project_delete.take().unwrap();
+        let mut changed = s.session.snapshot().document;
+        changed.composition_mut().name.push_str(" revised");
+        s.replace_project(changed);
+        let before = s.session.snapshot();
+        s.commit_project_deletion(draft);
+        assert_eq!(s.session.revision(), before.revision);
+        assert_eq!(*s.session.document(), before.document);
+        assert!(s.status.contains("project changed"), "{}", s.status);
+    }
+
+    #[test]
+    fn project_delete_refuses_a_surviving_extension_dependency() {
+        let mut s = setup();
+        let doc = s.session.snapshot().document;
+        let layer = doc.composition().layers.iter().find(|layer| layer.source.as_ref().is_some_and(|source| {
+            doc.assets.iter().any(|asset| &asset.id == source)
+        })).unwrap();
+        let item = layer.source.as_ref().unwrap().clone();
+        let mut doc = doc.clone();
+        doc.extensions.insert("org.aetherflow.test-link".into(), serde_json::json!({"targetLayer": layer.id}));
+        s.replace_project(doc);
+        let before = s.session.snapshot();
+        s.remove_project_items(&item);
+        assert_eq!(s.session.revision(), before.revision);
+        assert_eq!(*s.session.document(), before.document);
+        assert!(s.ux.project_delete.is_none());
+        assert!(s.status.contains("project dependency"), "{}", s.status);
     }
 
     #[test]
@@ -12726,6 +14780,79 @@ mod drag_regressions {
         assert_eq!(starts[0], starts[1]);
     }
     #[test]
+    fn timeline_enabled_columns_fit_or_scroll_inside_protected_outline() {
+        let mut studio=setup();
+        studio.ux.show_modes=true;
+        studio.ux.prefs.timeline_width=340.;
+        let ctx=egui::Context::default();
+        let before=studio.session.snapshot().document;
+        let revision=studio.session.revision();
+        let draw=|s:&mut Studio,width:f32|{
+            let doc=s.session.snapshot().document;
+            let mut output=ctx.run_ui(egui::RawInput{
+                screen_rect:Some(Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(width,680.))),
+                ..Default::default()
+            },|root|{egui::CentralPanel::default().show(root,|ui|s.timeline_panel(ui,&ctx,&doc));});
+            output.textures_delta.clear();
+            output
+        };
+        let visible=|o:&egui::FullOutput,title:&str|{
+            o.shapes.iter().any(|clipped|matches!(&clipped.shape,egui::Shape::Text(t)
+                if t.galley.text()==title && clipped.clip_rect.contains(t.pos+t.galley.size()*0.5)))
+        };
+        let wide=draw(&mut studio,1180.);
+        let ruler=studio.ux.timeline_ruler.unwrap();
+        let wide_left=ruler.left();
+        assert!(ruler.width()>350.);
+        for label in ["Layer Name","Mode","Track Matte","Parent & Link"]{
+            assert!(visible(&wide,label),"enabled column {label} missing despite available width");
+        }
+        assert_eq!(studio.time_view.outline_scroll,0.);
+        let narrow=draw(&mut studio,470.);
+        let left=studio.ux.timeline_ruler.unwrap().left();
+        assert!(left<wide_left);
+        assert!(studio.ux.timeline_ruler.unwrap().width()>80.);
+        assert!(visible(&narrow,"Layer Name"));
+        studio.time_view.outline_scroll=1e5;
+        let scrolled=draw(&mut studio,470.);
+        assert!(studio.time_view.outline_scroll>0.);
+        assert_eq!(studio.ux.timeline_ruler.unwrap().left(),left,"outline scroll never moves time ruler");
+        assert!(visible(&scrolled,"Parent & Link"),"rightmost enabled column must be reachable");
+        assert_eq!(studio.ux.prefs.timeline_width,340.,"window resize cannot overwrite saved divider width");
+        assert_eq!(studio.session.snapshot().document,before);
+        assert_eq!(studio.session.revision(),revision);
+        // Toggle modes off: no hidden columns or residual outline offset.
+        studio.ux.show_modes=false;
+        let hidden=draw(&mut studio,1180.);
+        assert!(!visible(&hidden,"Parent & Link"));
+        assert_eq!(studio.time_view.outline_scroll,0.);
+    }
+    #[test]
+    fn narrow_outline_scroll_translates_only_label_controls_not_key_lane() {
+        let ctx=egui::Context::default();
+        let split=timeline_layout::OutlineSplit::new(450.,340.,340.,594.,100.);
+        let mut coords=Vec::new();
+        let mut output=ctx.run_ui(Default::default(),|ui|{
+            ui.ctx().data_mut(|d|d.insert_temp(timeline_layout::OutlineSplit::scope_id(),split));
+            for offset in [0.,split.overflow()]{
+                let mut state=split;state.scroll=offset;
+                ui.ctx().data_mut(|d|d.insert_temp(timeline_layout::OutlineSplit::scope_id(),state));
+                ui.horizontal(|ui|{
+                    let x=ui.cursor().left();
+                    fixed_timeline_column(ui,split.visible,PROPERTY_ROW_HEIGHT,|child|{
+                        assert!((child.cursor().left()-(x-offset)).abs()<0.01);
+                        assert!((child.clip_rect().right()-(x+split.visible)).abs()<0.01);
+                    });
+                    let (lane,_)=ui.allocate_exact_size(egui::vec2(120.,PROPERTY_ROW_HEIGHT),egui::Sense::hover());
+                    coords.push(lane.left());
+                });
+            }
+            ui.ctx().data_mut(|d|d.remove::<timeline_layout::OutlineSplit>(timeline_layout::OutlineSplit::scope_id()));
+        });
+        output.textures_delta.clear();
+        assert_eq!(coords[0],coords[1]);
+    }
+    #[test]
     fn composition_tabs_preserve_frames_close_without_deleting_and_reopen() {
         let mut s = setup();
         s.sync_comp_tabs();
@@ -12751,13 +14878,95 @@ mod drag_regressions {
         assert_eq!(s.ux.open_comps.len(), 2);
     }
     #[test]
-    fn composition_tabs_reset_on_new_document_and_keep_last_tab() {
+    fn last_composition_tab_close_button_and_project_double_click_reopen(){
+        let mut s=setup();
+        s.sync_comp_tabs();
+        let before=s.session.snapshot();
+        let id=before.document.composition().id.clone();
+        let name=before.document.composition().name.clone();
+        assert!(s.session.saved(&before));
+        s.frame=5;
+        let ctx=egui::Context::default();
+        let run=|s:&mut Studio,events,project:bool|{
+            let mut out=ctx.run_ui(egui::RawInput{
+                screen_rect:Some(Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(600.,420.))),
+                events,..Default::default()
+            },|ui|{
+                if project{s.project_contents(ui,&s.session.snapshot().document)}
+                else{s.composition_tabs(ui)}
+            });
+            out.textures_delta.clear();
+            out
+        };
+        let find_text=|output:&egui::FullOutput,label:&str|{
+            output.shapes.iter().find_map(|shape|match &shape.shape{
+                egui::Shape::Text(text) if text.galley.text()==label=>Some(text.pos+text.galley.size()*0.5),
+                _=>None
+            }).unwrap_or_else(||panic!("Expected visible {label}"))
+        };
+        let close=find_text(&run(&mut s,vec![],false),"×");
+        for pressed in [true,false] {
+            run(&mut s,vec![egui::Event::PointerMoved(close),button(close,pressed)],false);
+        }
+        assert!(s.composition_tab_suspended()&&s.ux.open_comps.is_empty());
+        assert!(s.session.current(&before)&&!s.session.dirty());
+        let output=run(&mut s,vec![],true);
+        let row=find_text(&output,&name);
+        for _ in 0..2 {
+            for pressed in [true,false] {
+                run(&mut s,vec![egui::Event::PointerMoved(row),button(row,pressed)],true);
+            }
+        }
+        assert!(!s.composition_tab_suspended(),"{}",s.status);
+        assert_eq!(s.ux.open_comps,vec![id]);
+        assert_eq!(s.frame,5);
+        assert!(s.session.current(&before)&&!s.session.dirty());
+    }
+    #[test]
+    fn composition_tabs_reset_on_new_document_after_last_tab_closes() {
         let mut s = setup();
         s.sync_comp_tabs();
         let first = s.ux.open_comps[0].clone();
+        let before=s.session.snapshot();
+        assert!(s.session.saved(&before));
+        s.frame=7;
+        s.playing=true;
         s.close_comp_tab(&first);
-        assert_eq!(s.ux.open_comps, vec![first]);
+        assert!(s.ux.open_comps.is_empty());
+        assert!(s.composition_tab_suspended());
+        assert!(!s.playing);
+        assert!(s.session.current(&before));
+        assert!(!s.session.dirty()&&!s.session.can_undo());
+        assert!(s.selected_ids().is_empty()&&s.layer().is_none());
+        s.sync_comp_tabs();
+        assert!(s.ux.open_comps.is_empty(),"Redraw must not silently reopen the native fallback");
+        let ctx=egui::Context::default();
+        let doc=s.session.snapshot().document;
+        let mut output=ctx.run_ui(egui::RawInput{
+            screen_rect:Some(Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(800.,420.))),
+            ..Default::default()
+        },|ui|{
+            s.timeline_panel(ui,&ctx,&doc);
+            s.composition_contents(ui,&ctx,&doc);
+            s.request_render_with_snapshot(&ctx,&doc,(before.session_id,before.revision));
+        });
+        output.textures_delta.clear();
+        assert!(s.ux.timeline_ruler.is_none()&&s.ux.viewer_rect.is_none());
+        assert!(s.requested.is_none()&&s.shown.is_none());
+        s.dispatch("new_cube",&ctx);
+        s.dispatch("add_instance",&ctx);
+        assert!(s.session.current(&before),"Closed timeline must never receive hidden edits");
+        // Project row Open and double-click both use this native activation.
+        s.open_authored_comp(&first);
+        assert_eq!(s.ux.open_comps,vec![first.clone()]);
+        assert_eq!(s.frame,7);
+        assert!(!s.composition_tab_suspended());
+        assert!(s.session.current(&before)&&!s.session.dirty());
+        s.close_comp_tab(&first);
         s.new_composition();
+        assert!(!s.composition_tab_suspended());
+        assert_eq!(s.ux.open_comps.len(),1);
+        assert_ne!(s.ux.open_comps[0],first);
         s.session = aetherflow_headless::session::Session::new(editor::blank()).unwrap();
         s.sync_comp_tabs();
         assert_eq!(
@@ -12844,6 +15053,88 @@ mod drag_regressions {
             modifiers: Default::default(),
         }
     }
+    #[test]
+    fn actual_guide_layer_context_pointer_toggle_icon_and_history(){
+        let mut s=setup();let mut d=editor::demo();editor::materialize_sources(&mut d).unwrap();
+        let id=d.composition().layers[0].id.clone();
+        let layer=d.composition_mut().layers.iter_mut().find(|l|l.id==id).unwrap();
+        layer.name="Editor reference target".into();layer.effects.clear();
+        s.session=Session::new(d).unwrap();s.select_layer(&id);s.expanded_layers.clear();s.sync_fields();
+        let before=s.session.snapshot();let ctx=egui::Context::default();ctx.all_styles_mut(|style|style.animation_time=0.);
+        timeline_frame(&mut s,&ctx,vec![]);
+        let labels=timeline_frame(&mut s,&ctx,vec![]).0;
+        let row=labels.iter().rev().find(|(v,_)|v=="Editor reference target").unwrap().1;
+        for pressed in [true,false]{timeline_frame(&mut s,&ctx,vec![egui::Event::PointerMoved(row),egui::Event::PointerButton{pos:row,button:egui::PointerButton::Secondary,pressed,modifiers:Default::default()}]);}
+        timeline_frame(&mut s,&ctx,vec![]);
+        let r=ctx.data(|d|d.get_temp::<Rect>(egui::Id::new(("guide-layer-menu",id.clone())))).unwrap();
+        for pressed in [true,false]{timeline_frame(&mut s,&ctx,vec![egui::Event::PointerMoved(r.center()),button(r.center(),pressed)]);}
+        let after=s.session.snapshot();assert_eq!(after.revision,before.revision+1);
+        assert!(after.document.composition().layers.iter().find(|l|l.id==id).unwrap().guide_layer);
+        timeline_frame(&mut s,&ctx,vec![]);
+        assert_eq!(ctx.data(|d|d.get_temp::<(icons::Icon,Rect)>(egui::Id::new(("timeline-layer-source-icon",id.clone())))).unwrap().0,icons::Icon::Guides);
+        s.session.undo(s.session.revision()).unwrap();assert_eq!(s.session.snapshot().document,before.document);
+        s.session.redo(s.session.revision()).unwrap();assert_eq!(s.session.snapshot().document,after.document);
+    }
+
+    #[test]
+    fn timeline_convert_2d_curve_context_pointer_preserves_original_and_folders(){
+        let mut s=setup();let(mut d,asset,shape)=aetherflow_headless::shape_contents::create_item_layer_at(&editor::blank(),true,[40.,55.],[80.,42.]).unwrap();
+        editor::materialize_sources(&mut d).unwrap();d.composition_mut().layers.iter_mut().find(|l|l.id==shape).unwrap().name="Bézier Conversion Target".into();
+        let other=d.composition().layers.iter().find(|l|l.id!=shape).unwrap().id.clone();
+        s.session=Session::new(d).unwrap();s.select_layer(&other);s.expanded_layers.clear();s.sync_fields();
+        let before=s.session.snapshot();let ctx=egui::Context::default();ctx.all_styles_mut(|style|style.animation_time=0.);
+        timeline_frame(&mut s,&ctx,vec![]);let labels=timeline_frame(&mut s,&ctx,vec![]).0;
+        let find=|labels:&[(String,egui::Pos2)],name:&str|labels.iter().rev().find(|(v,_)|v==name).map(|(_,p)|*p).unwrap_or_else(||panic!("missing {name}: {labels:?}"));
+        let row=find(&labels,"Bézier Conversion Target");
+        for pressed in [true,false]{timeline_frame(&mut s,&ctx,vec![egui::Event::PointerMoved(row),egui::Event::PointerButton{pos:row,button:egui::PointerButton::Secondary,pressed,modifiers:Default::default()}]);}
+        let labels=timeline_frame(&mut s,&ctx,vec![]).0;let action=find(&labels,"Convert to 3D Curve");
+        for pressed in [true,false]{timeline_frame(&mut s,&ctx,vec![egui::Event::PointerMoved(action),button(action,pressed)]);}
+        let after=s.session.snapshot();let converted=after.document.composition().layers.iter().find(|l|l.id==s.selected).unwrap();
+        assert!(aetherflow_headless::curve3d::get(&after.document,converted).is_some());assert_ne!(converted.source.as_deref(),Some(asset.as_str()));
+        assert_eq!(after.document.composition().layers.iter().find(|l|l.id==shape),before.document.composition().layers.iter().find(|l|l.id==shape));
+        let folders=aetherflow_headless::project_folders::project_folders(&after.document).unwrap();let id=folders.memberships.get(converted.source.as_ref().unwrap()).unwrap();
+        assert!(folders.folders.iter().any(|f|&f.id==id&&f.name=="Assets"));assert_eq!(after.revision,before.revision+1);
+        s.history(false);assert_eq!(s.session.snapshot().document,before.document);
+    }
+    #[test]
+    fn timeline_transform_submenu_contains_relocated_utilities_and_centers_exact_clicked_anchor(){
+        let mut s=setup();
+        let mut doc=editor::blank();let (next,_,target)=aetherflow_headless::shape_contents::create_item_layer_at(&doc,false,[40.,55.],[80.,42.]).unwrap();doc=next;
+        let other=doc.composition().layers.iter().find(|l|l.id!=target).unwrap().id.clone();
+        let l=doc.composition_mut().layers.iter_mut().find(|l|l.id==target).unwrap();
+        l.name="Context Anchor Target".into();l.position=[40.,55.];l.transform.anchor=[0.,0.];
+        l.transform.rotation=28.;l.transform.scale=[1.3,0.7];l.tracks.clear();
+        s.session=Session::new(doc).unwrap();s.select_layer(&other);s.expanded_layers.clear();s.sync_fields();
+        let before=s.session.snapshot();let time=s.time();
+        let prior=before.document.composition().layers.iter().find(|l|l.id==target).unwrap();
+        let world=parenting::world(&before.document,prior,time).unwrap();
+        let (min,max)=aetherflow_headless::shape_contents::layer_bounds(&before.document,prior,time).unwrap().unwrap();
+        let expected_anchor=std::array::from_fn(|i|(min[i]+max[i])*0.5);
+        let ctx=egui::Context::default();ctx.all_styles_mut(|style|style.animation_time=0.);
+        timeline_frame(&mut s,&ctx,vec![]);
+        let labels=timeline_frame(&mut s,&ctx,vec![]).0;
+        let find=|labels:&[(String,egui::Pos2)],name:&str|labels.iter().rev().find(|(v,_)|v==name).map(|(_,p)|*p).unwrap_or_else(||panic!("missing {name}: {labels:?}"));
+        let row=find(&labels,"Context Anchor Target");
+        for pressed in [true,false]{timeline_frame(&mut s,&ctx,vec![egui::Event::PointerMoved(row),egui::Event::PointerButton{pos:row,button:egui::PointerButton::Secondary,pressed,modifiers:Default::default()}]);}
+        let labels=timeline_frame(&mut s,&ctx,vec![]).0;let transform=find(&labels,"Transform");
+        timeline_frame(&mut s,&ctx,vec![egui::Event::PointerMoved(transform)]);
+        let mut labels=timeline_frame(&mut s,&ctx,vec![]).0;
+        if !labels.iter().any(|(v,_)|v=="Center Anchor"){
+            for pressed in [true,false]{timeline_frame(&mut s,&ctx,vec![button(transform,pressed)]);}
+            labels=timeline_frame(&mut s,&ctx,vec![]).0;
+        }
+        let center=find(&labels,"Center Anchor");
+        assert!(labels.iter().any(|(v,_)|v=="Center in Comp"));
+        assert!(labels.iter().any(|(v,_)|v=="Fill Canvas"));
+        for pressed in [true,false]{timeline_frame(&mut s,&ctx,vec![egui::Event::PointerMoved(center),button(center,pressed)]);}
+        let after=s.session.snapshot();let changed=after.document.composition().layers.iter().find(|l|l.id==target).unwrap();
+        assert_eq!(changed.transform.anchor,expected_anchor);
+        let updated=parenting::world(&after.document,changed,time).unwrap();
+        assert!(world.into_iter().zip(updated).all(|(a,b)|(a-b).abs()<1e-8),"preserve visible geometry");
+        assert_eq!(after.document.composition().layers.iter().find(|l|l.id==other),before.document.composition().layers.iter().find(|l|l.id==other));
+        assert_eq!(after.revision,before.revision+1);
+        s.session.undo(s.session.revision()).unwrap();assert_eq!(s.session.snapshot().document,before.document);
+    }
     fn timeline_frame(
         studio: &mut Studio,
         ctx: &egui::Context,
@@ -12882,6 +15173,53 @@ mod drag_regressions {
         }
         output.textures_delta.clear();
         (labels, keys)
+    }
+    #[test]
+    fn timeline_light_type_icons_use_actual_native_rows_and_preserve_selection_hits(){
+        use aetherflow_headless::scene_lights::{self,Kind};
+        use icons::Icon;
+        let mut s=setup();let mut doc=editor::blank();let mut rows=vec![];
+        for (kind,icon) in [(Kind::Directional,Icon::DirectionalLight),(Kind::Spot,Icon::SpotLight),(Kind::Point,Icon::PointLight),(Kind::Area,Icon::AreaLight),(Kind::Ambient,Icon::AmbientLight)]{
+            let (next,id)=scene_lights::create(&doc,kind).unwrap();doc=next;
+            rows.push((id,icon));
+        }
+        s.session=Session::new(doc.clone()).unwrap();s.ensure_selection();
+        let ctx=egui::Context::default();timeline_frame(&mut s,&ctx,vec![]);
+        let (labels,_)=timeline_frame(&mut s,&ctx,vec![]);
+        for (id,expected) in rows{
+            let (icon,rect)=ctx.data(|d|d.get_temp::<(Icon,Rect)>(egui::Id::new(("timeline-layer-source-icon",id.clone())))).unwrap();
+            assert_eq!(icon,expected);assert_eq!(rect.size(),egui::vec2(18.,timeline_columns::ROW_HEIGHT));
+            let name=&doc.composition().layers.iter().find(|l|l.id==id).unwrap().name;
+            let pos=labels.iter().find(|(label,_)|label==name).unwrap().1;
+            timeline_frame(&mut s,&ctx,vec![egui::Event::PointerMoved(pos),button(pos,true)]);
+            timeline_frame(&mut s,&ctx,vec![button(pos,false)]);
+            assert_eq!(s.selected,id);
+        }
+        assert_eq!(s.session.document(),&doc,"icon/selection must not edit document");
+    }
+    #[test]
+    fn native_cube_project_row_drag_starts_neutral_without_rewriting_authored_layer(){
+        let mut s=setup();let (mut doc,cube)=aetherflow_headless::primitives::add(&editor::blank(),"cube").unwrap();
+        let original=doc.composition_mut().layers.iter_mut().find(|l|l.id==cube).unwrap();
+        original.object_transform.as_mut().unwrap().rotation=[31.,22.,11.];
+        let source=original.source.clone().unwrap();let original=original.clone();
+        s.session=Session::new(doc.clone()).unwrap();s.ensure_selection();s.sync_fields();
+        let ctx=egui::Context::default();
+        let frame=|s:&mut Studio,events|{
+            let mut rect=Rect::NOTHING;let mut output=ctx.run_ui(egui::RawInput{events,..Default::default()},|ui|{
+                let response=ui.add_sized([120.,30.],egui::Button::new("3D cube"));
+                rect=response.rect;s.project_item_response(ui,&response,&source,None);
+            });output.textures_delta.clear();rect
+        };
+        let from=frame(&mut s,vec![]).center();let to=egui::pos2(600.,400.);
+        frame(&mut s,vec![egui::Event::PointerMoved(from),button(from,true),egui::Event::PointerMoved(to),button(to,false)]);
+        let after=s.session.snapshot().document;let added=after.composition().layers.iter().find(|l|l.id==s.selected).unwrap();
+        assert_eq!(after.composition().layers.len(),doc.composition().layers.len()+1);
+        assert_eq!(added.source.as_deref(),Some(source.as_str()));
+        let tr=added.object_transform.as_ref().unwrap();assert_eq!(tr.rotation,[0.;3]);assert_eq!(tr.scale,[1.;3]);assert!(added.tracks.is_empty());
+        assert_eq!(after.composition().layers.iter().find(|l|l.id==cube),Some(&original));
+        assert_eq!(Document::parse(&after.serialize().unwrap()).unwrap(),after);
+        s.session.undo(s.session.revision()).unwrap();assert_eq!(s.session.document(),&doc);
     }
     #[test]
     fn scale_link_preserves_proportions_until_unlinked_and_round_trips() {
@@ -12958,6 +15296,7 @@ mod drag_regressions {
             mode: "add".into(),
             opacity: 1.,
             feather: 0.,
+            feather_y: None,
             expansion: 0.,
             shape: aetherflow_headless::document::Shape {
                 kind: "rectangle".into(),
@@ -13084,6 +15423,129 @@ mod drag_regressions {
     }
 
     #[test]
+    fn plume_sections_toggle_in_both_surfaces(){
+        for timeline in [true,false]{
+            for (kind,group,field) in [("particles","Emitter","Center Offset X"),("particles3d","Emission","Births / second"),("density3d","Volume Container","Height (% comp)"),("rain_glass","Glass Bounds","Left (%)"),("rain_glass","Droplets","Shape variation"),(aetherflow_headless::effects::VIGNETTE_ID,"Lens","Amount")]{
+                let mut studio=setup();
+                let mut document=editor::blank();
+                let mut effect=aetherflow_headless::effects::default_effect(kind);
+                if kind=="particles"{effect.params.insert("particle_system_version".into(),2.);}
+                studio.selected=document.composition().layers[0].id.clone();
+                document.composition_mut().layers[0].effects.push(effect);
+                editor::feature(&mut document,"color-effects.v1");
+                editor::feature(&mut document,"image-effects.v1");
+                studio.session=aetherflow_headless::session::Session::new(document).unwrap();
+                studio.expanded_layers.insert(studio.selected.clone());
+                let ctx=egui::Context::default();
+                if timeline{click_timeline_label(&mut studio,&ctx,"Effects (1)");}
+                let draw=|s:&mut Studio,events|{
+                    if timeline {timeline_frame(s,&ctx,events).0}
+                    else {effects_frame(s,&ctx,480.,events)}
+                };
+                let original=studio.session.snapshot();
+                let header=||ctx.data(|d|d.get_temp::<(egui::Pos2,bool)>(egui::Id::new(("plume-header",group,timeline)))).unwrap_or_else(||panic!("missing {kind} {timeline}"));
+                for expected in [false,true]{
+                    let labels=draw(&mut studio,vec![]);
+                    let (p,open)=header();
+                    assert_ne!(open,expected,"{kind} {timeline}");
+                    assert_eq!(labels.iter().any(|(l,_)|l==field),open,"{kind} {timeline} {field}");
+                    draw(&mut studio,vec![egui::Event::PointerMoved(p),button(p,true)]);
+                    draw(&mut studio,vec![button(p,false)]);
+                    let labels=draw(&mut studio,vec![]);
+                    assert_eq!(header().1,expected,"{kind} {timeline} {p:?}");
+                    assert_eq!(labels.iter().any(|(l,_)|l==field),expected,"{kind} {timeline} {field}");
+                    assert_eq!(studio.session.snapshot().document,original.document);
+                }
+                eprintln!("toggle OK {kind} timeline={timeline}");
+                if !timeline && kind=="density3d"{
+                    let rect=ctx.data(|d|d.get_temp::<Rect>(egui::Id::new(("plume-slider","span")))).unwrap();
+                    let p=rect.left_center()+egui::vec2(rect.width()*0.65,0.);
+                    draw(&mut studio,vec![egui::Event::PointerMoved(p),button(p,true)]);
+                    draw(&mut studio,vec![button(p,false)]);
+                    assert_ne!(studio.session.snapshot().document,original.document);
+                    studio.session.undo(studio.session.revision()).unwrap();
+                    assert_eq!(studio.session.snapshot().document,original.document);
+                }
+                if timeline{
+                    let labels=draw(&mut studio,vec![]);
+                    let p=key_button_for_label(&ctx,&labels,field);
+                    draw(&mut studio,vec![egui::Event::PointerMoved(p),button(p,true)]);
+                    draw(&mut studio,vec![button(p,false)]);
+                    assert!(!studio.session.document().composition().layers[0].effects[0].animation.is_empty(),"{kind} keyframe");
+                    studio.session.undo(studio.session.revision()).unwrap();
+                    assert_eq!(studio.session.snapshot().document,original.document);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn plume_domain_projection_and_visibility(){
+        let mut studio=setup();
+        let mut doc=editor::blank();
+        let mut e=aetherflow_headless::effects::default_effect("density3d");
+        e.params.insert("span".into(),50.);
+        e.params.insert("aspect_x".into(),2.);
+        e.params.insert("yaw".into(),90.);
+        let points=aetherflow_headless::volume::domain_corners(&doc,&e);
+        assert!((points[1][2]-points[0][2]+doc.composition().height as f64).abs()<0.0001);
+        studio.selected=doc.composition().layers[0].id.clone();
+        doc.composition_mut().layers[0].effects.push(e);
+        let ctx=egui::Context::default();
+        for visible in [true,false]{
+            ctx.data_mut(|d|d.insert_persisted(egui::Id::new("volume-domain-visible"),visible));
+            for view in 0..4{
+                let mut output=ctx.run_ui(Default::default(),|ui|{
+                    studio.paint_volume_domain(ui,&doc,ui.clip_rect(),|p|{
+                        if view==0 {aetherflow_headless::scene3d::project_point(&doc,p,studio.time()).unwrap().map(|q|egui::pos2(q[0] as f32,q[1] as f32))}
+                        else{Some(egui::pos2(p[view%3] as f32,p[(view+1)%3] as f32))}
+                    });
+                });
+                output.textures_delta.clear();
+                output.textures_delta.clear();
+                let count=output.shapes.iter().filter(|s|matches!(&s.shape,egui::Shape::LineSegment{stroke,..} if stroke.color==Color32::from_rgb(90,213,238))).count();
+                assert_eq!(count,if visible{12}else{0});
+            }
+        }
+    }
+    #[test]
+    fn timeline_shape_properties_reveal_native_geometry_and_feather() {
+        let mut studio = setup();
+        let mut document = editor::blank();
+        let layer = &mut document.composition_mut().layers[0];
+        layer.size = [120., 100.];
+        layer.shape = Some(aetherflow_headless::document::Shape {
+            kind: "ellipse".into(),
+            points: vec![[0., 0.], [120., 100.]],
+        });
+        let id = layer.id.clone();
+        editor::feature(&mut document, "shape-masks.v1");
+        studio.session = aetherflow_headless::session::Session::new(document).unwrap();
+        studio.selected = id.clone();
+        studio.expanded_layers.insert(id.clone());
+        let ctx = egui::Context::default();
+        ctx.all_styles_mut(|style| style.animation_time = 0.0);
+        click_timeline_label(&mut studio, &ctx, "Shape Properties");
+        let (labels, _) = timeline_frame(&mut studio, &ctx, vec![]);
+        for expected in ["Shape Properties", "Size", "Fill", "Edge Feather"] {
+            assert!(labels.iter().any(|(text, _)| text == expected), "missing {expected}: {labels:?}");
+        }
+
+        let snapshot = studio.session.snapshot();
+        let before = &snapshot.document.composition().layers[0];
+        let transform = before.transform.clone();
+        let commands = timeline_inline_shape_resize(&snapshot.document, before, [240., 75.]);
+        assert_eq!(commands.len(), 2, "size and path geometry must change together");
+        studio.apply(commands);
+        let resized = studio.session.snapshot().document.composition().layers[0].clone();
+        assert_eq!(resized.size, [240., 75.]);
+        assert_eq!(resized.shape.unwrap().points, [[0., 0.], [240., 75.]]);
+        assert_eq!(resized.transform, transform);
+        studio.session.undo(studio.session.revision()).unwrap();
+        assert_eq!(studio.session.snapshot().document.composition().layers[0], *before);
+    }
+
+    #[test]
     fn timeline_mask_opacity_toggle_adds_stable_key_and_undoes() {
         let mut studio = setup();
         let mut document = editor::blank();
@@ -13102,6 +15564,7 @@ mod drag_regressions {
                 mode: "intersect".into(),
                 opacity: 0.65,
                 feather: 0.0,
+                feather_y: None,
                 expansion: 0.0,
             });
         editor::feature(&mut document, "shape-masks.v1");
@@ -13246,6 +15709,169 @@ mod drag_regressions {
         timeline_frame(studio, ctx, vec![button(disclosure, false)]);
     }
     #[test]
+    fn shape_instance_timeline_parameter_diamond_retimes_deletes_and_undoes() {
+        use aetherflow_headless::shape_contents::{self as contents,Operator};
+        let mut studio=setup();
+        let (mut document,source,layer_id)=contents::create_item_layer(&editor::blank(),false).unwrap();
+        let g=document.assets.iter_mut().find(|a|a.id==source).unwrap().path_geometry.as_mut().unwrap();
+        contents::append_modifier(g,Operator::trim());
+        g.geometry_modifiers[0].edit_scalar("end",Time::new(1,1).unwrap(),20.,true).unwrap();
+        g.geometry_modifiers[0].edit_scalar("end",Time::new(2,1).unwrap(),90.,true).unwrap();
+        editor::feature(&mut document,contents::ANIMATION_FEATURE);
+        let (other,Command::ReplaceDocument{document})=editor::centered_instance(&document,&source).unwrap() else{panic!()};
+        studio.session=aetherflow_headless::session::Session::new(document.clone()).unwrap();
+        studio.selected=layer_id.clone();studio.expanded_layers.insert(layer_id.clone());studio.frame=5;
+        studio.reveal_timeline_property_for_layer(&layer_id,"animated");
+        let ctx=egui::Context::default();ctx.all_styles_mut(|s|s.animation_time=0.);
+        let frame=|s:&mut Studio,events:Vec<egui::Event>|{
+            let mut output=ctx.run_ui(egui::RawInput{screen_rect:Some(Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1200.,850.))),events,..Default::default()},|ui|{
+                let doc=s.session.snapshot().document;s.timeline_panel(ui,&ctx,&doc);
+            });
+            let mut keys=Vec::new();let mut labels=Vec::new();
+            for clipped in &output.shapes{
+                collect_timeline_text(&clipped.shape,&mut labels);
+                if let egui::Shape::Path(p)=&clipped.shape{
+                    if p.points.len()==4&&p.fill==Color32::from_rgb(156,194,237){
+                        keys.push(p.points.iter().fold(egui::Pos2::ZERO,|sum,p|sum+p.to_vec2()/4.));
+                    }
+                }
+            }
+            output.textures_delta.clear();keys.sort_by(|a,b|a.x.total_cmp(&b.x));(keys,labels)
+        };
+        frame(&mut studio,vec![]);let (keys,labels)=frame(&mut studio,vec![]);
+        assert_eq!(keys.len(),2,"U reveals two inherited key diamonds");
+        assert!(!labels.iter().any(|(text,_)|text.contains("Keys · Shared")),"no duplicate Keys section");
+        let y=labels.iter().find(|(text,_)|text=="End").unwrap().1.y;
+        assert!(keys.iter().all(|k|(k.y-y).abs()<3.),"diamonds share actual End parameter row");
+        let step=(keys[1].x-keys[0].x)/24.;
+        let destination=egui::pos2(keys[0].x+step*6.,keys[0].y);
+        frame(&mut studio,vec![egui::Event::PointerMoved(keys[0]),button(keys[0],true)]);
+        frame(&mut studio,vec![egui::Event::PointerMoved(destination)]);
+        frame(&mut studio,vec![button(destination,false)]);
+        let after=studio.session.snapshot().document;
+        let g=after.assets.iter().find(|a|a.id==source).unwrap().path_geometry.as_ref().unwrap();
+        assert_eq!(g.geometry_modifiers[0].track("end").unwrap().keys[0].time,Time::new(1,1).unwrap(),"source keys unchanged");
+        let a=after.composition().layers.iter().find(|l|l.id==layer_id).unwrap();
+        let b=after.composition().layers.iter().find(|l|l.id==other).unwrap();
+        assert_eq!(a.path_style.as_ref().unwrap().instance_geometry_modifiers.as_ref().unwrap()[0].track("end").unwrap().keys[0].time,Time::new(5,4).unwrap());
+        assert!(b.path_style.as_ref().unwrap().instance_geometry_modifiers.is_none());
+        assert_eq!(studio.authoring.shape_key.as_ref().unwrap().time,Time::new(5,4).unwrap());
+        studio.delete_shape_modifier_key();
+        let deleted=studio.session.snapshot().document;
+        assert_eq!(deleted.composition().layers.iter().find(|l|l.id==layer_id).unwrap().path_style.as_ref().unwrap().instance_geometry_modifiers.as_ref().unwrap()[0].track("end").unwrap().keys.len(),1);
+        studio.session.undo(studio.session.revision()).unwrap();assert_eq!(studio.session.snapshot().document,after);
+        studio.session.undo(studio.session.revision()).unwrap();assert_eq!(studio.session.snapshot().document,document);
+    }
+
+    #[test]
+    fn source_time_timeline_menu_key_value_graph_frame_mix_and_undo(){
+        use aetherflow_headless::footage_time as ft;
+        let mut studio=setup();
+        let mut document=editor::blank();
+        let c=document.composition_mut();
+        c.fps=Time::new(4,1).unwrap();c.duration=Time::new(2,1).unwrap();
+        c.layers.clear();c.layer_order.clear();
+        document.assets.push(ProjectItem{primitive:None,path_geometry:None,shape:None,path:Some("/tmp/afs-ui-time-remap-fixture.mov".into()),duration:Some(1.5),id:"source-time-video".into(),name:"Timing UI fixture".into(),kind:"video".into(),size:[64.,64.],color_linear:[1.;4]});
+        editor::feature(&mut document,"project-items.v1");
+        editor::feature(&mut document,"media-sources.v1");
+        let (id,Command::ReplaceDocument{document})=editor::instance_at(&document,"source-time-video",0).unwrap()else{panic!()};
+        studio.session=aetherflow_headless::session::Session::new(document).unwrap();
+        studio.select_layer(&id);
+        let ctx=egui::Context::default();ctx.all_styles_mut(|style|style.animation_time=0.);
+        let menu_frame=|s:&mut Studio,events:Vec<egui::Event>|{
+            let mut out=ctx.run_ui(egui::RawInput{screen_rect:Some(Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1200.,850.))),events,..Default::default()},|ui|{
+                let doc=s.session.snapshot().document;s.footage_time_menu(ui,&doc,&id);
+            });
+            let mut labels=Vec::new();for clipped in &out.shapes{collect_timeline_text(&clipped.shape,&mut labels);}
+            out.textures_delta.clear();labels
+        };
+        let click=|s:&mut Studio,pos:egui::Pos2|{
+            for pressed in [true,false]{menu_frame(s,vec![egui::Event::PointerMoved(pos),button(pos,pressed)]);}
+        };
+        menu_frame(&mut studio,vec![]);
+        let labels=menu_frame(&mut studio,vec![]);
+        click(&mut studio,labels.iter().find(|(text,_)|text=="Time").unwrap().1);
+        let labels=menu_frame(&mut studio,vec![]);
+        click(&mut studio,labels.iter().find(|(text,_)|text=="Enable Time Remapping").unwrap().1);
+        assert!(ft::enabled(&studio.layer().unwrap()));
+        assert!(studio.expanded_layers.contains(&id));
+        studio.reveal_timeline_property_for_layer(&id,"animated");
+        studio.frame=1;
+        timeline_frame(&mut studio,&ctx,vec![]);
+        let (labels,_)=timeline_frame(&mut studio,&ctx,vec![]);
+        assert!(labels.iter().any(|(text,_)|text=="Source Time"));
+        let key=ctx.data(|d|d.get_temp::<Rect>(egui::Id::new("source-time-key-test"))).unwrap().center();
+        for pressed in [true,false]{timeline_frame(&mut studio,&ctx,vec![egui::Event::PointerMoved(key),button(key,pressed)]);}
+        assert_eq!(studio.layer().unwrap().tracks.iter().find(|t|t.property==ft::PROPERTY).unwrap().keys.len(),3);
+        // Actual value graph route for this scalar; no speed graph or string
+        // pseudo-track. Rendering the real graph must retain the Source Time.
+        studio.authoring.graph_property=ft::PROPERTY.into();
+        studio.authoring.graph_target=key_selection::TrackTarget::Layer;
+        let mut out=ctx.run_ui(egui::RawInput{screen_rect:Some(Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1000.,500.))),..Default::default()},|ui|{
+            let doc=studio.session.snapshot().document;studio.graph_editor(ui,&doc);
+        });
+        let mut labels=Vec::new();for clipped in &out.shapes{collect_timeline_text(&clipped.shape,&mut labels);}
+        out.textures_delta.clear();
+        assert!(labels.iter().any(|(text,_)|text=="Value Graph"));
+        assert_eq!(studio.authoring.graph_property,ft::PROPERTY);
+        assert!(studio.authoring.graph_plot.is_some());
+        let labels=menu_frame(&mut studio,vec![]);
+        click(&mut studio,labels.iter().find(|(text,_)|text=="Time").unwrap().1);
+        let labels=menu_frame(&mut studio,vec![]);
+        let mix=labels.iter().find(|(text,_)|text.contains("Frame Mix · adjacent frames")).unwrap().1;
+        click(&mut studio,mix);
+        assert!(ft::frame_mix(studio.session.document(),&studio.layer().unwrap()));
+        studio.history(false);
+        assert!(!ft::frame_mix(studio.session.document(),&studio.layer().unwrap()));
+        assert_eq!(studio.layer().unwrap().tracks.iter().find(|t|t.property==ft::PROPERTY).unwrap().keys.len(),3);
+    }
+
+    #[cfg(target_os="macos")]
+    #[test]
+    fn source_text_timeline_fx_opens_adjacent_editor_and_applies_typed_expression() {
+        use aetherflow_headless::text_animation as ta;
+        let mut studio=setup();
+        let directory=std::env::temp_dir().join(format!("afs-text-timeline-{}",uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&directory).unwrap();
+        studio.path=directory.join("Project.afp").display().to_string();
+        studio.session=aetherflow_headless::session::Session::new(editor::blank()).unwrap();
+        studio.save_text(&super::super::authoring::TextDraft{content:"9".into(),size:64.,..Default::default()}).unwrap();
+        let layer=studio.layer().unwrap();let id=layer.id.clone();
+        let snap=studio.session.snapshot();
+        studio.apply(vec![ta::key_command(&snap.document,&layer,Time::new(0,1).unwrap(),"9").unwrap()]);
+        studio.reveal_timeline_property_for_layer(&id,"animated");
+        let before=studio.session.snapshot().document;
+        let ctx=egui::Context::default();ctx.all_styles_mut(|s|s.animation_time=0.);
+        let frame=|s:&mut Studio,events:Vec<egui::Event>|{
+            let mut out=ctx.run_ui(egui::RawInput{screen_rect:Some(Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1200.,1000.))),events,..Default::default()},|ui|{
+                let doc=s.session.snapshot().document;s.timeline_panel(ui,&ctx,&doc);
+            });
+            let mut labels=Vec::new();for clipped in &out.shapes{collect_timeline_text(&clipped.shape,&mut labels);}
+            out.textures_delta.clear();labels
+        };
+        frame(&mut studio,vec![]);
+        let labels=frame(&mut studio,vec![]);
+        let source=labels.iter().find(|(text,_)|text=="Source Text").unwrap().1;
+        let fx=labels.iter().find(|(text,_)|text=="fx").unwrap().1;
+        assert!((source.y-fx.y).abs()<10.,"expression access should be adjacent to Source Text");
+        for pressed in [true,false]{frame(&mut studio,vec![egui::Event::PointerMoved(fx),button(fx,pressed)]);}
+        assert_eq!(studio.authoring.source_expression_reveal.as_deref(),Some(id.as_str()));
+        let labels=frame(&mut studio,vec![]);
+        let apply=labels.iter().find(|(text,_)|text=="Apply Expression").unwrap().1;
+        assert!(apply.y>source.y,"editor is underneath the Source Text property");
+        for pressed in [true,false]{frame(&mut studio,vec![egui::Event::PointerMoved(apply),button(apply,pressed)]);}
+        let after=studio.session.snapshot().document;
+        let l=after.composition().layers.iter().find(|l|l.id==id).unwrap();
+        assert!(l.expressions.get(ta::PROPERTY).is_some_and(|e|e.enabled&&e.version==2));
+        assert_eq!(ta::evaluated_at(&after,l,Time::new(0,1).unwrap()).unwrap(),"9");
+        assert_eq!(after.assets,before.assets);
+        let labels=frame(&mut studio,vec![]);
+        assert!(labels.iter().any(|(text,_)|text=="fx ON"));
+        assert!(labels.iter().any(|(text,_)|text=="Generated"));
+        studio.history(false);assert_eq!(studio.session.snapshot().document,before);
+    }
+
+    #[test]
     fn effect_timeline_lane_drag_targets_effect_track_and_undoes() {
         let mut studio = setup();
         let mut document = editor::blank();
@@ -13361,6 +15987,56 @@ mod drag_regressions {
         let after = studio.session.snapshot().document;
         let effect = &after.composition().layers[0].effects[0];
         assert_eq!(effect.animation["amount"].keys.len(), 1);
+        assert_eq!(
+            effect.animation["amount"].keys[0].time,
+            Time::new(1, 2).unwrap()
+        );
+        assert_eq!(
+            after.composition().layers[0].tracks,
+            layer_tracks,
+            "Timeline property key authoring stays on Effect.animation"
+        );
+    }
+
+    #[test]
+    fn effect_timeline_drag_diamonds_adds_three_native_parameters_same_playhead() {
+        let mut studio = setup();
+        let mut document = editor::blank();
+        let layer_id = document.composition().layers[0].id.clone();
+        document.composition_mut().layers[0]
+            .effects
+            .push(aetherflow_headless::effects::default_effect("glow"));
+        editor::feature(&mut document, "color-effects.v1");
+        editor::feature(&mut document, "image-effects.v1");
+        let layer_tracks = document.composition().layers[0].tracks.clone();
+        studio.session = aetherflow_headless::session::Session::new(document).unwrap();
+        studio.selected = layer_id;
+        studio.frame = 12;
+        studio.expanded_layers.insert(studio.selected.clone());
+        let ctx = egui::Context::default();
+        ctx.all_styles_mut(|style|style.animation_time=0.);
+        click_timeline_label(&mut studio, &ctx, "Effects (1)");
+        let (labels, _) = timeline_frame(&mut studio, &ctx, vec![]);
+        let diamond = key_button_for_label(&ctx, &labels, "Amount");
+        let end=key_button_for_label(&ctx,&labels,"Threshold");
+        let before=studio.session.snapshot();
+        timeline_frame(
+            &mut studio,
+            &ctx,
+            vec![egui::Event::PointerMoved(diamond), button(diamond, true)],
+        );
+        timeline_frame(&mut studio,&ctx,vec![egui::Event::PointerMoved(end)]);
+        assert_eq!(studio.session.revision(),before.revision);
+        timeline_frame(&mut studio, &ctx, vec![button(end, false)]);
+        let after = studio.session.snapshot().document;
+        let effect = &after.composition().layers[0].effects[0];
+        for key in ["amount","radius","threshold"]{
+            assert_eq!(effect.animation[key].keys.len(),1);
+            assert_eq!(effect.animation[key].keys[0].time,Time::new(1,2).unwrap());
+        }
+        assert_eq!(studio.session.revision(),before.revision+1);
+        studio.session.undo(studio.session.revision()).unwrap();
+        assert_eq!(studio.session.document(),&before.document);
         assert_eq!(
             effect.animation["amount"].keys[0].time,
             Time::new(1, 2).unwrap()
@@ -13701,6 +16377,83 @@ mod drag_regressions {
     }
 
     #[test]
+    fn layer_timeline_frame_zero_and_one_share_playhead_and_keep_edge_key_hit(){
+        let mut studio=setup();
+        let mut doc=editor::blank();
+        let id=doc.composition().layers[0].id.clone();
+        let t0=Time::new(0,1).unwrap();
+        let t1=evaluate::frame_time(doc.composition(),1).unwrap();
+        let t2=evaluate::frame_time(doc.composition(),2).unwrap();
+        doc.composition_mut().layers[0].tracks.push(aetherflow_headless::document::Track{
+            property:"opacity".into(),interpolation:"linear".into(),
+            keys:[(t0,0.5),(t1,0.7),(t2,0.9)].into_iter().map(|(time,value)|aetherflow_headless::document::Key{
+                time,value:serde_json::json!(value),tangents:None
+            }).collect(),
+        });
+        studio.session=Session::new(doc.clone()).unwrap();
+        studio.select_layer(&id);
+        studio.reveal_timeline_property_for_layer(&id,"animated");
+        let ctx=egui::Context::default();
+        ctx.all_styles_mut(|s|s.animation_time=0.);
+        let draw=|studio:&mut Studio,events:Vec<egui::Event>|{
+            let mut output=ctx.run_ui(egui::RawInput{
+                screen_rect:Some(Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1200.,850.))),
+                events,..Default::default()
+            },|ui|{let d=studio.session.snapshot().document;studio.timeline_panel(ui,&ctx,&d);});
+            output.textures_delta.clear();output.shapes
+        };
+        let layout=|time:Time|ctx.data(|d|d.get_temp::<(egui::Pos2,Rect)>(egui::Id::new(
+            ("timeline-layer-key-layout",&id,"opacity",time.num,time.den)))).unwrap();
+        draw(&mut studio,vec![]);draw(&mut studio,vec![]);
+        for (zoom,start,frame,time) in [(1.,0.,0,t0),(1.,0.,1,t1),(16.,0.,0,t0),(16.,1.,1,t1)]{
+            studio.time_view.zoom=zoom;studio.time_view.start=start;studio.frame=frame;
+            draw(&mut studio,vec![]);
+            let painted=draw(&mut studio,vec![]);
+            let ruler=studio.ux.timeline_ruler.unwrap();
+            let (center,hit)=layout(time);
+            let (a,b)=studio.timeline_view(&doc);
+            let x=timeline_layout::frame_x(ruler,frame as f64,a,b);
+            assert!((center.x-x).abs()<0.01,"frame {frame} at zoom {zoom}");
+            assert!(hit.left()>=ruler.left()&&hit.right()<=ruler.right());
+            assert!((hit.width()-14.).abs()<0.01);
+            assert!(painted.iter().any(|s|matches!(&s.shape,egui::Shape::LineSegment{points,stroke}
+                if stroke.color==Color32::from_rgb(245,180,113)&&(points[0].x-x).abs()<0.01)));
+            assert!(painted.iter().any(|s|matches!(&s.shape,egui::Shape::Path(p)
+                if p.points.len()==4&&p.points.iter().any(|q|(q.x-center.x).abs()<0.01&&(q.y-center.y-5.).abs()<0.01))));
+        }
+        // At higher zoom each diamond is separately accessible. Start the
+        // drag well inside the time pane, not on its clipped outer boundary.
+        studio.time_view.zoom=16.;studio.time_view.start=0.;studio.frame=0;
+        draw(&mut studio,vec![]);draw(&mut studio,vec![]);
+        let before=studio.session.snapshot();
+        let (_,hit)=layout(t0);
+        let pick=hit.center();
+        draw(&mut studio,vec![egui::Event::PointerMoved(pick),button(pick,true)]);
+        assert_eq!(studio.key_drag.as_ref().unwrap().key_time,t0);
+        draw(&mut studio,vec![button(pick,false)]);
+        assert!(studio.selected_key(&id,"opacity",t0));
+        assert!(studio.session.current(&before),"click must not edit time");
+        let ruler=studio.ux.timeline_ruler.unwrap();
+        let (_,span)=studio.timeline_view(&doc);
+        // Use a non-colliding destination at frame four.
+        let end=pick+egui::vec2(ruler.width()*4./span as f32,0.);
+        // A fresh context avoids interpreting consecutive clicks as a double click.
+        studio.authoring.selected_keys.clear();
+        let ctx=egui::Context::default();ctx.all_styles_mut(|s|s.animation_time=0.);
+        timeline_frame(&mut studio,&ctx,vec![]);
+        timeline_frame(&mut studio,&ctx,vec![egui::Event::PointerMoved(pick),button(pick,true)]);
+        timeline_frame(&mut studio,&ctx,vec![egui::Event::PointerMoved(end)]);
+        timeline_frame(&mut studio,&ctx,vec![button(end,false)]);
+        let after=studio.session.snapshot();
+        let track=after.document.composition().layers[0].tracks.iter().find(|t|t.property=="opacity").unwrap();
+        let t4=evaluate::frame_time(doc.composition(),4).unwrap();
+        assert_eq!(track.keys.iter().map(|k|k.time).collect::<Vec<_>>(),vec![t1,t2,t4]);
+        assert_eq!(after.revision,before.revision+1);
+        studio.history(false);
+        assert_eq!(studio.session.snapshot().document,before.document);
+    }
+
+    #[test]
     fn effect_timeline_keys_follow_shared_ruler_at_zero_and_across_plot() {
         let mut studio = setup();
         let mut document = editor::blank();
@@ -14011,6 +16764,59 @@ mod drag_regressions {
         assert_eq!(s.session.snapshot().document, doc);
     }
     #[test]
+    fn generated_items_go_into_assets_without_reorganizing_existing_sources() {
+        let mut s = setup();
+        let initial = s.session.snapshot().document;
+        let old_source = initial.assets.first().unwrap().id.clone();
+        let all = project_folders(&initial).unwrap();
+        assert!(!all.memberships.contains_key(&old_source));
+        s.create_project_folder(&initial, "Footage");
+        let custom = s.alpha.project_folder_filter.clone();
+        let prior = s.session.snapshot().document;
+        s.assign_project_folder(&prior, &old_source, Some(&custom));
+        let clean = s.session.snapshot().document;
+        let revision = s.session.revision();
+        s.insert_plane_layer("solid", "Test solid", [160., 100.], [1.; 4]).unwrap();
+        let solid = s.layer().unwrap().source.unwrap();
+        assert_eq!(s.session.revision(), revision + 1);
+        assert_eq!(project_folders(&s.session.snapshot().document).unwrap().folders.iter().filter(|f| f.name == "Assets").count(), 1);
+        s.history(false);
+        assert_eq!(s.session.snapshot().document, clean);
+        s.history(true);
+        s.add_adjustment_layer();
+        let adjustment = s.layer().unwrap().id;
+        s.new_camera();
+        let camera = s.layer().unwrap().id;
+        s.apply(vec![Command::AddSceneLight { kind: aetherflow_headless::scene_lights::Kind::Point }]);
+        let light = s.session.document().composition().layers.iter().find(|l| l.light.is_some()).unwrap().id.clone();
+        let before_shape = s.session.snapshot().document;
+        let (next, (shape, _)) = crate::pen::commit_path_stroke(
+            &before_shape, &[[20.,20.],[20.,20.],[20.,20.],
+                [50.,20.],[50.,20.],[50.,20.],[40.,50.],[40.,50.],[40.,50.]],
+            None, true, false,
+        ).unwrap();
+        s.replace_project(next);
+        let snapshot = s.session.snapshot();
+        let reopened = Document::parse(&snapshot.document.serialize().unwrap()).unwrap();
+        let folders = project_folders(&reopened).unwrap();
+        let folder = &folders.folders.iter().find(|f| f.name == "Assets").unwrap().id;
+        let shape_source = reopened.composition().layers.iter().find(|l| l.id == shape).unwrap().source.as_ref().unwrap();
+        for id in [&solid, shape_source, &adjustment, &camera, &light] {
+            assert_eq!(&folders.memberships[id], folder);
+        }
+        for id in [&adjustment, &camera, &light] {
+            assert!(folders.layer_items.contains(id));
+        }
+        assert_eq!(folders.memberships[&old_source], custom);
+        s.reveal_project_layer(&adjustment);
+        assert_eq!(s.selected, adjustment);
+        s.apply(vec![Command::RemoveLayer { layer: adjustment.clone() }]);
+        assert!(!project_folders(s.session.document()).unwrap().layer_items.contains(&adjustment));
+        s.history(false);
+        assert!(project_folders(s.session.document()).unwrap().layer_items.contains(&adjustment));
+    }
+
+    #[test]
     fn project_folder_membership_round_trips_with_document_extensions() {
         let mut document = editor::demo();
         let mut folders = ProjectFolders {
@@ -14024,6 +16830,7 @@ mod drag_regressions {
                 "solid-red".into(),
                 "folder-footage".into(),
             )]),
+            layer_items: Default::default(),
         };
         store_project_folders(&mut document, &folders).unwrap();
         let reopened = Document::parse(&document.serialize().unwrap()).unwrap();

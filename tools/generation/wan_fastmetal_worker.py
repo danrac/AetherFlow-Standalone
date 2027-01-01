@@ -7,6 +7,10 @@ PINS = {'runtime/stable-diffusion.cpp-f036d77/bin/sd-cli': 'a577595f0a29b0512e84
 FILE_SIZES = {'runtime/stable-diffusion.cpp-f036d77/bin/sd-cli': 60145784, 'models/wan2.1-vace-1.3b-pilot/umt5/umt5-xxl-encoder-Q4_K_M.gguf': 3655145312, 'models/fastmetal-5b-qad-pilot/mlx_dit.safetensors': 5314678720, 'models/fastmetal-5b-qad-pilot/vae/diffusion_pytorch_model.safetensors': 2818777808, 'models/fastmetal-5b-qad-pilot/mlx_dit.json': 31940, 'models/fastmetal-5b-qad-pilot/vae/config.json': 1701}
 CORE_SHA256 = '956ce719fe5acff958819e80630f952a67a381509852214e7c45d1d89bd624cb'
 SHAPES = {(416,256):65,(640,384):49,(832,480):33}
+def frame_limit(width,height):
+    if (type(width) is not int or type(height) is not int or not 128<=width<=832 or not 128<=height<=832 or width%32 or height%32 or width*height>832*480):return None
+    pixels=width*height
+    return 65 if pixels<=416*256 else 49 if pixels<=640*384 else 33
 PROVIDER = 'FastMetal WAN 2.2 5B / MLX / trained 3-step / full Wan VAE (experimental)'
 VERSIONS = {'torch':'2.15.0','mlx':'0.32.5','diffusers':'0.38.0','transformers':'4.57.6','safetensors':'0.8.0','accelerate':'1.14.0','psutil':'7.2.2','numpy':'1.26.4','Pillow':'11.3.0'}
 def validate_request(request):
@@ -15,8 +19,8 @@ def validate_request(request):
     for key in ['seed','width','height']:
         if type(request[key]) is not int:raise ValueError('FastMetal numeric settings must be integers')
     if not 0<=request['seed']<=2**32-1:raise ValueError('FastMetal seed is outside uint32 range')
-    limit=SHAPES.get((request['width'],request['height']));video=request['video']
-    if not limit or not isinstance(video,dict) or set(video)!={'frames','fps'}:raise ValueError('Choose a supported FastMetal resolution and video length')
+    limit=frame_limit(request['width'],request['height']);video=request['video']
+    if not limit or not isinstance(video,dict) or set(video)!={'frames','fps'}:raise ValueError('FastMetal dimensions must be 128–832 pixels per side, multiples of 32, at most 399,360 pixels; choose a supported video length')
     if type(video['frames']) is not int or type(video['fps']) is not int or video['fps'] not in [12,24] or not 9<=video['frames']<=limit or (video['frames']-1)%4:raise ValueError('Unsupported FastMetal frame count or frame rate')
     if 'image' in request:
         image=request['image']

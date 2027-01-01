@@ -40,6 +40,7 @@ fn ellipse_and_inverted_mask_have_independent_pixel_oracle() {
         mode: "intersect".into(),
         opacity: 1.,
         feather: 0.,
+        feather_y: None,
         expansion: 0.,
     });
     let image = render::at_frame(&d, 0).unwrap();
@@ -80,6 +81,7 @@ fn rect_mask(x0: f64, x1: f64, mode: &str, opacity: f64) -> Mask {
         mode: mode.into(),
         opacity,
         feather: 0.,
+        feather_y: None,
         expansion: 0.,
     }
 }
@@ -244,6 +246,7 @@ fn shared_depth_occludes_by_geometry_instead_of_layer_order() {
         emitter_source: None,
         particle_appearance: None,
         particle_over_life: None,
+        rain_inputs: Default::default(),
         params: Default::default(),
         kind: "invert".into(),
         enabled: true,

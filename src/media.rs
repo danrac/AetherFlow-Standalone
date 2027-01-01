@@ -922,6 +922,7 @@ pub fn purge_caches() {
     crate::gpu_scene::purge();
     crate::gpu_media::purge();
     crate::gpu_mesh_textures::purge();
+    crate::mesh_lod::purge();
     crate::text3d::purge();
     CACHE_GENERATION.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     if let Some(cache) = CACHE.get() {
@@ -2401,6 +2402,7 @@ fn terminal_video_decode_error(failure: &crate::Error) -> bool {
         "CANCELLED"
             | "MEDIA_TIMEOUT"
             | "MEDIA_CLEANUP_PENDING"
+            | "SCRATCH_DISK_UNAVAILABLE"
             | "MEDIA_CHANGED_DURING_DECODE"
             | "MEDIA_CHANGED_DURING_READ"
     )
@@ -2452,6 +2454,11 @@ fn with_gpu_video_fallback<T>(
                 "native GPU video decode rejected; trying explicit raw fallback: {native_error}"
             );
             fallback().map_err(|fallback_error| {
+                if terminal_video_decode_error(&fallback_error) {
+                    // A superseded request (or invalidated source) is not a
+                    // format error simply because it took the fallback path.
+                    return fallback_error;
+                }
                 fail(format!(
                     "raw video decode failed ({native_error}); FFmpeg fallback failed ({fallback_error})"
                 ))
@@ -2470,7 +2477,8 @@ fn decode_video_raw(path: &Path, time: Time) -> Result<Raster> {
             .unwrap()
             .as_nanos()
     );
-    let raw_path = std::env::temp_dir().join(format!("{token}.rgba"));
+    let scratch_dir = crate::media_scratch::directory(16 * 1024 * 1024)?;
+    let raw_path = scratch_dir.join(format!("{token}.rgba"));
     let args = vec![
         "frame-raw".into(),
         path.display().to_string(),
@@ -2519,7 +2527,7 @@ fn decode_video_raw(path: &Path, time: Time) -> Result<Raster> {
         })
     });
     let _ = std::fs::remove_file(&raw_path);
-    let png_path = std::env::temp_dir().join(format!("{token}.png"));
+    let png_path = scratch_dir.join(format!("{token}.png"));
     let source_path = args.get(1).map(String::as_str).unwrap_or("");
     with_single_fallback(native, || {
         let fallback =
@@ -4109,6 +4117,197 @@ pub(crate) mod gpu_video_source_tests {
             }
         }
         Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires local FFmpeg/ffprobe; no GPU required"]
+    fn roto_video_route_preserves_12bit_444_planes_and_exact_pts() -> Result<()> {
+        let id = MEDIA_REQUEST.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let stem = format!("afs-roto444-{}-{id}", std::process::id());
+        let fixture = GeneratedVideoFixture {
+            raw: std::env::temp_dir().join(format!("{stem}.yuv")),
+            video: std::env::temp_dir().join(format!("{stem}.mkv")),
+        };
+        let expected: Vec<Vec<u8>> = (0..3).map(|frame| {
+            (0..32 * 24 * 3).flat_map(|i| ((i * 337 + frame * 71) as u16 & 4095).to_le_bytes()).collect()
+        }).collect();
+        std::fs::write(&fixture.raw, expected.concat()).map_err(fail)?;
+        let encoded = Command::new("ffmpeg")
+            .args(["-v","error","-f","rawvideo","-pixel_format","yuv444p12le","-video_size",
+                "32x24","-framerate","25","-color_range","tv","-colorspace","bt709",
+                "-color_trc","bt709","-color_primaries","bt709","-i"])
+            .arg(&fixture.raw)
+            .args(["-c:v","ffv1","-level","3","-pix_fmt","yuv444p12le","-colorspace","bt709",
+                "-color_trc","bt709","-color_primaries","bt709","-color_range","tv"])
+            .arg(&fixture.video).output().map_err(fail)?;
+        assert!(encoded.status.success(), "{}", String::from_utf8_lossy(&encoded.stderr));
+        let probe = Command::new("ffprobe").args(["-v","error","-select_streams","v:0",
+            "-show_entries","stream=color_space,color_transfer,color_primaries","-of","json"])
+            .arg(&fixture.video).output().map_err(fail)?;
+        assert!(probe.status.success());
+        let metadata: serde_json::Value = serde_json::from_slice(&probe.stdout).map_err(fail)?;
+        let color = &metadata["streams"][0];
+        assert_eq!(color["color_space"].as_str(), Some("bt709"));
+        // Not every local FFmpeg muxer stores the two optional tags.
+        // Verify intent without inventing known values for missing tags.
+        let primaries = if color["color_primaries"].as_str() == Some("bt709") { 1 } else { 0 };
+        let transfer = if color["color_transfer"].as_str() == Some("bt709") { 1 } else { 0 };
+        let (shot, _) = decode_gpu_video_source_with_key_cancelable(&fixture.video, Time::new(0, 1)?, &|| false)?;
+        assert_eq!(shot.decoder, "ffmpeg-fallback-raw");
+        for (index, bytes) in expected.iter().enumerate() {
+            let time = Time::new(index as i64, 25)?;
+            let (shot, _) = decode_gpu_video_source_with_key_cancelable(&fixture.video, time, &|| false)?;
+            assert_eq!(shot.decoder, "ffmpeg-fallback-raw");
+            assert!(same_rational_time(shot.pts, time), "expected {time:?}, got {:?}", shot.pts);
+            let DecodedVideoPixels::Planar(planes) = shot.pixels else { panic!("must remain planar"); };
+            assert_eq!((planes.width, planes.height), (32,24));
+            assert_eq!((planes.sample_bits, planes.subsample_x, planes.subsample_y), (12,1,1));
+            assert_eq!((planes.y_stride, planes.chroma_stride), (64,64));
+            assert_eq!((planes.matrix, planes.source_primaries, planes.source_transfer), (1,primaries,transfer));
+            assert!(!planes.full_range && !planes.big_endian && !planes.msb_aligned);
+            assert_eq!(planes.bytes.as_ref(), bytes);
+        }
+        let cancelled = decode_gpu_video_source_with_key_cancelable(&fixture.video, Time::new(1, 25)?, &|| true);
+        assert!(matches!(cancelled, Err(error) if error.code == "CANCELLED"));
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires local FFmpeg/ffprobe; no GPU required"]
+    fn roto_video_route_admits_prores_4444_with_exact_12bit_frames() -> Result<()> {
+        let id = MEDIA_REQUEST.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let stem = format!("afs-roto-prores4444-{}-{id}", std::process::id());
+        let fixture = GeneratedVideoFixture {
+            raw: std::env::temp_dir().join(format!("{stem}.raw")),
+            video: std::env::temp_dir().join(format!("{stem}.mov")),
+        };
+        let encoded = Command::new("ffmpeg")
+            .args(["-v","error","-f","lavfi","-i","testsrc2=size=96x64:rate=25","-frames:v","3",
+                "-threads","1","-c:v","prores_ks","-profile:v","4","-pix_fmt","yuv444p10le",
+                "-colorspace","bt709","-color_trc","bt709","-color_primaries","bt709"])
+            .arg(&fixture.video).output().map_err(fail)?;
+        assert!(encoded.status.success(), "{}", String::from_utf8_lossy(&encoded.stderr));
+        // Decode the entire three-frame file sequentially as a seek-independent oracle.
+        let oracle = Command::new("ffmpeg").args(["-v","error","-i"])
+            .arg(&fixture.video).args(["-frames:v","3","-pix_fmt","yuv444p12le","-f","rawvideo","-"])
+            .output().map_err(fail)?;
+        assert!(oracle.status.success(), "{}", String::from_utf8_lossy(&oracle.stderr));
+        let frame_bytes = 96 * 64 * 3 * 2;
+        assert_eq!(oracle.stdout.len(), 3 * frame_bytes);
+        let times = [Time::new(0,1)?, Time::new(1,25)?, Time::new(2,25)?];
+        let missing = [times[0], times[2]];
+        assert_eq!(prefill_roto_prores_window(&fixture.video, &missing, &|| false)?, 0);
+        assert!(matches!(prefill_roto_prores_window(&fixture.video, &times, &|| true),
+            Err(error) if error.code == "CANCELLED"));
+        assert_eq!(prefill_roto_prores_window(&fixture.video, &times, &|| false)?, 3);
+        for index in [1, 0, 2, 1] {
+            let time = Time::new(index as i64, 25)?;
+            let (frame, _) = decode_gpu_video_source_with_key_cancelable(&fixture.video, time, &|| false)?;
+            assert_eq!(frame.decoder, "ffmpeg-fallback-raw");
+            assert!(same_rational_time(frame.pts, time), "{:?} vs {time:?}", frame.pts);
+            let DecodedVideoPixels::Planar(planes) = frame.pixels else { panic!("must remain planar"); };
+            assert_eq!((planes.sample_bits, planes.subsample_x, planes.subsample_y), (12,1,1));
+            assert!(!planes.big_endian && !planes.msb_aligned && !planes.full_range);
+            assert_eq!(planes.matrix, 1, "explicit BT.709 matrix");
+            assert_eq!(planes.bytes.as_ref(), &oracle.stdout[index * frame_bytes..(index+1) * frame_bytes]);
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires installed FFmpeg/ffprobe; software-only synthetic 4K A/B"]
+    fn roto_prores_production_window_4k_ab() -> Result<()> {
+        let id = MEDIA_REQUEST.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let stem = format!("afs-prores-window-ab-{}-{id}", std::process::id());
+        let fixture = GeneratedVideoFixture {
+            raw: std::env::temp_dir().join(format!("{stem}.raw")),
+            video: std::env::temp_dir().join(format!("{stem}.mov")),
+        };
+        let encoded = Command::new("ffmpeg")
+            .args(["-v","error","-f","lavfi","-i","testsrc2=size=3840x2160:rate=25","-frames:v","4",
+                "-threads","1","-c:v","prores_ks","-profile:v","4","-pix_fmt","yuv444p10le",
+                "-colorspace","bt709","-color_range","tv"])
+            .arg(&fixture.video).output().map_err(fail)?;
+        assert!(encoded.status.success(), "{}", String::from_utf8_lossy(&encoded.stderr));
+        let file = fixture.video.to_str().unwrap();
+        let times = (0..4).map(|i| Time::new(i,25)).collect::<Result<Vec<_>>>()?;
+        let mut timings = [Vec::new(), Vec::new()];
+        let wait = Duration::from_secs(20);
+        // Hash with the same existing streaming source verification primitive.
+        let witness = |frame: &RawVideoFrameSelection| -> [u8;32] {
+            let DecodedVideoPixels::Planar(planes) = &frame.0 else { panic!("raw 12-bit planes required"); };
+            assert_eq!((planes.sample_bits, planes.subsample_x, planes.subsample_y, planes.bytes.len()),
+                (12,1,1,3840 * 2160 * 6));
+            let mut hash = FileSha256::new();
+            hash.update(&planes.bytes);
+            hash.finish()
+        };
+        for rep in 0..3 {
+            let mut result = [Vec::new(), Vec::new()];
+            for mode in [rep%2, 1-rep%2] {
+                let start = Instant::now();
+                if mode == 0 {
+                    for &time in &times {
+                        let actual = fallback_raw_video_frame(file,time,&|| false,wait)?;
+                        assert_eq!(actual.1,time);
+                        result[mode].push(witness(&actual));
+                    }
+                } else {
+                    // At 4K 12-bit 4:4:4, the existing 128 MiB ceiling allows
+                    // two raw frames, not four. Walk the remainder safely.
+                    let mut cursor = 0;
+                    while cursor < times.len() {
+                        let frames = fallback_raw_video_window(file, &times[cursor..], &|| false, wait)?;
+                        assert_eq!(frames.len(),2);
+                        for actual in &frames {
+                            assert_eq!(actual.1,times[cursor]);
+                            result[mode].push(witness(actual));
+                            cursor += 1;
+                        }
+                    }
+                }
+                timings[mode].push(start.elapsed());
+            }
+            assert_eq!(result[0],result[1]);
+        }
+        for times in &mut timings { times.sort_unstable(); }
+        eprintln!("4x4K ordered exact timestamps & all plane SHA256s matched; 3 interleaved pairs");
+        eprintln!("production media decode + validation + hash: independent {:?}, bounded 2-frame windows {:?}",
+            timings[0], timings[1]);
+        Ok(())
+    }
+
+    #[test]
+    fn prores_window_metadata_refuses_vfr_wrong_layout_and_time_base() -> Result<()> {
+        let mut metadata = serde_json::json!({"r_frame_rate":"25/1","avg_frame_rate":"25/1"});
+        let times = [Time::new(0,1)?,Time::new(1,25)?];
+        assert!(exact_cfr_window(&metadata,&times));
+        metadata["avg_frame_rate"] = "23/1".into();
+        assert!(!exact_cfr_window(&metadata,&times));
+        let valid = "[Parsed_showinfo_0] config in time_base: 1/12800, frame_rate: 25/1\n                     [Parsed_showinfo_0] n: 0 pts: 0 fmt:yuv444p12le s:96x64\n                     [Parsed_showinfo_0] n: 1 pts: 512 fmt:yuv444p12le s:96x64";
+        let parse = |text: &str| ffmpeg_raw_presentation_times(text,2,1,12800,Some(("yuv444p12le",96,64)));
+        assert_eq!(parse(valid)?,times);
+        assert!(parse(&valid.replace("1/12800","1/6400")).is_err());
+        assert!(parse(&valid.replace("yuv444p12le","yuv420p")).is_err());
+        assert!(parse(&valid.replace("n: 1","n: 2")).is_err());
+        let skipped = parse(&valid.replace("pts: 512","pts: 1024"))?;
+        assert_ne!(skipped, times, "the production exact-request comparison must reject this window");
+        Ok(())
+    }
+
+    #[test]
+    fn gpu_fallback_preserves_terminal_errors_but_explains_real_codec_failures() {
+        let convert = |code| {
+            with_gpu_video_fallback::<()>(
+                Err(error("UNSUPPORTED_MEDIA_FORMAT", "native", "not NV12")),
+                || Err(error(code, "fallback", "test result")),
+            ).expect_err("failure must remain a failure")
+        };
+        for code in ["CANCELLED", "MEDIA_TIMEOUT", "MEDIA_CHANGED_DURING_DECODE", "MEDIA_CLEANUP_PENDING"] {
+            assert_eq!(convert(code).code, code);
+        }
+        let codec = convert("INVALID_MEDIA_FRAME").to_string();
+        assert!(codec.contains("not NV12") && codec.contains("test result"));
     }
 
     #[test]
@@ -6225,6 +6424,24 @@ fn fallback_raw_video_frame(
     cancelled: &dyn Fn() -> bool,
     timeout: Duration,
 ) -> Result<RawVideoFrameSelection> {
+    fallback_raw_video_window(path, std::slice::from_ref(&time), cancelled, timeout)?
+        .pop().ok_or_else(|| fail("FFmpeg omitted the requested frame"))
+}
+
+/// Single frames retain old seek semantics. Multi-frame windows opt into
+/// ProRes 4444 only, and require every decoded presentation timestamp exact.
+fn fallback_raw_video_window(
+    path: &str,
+    requested: &[Time],
+    cancelled: &dyn Fn() -> bool,
+    timeout: Duration,
+) -> Result<Vec<RawVideoFrameSelection>> {
+    let [time, ..] = requested else { return Err(fail("No video frames requested")); };
+    let time = time.validated()?;
+    let batching = requested.len() > 1;
+    if requested.len() > 4 {
+        return Err(error("LIMIT_EXCEEDED", "media.video", "raw decode window has too many frames"));
+    }
     use std::process::{Command, Stdio};
     if cancelled() {
         return Err(error("CANCELLED", "media.video", "frame decode cancelled"));
@@ -6348,6 +6565,11 @@ fn fallback_raw_video_frame(
     let pixel_format = stream["pix_fmt"]
         .as_str()
         .ok_or_else(|| fail("ffprobe returned no video pixel format"))?;
+    if batching && (stream["codec_name"].as_str() != Some("prores") || pixel_format != "yuv444p12le"
+        || !exact_cfr_window(stream, requested))
+    {
+        return Err(error("NOT_BATCH_ELIGIBLE", "media.video", "media does not admit a contiguous ProRes 4444 window"));
+    }
     let layout = fallback_video_layout(pixel_format).ok_or_else(|| {
         error(
             "UNSUPPORTED_MEDIA_FORMAT",
@@ -6470,6 +6692,12 @@ fn fallback_raw_video_frame(
             (bytes_per_sample, 0, 0, stride, 0, 0, expected)
         }
     };
+    // Preserve the existing raw byte ceiling across the entire window.
+    let count = requested.len().min((128 * 1024 * 1024 / expected_bytes) as usize);
+    if count == 0 || (batching && count < 2) {
+        return Err(error("NOT_BATCH_ELIGIBLE", "media.video", "contiguous window exceeds the raw byte budget"));
+    }
+    let expected_total = expected_bytes * count as u64;
     let token = format!(
         "aetherflow-video-{}-{}-{}",
         std::process::id(),
@@ -6479,13 +6707,25 @@ fn fallback_raw_video_frame(
             .unwrap()
             .as_nanos()
     );
-    let raw_path = std::env::temp_dir().join(format!("{token}.raw"));
-    let log_path = std::env::temp_dir().join(format!("{token}.log"));
+    let scratch_dir = crate::media_scratch::directory(expected_total)?;
+    let raw_path = scratch_dir.join(format!("{token}.raw"));
+    let log_path = scratch_dir.join(format!("{token}.log"));
+    // Reap the decoder before touching its files; then guard all later
+    // validation or I/O errors (including failed PTS parsing) as well.
+    struct RawDecodeScratch<'a>([&'a Path; 2]);
+    impl Drop for RawDecodeScratch<'_> {
+        fn drop(&mut self) {
+            for path in self.0 {
+                let _ = std::fs::remove_file(path);
+            }
+        }
+    }
     let log_file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(&log_path)
         .map_err(fail)?;
+    let _scratch = RawDecodeScratch([raw_path.as_path(), log_path.as_path()]);
     let seek = time.seconds();
     if !seek.is_finite() || !(0. ..=86400.).contains(&seek) {
         return Err(error(
@@ -6494,9 +6734,14 @@ fn fallback_raw_video_frame(
             "requested video time is outside supported range",
         ));
     }
+    if cancelled() {
+        let _ = std::fs::remove_file(&log_path);
+        return Err(error("CANCELLED", "media.video", "raw frame decode cancelled"));
+    }
     #[cfg(test)]
     let ffmpeg_process_started = Instant::now();
-    let mut child = Command::new(ffmpeg)
+    let mut command = Command::new(ffmpeg);
+    command
         .args([
             "-hide_banner",
             "-nostats",
@@ -6514,7 +6759,9 @@ fn fallback_raw_video_frame(
             "-vf",
             "showinfo",
             "-frames:v",
-            "1",
+        ])
+        .arg(count.to_string())
+        .args([
             "-fps_mode",
             "passthrough",
             "-pix_fmt",
@@ -6522,8 +6769,11 @@ fn fallback_raw_video_frame(
             "-f",
             "rawvideo",
             "-y",
-        ])
-        .arg(&raw_path)
+        ]);
+    if batching {
+        command.args(["-fs", &expected_total.to_string()]);
+    }
+    let mut child = command.arg(&raw_path)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::from(log_file))
@@ -6591,43 +6841,23 @@ fn fallback_raw_video_frame(
         return Err(fail(stderr));
     }
     let actual_bytes = std::fs::metadata(&raw_path).map_err(fail)?.len();
-    if actual_bytes != expected_bytes {
-        let _ = std::fs::remove_file(&raw_path);
+    if actual_bytes != expected_total {
         return Err(error(
-            "INVALID_MEDIA_FRAME",
-            "media.video",
-            &format!(
-                "raw video plane length {actual_bytes} does not match expected {expected_bytes}"
-            ),
+            "INVALID_MEDIA_FRAME", "media.video",
+            &format!("raw video plane length {actual_bytes} does not match expected {expected_total}"),
         ));
     }
-    let pts = stderr
-        .lines()
-        .find_map(|line| {
-            let start = line.find(" pts:")? + 5;
-            line[start..].split_whitespace().next()?.parse::<i64>().ok()
-        })
-        .ok_or_else(|| {
-            error(
-                "INVALID_MEDIA_FRAME",
-                "media.video",
-                "FFmpeg did not report raw frame PTS",
-            )
-        })?;
-    let actual_pts = Time::new(
-        pts.checked_mul(time_base_num)
-            .ok_or_else(|| error("LIMIT_EXCEEDED", "media.video", "PTS overflow"))?,
-        time_base_den,
-    )?;
+    let expected_format = batching.then_some((pixel_format, width, height));
+    let pts = ffmpeg_raw_presentation_times(&stderr, count, time_base_num, time_base_den, expected_format)?;
+    if batching && pts.iter().zip(requested).any(|(actual, wanted)| {
+        !same_rational_time(*actual, *wanted)
+    }) {
+        return Err(error("NOT_BATCH_ELIGIBLE", "media.video", "raw sequential frames did not match exact requested timestamps"));
+    }
     #[cfg(test)]
     let raw_read_started = Instant::now();
-    let raw = std::fs::read(&raw_path).map_err(fail)?;
-    #[cfg(test)]
-    update_shot_source_telemetry(|record| {
-        record.raw_plane_read_us = raw_read_started.elapsed().as_micros() as u64;
-        record.raw_plane_bytes = raw.len() as u64;
-    });
-    let _ = std::fs::remove_file(&raw_path);
+    let mut raw_file = std::fs::File::open(&raw_path).map_err(fail)?;
+    let mut selections = Vec::with_capacity(count);
     let (full_width, full_height) = if rotation_degrees == 90 || rotation_degrees == 270 {
         (height, width)
     } else {
@@ -6636,74 +6866,145 @@ fn fallback_raw_video_frame(
     // The old fallback reset SAR to one after scaling. Callers got oriented
     // pixel dimensions and retained PAR as metadata; do not stretch pixels.
     let display_size = [full_width, full_height];
-    let pixels = match layout {
-        FallbackVideoLayout::Yuv(layout) => {
-            let full_range = layout.force_full_range
-                || matches!(stream["color_range"].as_str(), Some("pc" | "jpeg"));
-            let planes = crate::gpu_media::DecodedVideoPlanes {
-                width,
-                height,
-                y_stride,
-                chroma_stride,
-                alpha_stride,
-                chroma_width,
-                chroma_height,
-                sample_bits: layout.sample_bits,
-                msb_aligned: layout.msb_aligned,
-                big_endian: layout.big_endian,
-                subsample_x: layout.subsample_x,
-                subsample_y: layout.subsample_y,
-                interleaved_chroma: layout.interleaved_chroma,
-                planar_rgb: layout.planar_rgb,
-                legacy_fallback_chroma_upsampling: !layout.planar_rgb,
-                legacy_fallback_color_conversion: !layout.planar_rgb,
-                avfoundation_left_vertical_chroma_compat: false,
-                uv_reversed: layout.uv_reversed,
-                full_range,
-                has_alpha: layout.has_alpha,
-                matrix,
-                chroma_location,
-                source_transfer,
-                source_primaries,
-                bytes: Arc::from(raw),
-            };
-            planes.validate()?;
-            DecodedVideoPixels::Planar(Arc::new(planes))
+    for actual_pts in pts {
+        if cancelled() {
+            return Err(error("CANCELLED", "media.video", "raw frame decode cancelled"));
         }
-        FallbackVideoLayout::Packed {
-            channels,
-            sample_bits,
-            channel_order,
-            alpha_mode,
-        } => {
-            let mut raster = crate::gpu_media::DecodedRaster::from_packed(
-                width,
-                height,
+        let mut raw = vec![0; expected_bytes as usize];
+        raw_file.read_exact(&mut raw).map_err(fail)?;
+        let pixels = match layout {
+            FallbackVideoLayout::Yuv(layout) => {
+                let full_range = layout.force_full_range
+                    || matches!(stream["color_range"].as_str(), Some("pc" | "jpeg"));
+                let planes = crate::gpu_media::DecodedVideoPlanes {
+                    width,
+                    height,
+                    y_stride,
+                    chroma_stride,
+                    alpha_stride,
+                    chroma_width,
+                    chroma_height,
+                    sample_bits: layout.sample_bits,
+                    msb_aligned: layout.msb_aligned,
+                    big_endian: layout.big_endian,
+                    subsample_x: layout.subsample_x,
+                    subsample_y: layout.subsample_y,
+                    interleaved_chroma: layout.interleaved_chroma,
+                    planar_rgb: layout.planar_rgb,
+                    legacy_fallback_chroma_upsampling: !layout.planar_rgb,
+                    legacy_fallback_color_conversion: !layout.planar_rgb,
+                    avfoundation_left_vertical_chroma_compat: false,
+                    uv_reversed: layout.uv_reversed,
+                    full_range,
+                    has_alpha: layout.has_alpha,
+                    matrix,
+                    chroma_location,
+                    source_transfer,
+                    source_primaries,
+                    bytes: Arc::from(raw),
+                };
+                planes.validate()?;
+                DecodedVideoPixels::Planar(Arc::new(planes))
+            }
+            FallbackVideoLayout::Packed {
                 channels,
                 sample_bits,
-                source_transfer != 6,
                 channel_order,
                 alpha_mode,
-                raw,
-            )?;
-            raster.source_transfer = source_transfer;
-            raster.source_primaries = source_primaries;
-            DecodedVideoPixels::Packed(Arc::new(raster))
-        }
-    };
+            } => {
+                let mut raster = crate::gpu_media::DecodedRaster::from_packed(
+                    width,
+                    height,
+                    channels,
+                    sample_bits,
+                    source_transfer != 6,
+                    channel_order,
+                    alpha_mode,
+                    raw,
+                )?;
+                raster.source_transfer = source_transfer;
+                raster.source_primaries = source_primaries;
+                DecodedVideoPixels::Packed(Arc::new(raster))
+            }
+        };
+        selections.push((pixels, actual_pts, pixel_aspect, rotation_degrees,
+            [full_width,full_height], display_size));
+    }
     let _ = bytes_per_sample;
-    Ok((
-        pixels,
-        actual_pts,
-        pixel_aspect,
-        rotation_degrees,
-        [full_width, full_height],
-        display_size,
-    ))
+    #[cfg(test)]
+    update_shot_source_telemetry(|record| {
+        record.raw_plane_read_us = raw_read_started.elapsed().as_micros() as u64;
+        record.raw_plane_bytes = expected_total;
+    });
+    Ok(selections)
 }
+
+fn exact_cfr_window(stream: &serde_json::Value, requested: &[Time]) -> bool {
+    let rate = |key: &str| {
+        let (n, d) = stream[key].as_str()?.split_once('/')?;
+        Time::new(n.parse().ok()?, d.parse().ok()?).ok().filter(|rate| rate.num > 0)
+    };
+    let Some(rate_value) = rate("r_frame_rate") else { return false; };
+    if rate("avg_frame_rate") != Some(rate_value) { return false; }
+    let (n,d) = (i128::from(rate_value.num), i128::from(rate_value.den));
+    requested.windows(2).all(|pair| {
+        let (Ok(a), Ok(b)) = (pair[0].validated(), pair[1].validated()) else { return false; };
+        let (an,ad,bn,bd) = (i128::from(a.num),i128::from(a.den),i128::from(b.num),i128::from(b.den));
+        (bn*ad - an*bd).checked_mul(n) == (ad*bd).checked_mul(d)
+            && (bn*ad - an*bd).checked_mul(n).is_some()
+    })
+}
+
+fn ffmpeg_raw_presentation_times(
+    stderr: &str, count: usize, time_base_num: i64, time_base_den: i64,
+    expected_format: Option<(&str, u32, u32)>,
+) -> Result<Vec<Time>> {
+    let token = |line: &str, prefix: &str| {
+        let start = line.find(prefix)? + prefix.len();
+        Some(start)
+    };
+    let admitted = Time::new(time_base_num, time_base_den)?;
+    let rows = stderr.lines().filter(|line| line.contains(" pts:"))
+        .filter(|line| expected_format.is_none() || line.contains("showinfo"));
+    if expected_format.is_some() {
+        let reported_rate = stderr.lines().filter(|line| line.contains("showinfo"))
+            .find_map(|line| {
+                let value = line.split_once("config in time_base:")?.1.trim_start()
+                    .split(',').next()?.trim();
+                let (n, d) = value.split_once('/')?;
+                Time::new(n.parse().ok()?, d.parse().ok()?).ok()
+            });
+        if reported_rate != Some(admitted) {
+            return Err(error("NOT_BATCH_ELIGIBLE", "media.video", "unknown sequential frame time base"));
+        }
+    }
+    let mut pts = Vec::with_capacity(count);
+    for (index, line) in rows.take(count).enumerate() {
+        if let Some((format, width, height)) = expected_format {
+            let expected_size = format!("{width}x{height}");
+            let ordinal = token(line, " n:").and_then(|at| line[at..].split_whitespace().next())
+                .and_then(|value| value.parse::<usize>().ok());
+            let format_hint = token(line, " fmt:").and_then(|at| line[at..].split_whitespace().next());
+            let size_hint = token(line, " s:").and_then(|at| line[at..].split_whitespace().next());
+            if ordinal != Some(index) || format_hint != Some(format) || size_hint != Some(&expected_size) {
+                return Err(error("NOT_BATCH_ELIGIBLE", "media.video", "sequential frame layout changed"));
+            }
+        }
+        let number = token(line, " pts:").and_then(|at| line[at..].split_whitespace().next())
+            .and_then(|value| value.parse::<i64>().ok())
+            .ok_or_else(|| error("INVALID_MEDIA_FRAME", "media.video", "FFmpeg omitted a raw frame timestamp"))?;
+        pts.push(Time::new(number.checked_mul(time_base_num)
+            .ok_or_else(|| error("LIMIT_EXCEEDED", "media.video", "PTS overflow"))?, time_base_den)?);
+    }
+    if pts.len() != count {
+        return Err(error("INVALID_MEDIA_FRAME", "media.video", "FFmpeg omitted raw frame timestamps"));
+    }
+    Ok(pts)
+}
+
 pub const IMPORT_EXTENSIONS: &[&str] = &[
     "png", "jpg", "jpeg", "gif", "tif", "tiff", "bmp", "webp", "exr", "psd", "ai", "pdf", "svg",
-    "obj", "mp4", "mov", "m4v", "wav", "aif", "aiff", "mp3", "m4a", "aac",
+    "obj", "glb", "mp4", "mov", "m4v", "wav", "aif", "aiff", "mp3", "m4a", "aac",
 ];
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -6914,9 +7215,27 @@ fn read_gpu_source_bytes_with_key_after_read(
     context: &str,
     after_read: impl FnOnce(),
 ) -> Result<(Vec<u8>, String)> {
+    read_gpu_source_bytes_with_key_guard(path,max_bytes,context,after_read,false)
+}
+/// Accepted-frame watcher rereads only its exact originally authorized
+/// canonical still/outline path, never follows a replacement leaf symlink.
+pub(crate) fn read_gpu_source_bytes_with_key_nofollow(path:&Path,max_bytes:u64,context:&str)->Result<(Vec<u8>,String)>{
+    read_gpu_source_bytes_with_key_guard(path,max_bytes,context,||{},true)
+}
+fn read_gpu_source_bytes_with_key_guard(
+    path:&Path,max_bytes:u64,context:&str,after_read:impl FnOnce(),strict_path:bool,
+)->Result<(Vec<u8>,String)>{
     use std::io::Read;
-
-    let mut file = std::fs::File::open(path)
+    if strict_path&&(!path.is_absolute()||path.canonicalize().ok().as_deref()!=Some(path)){
+        return Err(error("MEDIA_CHANGED_DURING_READ",context,"authorized canonical source path changed"));
+    }
+    let mut file = if strict_path {
+        #[cfg(unix)]{
+            use std::os::unix::fs::OpenOptionsExt;
+            std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW).open(path)
+        }
+        #[cfg(not(unix))]{return Err(error("MEDIA_ERROR",context,"strict opened source identity unavailable"));}
+    }else{std::fs::File::open(path)}
         .map_err(|failure| error("MEDIA_ERROR", context, &failure.to_string()))?;
     let before = file
         .metadata()
@@ -6951,6 +7270,7 @@ fn read_gpu_source_bytes_with_key_after_read(
         || bytes.len() as u64 != before.len()
         || after_key != key
         || gpu_source_cache_key(path)? != key
+        || (strict_path&&path.canonicalize().ok().as_deref()!=Some(path))
     {
         return Err(error(
             "MEDIA_CHANGED_DURING_READ",
@@ -6996,6 +7316,25 @@ impl DecodedVideoFrame {
             )),
         }
     }
+}
+
+/// Actual decoder-owned raw video samples for explicit source color proof.
+/// Do not reuse AVFoundation-converted RGB or default decoded-frame caches.
+/// Stable source/file identity guards surround the native FFmpeg route.
+pub fn decode_raw_video_color_frame(path:&Path,time:Time,cancelled:&dyn Fn()->bool)->Result<(DecodedVideoFrame,String)>{
+    let time=time.validated()?;let key=gpu_source_cache_key(path)?;let path_utf8=path.to_str().ok_or_else(||fail("Video path is not UTF-8"))?;
+    let cache_key=format!("explicit-raw-color|{}",gpu_video_frame_cache_key(&key,time));let generation=CACHE_GENERATION.load(std::sync::atomic::Ordering::SeqCst);
+    if cancelled(){return Err(error("CANCELLED","media.video","raw video color decode cancelled"));}
+    if let Some(frame)=gpu_video_frame_cache_lookup(&cache_key,generation){ensure_source_identity(path,&key)?;if !cancelled()&&CACHE_GENERATION.load(std::sync::atomic::Ordering::SeqCst)==generation{return Ok((frame.as_ref().clone(),cache_key));}}
+    let (pixels,pts,pixel_aspect,rotation_degrees,full_size,display_size)=fallback_raw_video_frame(path_utf8,time,cancelled,Duration::from_secs(30))?;
+    ensure_source_identity(path,&key)?;if cancelled(){return Err(error("CANCELLED","media.video","raw video color decode cancelled"));}
+    let frame=DecodedVideoFrame{pixels,pts,pixel_aspect,rotation_degrees,full_size,display_size,decoder:"ffmpeg-explicit-raw-color".into()};
+    gpu_video_frame_cache_publish(cache_key.clone(),Arc::new(frame.clone()),generation);Ok((frame,cache_key))
+}
+
+pub(crate) fn cached_raw_video_color_frame(path:&Path,time:Time)->Option<DecodedVideoFrame>{
+ let key=gpu_source_cache_key(path).ok()?;let cache_key=format!("explicit-raw-color|{}",gpu_video_frame_cache_key(&key,time.validated().ok()?));let generation=CACHE_GENERATION.load(std::sync::atomic::Ordering::SeqCst);
+ let frame=gpu_video_frame_cache_lookup(&cache_key,generation)?;ensure_source_identity(path,&key).ok()?;Some(frame.as_ref().clone())
 }
 
 fn decoded_video_frame_bytes(frame: &DecodedVideoFrame) -> usize {
@@ -7610,6 +7949,58 @@ mod gpu_video_frame_cache_tests {
     }
 }
 
+/// Exact native frame pair for Frame Mix. The verified interval cache key
+/// itself is produced only after decoded PTS equals the lower bracket.
+pub(crate) struct VerifiedMixSamples{
+    pub lower:DecodedVideoFrame,
+    pub lower_key:String,
+    pub upper:Option<(DecodedVideoFrame,String,f32)>,
+}
+pub(crate) fn decode_verified_mix_samples(path:&Path,requested:Time,cancelled:&dyn Fn()->bool)->Result<VerifiedMixSamples>{
+    let source_key=gpu_source_cache_key(path)?;
+    let (lower,lower_key)=decode_gpu_video_source_with_key_cancelable(path,requested,cancelled)?;
+    ensure_source_identity(path,&source_key)?;
+    if lower.pts.compare(requested).is_eq(){
+        return Ok(VerifiedMixSamples{lower,lower_key,upper:None});
+    }
+    let interval={
+        let cache=GPU_VIDEO_DECODE_CACHE.get_or_init(||Mutex::new(Vec::new()));
+        let cache=cache.lock().unwrap();
+        cache.iter().find(|entry|entry.key==lower_key).and_then(|entry|entry.sample_interval)
+    };
+    let interval=if let Some(interval)=interval{interval}else{
+        // The verified native protocol refuses when no following sample
+        // exists. Probe that explicit case; do not guess a nominal FPS.
+        let format=gpu_video_source_pixel_format(path,&source_key,cancelled)?;
+        if !native_avfoundation_nv12_source_format(&format){return Err(error("FRAME_MIX_UNSUPPORTED","media.video","Frame Mix needs a verified native presentation interval; disable Frame Mix for this format"));}
+        let scratch=crate::media_scratch::directory(128*1024*1024)?;
+        let raw=scratch.join(format!("frame-mix-terminal-{}.yuv",uuid::Uuid::new_v4()));
+        let args=vec!["frame-yuv-interval".into(),path.display().to_string(),requested.num.to_string(),requested.den.to_string(),raw.display().to_string()];
+        let response=run_frame_server_cancelable(&args,cancelled);
+        let exists=native_interval_output_exists(&raw);
+        if exists{std::fs::remove_file(&raw).map_err(fail)?;}
+        let bytes=response?;
+        let admitted=parse_native_yuv_interval_response(&bytes,requested,exists)?;
+        ensure_source_identity(path,&source_key)?;
+        let response:serde_json::Value=serde_json::from_slice(&bytes).map_err(fail)?;
+        if admitted.is_none() && response["reason"].as_str()==Some("no_upper_sample") && lower.pts.compare(requested).is_le(){
+            return Ok(VerifiedMixSamples{lower,lower_key,upper:None});
+        }
+        return Err(error("FRAME_MIX_UNSUPPORTED","media.video","No verified adjacent sample interval retained; disable Frame Mix for this source/time"));
+    };
+    let interval=validate_video_sample_interval(requested,lower.pts,interval.lower,interval.upper)?;
+    let (upper,upper_key)=decode_gpu_video_source_with_key_cancelable(path,interval.upper,cancelled)?;
+    ensure_source_identity(path,&source_key)?;
+    if upper.pts!=interval.upper||upper.display_size!=lower.display_size{
+        return Err(error("FRAME_MIX_UNSUPPORTED","media.video","Upper presentation sample differs or changes extent"));
+    }
+    let delta=crate::evaluate::subtract_time(requested,interval.lower)?;
+    let span=crate::evaluate::subtract_time(interval.upper,interval.lower)?;
+    let weight=(delta.seconds()/span.seconds()) as f32;
+    if !weight.is_finite()||!(0.0..1.).contains(&weight){return Err(interval_protocol_error("invalid sample blend weight"));}
+    Ok(VerifiedMixSamples{lower,lower_key,upper:Some((upper,upper_key,weight))})
+}
+
 /// Decode a video frame through the persistent native frame server when
 /// available, preserving raw BGRA/RGBA bytes and alpha metadata for GPU work.
 pub fn decode_gpu_video_source(path: &Path, time: Time) -> Result<DecodedVideoFrame> {
@@ -7623,6 +8014,62 @@ pub fn decode_gpu_video_source_with_key(
     time: Time,
 ) -> Result<(DecodedVideoFrame, String)> {
     decode_gpu_video_source_with_key_cancelable(path, time, &|| false)
+}
+
+/// Warm the existing exact-PTS cache for an adjacent ProRes Roto span. The
+/// optional route never publishes a partial/mismatched window or substitutes
+/// a guessed frame. Zero means the caller should use the established seek path.
+pub(crate) fn prefill_roto_prores_window(
+    path: &Path, requested: &[Time], cancelled: &dyn Fn() -> bool,
+) -> Result<usize> {
+    if requested.len() < 2 || requested.len() > 4 { return Ok(0); }
+    if cancelled() { return Err(error("CANCELLED", "media.video", "Roto decode window cancelled")); }
+    let path_text = path.to_str().ok_or_else(|| fail("video path is not UTF-8"))?;
+    let source_key = gpu_source_cache_key(path)?;
+    let generation = CACHE_GENERATION.load(std::sync::atomic::Ordering::SeqCst);
+    let times = requested.iter().map(|time| time.validated()).collect::<Result<Vec<_>>>()?;
+
+    // Do not evict the first usable cached frame by prefetching behind it.
+    let cached_prefix = times.iter().take_while(|time| {
+        gpu_video_frame_cache_lookup(&gpu_video_frame_cache_key(&source_key, **time), generation).is_some()
+    }).count();
+    if cached_prefix > 0 {
+        ensure_source_identity(path, &source_key)?;
+        if cancelled() { return Err(error("CANCELLED", "media.video", "Roto decode window cancelled")); }
+        return Ok(if CACHE_GENERATION.load(std::sync::atomic::Ordering::SeqCst) == generation {
+            cached_prefix
+        } else { 0 });
+    }
+    match gpu_video_source_pixel_format(path, &source_key, cancelled) {
+        Ok(format) if format.eq_ignore_ascii_case("yuv444p12le") => {}
+        Err(err) if terminal_video_decode_error(&err) => return Err(err),
+        _ => return Ok(0),
+    }
+    let begin = Instant::now();
+    let frames = match fallback_raw_video_window(path_text, &times, cancelled, Duration::from_secs(120)) {
+        Ok(frames) => frames,
+        Err(err) if terminal_video_decode_error(&err) => return Err(err),
+        Err(_) => {
+            ensure_source_identity(path, &source_key)?;
+            if cancelled() { return Err(error("CANCELLED", "media.video", "Roto decode window cancelled")); }
+            return Ok(0);
+        }
+    };
+    ensure_source_identity(path, &source_key)?;
+    if cancelled() { return Err(error("CANCELLED", "media.video", "Roto decode window cancelled")); }
+    if CACHE_GENERATION.load(std::sync::atomic::Ordering::SeqCst) != generation { return Ok(0); }
+    let count = frames.len();
+    for (time, (pixels, pts, pixel_aspect, rotation_degrees, full_size, display_size))
+        in times.into_iter().zip(frames)
+    {
+        let frame = Arc::new(DecodedVideoFrame {
+            pixels, pts, pixel_aspect, rotation_degrees, full_size, display_size,
+            decoder: "ffmpeg-fallback-raw".into(),
+        });
+        gpu_video_frame_cache_publish(gpu_video_frame_cache_key(&source_key, time), frame, generation);
+    }
+    crate::roto_broker::local_roto_stage("host_prores_window", begin.elapsed(), true);
+    Ok(count)
 }
 
 pub fn decode_gpu_video_source_with_key_cancelable(
@@ -7675,7 +8122,8 @@ pub fn decode_gpu_video_source_with_key_cancelable(
             .unwrap()
             .as_nanos()
     );
-    let raw_path = std::env::temp_dir().join(format!("{token}.yuv"));
+    let scratch_dir = crate::media_scratch::directory(128 * 1024 * 1024)?;
+    let raw_path = scratch_dir.join(format!("{token}.yuv"));
     let args = vec![
         "frame-yuv".into(),
         path.display().to_string(),
@@ -8009,7 +8457,7 @@ fn native_avfoundation_nv12_source_format(pixel_format: &str) -> bool {
 }
 
 const FFMPEG_VIDEO_STREAM_ENTRIES: &str =
-    "stream=width,height,time_base,sample_aspect_ratio,pix_fmt,color_range,color_space,color_transfer,color_primaries,chroma_location:stream_side_data=rotation";
+    "stream=width,height,time_base,sample_aspect_ratio,pix_fmt,color_range,color_space,color_transfer,color_primaries,chroma_location,codec_name,r_frame_rate,avg_frame_rate:stream_side_data=rotation";
 
 fn ffmpeg_video_matrix_code(value: Option<&str>, matrix_inapplicable: bool) -> Result<u8> {
     // Planar GBR and packed RGB are already RGB; FFprobe's color_space field
@@ -8035,6 +8483,7 @@ fn ffmpeg_video_primaries_code(value: Option<&str>) -> u8 {
         "unknown" => 0,
         "bt709" => 1,
         "bt2020" => 2,
+        "smpte432" => 3, // Display P3 D65 (not DCI white / gamma)
         _ => 7,
     }
 }
@@ -9372,7 +9821,7 @@ fn flat_pdf_vector_artwork_unchecked(
     Ok(artwork)
 }
 
-fn decode_pdf_base64(encoded: &str, decoded_limit: usize) -> Result<Vec<u8>> {
+pub(crate) fn decode_pdf_base64(encoded: &str, decoded_limit: usize) -> Result<Vec<u8>> {
     if encoded.is_empty() || encoded.len() > 700_000 || !encoded.len().is_multiple_of(4) {
         return Err(fail("PDF image base64 sample payload is invalid"));
     }
@@ -9464,7 +9913,7 @@ fn encode_pdf_rgb8_png(width: u32, height: u32, samples: &[u8]) -> Result<Vec<u8
     Ok(png_bytes)
 }
 
-fn encode_pdf_base64(bytes: &[u8]) -> String {
+pub(crate) fn encode_pdf_base64(bytes: &[u8]) -> String {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut encoded = String::with_capacity(bytes.len().div_ceil(3) * 4);
     for chunk in bytes.chunks(3) {
@@ -10469,6 +10918,10 @@ pub fn mesh_normals(path: &Path) -> Result<Arc<CornerNormals>> {
 pub fn mesh_uvs(path: &Path) -> Result<Arc<CornerUvs>> {
     Ok(cached_mesh(path)?.uvs.clone())
 }
+pub(crate) fn mesh_lod_inputs(path:&Path)->Result<(Arc<MeshGeometry>,Arc<CornerNormals>,Arc<CornerUvs>)>{
+    let m=cached_mesh(path)?;
+    Ok((m.geometry.clone(),m.normals.clone(),m.uvs.clone()))
+}
 fn cached_mesh(path: &Path) -> Result<Arc<ParsedMesh>> {
     let generation = CACHE_GENERATION.load(std::sync::atomic::Ordering::SeqCst);
     let metadata = std::fs::metadata(path).map_err(fail)?;
@@ -10480,8 +10933,10 @@ fn cached_mesh(path: &Path) -> Result<Arc<ParsedMesh>> {
     );
     let cache = GEOMETRY.get_or_init(|| Mutex::new(vec![]));
     if let Some((_, mesh)) = cache.lock().unwrap().iter().find(|(k, _)| *k == key) {
+        crate::profile_capture::count("3D immutable OBJ source cache hit",1);
         return Ok(mesh.clone());
     }
+    crate::profile_capture::count("3D immutable OBJ source cache miss",1);
     let mesh = Arc::new(read_mesh_geometry(path)?);
     let mut cache = cache.lock().unwrap();
     if cache.len() >= 8 {
@@ -14941,7 +15396,16 @@ pub fn raster_object(
     }
     Ok(image)
 }
-pub fn import(path: &Path, directory: &Path, id: String) -> Result<ProjectItem> {
+/// The same native technical probe used by Import, without copying any bytes
+/// or assigning a new Project item. Relink uses this before a user approves.
+#[derive(Clone, Debug)]
+pub struct SourceInspection {
+    pub item: ProjectItem,
+    pub fps: Option<f64>,
+    pub has_audio: Option<bool>,
+    pub has_video: Option<bool>,
+}
+pub fn inspect_file_source(path: &Path, id: String) -> Result<SourceInspection> {
     let metadata = std::fs::metadata(path).map_err(fail)?;
     if !metadata.is_file() {
         return Err(fail("source must be a file"));
@@ -14956,11 +15420,12 @@ pub fn import(path: &Path, directory: &Path, id: String) -> Result<ProjectItem> 
         | "pdf" => "image",
         "svg" => "vector",
         "obj" => "mesh",
+        "glb" => return Err(fail("GLB requires managed bundle import so geometry, images and material are admitted atomically.")),
         "mp4" | "mov" | "m4v" => "video",
         "wav" | "aif" | "aiff" | "mp3" | "m4a" | "aac" => "audio",
         _ => {
             return Err(fail(
-                "Supported: PNG/JPEG/GIF/TIFF/BMP/WebP/EXR, PSD and PDF-compatible AI (macOS), SVG, OBJ, MP4/MOV/M4V, WAV/AIFF/MP3/M4A/AAC",
+                "Supported: PNG/JPEG/GIF/TIFF/BMP/WebP/EXR, PSD and PDF-compatible AI (macOS), SVG, OBJ, managed GLB, MP4/MOV/M4V, WAV/AIFF/MP3/M4A/AAC",
             ));
         }
     };
@@ -14990,10 +15455,13 @@ pub fn import(path: &Path, directory: &Path, id: String) -> Result<ProjectItem> 
         path: Some(path.canonicalize().map_err(fail)?.display().to_string()),
         duration: None,
     };
+    let mut fps=None;let mut has_audio=None;let mut has_video=None;
     if kind == "video" || kind == "audio" {
         let data = run_helper(&["probe".into(), path.display().to_string()])?;
         let info: serde_json::Value = serde_json::from_slice(&data).map_err(fail)?;
         item.duration = info["duration"].as_f64();
+        fps=info["fps"].as_f64().filter(|v|v.is_finite()&&*v>0.);
+        has_audio=info["audio"].as_bool();has_video=info["video"].as_bool();
         if kind == "video" && info["video"].as_bool() != Some(true) {
             return Err(fail("file has no video track"));
         }
@@ -15005,6 +15473,18 @@ pub fn import(path: &Path, directory: &Path, id: String) -> Result<ProjectItem> 
         let (width, height) = import_preview_dimensions(&item, path)?;
         item.size = [width as f64, height as f64];
     }
+    let after=std::fs::metadata(path).map_err(fail)?;
+    if fingerprint_file_identity(&metadata)?!=fingerprint_file_identity(&after)?{
+        return Err(fail("Source changed during technical inspection"));
+    }
+    Ok(SourceInspection{item,fps,has_audio,has_video})
+}
+pub fn import(path: &Path, directory: &Path, id: String) -> Result<ProjectItem> {
+    let metadata=std::fs::metadata(path).map_err(fail)?;
+    let mut item=inspect_file_source(path,id)?.item;
+    let extension=path.extension().and_then(|s|s.to_str()).unwrap_or("").to_lowercase();
+    let kind=item.kind.clone();
+    let limit=if kind=="video"||kind=="audio"{64_u64*1024*1024*1024}else{512_u64*1024*1024};
     std::fs::create_dir_all(directory).map_err(fail)?;
     let destination = directory.join(format!(
         "{}-{}.{}",
@@ -15044,8 +15524,101 @@ pub fn import(path: &Path, directory: &Path, id: String) -> Result<ProjectItem> 
             .display()
             .to_string(),
     );
+    if kind=="video" {
+        let sidecar=crate::provenance::sidecar_path(path);
+        if let Ok(xml)=crate::provenance::read_xml_file(&sidecar) {
+            if crate::provenance::Origin::from_xml(&xml).is_ok() {
+                let _=crate::storage::atomic_write_new(&crate::provenance::sidecar_path(&destination),xml.as_bytes());
+            }
+        }
+    }
     Ok(item)
 }
+/// Prepared user-facing import entry shared by File > Import and file drop.
+/// The legacy single-item API remains available for generated and ordinary media.
+pub struct PreparedImport {
+    payload: PreparedImportPayload,
+    committed: bool,
+    video_color_probe:Option<(String,Option<crate::video_input_color::SourceMetadata>)>,
+}
+enum PreparedImportPayload {
+    Item(ProjectItem),
+    ManagedMesh(crate::glb_import::Prepared),
+}
+impl PreparedImport {
+    pub fn prepare(path: &Path, directory: &Path) -> Result<Self> {
+        let payload=if path.extension().is_some_and(|e|e.eq_ignore_ascii_case("glb")) {
+            PreparedImportPayload::ManagedMesh(crate::glb_import::prepare(path,directory)?)
+        } else if path.extension().is_some_and(|e|e.eq_ignore_ascii_case("obj")) {
+            match crate::glb_import::prepare_obj_mtl(path,directory)?{
+                Some(prepared)=>PreparedImportPayload::ManagedMesh(prepared),
+                None=>PreparedImportPayload::Item(import(path,directory,"import".into())?),
+            }
+        } else {
+            PreparedImportPayload::Item(import(path,directory,"import".into())?)
+        };
+        Ok(Self{payload,committed:false,video_color_probe:None})
+    }
+    /// Actual file import worker can pre-warm immutable metadata cache.
+    /// Installation still verifies the current file identity and setting.
+    pub fn prepare_with_input_color(path:&Path,directory:&Path,assumption_active:bool)->Result<Self>{
+        let mut item=Self::prepare(path,directory)?;
+        if assumption_active {
+            if let PreparedImportPayload::Item(source)=&item.payload {
+                if crate::source_color::eligible(source) {
+                    let _=crate::source_color::detect(Path::new(source.path.as_deref().unwrap()));
+                }else if source.kind=="video"{
+                    if let Some(path)=source.path.as_deref(){if let Ok(key)=gpu_source_cache_key(Path::new(path)){let metadata=crate::video_input_color::detect_source(source).ok();item.video_color_probe=Some((key,metadata));}}
+                }
+            }
+        }
+        Ok(item)
+    }
+    /// Install into a candidate document, returning only the main selectable
+    /// item (not its ancillary material textures) plus the total asset IDs.
+    pub fn install(&self, doc: &crate::document::Document) -> Result<(crate::document::Document,String,Vec<String>)> {
+        match &self.payload {
+            PreparedImportPayload::Item(item)=>{
+                let mut next=doc.clone();
+                let mut item=item.clone();
+                item.id=crate::editor::unique_layer_id(&next);
+                let id=item.id.clone();
+                next.assets.push(item);
+                crate::editor::feature(&mut next,"project-items.v1");
+                crate::editor::feature(&mut next,"media-sources.v1");
+                let mut video_metadata=None;
+                if let Some((key,metadata))=&self.video_color_probe{
+                    let path=next.assets.iter().find(|a|a.id==id).and_then(|a|a.path.as_deref()).ok_or_else(||fail("Prepared video source missing"))?;
+                    ensure_source_identity(Path::new(path),key)?;video_metadata=*metadata;
+                }
+                crate::assumed_input::apply_new_import_with_video_witness(&mut next,&id,video_metadata)?;
+                next.validate()?;
+                Ok((next,id.clone(),vec![id]))
+            }
+            PreparedImportPayload::ManagedMesh(prepared)=>Ok((prepared.install(doc)?,prepared.source.clone(),prepared.items.iter().map(|a|a.id.clone()).collect())),
+        }
+    }
+    /// After document commit, the managed resources belong to the project and
+    /// its Undo/Redo history. Until then, dropping the job rolls them back.
+    pub fn commit(mut self) { self.committed=true; }
+    pub fn discard(self) {}
+}
+impl Drop for PreparedImport {
+    fn drop(&mut self) {
+        if self.committed { return; }
+        let items=match &self.payload {
+            PreparedImportPayload::Item(item)=>std::slice::from_ref(item),
+            PreparedImportPayload::ManagedMesh(prepared)=>&prepared.items,
+        };
+        for item in items {
+            if let Some(path)=&item.path {
+                if item.kind=="video" {let _=std::fs::remove_file(crate::provenance::sidecar_path(Path::new(path)));}
+                let _=std::fs::remove_file(path);
+            }
+        }
+    }
+}
+
 pub fn media_directory(project: &str) -> PathBuf {
     Path::new(project)
         .parent()
@@ -15193,7 +15766,7 @@ pub struct FrameIdentity {
     pub fingerprint: String,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct FingerprintFileIdentity {
+pub(crate) struct FingerprintFileIdentity {
     len: u64,
     modified: std::time::SystemTime,
     #[cfg(unix)]
@@ -15206,7 +15779,7 @@ struct FingerprintFileIdentity {
     changed_nanoseconds: i64,
 }
 
-fn fingerprint_file_identity(metadata: &std::fs::Metadata) -> Result<FingerprintFileIdentity> {
+pub(crate) fn fingerprint_file_identity(metadata: &std::fs::Metadata) -> Result<FingerprintFileIdentity> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
@@ -15228,13 +15801,67 @@ fn fingerprint_file_identity(metadata: &std::fs::Metadata) -> Result<Fingerprint
     }
 }
 
+/// CommonCrypto's public CC_SHA256_CTX ABI (CommonDigest.h). Keep the
+/// existing streaming byte/identity guards around the accelerated digest.
+#[cfg(target_os = "macos")]
+#[repr(C)]
+pub(crate) struct FileSha256 {
+    count: [u32; 2],
+    hash: [u32; 8],
+    wbuf: [u32; 16],
+}
+#[cfg(target_os = "macos")]
+unsafe extern "C" {
+    fn CC_SHA256_Init(context: *mut FileSha256) -> std::ffi::c_int;
+    fn CC_SHA256_Update(
+        context: *mut FileSha256,
+        data: *const std::ffi::c_void,
+        len: u32,
+    ) -> std::ffi::c_int;
+    fn CC_SHA256_Final(digest: *mut u8, context: *mut FileSha256) -> std::ffi::c_int;
+}
+#[cfg(target_os = "macos")]
+impl FileSha256 {
+    pub(crate) fn new() -> Self {
+        let mut context = Self { count: [0; 2], hash: [0; 8], wbuf: [0; 16] };
+        // SAFETY: the fixed-size C context has its public documented layout.
+        unsafe { CC_SHA256_Init(&mut context) };
+        context
+    }
+    pub(crate) fn update(&mut self, bytes: &[u8]) {
+        // CC_LONG is 32-bit; chunking also covers callers larger than one read.
+        for chunk in bytes.chunks(65536) {
+            // SAFETY: chunk is live for the call; length is within CC_LONG.
+            unsafe { CC_SHA256_Update(self, chunk.as_ptr().cast(), chunk.len() as u32) };
+        }
+    }
+    pub(crate) fn finish(mut self) -> [u8; 32] {
+        let mut digest = [0; 32];
+        // SAFETY: output has CC_SHA256_DIGEST_LENGTH bytes.
+        unsafe { CC_SHA256_Final(digest.as_mut_ptr(), &mut self) };
+        digest
+    }
+}
+#[cfg(not(target_os = "macos"))]
+pub(crate) type FileSha256 = crate::particle_bake::StreamingSha256;
+
 pub fn fingerprint(item: &ProjectItem) -> Result<String> {
+    fingerprint_cancelable(item, &|| false)
+}
+
+pub(crate) fn fingerprint_cancelable(
+    item: &ProjectItem,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<String> {
     use std::io::Read;
     static IDENTITIES: OnceLock<Mutex<Vec<(String, String)>>> = OnceLock::new();
     let path = item
         .path
         .as_ref()
         .ok_or_else(|| fail("File source required"))?;
+    if cancelled() {
+        return Err(fail("Source fingerprinting cancelled"));
+    }
     let before_metadata = std::fs::metadata(path).map_err(fail)?;
     if !before_metadata.file_type().is_file() {
         return Err(fail("Tracking source must be a regular file"));
@@ -15245,8 +15872,9 @@ pub fn fingerprint(item: &ProjectItem) -> Result<String> {
     if let Some((_, value)) = cache.lock().unwrap().iter().find(|(k, _)| k == &key) {
         return Ok(value.clone());
     }
-    if before.len > 512 * 1024 * 1024 {
-        return Err(fail("Tracking source exceeds 512 MiB"));
+    let large = before.len > 512 * 1024 * 1024;
+    if large && item.kind != "video" {
+        return Err(fail("Tracking still image exceeds 512 MiB"));
     }
     let mut file = std::fs::File::open(path).map_err(fail)?;
     let opened = fingerprint_file_identity(&file.metadata().map_err(fail)?)?;
@@ -15254,19 +15882,29 @@ pub fn fingerprint(item: &ProjectItem) -> Result<String> {
         return Err(fail("Source changed before fingerprinting began"));
     }
     let mut buffer = [0u8; 65536];
+    // Keep stored small-source identities compatible. Long videos use
+    // a full strong digest with the same bounded host read buffer.
     let mut hash = 0xcbf29ce484222325u64;
+    let mut sha = large.then(FileSha256::new);
     let mut bytes_read = 0u64;
     loop {
+        if cancelled() {
+            return Err(fail("Source fingerprinting cancelled"));
+        }
         let n = file.read(&mut buffer).map_err(fail)?;
         if n == 0 {
             break;
         }
         bytes_read = bytes_read
             .checked_add(n as u64)
-            .filter(|count| *count <= before.len && *count <= 512 * 1024 * 1024)
+            .filter(|count| *count <= before.len)
             .ok_or_else(|| fail("Source grew beyond the fingerprint byte bound"))?;
-        for byte in &buffer[..n] {
-            hash = (hash ^ *byte as u64).wrapping_mul(0x100000001b3);
+        if let Some(sha) = &mut sha {
+            sha.update(&buffer[..n]);
+        } else {
+            for byte in &buffer[..n] {
+                hash = (hash ^ *byte as u64).wrapping_mul(0x100000001b3);
+            }
         }
     }
     if bytes_read != before.len {
@@ -15277,7 +15915,12 @@ pub fn fingerprint(item: &ProjectItem) -> Result<String> {
     if after_file != before || after_path != before {
         return Err(fail("Source changed during fingerprinting"));
     }
-    let value = format!("fnv1a64-v1:{}:{hash:016x}:oriented-srgb-v1", before.len);
+    let value = if let Some(sha) = sha {
+        let hex: String = sha.finish().iter().map(|byte| format!("{byte:02x}")).collect();
+        format!("sha256-v1:{}:{hex}:oriented-srgb-v1", before.len)
+    } else {
+        format!("fnv1a64-v1:{}:{hash:016x}:oriented-srgb-v1", before.len)
+    };
     let mut cache = cache.lock().unwrap();
     if cache.len() >= 32 {
         cache.remove(0);
@@ -17442,7 +18085,8 @@ mod ffmpeg_video_primaries_tests {
         assert_eq!(ffmpeg_video_primaries_code(Some("unknown")), 0);
         assert_eq!(ffmpeg_video_primaries_code(Some("bt709")), 1);
         assert_eq!(ffmpeg_video_primaries_code(Some("bt2020")), 2);
-        assert_eq!(ffmpeg_video_primaries_code(Some("smpte432")), 7);
+        assert_eq!(ffmpeg_video_primaries_code(Some("smpte432")), 3);
+        assert_eq!(ffmpeg_video_primaries_code(Some("smpte431")), 7);
     }
 
     #[test]

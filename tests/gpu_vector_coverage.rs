@@ -192,6 +192,7 @@ fn gpu_vector_negative_center_cubic_fill_and_stroke_match_cpu() {
     let input = source_frame(width, height);
     let geometry = PathGeometryV1 {
         version: 1,
+        geometry_modifiers: vec![],
         closed: true,
         points: vec![
             [-15.0, 5.0],
@@ -214,6 +215,7 @@ fn gpu_vector_negative_center_cubic_fill_and_stroke_match_cpu() {
         .any(|value| *value > 0));
     let stroke_geometry = PathGeometryV1 {
         version: 1,
+        geometry_modifiers: vec![],
         closed: false,
         points: vec![
             [-12.0, 6.0],
@@ -287,6 +289,7 @@ fn gpu_vector_negative_center_cubic_fill_and_stroke_match_cpu() {
     // shifted case above isolates negative-origin support from top clipping.
     let top_clipped_geometry = PathGeometryV1 {
         version: 1,
+        geometry_modifiers: vec![],
         closed: true,
         points: vec![
             [-22.0, 3.0],
@@ -413,6 +416,7 @@ fn gpu_vector_path_fill_and_open_tapered_stroke_match_cpu_masks() {
     let input = source_frame(width, height);
     let geometry = PathGeometryV1 {
         version: 1,
+        geometry_modifiers: vec![],
         closed: false,
         points: vec![
             [2.25, 9.0],
@@ -459,6 +463,7 @@ fn gpu_vector_equal_trim_interval_is_valid_empty_coverage() {
     let input = source_frame(32, 24);
     let geometry = PathGeometryV1 {
         version: 1,
+        geometry_modifiers: vec![],
         closed: false,
         points: vec![
             [3.0, 12.0],
@@ -509,6 +514,7 @@ fn gpu_vector_ordered_masks_keep_inversion_modes_expansion_and_feather() {
             mode: "intersect".into(),
             opacity: 0.85,
             feather: 1.0,
+            feather_y: None,
             expansion: 1.0,
         },
         Mask {
@@ -523,6 +529,7 @@ fn gpu_vector_ordered_masks_keep_inversion_modes_expansion_and_feather() {
             mode: "add".into(),
             opacity: 0.55,
             feather: 0.0,
+            feather_y: None,
             expansion: -1.0,
         },
     ];

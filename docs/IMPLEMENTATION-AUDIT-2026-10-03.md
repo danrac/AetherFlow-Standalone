@@ -9,7 +9,7 @@ matrix where the source has since changed.
 
 ## Provenance and version boundary
 
-- Local checkout: `/Users/danracusin/.codex/.chatgpt-projects/g-p-6a32ae88d5c88191a038b91a8fdb634e/afs-001-headless`.
+- Local checkout: `<local path omitted>`.
 - Branch/HEAD: `agent/core/afs-001-headless`, `bceb4381137b12866fb740a0cfb5c65d80a01975` (`docs: update local 1.02.33 implementation guide`). Its parent is GitHub `main` at `33bbd50b4d21cd4b51de7d2711314e762f0eeb83`.
 - Remote verified on 2026-10-03: `origin` is `https://github.com/danrac/AetherFlow-Standalone.git`; `HEAD` and `refs/heads/main` both resolve to `33bbd50b4d21cd4b51de7d2711314e762f0eeb83`, dated 2026-09-11, “Establish AetherFlow standalone alpha 0.21.0 with project documentation.” Tag `v0.21.0` resolves to that commit. GitHub `gh release view` returned “release not found”; therefore no published GitHub Release or binary asset is verified. The remote documentation branch resolves to `bceb438`.
 - `APP_VERSION` is `1.02.33`. `Cargo.toml` separately declares crate version `0.1.0`. Neither file was changed for this audit. GitHub `main` and tag are the 0.21.0 alpha source baseline; they are not evidence of a published binary release.

@@ -78,7 +78,7 @@ fn split_document(
         }
         let bridges = aetherflow_headless::workflows::timeline_bridges(doc)?;
         if bridges.bridges.iter().any(|bridge| {
-            bridge.target_composition == doc.composition().id && bridge.layer_id == *id
+            bridge.target_composition == doc.composition().id && (bridge.layer_id == *id||bridge.native_spatial_members.iter().any(|m|m.layer==*id)||bridge.native_lights.iter().any(|m|m.layer==*id))
         }) {
             return Err(
                 "Disconnect the linked workflow output before splitting or pre-composing it".into(),
@@ -122,6 +122,7 @@ fn split_document(
                 next.extensions.get_mut(parenting::EXT).unwrap()[&layer.id] =
                     serde_json::to_value(link).unwrap();
             }
+            aetherflow_headless::footage_time::copy_frame_mix(doc,&mut next,id,&layer.id);
             pieces.push(layer.id.clone());
             next.composition_mut()
                 .layer_order

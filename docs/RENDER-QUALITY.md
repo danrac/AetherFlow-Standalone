@@ -16,13 +16,31 @@ The shared CPU reference and GPU scene shader use fixed 4×4 and 8×8 pixel grid
 
 Soft shadows average deterministic rays over a projected disc using a fixed golden-angle pattern. CPU and GPU share precomputed disc directions; soft-ray origins are quantized to 1/64 world pixel and directions to 1/4096 and intersections use a small conservative barycentric edge tolerance. Soft shadows reject triangles within the origin-plane bias to prevent surface acne; excessive bias can lose nearby contact shadows. Opaque occluders use the existing triangle visibility path and its bias/bounds; newly authored transmissive occluders multiply direct-light visibility by their scalar transmission, then apply their clamped linear RGB tint to the surviving direct light. The light's central direction still determines illumination and highlights: this is a shadow-spread approximation, not a finite area-light BRDF. Tint is evaluated on the deterministic central transport factor for soft shadows, so this is not a colored area-light model. More samples reduce visible steps at additional cost. No temporal jitter or accumulation is used, so arbitrary frame order is deterministic.
 
+**Dense opaque casters.** Turning on opaque shadows previously rejected a
+3D group above 4,096 opaque triangles even if the unshadowed scene rendered.
+Up to 65,535 opaque caster triangles per 3D group are now admitted. Above
+4,096, the scene packet adds a bounded hierarchy of world-space bounds; the
+GPU skips branches a ray cannot hit and tests the original triangles at
+the leaves. Geometry, light settings, bias, and soft-shadow samples remain
+unchanged. Transparent transport retains its separate 4,096-triangle limit
+and original traversal order. Existing texture, mask, and raster-resource
+limits still apply.
+
+The `opaque_shadows` native-device test uses the same LightSettings edit
+and strict GPU preview path as Studio. Its two native 64-segment spheres
+and receiver reproduce the former failure, then verify visible shadows,
+Full and Quarter rendering, and Undo. The GPU hierarchy is built from
+geometry metadata on CPU; production shadow shading and compositing stay
+on GPU.
+
+
 The optional material uses GGX distribution, separable Smith masking and Schlick Fresnel with Lambert diffuse attenuated by Fresnel and metallic. Roughness has an internal minimum of 0.08 to bound sharp specular highlights. IOR is bounded to 1–3 and metallic to 0–1. Emission is additive and now has an independent linear RGB tint. Colored emission intentionally uses the validated CPU reference path until its device shader packet contract is validated; legacy white emission remains GPU-eligible. Environment reflections still use the existing spatial mip-blur approximation; they are not GGX-prefiltered image-based lighting or scene reflections. `screen-refraction.v1`, `transparent-shadows.v1` and `colored-transparent-shadows.v1` keep newly edited transmission on the CPU reference path until the device shader has equivalent background, colored-transport and shadow contracts. Subsurface scattering and traced reflections remain unimplemented.
 
 Mathematical background: [Filament's physically based shading reference](https://google.github.io/filament/main/filament.html). This implementation uses separable Smith masking, not the height-correlated variant in that reference. No renderer dependency or third-party shader source was added.
 
 ## Data and automation
 
-Optional fields preserve old defaults. Admission features are `soft-shadows.v1`, `pbr-materials.v1`, `emission-color.v1`, `transmission-material.v1`, `screen-refraction.v1`, `transparent-shadows.v1`, `colored-transparent-shadows.v1`, and `scene-quality.v1`. Settings use existing LightSettings, Material, TextMaterial and SceneSamples transactions and capability metadata. Save/reopen preserves them; undo restores the previous document atomically. The current scene packet reserves displacement metadata records and uses a 72-record stride; transmission occupies the previously unused fourth component of record 69. The device light-occluder packet keeps the established header and stores opaque count in the low 16 bits and transparent count in the high 16 bits; each transparent record is three padded positions followed by `[transmission, red, green, blue]`. When needed, the immutable pre-group background follows those records as packed premultiplied RGBA pixels; the WGSL path has bounded bilinear refraction sampling and per-channel shadow transport. Colored emission and screen refraction, plus transmissive groups that need device/CPU parity, still fall back to the CPU reference until end-to-end device admission is enabled.
+Optional fields preserve old defaults. Admission features are `soft-shadows.v1`, `pbr-materials.v1`, `emission-color.v1`, `transmission-material.v1`, `screen-refraction.v1`, `transparent-shadows.v1`, `colored-transparent-shadows.v1`, and `scene-quality.v1`. Settings use existing LightSettings, Material, TextMaterial and SceneSamples transactions and capability metadata. Save/reopen preserves them; undo restores the previous document atomically. The current scene packet reserves displacement metadata records and uses a 72-record stride; transmission occupies the previously unused fourth component of record 69. The device light-occluder packet keeps the established header and stores opaque count in the low 16 bits and transparent count in the high 16 bits; each transparent record is three padded positions followed by `[transmission, red, green, blue]`. When present, the opaque hierarchy follows those caster records. An inline pre-group background follows the hierarchy as packed premultiplied RGBA pixels; the WGSL path has bounded bilinear refraction sampling and per-channel shadow transport. Colored emission and screen refraction, plus transmissive groups that need device/CPU parity, still fall back to the CPU reference until end-to-end device admission is enabled.
 
 ## Validation
 

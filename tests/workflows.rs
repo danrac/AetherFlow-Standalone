@@ -392,14 +392,12 @@ fn composition_and_precomp_outputs_bridge_as_nested_layers_and_reject_cycles() {
         }),
     )
     .unwrap();
+    let mut before_precomp = connected.clone();
+    let mut book = wf::read(&before_precomp).unwrap();
+    book.workflows.push(precomp_workflow.clone());
+    wf::store(&mut before_precomp, &book).unwrap();
     let precomp_doc = wf::connect_timeline_input(
-        &{
-            let mut doc = connected.clone();
-            let mut book = wf::read(&doc).unwrap();
-            book.workflows.push(precomp_workflow.clone());
-            wf::store(&mut doc, &book).unwrap();
-            doc
-        },
+        &before_precomp,
         &precomp_workflow.id,
         &nested_target_id,
         0,
@@ -431,6 +429,24 @@ fn composition_and_precomp_outputs_bridge_as_nested_layers_and_reject_cycles() {
         .iter()
         .any(|composition| composition.id == precomp_layer.source.as_deref().unwrap()));
 
+    // Existing mappings and their authored node/port IDs survive the new bridge.
+    let old_links=wf::timeline_bridges(&before_precomp).unwrap().bridges;
+    let new_links=wf::timeline_bridges(&precomp_doc).unwrap().bridges;
+    assert_eq!(new_links.len(),old_links.len()+1);
+    for old in &old_links {assert!(new_links.iter().any(|new|new==old));}
+    let mut session=aetherflow_headless::session::Session::new(before_precomp.clone()).unwrap();
+    session.apply(session.revision(),&[Command::ReplaceDocument{document:precomp_doc.clone()}]).unwrap();
+    session.undo(session.revision()).unwrap();assert_eq!(session.document(),&before_precomp);
+    session.redo(session.revision()).unwrap();assert_eq!(session.document(),&precomp_doc);
+    let mut reopened=Document::parse(&precomp_doc.serialize().unwrap()).unwrap();
+    assert_eq!(reopened,precomp_doc);
+    let mut visible=precomp_doc.clone();
+    visible.active_composition=Some(target_composition_id.clone());
+    reopened.active_composition=Some(target_composition_id.clone());
+    let frame=render::at_frame(&visible,0).unwrap();
+    assert!(frame.pixels.iter().any(|p|p[3]>0.));
+    assert_eq!(render::at_frame(&reopened,0).unwrap().pixels,frame.pixels);
+    
     // A Composition Input that already contains the target composition cannot
     // form a new recursive edge back into that target.
     let mut cycle_doc = doc.clone();

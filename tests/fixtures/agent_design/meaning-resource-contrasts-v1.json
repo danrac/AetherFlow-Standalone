@@ -1,0 +1,109 @@
+{
+  "format": "aetherflow.semantic-contrast",
+  "version": 1,
+  "humanApproved": false,
+  "labelsFrozenBeforeInference": true,
+  "scenes": [
+    "blank",
+    "fixed"
+  ],
+  "scope": "Agent-authored contrast regression; no human gold or training examples",
+  "cases": [
+    {
+      "id": "contrast-caption-clear",
+      "pair": "caption",
+      "family": "lower_third",
+      "brief": "Adapt the existing lower-third template for the supplied replacement speaker names; keep its type size.",
+      "expected": {
+        "intent": "lower_third",
+        "operation": "adapt",
+        "execution": "read_only",
+        "needsClarification": false
+      }
+    },
+    {
+      "id": "contrast-caption-ambiguous",
+      "pair": "caption",
+      "family": "lower_third",
+      "brief": "Adapt the existing lower-third for exactly one of the two alternative speaker-name lists; which list to use is explicitly undecided.",
+      "expected": {
+        "intent": "lower_third",
+        "operation": "adapt",
+        "execution": "read_only",
+        "needsClarification": true
+      }
+    },
+    {
+      "id": "contrast-delivery-clear",
+      "pair": "delivery",
+      "family": "format_adaptation",
+      "brief": "Adapt the supplied promo to the specified portrait delivery profile with its supplied platform exclusion zones.",
+      "expected": {
+        "intent": "format_adaptation",
+        "operation": "adapt",
+        "execution": "read_only",
+        "needsClarification": false
+      }
+    },
+    {
+      "id": "contrast-delivery-ambiguous",
+      "pair": "delivery",
+      "family": "format_adaptation",
+      "brief": "Adapt the supplied promo for mobile portrait delivery; the required target platform and exclusion zones are explicitly unspecified.",
+      "expected": {
+        "intent": "format_adaptation",
+        "operation": "adapt",
+        "execution": "read_only",
+        "needsClarification": true
+      }
+    },
+    {
+      "id": "contrast-motion-clear",
+      "pair": "motion",
+      "family": "kinetic_typography",
+      "brief": "Animate the existing headline letters with the specified staggered entrance; keep the source words.",
+      "expected": {
+        "intent": "kinetic_typography",
+        "operation": "animate",
+        "execution": "read_only",
+        "needsClarification": false
+      }
+    },
+    {
+      "id": "contrast-motion-ambiguous",
+      "pair": "motion",
+      "family": "kinetic_typography",
+      "brief": "Animate the existing headline letters with exactly one of two conflicting entrance plans, fade in or slide in; which plan to use is undecided.",
+      "expected": {
+        "intent": "kinetic_typography",
+        "operation": "animate",
+        "execution": "read_only",
+        "needsClarification": true
+      }
+    },
+    {
+      "id": "contrast-footer-clear",
+      "pair": "footer",
+      "family": "legal_footer",
+      "brief": "Adapt the supplied disclosure-footer template to the supplied translated wording, preserving typography.",
+      "expected": {
+        "intent": "legal_footer",
+        "operation": "adapt",
+        "execution": "read_only",
+        "needsClarification": false
+      }
+    },
+    {
+      "id": "contrast-footer-ambiguous",
+      "pair": "footer",
+      "family": "legal_footer",
+      "brief": "Adapt the existing disclosure-footer for exactly one of the supplied language editions; the required edition is explicitly undecided.",
+      "expected": {
+        "intent": "legal_footer",
+        "operation": "adapt",
+        "execution": "read_only",
+        "needsClarification": true
+      }
+    }
+  ]
+}

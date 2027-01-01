@@ -52,6 +52,30 @@ Click a Project item to select it or click its icon to open it. Shift/Cmd-click 
 
 With the pointer over Project, press Delete or Backspace, use **Delete** at the bottom of the panel, or right-click an item and choose **Delete**. A right-click on a selected row applies to the selection. Source files stay on disk. Clear timeline and Node Editor references before deleting an item in use. Move or select a folder's contents before deleting the folder, and keep at least one composition in the project. Use Cmd+Z to undo a deletion.
 
+## Application Preferences
+
+Use **AetherFlow → Preferences** on macOS (or the application menu on other
+platforms). The sidebar groups guide styling, appearance, memory, disk,
+project recovery, keyboard commands, and local runtimes. Changes preview
+immediately; **Save Preferences** keeps them for the next launch.
+
+- **Grids & Guides:** set the width and height of Action Safe and Title Safe
+  independently as percentages of the composition. Title Safe stays inside
+  Action Safe. Pick a safe-guide color and a separate thirds color, opacity,
+  and line width. The thirds remain at one-third and two-thirds. Guides
+  affect viewers only and never export.
+- **Appearance:** adjust Studio interface scale and brightness without
+  modifying composition pixels.
+- **Memory & Performance:** adjust the actual preview-frame budget, see
+  counted preview memory and cached frames, or clear preview and source
+  caches. This is not a limit on total process RAM or local model memory.
+- **Disk & Cache:** choose an existing writable scratch folder and refresh
+  its free-space readout. New native and FFmpeg video-decode intermediates
+  go under its **AetherFlow Scratch** subfolder. A custom location keeps at
+  least 1 GiB available at job admission; a full or missing drive is reported
+  rather than redirected to the system disk. **Use System Folder** restores
+  the default. This does not move projects, footage, exports, or models.
+
 ## Timeline and effect shortcuts
 
 Select one or more layers and press **Control+Space** to search effects.
@@ -70,6 +94,50 @@ layers, or on all layers when nothing is selected. Press it again to collapse
 the targeted layers. **A/P/S/R/T** reveal Anchor, Position, Scale, Rotation,
 and Opacity. **E/M/F/L** reveal Effects, Masks, Mask Feather, and Audio Levels.
 These use the same toggle. **Ctrl+Backtick** toggles full layer disclosure.
+
+Hold **Shift** with any of those property letters to add that group to the
+current reveal. For example, **P**, then **Shift+S**, shows Position and Scale
+together. A plain property key returns to its single-group toggle.
+
+| Default | Context | Action |
+| --- | --- | --- |
+| `=` / `-` | Timeline | Zoom in / out in time |
+| `;` | Timeline | Toggle between the playhead's frame and the full comp |
+| Shift+`;` | Timeline | Fit the whole comp in the time ruler |
+| D | Timeline | Center the time view on the playhead |
+| F4 | Timeline | Toggle Mode, Track Matte, and Parent & Link columns |
+| G / Option+W (Alt+W) | Composition or Timeline | Select Pen / Roto Brush |
+| Shift+`/` | Composition | Fit the active viewer |
+| `'` | Composition | Toggle action and title safe guides |
+| Page Up / Page Down | Timeline or Composition | Previous / next frame |
+| Shift+Page Up / Page Down | Timeline or Composition | Previous / next ten frames |
+| Home / End | Timeline or Composition | First / last frame |
+| Cmd+Up / Down | Timeline | Select adjacent layer |
+| Cmd+Shift+Up / Down | Timeline | Extend layer selection |
+| Cmd+Option+Up / Down | Timeline | Move selected layers in stack |
+| Cmd+Option+Shift+Up / Down | Timeline | Move selected layers to top / bottom |
+| Shift+Home / End | Timeline | Select top / bottom layer |
+| Option+Page Up / Page Down | Timeline | Move selected clips earlier / later one frame |
+| Option+Shift+Page Up / Page Down | Timeline | Move selected clips earlier / later ten frames |
+| Cmd+Y | Timeline or Composition | New Solid settings |
+| Cmd+Shift+Y | Timeline or Composition | Edit selected editable Solid source settings |
+| Cmd+Option+Y | Timeline or Composition | New Adjustment Layer |
+| Cmd+Option+Shift+Y | Timeline or Composition | New Null |
+| Cmd+Option+Shift+T | Timeline or Composition | New Text |
+| Cmd+Shift+F / G / H | Timeline or Composition | Fit selected 2D layers to comp / width / height |
+
+Use Ctrl instead of Cmd and Alt instead of Option on Windows. Clip movement
+uses the native timeline move rules, including composition bounds, and applies
+selected clips atomically. Solid Settings edits the actual shared native source
+and applies to all layers using it. Fit commands operate on eligible 2D layers.
+
+Bindings can be changed in **Preferences → Keyboard Commands**. Clear a
+binding to leave it unassigned; earlier custom bindings take precedence over
+new defaults. The existing timeline defaults follow the [EffectCraft shortcut registry](https://github.com/storytold/effectcraft/blob/113f2115cfff1aa0c8dac61e6298f40e0193eced/crates/ui-egui/src/menus/commands.rs)
+for corresponding Studio features. F4 operates Studio's existing combined
+columns toggle. Command+T remains reserved for path transforms, not Type.
+Shortcut handling leaves text editing, dialogs, and other panels alone.
+
 
 ## View navigation and tools
 
@@ -133,7 +201,9 @@ Expand Transform to edit values and keyframes. The circle between key-navigation
 
 Graph Editor replaces the time lanes while keeping the layer controls. Choose a property and, for vector value graphs, an axis. **Fit Selected Keys** frames the selected keys on the displayed track. With no keys selected on that track, it frames all its keys. Fitting changes the view only.
 
-Switch between **Value** and **Speed**. Speed shows how fast the property changes per second. A scalar curve retains its direction of change, while vector speed shows the combined magnitude. Holds have zero speed between keys. In Speed, you can select keys and drag them in time. Use Value to change values or edit Weighted handles.
+The Graph Editor uses the **Value Graph** only. Drag a key in time or value, or edit weighted tangent handles. Previous Speed view state resets to Value; this does not change any authored animation.
+
+Select keys in the Timeline or Graph Editor and open the key context menu or **Selected Keys** menu. Linear makes both sides linear; Hold stops the outgoing segment until the next key; Easy Ease eases both sides with one-third influence and zero endpoint speed. Easy Ease In and Out change only the incoming or outgoing side respectively. F9, Shift+F9, and Cmd/Ctrl+Shift+F9 are the configurable shortcuts for those three ease actions. Use Track Default clears side overrides. Track Default controls remain available; keys without overrides inherit the original track interpolation. Discrete effect properties and integrated particle-rate tracks retain their track-level modes and reject selected-key interpolation edits. All these changes are editable and undoable; no key times or values are changed.
 
 In the Value graph, choose Linear, Smooth, Hold, or Weighted where supported. Weighted handles control time influence horizontally and value influence vertically. A drag commits one undo step. Escape cancels. Weighted curves stay within endpoint values and share easing across vector axes.
 
@@ -369,3 +439,34 @@ Node-based local authoring: see [Node Canvas Viewer and layer instances](NODE-CA
 ## Your own workspaces
 
 Arrange, resize, dock and collapse panels, then open **Window → Saved Workspaces**. Enter a name and choose **Save current layout**. Restore switches to that layout. **Update** replaces that entry with your current arrangement; Rename uses the name entered above; Delete removes only the saved layout. Up to 16 layouts live in the local preferences, separate from project content. The saved layout includes panel visibility, docking, sizes, collapse state, composition tabs, timeline columns and supported editor camera/view layout. Restore clamps floating panels to the available screen. Native multi-display acceptance is still pending.
+
+### Choose a generation model and image size
+
+Select an Image Generator node and use **Workflow / Model** in the inspector.
+The choice belongs to that node; **Application default** keeps the Runtime
+Manager selection. Ready and unavailable labels distinguish a usable workflow
+from a checkpoint that is merely installed. Saved output versions remain available
+when the model changes.
+
+For both Image Generator and Video Generator, type **Width (px)** and **Height (px)**
+or choose a size preset. The inspector shows the selected model's alignment and
+workload limits. Unsupported dimensions stay visible and disable Generate; they
+are not silently rounded. Larger video dimensions can reduce the available clip
+length. One-to-All's current local motion pilot remains fixed at 384×512 and
+25 frames at 24 fps, which the inspector explains beside its size controls.
+
+
+### Masked adjustment layers
+
+Select a 2D Adjustment Layer, then drag with the Rectangle or Ellipse tool or draw a closed Pen path in the composition viewer. Edit the mask stack using the existing layer mask controls: mode, inversion, opacity, feather, expansion and animated mask path. The effect stack processes the layers below the adjustment, and the masks determine where that adjusted image is mixed back into the original backdrop. The adjustment's own opacity scales the mask coverage; layers above it are unaffected. An adjustment with no enabled mask retains its original whole-backdrop behavior. Adjustment track mattes and non-Normal blend modes remain unsupported.
+
+
+### Expanded 2D blending modes
+
+The Timeline Modes column now includes Soft Light, Hard Light, Color Dodge, Color Burn and Exclusion, also available on image Composite nodes. These modes blend straight linear-working-space RGB in the overlapping region, then composite with premultiplied source-over alpha. For these five modes, overlapping straight RGB is bounded to the normalized 0–1 range; nonoverlapping HDR values remain untouched. Dodge prioritizes zero backdrop over a white source and Burn prioritizes white backdrop over a zero source, avoiding division by zero. Existing modes retain their established behavior. These modes are for 2D visual layers or image graph composites, not direct 3D object or Adjustment Layer blending.
+
+### Composition-output Scopes
+
+Open **Window > Scopes**, dock the panel where desired, and turn on **Live capture**. Select Luma waveform, RGB parade, Vectorscope, or Histogram. These measure the current authored composition's resident GPU preview, not an isolated layer or an effect's input. The panel shows the exact source frame number, preview extent and deterministic sample extent (up to 384×216). It updates at most about six times a second, discards stale results during scrubbing, and does not read back the full composition pixels. Cached display-only frames or non-authored editor views have no current source; park the authored composition and use **Refresh current composition frame** if necessary.
+
+The working RGB is linear sRGB/Rec.709 primaries. Scope values use the Rec.709 OETF (extended symmetrically for negative input), **before** any monitor or export transform. Waveform vertical axis is signal ×100, horizontal axis is image position; RGB parade shows the same signal separately for R′/G′/B′. Vectorscope uses Cb=(B′−Y′)/1.8556 on X and Cr=(R′−Y′)/1.5748 on Y. Histogram uses RGB and Y′ counts and square-root count height. The standard signal plot covers 0–1 (0–100 reference); extended covers −0.25–2. Vectorscope covers ±0.5 or ±1. Outside-range samples are counted explicitly rather than falsely clipped to the chart's border. Invalid sample counts are visible. The default samples straight RGB, ignores zero-alpha color, and reports transparent count; **Over black** measures the actual premultiplied color composited over black instead. These are composition signal scopes, not a broadcast-legalizer, monitor-transform or HDR mastering analyzer.

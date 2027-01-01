@@ -80,8 +80,8 @@ impl Drop for PreviewJobPermit {
     }
 }
 
-/// Suppresses implicit Timeline renders while the composition viewer displays
-/// the selected Node graph. Explicit Timeline playback/cache requests remain
+/// Suppresses implicit Timeline renders while the shared composition viewer
+/// displays a selected Node graph or automatically opened node Item. Explicit Timeline playback/cache requests remain
 /// eligible, since they represent an active user request.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct TimelineRouteGate {
@@ -102,11 +102,11 @@ impl TimelineRouteGate {
     /// route newly suppresses implicit Timeline work.
     pub fn update(
         &mut self,
-        node_graph_view: bool,
+        hidden_timeline_route: bool,
         explicit_timeline_intent: bool,
         epochs: &Epochs,
     ) -> bool {
-        let suppress = node_graph_view && !explicit_timeline_intent;
+        let suppress = hidden_timeline_route && !explicit_timeline_intent;
         let entered_suppression = suppress && !self.suppressed;
         if entered_suppression {
             epochs.new_foreground_demand();

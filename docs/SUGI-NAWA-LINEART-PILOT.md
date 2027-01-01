@@ -4,13 +4,13 @@ Local development pilot on Apple M4, 32 GB unified memory. The pilot first verif
 
 ## Storage and run
 
-The workspace lives on `/Volumes/FrameFusion_C/AetherFlow-Local-AI`. Models are under `models/`, intermediate data and the baseline frame cache under `cache/`, and inputs and review projects under `pilots/sugi-nawa/`. The runner requires FrameFusion_C to be mounted and 10 GiB free. One job runs at a time. The baseline frame cache stops admitting entries at 2 GiB. Review projects are kept separately from that cache.
+The workspace lives on `<local path omitted>`. Models are under `models/`, intermediate data and the baseline frame cache under `cache/`, and inputs and review projects under `pilots/sugi-nawa/`. The runner requires the configured local model library to be mounted and 10 GiB free. One job runs at a time. The baseline frame cache stops admitting entries at 2 GiB. Review projects are kept separately from that cache.
 
 From the Standalone checkout, run the existing generation environment with the shot manifest:
 
 ```sh
 .tooling/generation/venv/bin/python -B tools/generation/lineart_pilot.py \
-  /Volumes/FrameFusion_C/AetherFlow-Local-AI/pilots/sugi-nawa/synthetic-v1/shot.json
+  <local path omitted>
 ```
 
 Use an explicit sequence of 1–24 input frames with a common extent. Frame paths are relative to the manifest. Repeat a path for each held frame. Masks are optional 8-bit grayscale binary PNGs with white for editable pixels and black for protected pixels. Supply sRGB 8-bit PNG frames up to 2,048 pixels per side and 2,073,600 total pixels, with no custom ICC profile or EXIF.
@@ -43,7 +43,7 @@ macOS 26.5.2, Mac mini M4, Torch 2.5.1, Diffusers 0.38.0. Native `afs render` re
 
 The first 24-tick run processed eight unique 512 × 512 drawings on MPS in **17.83 s** including process startup and publication. Peak RSS was **252 MiB** and process physical footprint was **280 MiB**. A fresh-process cache repeat in **0.14 s** reused all 24 outputs byte-for-byte. The final offline run in a new process with an empty recipe cache took 1.05 s, and its cache repeat took 0.10 s. The OS file cache was uncontrolled. These are process measurements, separate from total unified-memory use or a model inference benchmark.
 
-The first inpaint probe verified the staged weights and refused admission with approximately 14.5 GiB available. A retry with 17.86 GiB available completed one synthetic 512 × 512 frame on MPS with network access denied. Eight denoising steps and the full job, including weight verification and load, took 61.86 s total. Sampled available system memory stayed above 9.77 GiB. The output preserved source alpha and every pixel outside the mask. A native AetherFlow render matched it pixel-for-pixel. This is a single-frame fit and correctness check. Steady-state latency, artist acceptance, reference-guided cleanup, temporal consistency and concurrent Studio performance still need testing. Evidence is in the `inpaint-retry.6PY3Zo/` folder under `pilots/sugi-nawa/validation-2026-12-04/` on FrameFusion_C.
+The first inpaint probe verified the staged weights and refused admission with approximately 14.5 GiB available. A retry with 17.86 GiB available completed one synthetic 512 × 512 frame on MPS with network access denied. Eight denoising steps and the full job, including weight verification and load, took 61.86 s total. Sampled available system memory stayed above 9.77 GiB. The output preserved source alpha and every pixel outside the mask. A native AetherFlow render matched it pixel-for-pixel. This is a single-frame fit and correctness check. Steady-state latency, artist acceptance, reference-guided cleanup, temporal consistency and concurrent Studio performance still need testing. Evidence is in the `inpaint-retry.6PY3Zo/` folder under `pilots/sugi-nawa/validation-2026-12-04/` on the configured local model library.
 
 ## Approved library excerpt
 
@@ -57,7 +57,7 @@ A private offline benchmark processed approved Nawa Tall toe-place sneak v001 fr
 
 The shot held its overall action, but the curl and far eye change shape or disappear across nearby frames. Using optical flow from the source to account for the original motion, the median adjacent pair measured 22.97 levels of mean absolute change in the stroke neighborhood after SDXL versus 10.76 in the source, on an 8-bit scale. This proxy excludes poor flow matches and loop cuts. Blank background changes were small. The frame-independent recipe did not pass this clip's line consistency review.
 
-The comparison videos, inspected detail sheet, timing, and per-frame metrics are in `pilots/sugi-nawa/validation-2026-12-04/nawa-sequence.PyhKZN/` on FrameFusion_C. The half-second clip repeats six times and each loop has a cut at its boundary. This is an internal benchmark on approved motion and a proxy resolution. Generated frames require separate artist approval.
+The comparison videos, inspected detail sheet, timing, and per-frame metrics are in `pilots/sugi-nawa/validation-2026-12-04/nawa-sequence.PyhKZN/` on the configured local model library. The half-second clip repeats six times and each loop has a cut at its boundary. This is an internal benchmark on approved motion and a proxy resolution. Generated frames require separate artist approval.
 
 ## Storyboard in-betweening on approved Nawa motion
 
@@ -70,9 +70,9 @@ On December 4, 2026 the offline pilot used approved camera drawings 4 and 20 as 
 | LTX-Video 2B 0.9.5, two poses | 288 × 384 | 15 | 55.89 s | Generated movement but lost facial and foot geometry and added ghost strokes. |
 | LTX-Video 2B 0.9.5, three poses | 288 × 384 | 14 | 60.06 s | More consistent outline and action, with remaining double contours and foot/contact errors. |
 
-LTX times include load, denoising, and decode with cached text embeddings. Initial T5 encoding took 9.95 s. The verified LTX weights and the separately copied, compatible BF16 T5 encoder occupy about 14.8 GiB on FrameFusion_C. The experiment used the LTX first/last conditioning interface with seed 42 and 20 steps. Generation ran without networking or a CPU inference fallback. CPU work included tokenization, random noise sampling, file handling, preview encoding and comparison metrics. The lowest sampled available system memory across the two LTX runs was 9.89 GiB. No outputs are production-approved.
+LTX times include load, denoising, and decode with cached text embeddings. Initial T5 encoding took 9.95 s. The verified LTX weights and the separately copied, compatible BF16 T5 encoder occupy about 14.8 GiB on the configured local model library. The experiment used the LTX first/last conditioning interface with seed 42 and 20 steps. Generation ran without networking or a CPU inference fallback. CPU work included tokenization, random noise sampling, file handling, preview encoding and comparison metrics. The lowest sampled available system memory across the two LTX runs was 9.89 GiB. No outputs are production-approved.
 
-Adding the midpoint improved each model's match to the approved drawing sequence when tested on the same held-out frames. The two models used different working resolutions. These runs compare the effect of an extra anchor within each model and provide an artist draft, with delivery quality still open. Local review projects, original-versus-generated videos, timing, and the reproducible comparison are under `pilots/sugi-nawa/validation-2026-12-04/storyboard.Vrz1Dp/` on FrameFusion_C. [RIFE Metal release](https://github.com/cinemore/rife-metal/releases/tag/v0.1.8) · [LTX-Video 0.9.5 model card](https://huggingface.co/Lightricks/LTX-Video-0.9.5)
+Adding the midpoint improved each model's match to the approved drawing sequence when tested on the same held-out frames. The two models used different working resolutions. These runs compare the effect of an extra anchor within each model and provide an artist draft, with delivery quality still open. Local review projects, original-versus-generated videos, timing, and the reproducible comparison are under `pilots/sugi-nawa/validation-2026-12-04/storyboard.Vrz1Dp/` on the configured local model library. [RIFE Metal release](https://github.com/cinemore/rife-metal/releases/tag/v0.1.8) · [LTX-Video 0.9.5 model card](https://huggingface.co/Lightricks/LTX-Video-0.9.5)
 
 ## First production comparison
 

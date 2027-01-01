@@ -84,9 +84,12 @@ fn image_material_is_undoable_portable_and_validates_uvs() {
         texture: Some("texture-chart".into()),
         filter: mesh_texture::Filter::Trilinear,
         mapping: aetherflow_headless::mesh_texture::Mapping {
+            projection: Default::default(),
             address: aetherflow_headless::mesh_texture::Address::Repeat,
             scale: [2., 3.],
             offset: [-0.25, 0.5],
+            axis_address: None,
+            rotation_degrees: 0.,
         },
         ..Default::default()
     };
@@ -199,6 +202,7 @@ fn primitive_uvs_cover_faces_without_crossing_longitude_seams() {
     for segments in [8, 31, 64] {
         for kind in ["cube", "sphere", "cylinder"] {
             let p = primitives::Primitive {
+            geometry: None,
                 source: None,
                 version: 1,
                 kind: kind.into(),

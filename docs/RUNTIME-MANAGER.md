@@ -189,3 +189,10 @@ This remains a single-supported-model manager. No speech, translation or assista
 ## Interface reference — 0.66
 
 The installed AetherFlow_CEP source was inspected read-only: `source/html/index.html` Runtime Manager panel and `knowledge-base/architecture/runtime-manager.md`. Standalone adopts its summary-first layout, component grouping, explicit storage/process state and expandable technical details. No CEP source or runtime files were modified. Only supported SAM actions are shown; CEP multi-component installers, custom model builders and readiness claims were not ported as nonfunctional controls. Model storage is the summed size of known checkpoint copies, not the entire runtime or GPU memory.
+
+
+## Experimental local creative planner —2026-12-14
+
+The new opt-in Qwen3.5-9B integration (internal report not distributed) uses the selected library and existing supervised agent provider. Runtime Manager now provides pinned Install/verify and file/adapter discovery for this model. This narrow enrollment does not introduce arbitrary model downloads or claim that installation establishes inference readiness or creative quality. The optional version1.2.0 Creative Designer package selects it for an explicitly authorized trial.
+
+The optional creative-model controls also expose the pinned experimental Mistral Small 3.2 24B package through the same selected model library and verified installer. It is never automatically loaded or made the default. File/adapter status does not certify creative capability; see the actual qualification result (internal report not distributed).

@@ -995,6 +995,77 @@ fn decode_state(cursor: &mut Cursor<'_>) -> Result<ParticleState, BakeError> {
 }
 
 pub(crate) fn sha256(input: &[u8]) -> [u8; 32] {
+    let mut digest = StreamingSha256::new();
+    digest.update(input);
+    digest.finish()
+}
+
+/// Incremental SHA-256 for large host-side media identities; never copies the input.
+pub(crate) struct StreamingSha256 {
+    state: [u32; 8],
+    tail: [u8; 64],
+    used: usize,
+    bytes: u64,
+}
+
+impl StreamingSha256 {
+    pub(crate) fn new() -> Self {
+        Self {
+            state: [
+        0x6a09e667u32,
+        0xbb67ae85,
+        0x3c6ef372,
+        0xa54ff53a,
+        0x510e527f,
+        0x9b05688c,
+        0x1f83d9ab,
+        0x5be0cd19,
+            ],
+            tail: [0; 64],
+            used: 0,
+            bytes: 0,
+        }
+    }
+
+    pub(crate) fn update(&mut self, mut input: &[u8]) {
+        self.bytes = self.bytes.wrapping_add(input.len() as u64);
+        if self.used != 0 {
+            let take = input.len().min(64 - self.used);
+            self.tail[self.used..self.used + take].copy_from_slice(&input[..take]);
+            self.used += take;
+            input = &input[take..];
+            if self.used != 64 {
+                return;
+            }
+            sha256_block(&mut self.state, &self.tail);
+        }
+        let mut blocks = input.chunks_exact(64);
+        for block in &mut blocks {
+            sha256_block(&mut self.state, block);
+        }
+        let rest = blocks.remainder();
+        self.used = rest.len();
+        self.tail[..self.used].copy_from_slice(rest);
+    }
+
+    pub(crate) fn finish(mut self) -> [u8; 32] {
+        self.tail[self.used..].fill(0);
+        self.tail[self.used] = 0x80;
+        if self.used >= 56 {
+            sha256_block(&mut self.state, &self.tail);
+            self.tail.fill(0);
+        }
+        self.tail[56..].copy_from_slice(&self.bytes.wrapping_mul(8).to_be_bytes());
+        sha256_block(&mut self.state, &self.tail);
+        let mut output = [0u8; 32];
+        for (index, value) in self.state.into_iter().enumerate() {
+            output[index * 4..index * 4 + 4].copy_from_slice(&value.to_be_bytes());
+        }
+        output
+    }
+}
+
+fn sha256_block(state: &mut [u32; 8], chunk: &[u8]) {
     const K: [u32; 64] = [
         0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
         0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe,
@@ -1007,24 +1078,6 @@ pub(crate) fn sha256(input: &[u8]) -> [u8; 32] {
         0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
         0xc67178f2,
     ];
-    let mut data = input.to_vec();
-    let bit_len = (data.len() as u64).wrapping_mul(8);
-    data.push(0x80);
-    while data.len() % 64 != 56 {
-        data.push(0);
-    }
-    data.extend_from_slice(&bit_len.to_be_bytes());
-    let mut h = [
-        0x6a09e667u32,
-        0xbb67ae85,
-        0x3c6ef372,
-        0xa54ff53a,
-        0x510e527f,
-        0x9b05688c,
-        0x1f83d9ab,
-        0x5be0cd19,
-    ];
-    for chunk in data.chunks_exact(64) {
         let mut w = [0u32; 64];
         for (i, word) in w[..16].iter_mut().enumerate() {
             *word = u32::from_be_bytes(chunk[i * 4..i * 4 + 4].try_into().unwrap());
@@ -1037,7 +1090,7 @@ pub(crate) fn sha256(input: &[u8]) -> [u8; 32] {
                 .wrapping_add(w[i - 7])
                 .wrapping_add(s1);
         }
-        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = h;
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = *state;
         for i in 0..64 {
             let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
             let ch = (e & f) ^ ((!e) & g);
@@ -1058,15 +1111,9 @@ pub(crate) fn sha256(input: &[u8]) -> [u8; 32] {
             b = a;
             a = t1.wrapping_add(t2);
         }
-        for (state, value) in h.iter_mut().zip([a, b, c, d, e, f, g, hh]) {
+        for (state, value) in state.iter_mut().zip([a, b, c, d, e, f, g, hh]) {
             *state = state.wrapping_add(value);
         }
-    }
-    let mut output = [0u8; 32];
-    for (index, value) in h.into_iter().enumerate() {
-        output[index * 4..index * 4 + 4].copy_from_slice(&value.to_be_bytes());
-    }
-    output
 }
 
 fn frame_time(frame: i64, fps: Time) -> Result<Time, BakeError> {

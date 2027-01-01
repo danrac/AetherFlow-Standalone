@@ -83,6 +83,7 @@ fn mask_effect_document(width: u32, height: u32) -> Document {
         mode: "intersect".into(),
         opacity: 0.85,
         feather: 2.0,
+        feather_y: None,
         expansion: 1.0,
     }];
     let start_path = path_value(rect_path(x0, y0, x1, y1));

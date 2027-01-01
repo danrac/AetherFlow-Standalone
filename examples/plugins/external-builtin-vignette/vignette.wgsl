@@ -33,7 +33,27 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let extent = vec2<f32>(control(38u), control(39u));
     let offset = (local - extent*vec2<f32>(control(2u), control(3u))) / max(1.0, length(extent)*0.5);
     let distance = offset*tan(radians(control(1u))*0.5);
-    let falloff = 1.0 / (1.0 + dot(distance, distance));
+    // Neutral settings retain the existing layer-local lens calculation.
+    var r2 = dot(distance, distance);
+    if control(5u) != 100.0 || control(6u) != 1.0 || control(7u) != 0.0 {
+        let angle = radians(control(9u));
+        let dir = vec2f(cos(angle), sin(angle));
+        let axis = vec2f(dot(distance,dir),dot(distance,vec2f(-dir.y,dir.x)));
+        let stretch = sqrt(control(6u));
+        let q = abs(axis * vec2f(1.0/stretch,stretch)) * (100.0/control(5u));
+        let power = 2.0 + control(7u)*0.08;
+        let peak = max(q.x,q.y);
+        let scaled = q / max(peak,0.000001);
+        r2 = peak*peak*pow(pow(scaled.x,power)+pow(scaled.y,power),2.0/power);
+    }
+    // Blend a finite feather with the native optical response.
+    var falloff = 1.0 / (1.0 + r2);
+    let soft = control(8u)*0.01;
+    if soft < 1.0 {
+        let hard = select(0.0,1.0,r2<1.0);
+        let edge = 1.0-smoothstep(1.0-soft,1.0+soft+0.000001,sqrt(r2));
+        falloff = mix(select(hard,sqrt(edge),soft>0.0),falloff,soft);
+    }
     let luma = clamp(dot(rgb, vec3<f32>(0.2126, 0.7152, 0.0722)), 0.0, 1.0);
     let delta = control(0u)*0.01*(1.0-falloff*falloff);
     var output = rgb * (1.0 - delta*(1.0-control(4u)*0.01*luma));

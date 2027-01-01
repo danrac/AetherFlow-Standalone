@@ -428,6 +428,10 @@ pub fn layered_psd(
                 "Lighten" => "lighten",
                 "Difference" => "difference",
                 "Exclusion" => "exclusion",
+                "SoftLight" => "soft-light",
+                "HardLight" => "hard-light",
+                "ColorDodge" => "color-dodge",
+                "ColorBurn" => "color-burn",
                 _ => return Err(fail("Unsupported PSD blend mode; use flattened import")),
             };
             let rgba = std::panic::catch_unwind(|| source.rgba())
@@ -485,6 +489,7 @@ pub fn layered_psd(
             // psd 0.3.5 returns the PSD hidden flag from its visible accessor.
             layer.visible = !source.visible();
             layer.blend = blend.into();
+            if crate::document::expanded_blend_mode(blend) { editor::feature(&mut next,crate::document::EXPANDED_BLEND_FEATURE); }
             layer.tracks.clear();
             next.composition_mut().layer_order.push(layer.id.clone());
             next.composition_mut().layers.push(layer);

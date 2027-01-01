@@ -10,6 +10,22 @@ mod sparkle_config;
 
 fn main() {
     let root = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("manifest dir"));
+    let meshopt=root.join("vendor/meshoptimizer");
+    println!("cargo:rerun-if-changed={}",meshopt.display());
+    cc::Build::new().cpp(true).file(meshopt.join("simplifier.cpp")).include(&meshopt)
+        .flag_if_supported("-std=c++11").compile("meshoptimizer");
+    let manifold=root.join("vendor/manifold");
+    println!("cargo:rerun-if-changed={}",manifold.display());
+    println!("cargo:rerun-if-changed={}",root.join("native/manifold").display());
+    let mut build=cc::Build::new();
+    build.cpp(true).std("c++17").define("MANIFOLD_PAR",Some("-1"))
+        .include(manifold.join("include")).include(root.join("native/manifold"))
+        .file(root.join("native/manifold/boolean_bridge.cpp"))
+        .flag_if_supported("-ffp-contract=off").flag_if_supported("/fp:strict");
+    for name in ["boolean3","boolean_result","constructors","csg_tree","edge_op","face_op","impl","manifold","polygon","properties","quickhull","sdf","smoothing","sort","subdivision","tree2d"]{
+        build.file(manifold.join("src").join(format!("{name}.cpp")));
+    }
+    build.compile("afs_manifold");
     let registry = root.join("native/sandbox/workers.tsv");
     println!("cargo:rerun-if-changed={}", registry.display());
     let mut generated = String::from("&[\n");

@@ -64,6 +64,10 @@ try:
     run([sys.executable, 'tools/generation/test_wan_fastmetal.py'], 'wan-fastmetal-contract-tests')
     run([sys.executable, 'tools/generation/test_one_to_all_worker.py'], 'one-to-all-worker-contract-tests')
     run([sys.executable, 'tools/generation/test_one_to_all_geometry.py'], 'one-to-all-geometry-contract-tests')
+    run([sys.executable, '-B', 'tools/generation/test_agent_qwen.py'], 'native-agent-qwen-adapter-tests')
+    run([sys.executable, '-B', 'tools/generation/test_vision_review.py'], 'native-vision-admission-tests')
+    run([sys.executable, '-B', 'tools/generation/test_model_resource_guard.py'], 'model-resource-guard-tests')
+    run([sys.executable, '-B', 'tools/test_agent_design_packages.py'], 'agent-design-package-tests')
     run(['sh', 'tools/cargo.sh', 'fmt', '--check'], 'format')
     run(['sh', 'tools/cargo.sh', 'clippy', '--offline', '--locked', '--all-targets', '--', '-D', 'warnings'], 'lint')
     test_args = ['sh', 'tools/cargo.sh', 'test', '--offline', '--locked']

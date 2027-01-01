@@ -1,0 +1,13 @@
+use aetherflow_headless::plugin_api;
+use std::{fs,path::{Path,PathBuf}};
+fn copy(source:&Path,target:&Path){fs::create_dir_all(target).unwrap();for e in fs::read_dir(source).unwrap(){let e=e.unwrap();let p=e.path();let d=target.join(e.file_name());if p.is_dir(){copy(&p,&d)}else{fs::copy(&p,&d).unwrap();}}}
+#[test]fn recover_exact_actual_two_interrupted_stock_packages_without_touching_originals(){
+ let root=std::env::var_os("AF_ORPHAN_FIXTURE_ROOT").map(PathBuf::from).unwrap_or_else(||{
+  let root=std::env::temp_dir().join(format!("afs-orphan-stock-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+  let shipped=Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/plugins");
+  for n in ["external-builtin-kaleidoscope","external-builtin-polar-coordinates"]{copy(&shipped.join(n),&root.join("bundled").join(n));copy(&shipped.join(n),&root.join("installed").join(format!(".aetherflow-stage-{n}")));}
+  root
+ });
+ let bundled=root.join("bundled");let installed=root.join("installed");let r=plugin_api::synchronize_bundled_effect_packages(&bundled,&installed).unwrap();assert!(r.conflicts.is_empty(),"{:?}",r.conflicts);let mut installed_ids=r.installed;installed_ids.sort();assert_eq!(installed_ids,vec!["com.aetherflow.builtin.kaleidoscope","com.aetherflow.builtin.polar-coordinates"]);for n in ["external-builtin-kaleidoscope","external-builtin-polar-coordinates"]{assert!(installed.join(n).is_dir());assert!(!installed.join(format!(".aetherflow-stage-{n}")).exists());}let ids=plugin_api::bundled_effect_package_ids_exact_match(&bundled,&installed).unwrap();assert_eq!(ids.len(),fs::read_dir(&bundled).unwrap().filter_map(|r|r.ok()).filter(|e|e.path().is_dir()).count());let second=plugin_api::synchronize_bundled_effect_packages(&bundled,&installed).unwrap();assert!(second.conflicts.is_empty()&&second.installed.is_empty()&&second.updated.is_empty());
+ let changed=root.join("modified");fs::create_dir_all(&changed).unwrap();let dir="external-builtin-kaleidoscope";let stage=changed.join(format!(".aetherflow-stage-{dir}"));copy(&bundled.join(dir),&stage);let shader=stage.join("kaleidoscope.wgsl");fs::write(&shader,b"modified unknown stage bytes").unwrap();let one_bundle=root.join("modified-bundled");copy(&bundled.join(dir),&one_bundle.join(dir));let result=plugin_api::synchronize_bundled_effect_packages(&one_bundle,&changed).unwrap();assert!(result.conflicts.contains(&"com.aetherflow.builtin.kaleidoscope".to_owned()));assert_eq!(fs::read(&shader).unwrap(),b"modified unknown stage bytes");assert!(!changed.join(dir).exists());
+}

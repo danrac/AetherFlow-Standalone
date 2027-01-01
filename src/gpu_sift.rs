@@ -1662,6 +1662,7 @@ mod tests {
     #[test]
     fn gpu_sift_rejects_unimplemented_rgba_quantization_domain() {
         let decoded = DecodedRaster {
+            source_color: None,
             width: 64,
             height: 64,
             channels: 4,
@@ -1710,6 +1711,7 @@ mod tests {
             })
             .collect::<Vec<_>>();
         let decoded = DecodedRaster {
+            source_color: None,
             width,
             height,
             channels: 1,
@@ -1824,6 +1826,7 @@ mod tests {
             })
             .collect::<Vec<_>>();
         let decoded = DecodedRaster {
+            source_color: None,
             width,
             height,
             channels: 1,
@@ -1907,6 +1910,7 @@ mod tests {
             })
             .collect::<Vec<_>>();
         let decoded = DecodedRaster {
+            source_color: None,
             width,
             height,
             channels: 1,
@@ -1965,6 +1969,7 @@ mod tests {
             })
             .collect::<Vec<_>>();
         let decoded = DecodedRaster {
+            source_color: None,
             width,
             height,
             channels: 1,
@@ -2183,6 +2188,7 @@ mod tests {
         for (width, height) in [(640, 480), (1920, 1080)] {
             let bytes = vec![127u8; (width * height * 3) as usize];
             let decoded = DecodedRaster {
+                source_color: None,
                 width,
                 height,
                 channels: 3,

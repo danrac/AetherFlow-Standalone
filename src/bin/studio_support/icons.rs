@@ -1,7 +1,9 @@
 use super::*;
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Icon {
     RotoBrush,
+    FreezeMatte,
+    PropagateMatte,
     Cube,
     Null,
     Ruler,
@@ -27,13 +29,21 @@ pub enum Icon {
     Safe,
     LayerBounds,
     Thirds,
+    Transparency,
     Text,
     Select,
     Hand,
     Zoom,
     Rectangle,
+    Region,
     Ellipse,
     Orbit,
+    InspectionLight,
+    DirectionalLight,
+    PointLight,
+    SpotLight,
+    AreaLight,
+    AmbientLight,
     Fit,
     Queue,
     Workspace,
@@ -68,7 +78,7 @@ pub(super) fn project_item_color(icon: Icon) -> Color32 {
         Icon::Composition => (185, 161, 240),
         Icon::Image => (146, 206, 157),
         Icon::Video => (137, 195, 237),
-        Icon::Camera => (242, 203, 139),
+        Icon::Camera | Icon::DirectionalLight | Icon::PointLight | Icon::SpotLight | Icon::AreaLight | Icon::AmbientLight => (242, 203, 139),
         Icon::Audio => (111, 211, 202),
         Icon::Text => (229, 174, 208),
         Icon::Vector | Icon::Ellipse => (236, 173, 135),
@@ -90,6 +100,38 @@ pub fn paint(ui: &egui::Ui, rect: Rect, icon: Icon, color: Color32) {
         p.line_segment([point(a.0, a.1), point(b.0, b.1)], s);
     };
     match icon {
+        Icon::InspectionLight => {
+            p.circle_stroke(center,3.8,s);
+            for i in 0..8 {
+                let a=(i as f32)*std::f32::consts::FRAC_PI_4;
+                let (sin,cos)=a.sin_cos();
+                line((cos*6.,sin*6.),(cos*9.,sin*9.));
+            }
+        }
+        Icon::DirectionalLight => {
+            // The native viewer's diamond emitter + directional arrow.
+            p.add(egui::Shape::closed_line(vec![point(-4.,-5.),point(1.,0.),point(-4.,5.),point(-9.,0.)],s));
+            line((2.,0.),(9.,0.));line((5.,-3.),(9.,0.));line((5.,3.),(9.,0.));
+        }
+        Icon::PointLight => {
+            p.circle_stroke(center,2.5*icon_scale,s);
+            for i in 0..8 {let a=i as f32*std::f32::consts::FRAC_PI_4;let (sin,cos)=a.sin_cos();
+                line((cos*4.5,sin*4.5),(cos*8.,sin*8.));}
+        }
+        Icon::SpotLight => {
+            // A source and an expanding finite cone, like the viewer marker.
+            p.circle_stroke(point(0.,-6.),1.5*icon_scale,s);
+            line((0.,-4.5),(-7.,6.));line((0.,-4.5),(7.,6.));
+            p.add(egui::Shape::line(vec![point(-7.,6.),point(-3.,8.),point(3.,8.),point(7.,6.)],s));
+        }
+        Icon::AreaLight => {
+            p.rect_stroke(Rect::from_two_pos(point(-7.,-6.),point(7.,1.)),0.,s,egui::StrokeKind::Inside);
+            for x in [-4.,0.,4.] {line((x,3.),(x,8.));}
+        }
+        Icon::AmbientLight => {
+            p.circle_stroke(center,6.5*icon_scale,s);
+            p.circle_stroke(center,3.*icon_scale,s);
+        }
         Icon::Crosshair => {
             p.circle_stroke(center, 4.0, s);
             for (a, b) in [
@@ -146,6 +188,31 @@ pub fn paint(ui: &egui::Ui, rect: Rect, icon: Icon, color: Color32) {
                 ((0., 0.), (0., 8.)),
             ] {
                 line(a, b);
+            }
+        }
+        Icon::FreezeMatte => {
+            let p = ui.painter();
+            let c = rect.center();
+            let stroke = egui::Stroke::new(1.2, color);
+            for angle in [0.0_f32, std::f32::consts::FRAC_PI_3, std::f32::consts::PI * 2. / 3.] {
+                let d = egui::vec2(angle.cos(), angle.sin());
+                p.line_segment([c - d * 7., c + d * 7.], stroke);
+                for sign in [-1., 1.] {
+                    let end = c + d * (7. * sign);
+                    let cross = egui::vec2(-d.y, d.x);
+                    p.line_segment([end, end - d * (2.7 * sign) + cross * 2.1], stroke);
+                    p.line_segment([end, end - d * (2.7 * sign) - cross * 2.1], stroke);
+                }
+            }
+        }
+        Icon::PropagateMatte => {
+            let p = ui.painter();
+            let c = rect.center();
+            let stroke = egui::Stroke::new(1.3, color);
+            for offset in [-5., 0., 5.] {
+                let x = c.x + offset;
+                p.line_segment([egui::pos2(x - 2., c.y - 4.), egui::pos2(x + 1.5, c.y)], stroke);
+                p.line_segment([egui::pos2(x + 1.5, c.y), egui::pos2(x - 2., c.y + 4.)], stroke);
             }
         }
         Icon::RotoBrush => {
@@ -330,6 +397,15 @@ pub fn paint(ui: &egui::Ui, rect: Rect, icon: Icon, color: Color32) {
                     egui::StrokeKind::Inside,
                 );
             }
+        }
+        Icon::Transparency => {
+            let side=rect.width().min(rect.height())*0.32;
+            let min=rect.center()-egui::vec2(side,side);
+            for y in 0..2 {for x in 0..2{
+                let cell=Rect::from_min_size(min+egui::vec2(x as f32*side,y as f32*side),Vec2::splat(side));
+                if (x+y)%2==0 {p.rect_filled(cell,0.,color);}
+                else {p.rect_stroke(cell,0.,egui::Stroke::new(1.,color),egui::StrokeKind::Inside);}
+            }}
         }
         Icon::Thirds => {
             for v in [-3., 3.] {
@@ -526,6 +602,11 @@ pub fn paint(ui: &egui::Ui, rect: Rect, icon: Icon, color: Color32) {
                 egui::StrokeKind::Inside,
             );
         }
+        Icon::Region => {
+            let r=Rect::from_center_size(center,egui::vec2(14.,11.));
+            p.rect_stroke(r,0.,s,egui::StrokeKind::Inside);
+            for q in [r.left_top(),r.right_top(),r.left_bottom(),r.right_bottom()]{p.rect_filled(Rect::from_center_size(q,egui::vec2(3.,3.)),0.,color);}
+        }
         Icon::Ellipse => {
             p.add(egui::Shape::ellipse_stroke(center, egui::vec2(7., 5.5), s));
         }
@@ -590,7 +671,18 @@ pub fn paint(ui: &egui::Ui, rect: Rect, icon: Icon, color: Color32) {
     }
 }
 pub fn button(ui: &mut egui::Ui, icon: Icon, selected: bool, label: &str) -> egui::Response {
-    let response = ui.add_sized([23., 21.], egui::Button::new("").selected(selected));
+    button_with_width(ui, icon, selected, label, 23.)
+}
+pub(super) fn viewer_tool_button(ui: &mut egui::Ui, icon: Icon, selected: bool, label: &str) -> egui::Response {
+    button_with_width(ui, icon, selected, label, 20.)
+}
+fn button_with_width(ui: &mut egui::Ui, icon: Icon, selected: bool, label: &str, width: f32) -> egui::Response {
+    let response = ui.add_sized([width, 21.], egui::Button::new("").selected(selected));
+    #[cfg(test)]
+    if matches!(icon, Icon::FreezeMatte | Icon::PropagateMatte) {
+        ui.data_mut(|data| data.insert_temp(egui::Id::new(("matte-inline-control", matches!(icon, Icon::PropagateMatte))),
+            (response.rect, ui.clip_rect())));
+    }
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
     paint(
         ui,
@@ -639,7 +731,8 @@ fn animation_button(ui: &mut egui::Ui, icon: Icon, enabled: bool, label: &str) -
         .add_enabled_ui(enabled, |ui| {
             ui.add_sized(
                 [14., PROPERTY_ROW_HEIGHT],
-                egui::Button::new("").frame(false),
+                egui::Button::new("").frame(false).sense(if matches!(icon,Icon::Keyframe|Icon::KeyframeSet|Icon::KeyframePartial)
+                    && super::timeline_columns::collecting_rows(ui.ctx()){egui::Sense::click_and_drag()}else{egui::Sense::click()}),
             )
         })
         .inner;
@@ -787,7 +880,7 @@ enum NumberFormat {
 struct NumberDrag {
     start: f64,
     preview: f64,
-    fine: bool,
+    multiplier: f64,
 }
 
 #[derive(Clone, Copy)]
@@ -804,10 +897,16 @@ struct NumberFocusHandoff {
 }
 
 /// Compact numeric field with staged click-to-edit and drag-to-scrub behavior.
+pub(super) fn wrapped_degrees(value:f64)->f64{
+    let angle=value.rem_euclid(360.);
+    if angle==0.||angle>=360.{0.}else{angle}
+}
 pub struct Number<'a, N: egui::emath::Numeric> {
     value: &'a mut N,
     format: NumberFormat,
+    fixed_width: Option<f32>,
     range: (f64, f64),
+    cyclic_degrees: bool,
     speed: f64,
     prefix: String,
     suffix: String,
@@ -826,13 +925,19 @@ impl<'a, N: egui::emath::Numeric> Number<'a, N> {
         Self {
             value,
             format,
+            fixed_width: None,
             range: (N::MIN.to_f64(), N::MAX.to_f64()),
+            cyclic_degrees: false,
             speed: 0.1,
             prefix: String::new(),
             suffix: String::new(),
             allow_expression: false,
             formula: None,
         }
+    }
+    pub fn fixed_width(mut self, width: f32) -> Self {
+        self.fixed_width = Some(width.max(24.));
+        self
     }
     pub fn speed(mut self, value: impl Into<f64>) -> Self {
         self.speed = value.into().abs();
@@ -841,6 +946,14 @@ impl<'a, N: egui::emath::Numeric> Number<'a, N> {
     pub fn range<T: egui::emath::Numeric>(mut self, value: std::ops::RangeInclusive<T>) -> Self {
         self.range = ((*value.start()).to_f64(), (*value.end()).to_f64());
         self
+    }
+    /// Opt-in cyclic angle field. Existing finite ranges still clamp.
+    pub fn wrap_degrees(mut self) -> Self {
+        self.cyclic_degrees=true;
+        self
+    }
+    fn constrained(&self,value:f64)->f64{
+        if self.cyclic_degrees {wrapped_degrees(value)} else {value.clamp(self.range.0,self.range.1)}
     }
     pub fn prefix(mut self, value: impl Into<egui::WidgetText>) -> Self {
         self.prefix = value.into().text().to_owned();
@@ -856,6 +969,17 @@ impl<'a, N: egui::emath::Numeric> Number<'a, N> {
         self.allow_expression = true;
         self.formula = source.map(str::to_owned);
         self
+    }
+    fn large_scalar(&self) -> bool {
+        let span=self.range.1-self.range.0;
+        !N::INTEGRAL && (1000. ..=1_000_000.).contains(&span)
+            && self.range.0.abs()<=1_000_000. && self.range.1.abs()<=1_000_000.
+    }
+    fn scrub_speed(&self)->f64 {
+        if !N::INTEGRAL && self.range==(0.,1.) { self.speed.min(0.005) }
+        else if !N::INTEGRAL && self.range==(-1.,1.) { self.speed.min(0.01) }
+        else if self.large_scalar() { self.speed.max(1.) }
+        else { self.speed }
     }
     fn edit_text(&self) -> String {
         self.formula
@@ -875,7 +999,7 @@ pub fn take_expression_submission(ui: &egui::Ui, id: egui::Id) -> Option<String>
 impl<N: egui::emath::Numeric> egui::Widget for Number<'_, N> {
     fn ui(self, ui: &mut egui::Ui) -> egui::Response {
         let visible_width = ui.clip_rect().right() - ui.cursor().left();
-        let width = ui.available_width().min(visible_width).clamp(24.0, 88.0);
+        let width = self.fixed_width.unwrap_or_else(|| ui.available_width().min(visible_width).clamp(24.0, 88.0));
         let size = egui::vec2(width, ui.spacing().interact_size.y.max(18.0));
         let id = ui.next_auto_id();
         let viewport_key = ui.ctx().viewport_id().0;
@@ -1006,7 +1130,7 @@ impl<N: egui::emath::Numeric> egui::Widget for Number<'_, N> {
                         }
                     }
                     if let Some(parsed) = parse_number(&text, N::INTEGRAL) {
-                        let next = N::from_f64(parsed.clamp(self.range.0, self.range.1));
+                        let next = N::from_f64(self.constrained(parsed));
                         if *self.value != next || self.formula.is_some() {
                             *self.value = next;
                             response.mark_changed();
@@ -1095,31 +1219,29 @@ impl<N: egui::emath::Numeric> egui::Widget for Number<'_, N> {
             });
             let drag_key = id.with("drag");
             let mut drag = ui.data(|data| data.get_temp::<NumberDrag>(drag_key));
-            let pressed_shift_key = id.with("pressed_shift");
+            let pressed_modifier_key = id.with("pressed_number_modifier");
             if response.hovered()
                 && ui.input(|input| input.pointer.button_pressed(egui::PointerButton::Primary))
             {
-                let fine = ui.input(|input| input.modifiers.shift);
-                ui.data_mut(|data| data.insert_temp(pressed_shift_key, fine));
+                let multiplier=ui.input(|input| if input.modifiers.shift {0.1}
+                    else if input.modifiers.alt && self.large_scalar(){10.}else{1.});
+                ui.data_mut(|data| data.insert_temp(pressed_modifier_key, multiplier));
             }
             if response.drag_started() {
                 let value = self.value.to_f64();
-                let fine =
-                    ui.data(|data| data.get_temp::<bool>(pressed_shift_key).unwrap_or(false));
+                let multiplier=ui.data(|data|data.get_temp::<f64>(pressed_modifier_key).unwrap_or(1.));
                 drag = Some(NumberDrag {
                     start: value,
                     preview: value,
-                    fine,
+                    multiplier,
                 });
             }
             if response.dragged() {
                 if let Some(mut state) = drag {
-                    let multiplier = if state.fine { 0.1 } else { 1.0 };
                     let delta = response
                         .total_drag_delta()
                         .map_or(0.0, |delta| f64::from(delta.x));
-                    state.preview = (state.start + delta * self.speed * multiplier)
-                        .clamp(self.range.0, self.range.1);
+                    state.preview = self.constrained(state.start + delta * self.scrub_speed() * state.multiplier);
                     let next = N::from_f64(state.preview);
                     if *self.value != next {
                         *self.value = next;
@@ -1137,7 +1259,7 @@ impl<N: egui::emath::Numeric> egui::Widget for Number<'_, N> {
                     }
                 }
                 drag = None;
-                ui.data_mut(|data| data.remove::<bool>(pressed_shift_key));
+                ui.data_mut(|data| data.remove::<f64>(pressed_modifier_key));
             }
             ui.data_mut(|data| {
                 if let Some(state) = drag {
@@ -1181,10 +1303,13 @@ impl<N: egui::emath::Numeric> egui::Widget for Number<'_, N> {
             ui.data_mut(|data| data.insert_temp(id.with("invalid"), invalid));
             let shown = drag.map_or(self.value.to_f64(), |state| state.preview);
             let enabled = response.enabled();
-            if enabled && (response.hovered() || response.has_focus()) {
-                ui.painter()
-                    .rect_filled(rect, 2.0, Color32::from_rgb(27, 30, 36));
-            }
+            // Keep exactly the existing hit rectangle and value layout;
+            // the recessed field identifies the entire editable target at rest.
+            let (fill, stroke) = compact_number_visuals(
+                ui.visuals(), invalid, enabled, response.hovered(),
+                response.has_focus(), response.dragged(),
+            );
+            ui.painter().rect_filled(rect, 2.0, fill);
             let text_color = compact_number_text_color(response.has_focus(), enabled, ui.visuals());
             let display_text = format!(
                 "{}{}{}",
@@ -1205,13 +1330,12 @@ impl<N: egui::emath::Numeric> egui::Widget for Number<'_, N> {
             ui.painter()
                 .with_clip_rect(rect.shrink(2.0))
                 .galley(text_position, galley, text_color);
-            let stroke = compact_number_stroke(invalid, response.has_focus() && enabled);
-            if stroke.width > 0.0 {
-                ui.painter()
-                    .rect_stroke(rect, 2.0, stroke, egui::StrokeKind::Inside);
-            }
+            ui.painter()
+                .rect_stroke(rect, 2.0, stroke, egui::StrokeKind::Inside);
             let mut tooltip =
                 compact_number_tooltip(&self.prefix, shown, self.format, &self.suffix, invalid);
+            tooltip.push_str("\nDrag to adjust · Shift for fine control · click to type");
+            if self.large_scalar(){tooltip.push_str(" · Option/Alt for coarse control");}
             if self.allow_expression {
                 tooltip.push_str("\nType a formula such as time * 10. Enter or Tab applies it.");
                 if let Some(formula) = &self.formula {
@@ -1258,14 +1382,31 @@ fn compact_number_text_color(focused: bool, enabled: bool, visuals: &egui::Visua
     }
 }
 
-fn compact_number_stroke(invalid: bool, focused: bool) -> egui::Stroke {
-    if invalid {
+fn compact_number_visuals(
+    visuals: &egui::Visuals,
+    invalid: bool,
+    enabled: bool,
+    hovered: bool,
+    focused: bool,
+    dragging: bool,
+) -> (Color32, egui::Stroke) {
+    let (fill, edge) = if enabled && dragging {
+        (visuals.widgets.active.bg_fill, visuals.widgets.active.bg_stroke.color)
+    } else if enabled && hovered {
+        (visuals.widgets.hovered.bg_fill, visuals.widgets.hovered.bg_stroke.color)
+    } else {
+        (visuals.extreme_bg_color, visuals.window_stroke.color)
+    };
+    let fill = if enabled { fill } else { visuals.gray_out(fill) };
+    let edge = if enabled { edge } else { visuals.gray_out(edge) };
+    let stroke = if invalid {
         egui::Stroke::new(1.0, Color32::from_rgb(255, 112, 112))
-    } else if focused {
+    } else if enabled && focused {
         egui::Stroke::new(1.5, Color32::WHITE)
     } else {
-        egui::Stroke::NONE
-    }
+        egui::Stroke::new(1.0, edge)
+    };
+    (fill, stroke)
 }
 
 fn compact_number_tooltip(
@@ -1357,12 +1498,24 @@ pub(super) fn srgb_color_picker(ui: &mut egui::Ui, value: &mut [f64; 3]) -> bool
 }
 
 /// Shared material-model controls for ordinary objects and named text materials.
+/// Artist-facing dielectric normal-incidence reflectance, exactly tied
+/// to the existing IOR used by the shader. Metals instead use base color.
+pub fn dielectric_reflectivity(ui:&mut egui::Ui,s:&mut aetherflow_headless::lighting::Surface) {
+    let mut percent=aetherflow_headless::pbr::dielectric_f0(s.ior)*100.;
+    let active=s.metallic<1. || s.maps.metallic.is_some();
+    property_row(ui,"Reflectivity (F0)",|ui| {
+        let response=ui.add_enabled(active,Number::new(&mut percent).range(0. ..=25.).speed(0.1).suffix("%"))
+            .on_hover_text("Dielectric reflectance at normal incidence; edits the same IOR value. Metallic reflection uses the material base color.");
+        if response.changed(){s.ior=aetherflow_headless::pbr::ior_from_dielectric_f0(percent/100.);}
+    });
+}
 pub fn material_model(ui: &mut egui::Ui, s: &mut aetherflow_headless::lighting::Surface) {
     use aetherflow_headless::lighting::Model;
     egui::ComboBox::from_id_salt("surface-model")
         .selected_text(match s.model {
             Model::Conventional => "Conventional",
             Model::MetallicRoughness => "Metallic / Roughness",
+            Model::Holdout => "Alpha / Holdout",
         })
         .show_ui(ui, |ui| {
             ui.add_enabled_ui(s.maps.is_empty(), |ui| {
@@ -1373,20 +1526,57 @@ pub fn material_model(ui: &mut egui::Ui, s: &mut aetherflow_headless::lighting::
                 Model::MetallicRoughness,
                 "Metallic / Roughness",
             );
+            ui.add_enabled_ui(aetherflow_headless::lighting::holdout_surface_compatible(s),|ui|{
+                ui.selectable_value(&mut s.model,Model::Holdout,"Alpha / Holdout");
+            });
         });
+    if s.model==Model::Holdout {
+        ui.small("Cuts farther geometry in the same 3D group to transparent. Leaves lower 2D layers; no shadow or secondary-ray participation. Layout shows geometry.");
+    }
     if s.model == Model::MetallicRoughness {
-        property_row(ui, "Metallic", |ui| {
-            ui.add(Number::new(&mut s.metallic).range(0. ..=1.).speed(0.01));
+        let response=property_row(ui, "Metallic", |ui| {
+            ui.add(Number::new(&mut s.metallic).range(0. ..=1.).speed(0.01))
         });
+        #[cfg(test)]ui.data_mut(|d|d.insert_temp(egui::Id::new("shaded-thumbnail-metallic-control"), response.rect));
+        let _=response;
         property_row(ui, "IOR", |ui| {
             ui.add(Number::new(&mut s.ior).range(1. ..=3.).speed(0.01));
         });
+        dielectric_reflectivity(ui,s);
     }
 }
 
 #[cfg(test)]
 mod property_style_tests {
     use super::*;
+    #[test]
+    fn numeric_field_has_bounded_idle_hover_and_disabled_paint() {
+        let ctx=egui::Context::default();
+        ctx.all_styles_mut(|style|{super::super::theme::apply(style);style.animation_time=0.;});
+        let mut value=12.5_f64;
+        let frame=|value:&mut f64,events,enabled|{
+            let mut rect=Rect::NOTHING;
+            let output=ctx.run_ui(egui::RawInput{screen_rect:Some(Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(260.,120.))),events,focused:true,..Default::default()},|ui|{
+                ui.label("Static 99");
+                rect=ui.add_enabled(enabled,Number::new(value).fixed_width(60.)).rect;
+            });(rect,output)
+        };
+        let state=|r:Rect,out:&egui::FullOutput|{
+            let fills=out.shapes.iter().filter_map(|s|match &s.shape{egui::Shape::Rect(q) if q.rect==r&&q.fill!=Color32::TRANSPARENT=>Some(q.fill),_=>None}).collect::<Vec<_>>();
+            let borders=out.shapes.iter().filter_map(|s|match &s.shape{egui::Shape::Rect(q) if q.rect==r&&q.stroke.width>0.=>Some(q.stroke),_=>None}).collect::<Vec<_>>();
+            assert_eq!(fills.len(),1,"numeric target has one visible filled field");
+            assert_eq!(borders.len(),1,"numeric target has one inside stroke");
+            (fills[0],borders[0])
+        };
+        let(r,initial)=frame(&mut value,vec![],true);
+        let idle=state(r,&initial);assert_eq!(idle.1.width,1.);
+        let (hover_rect,hover)=frame(&mut value,vec![egui::Event::PointerMoved(r.center())],true);
+        assert_eq!(r,hover_rect);let hovered=state(r,&hover);assert_ne!(hovered,idle);
+        let (disabled_rect,disabled)=frame(&mut value,vec![],false);assert_eq!(r,disabled_rect);
+        let muted=state(r,&disabled);assert_ne!(muted,idle);assert_ne!(muted,hovered);
+        assert_eq!(value,12.5,"pure appearance does not mutate numeric data");
+    }
+
 
     #[test]
     fn grouped_property_fields_fit_narrow_vector_rows() {

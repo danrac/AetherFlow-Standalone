@@ -2,6 +2,7 @@
 // Legacy AVAssetWriter adaptor keeps the macOS 13 deployment target.
 import Foundation
 import AVFoundation
+import VideoToolbox
 import CoreGraphics
 import CoreImage
 import CoreVideo
@@ -241,7 +242,8 @@ func artworkPremultipliedPixels(_ source: URL) throws {
 }
 
 struct Rational: Decodable { let num: Int64; let den: Int64 }
-struct Manifest: Decodable { let status: String; let firstFrame: Int; let lastFrame: Int; let completedFrames: Int; let width: Int; let height: Int; let fps: Rational }
+struct HDRDeliveryManifest:Decodable {let transfer:String;let referenceWhiteNits:Int;let signalPeakNits:Int;let hlgSystemGamma:Double?}
+struct Manifest: Decodable { let status: String; let firstFrame: Int; let lastFrame: Int; let completedFrames: Int; let width: Int; let height: Int; let fps: Rational; let outputColorProfile: String?; let movieIntermediateDepth: Int?; let hdrDelivery:HDRDeliveryManifest? }
 struct Failure: Error, CustomStringConvertible { let description: String; init(_ s: String) { description = s } }
 func demand(_ condition: Bool, _ message: String) throws { if !condition { throw Failure(message) } }
 
@@ -462,6 +464,50 @@ kernel void convert_movie_pixels(
         return cvTexture
     }
 
+    /// Preserve encoded PNG16 samples through RGBA32F CI import and the
+    /// existing Metal transfer/alpha converter. Write a full 16-bit UNORM
+    /// target; the CPU only rearranges lossless channel/byte order for
+    /// AVFoundation's native kCVPixelFormatType_64ARGB input.
+    func convertHighPrecision(_ image: CGImage, to pixelBuffer: CVPixelBuffer, preserveAlpha: Bool, useSRGB: Bool) throws {
+        try demand(image.width == width && image.height == height && image.bitsPerComponent == 16, "High precision movie requires exact PNG16 samples")
+        try demand(CVPixelBufferGetPixelFormatType(pixelBuffer) == kCVPixelFormatType_64ARGB, "High precision 64ARGB video input unavailable")
+        let input = CIImage(cgImage: image, options: [.colorSpace: NSNull()])
+        let rect = CGRect(x: 0, y: 0, width: width, height: height)
+        let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat:.rgba16Unorm,width:width,height:height,mipmapped:false)
+        descriptor.storageMode = .private
+        descriptor.usage = [.shaderWrite,.shaderRead]
+        guard let destination = device.makeTexture(descriptor:descriptor),let commandBuffer=queue.makeCommandBuffer() else {throw Failure("High precision GPU movie destination allocation failed")}
+        ciContext.render(input,to:sourceTexture,commandBuffer:commandBuffer,bounds:rect,colorSpace:CGColorSpaceCreateDeviceRGB())
+        guard let encoder=commandBuffer.makeComputeCommandEncoder() else {throw Failure("High precision GPU movie encoder creation failed")}
+        var parameters=Parameters(width:UInt32(width),height:UInt32(height),preserveAlpha:preserveAlpha ? 1:0,useSRGB:useSRGB ? 1:0,legacyPsdAlphaRoundTrip:0)
+        encoder.setComputePipelineState(pipeline);encoder.setTexture(sourceTexture,index:0);encoder.setTexture(destination,index:1)
+        encoder.setBytes(&parameters,length:MemoryLayout<Parameters>.stride,index:0)
+        let w=pipeline.threadExecutionWidth,h=max(1,pipeline.maxTotalThreadsPerThreadgroup/w)
+        encoder.dispatchThreads(MTLSize(width:width,height:height,depth:1),threadsPerThreadgroup:MTLSize(width:w,height:h,depth:1))
+        encoder.endEncoding();commandBuffer.commit();commandBuffer.waitUntilCompleted()
+        try demand(commandBuffer.status == .completed,"High precision GPU movie transfer failed")
+        let bytes=try captureTexture(destination,bytesPerPixel:8)
+        try demand(bytes.count==width*height*8,"Invalid high precision GPU frame")
+        try demand(CVPixelBufferLockBaseAddress(pixelBuffer,[]) == kCVReturnSuccess,"Cannot lock high precision video buffer")
+        defer{CVPixelBufferUnlockBaseAddress(pixelBuffer,[])}
+        guard let base=CVPixelBufferGetBaseAddress(pixelBuffer) else {throw Failure("No high precision video buffer memory")}
+        let stride=CVPixelBufferGetBytesPerRow(pixelBuffer)
+        try demand(stride>=width*8,"Invalid high precision video buffer stride")
+        bytes.withUnsafeBytes { raw in
+            let source=raw.bindMemory(to:UInt8.self)
+            for y in 0..<height {
+                let row=base.advanced(by:y*stride).assumingMemoryBound(to:UInt8.self)
+                for x in 0..<width {
+                    let i=(y*width+x)*8,j=x*8
+                    row[j]=source[i+7];row[j+1]=source[i+6]
+                    row[j+2]=source[i+1];row[j+3]=source[i]
+                    row[j+4]=source[i+3];row[j+5]=source[i+2]
+                    row[j+6]=source[i+5];row[j+7]=source[i+4]
+                }
+            }
+        }
+    }
+
     func rasterizeToStraightSRGBA8(_ image: CGImage) throws -> Data {
         try demand(managesSourceColor, "Profile-aware artwork conversion requires a color-managed GPU context")
         try demand(image.width == width && image.height == height, "PSD decoder dimensions changed")
@@ -546,20 +592,152 @@ kernel void convert_movie_pixels(
     }
 }
 
-func encode(_ directory: URL, _ destination: URL, _ codec: String = "h264") async throws {
+// Explicit HDR delivery, separate from SDR conversion. Input is genuine
+// straight scene-linear Rec.2020 EXR32. CI imports as premultiplied linear
+// RGBA32F (black flatten). One Metal thread owns each 2x2 Y/CbCr block.
+final class HDRMovieConverter {
+    private struct Params {var width:UInt32;var height:UInt32;var hlg:UInt32}
+    private static let shader = #"""
+#include <metal_stdlib>
+using namespace metal;
+struct Params {uint width;uint height;uint hlg;};
+float pq(float nits) {
+    float p=pow(max(nits,0.0f)/10000.0f,2610.0f/16384.0f);
+    return pow((3424.0f/4096.0f+(2413.0f/128.0f)*p)/(1.0f+(2392.0f/128.0f)*p),2523.0f/32.0f);
+}
+float hlgOETF(float v) {
+    float a=0.17883277f;
+    float b=1.0f-4.0f*a;
+    float c=0.5f-a*log(4.0f*a);
+    return v<=1.0f/12.0f?sqrt(3.0f*max(v,0.0f)):a*log(12.0f*v-b)+c;
+}
+float3 hdrSignal(float4 pixel,uint hlg,device atomic_uint *validation) {
+    float3 rgb=pixel.rgb;
+    if(!all(isfinite(pixel))||pixel.a<0.0f||pixel.a>1.00001f) {
+        atomic_fetch_or_explicit(validation,1u,memory_order_relaxed); return float3(0);
+    }
+    // Tiny negative matrix/codec rounding is tolerated; material
+    // out-of-target gamut negatives refuse, rather than silently clip.
+    float tol=0.00001f*max(1.0f,max(rgb.x,max(rgb.y,rgb.z)));
+    if(any(rgb< -tol)) {atomic_fetch_or_explicit(validation,2u,memory_order_relaxed);return float3(0);}
+    rgb=max(rgb,float3(0));
+    if(hlg==0u) {
+        float3 nits=rgb*203.0f;
+        if(any(nits>10000.01f)){atomic_fetch_or_explicit(validation,4u,memory_order_relaxed);return float3(0);}
+        nits=min(nits,float3(10000.0f));
+        return float3(pq(nits.x),pq(nits.y),pq(nits.z));
+    }
+    // Inverse of the native HLG source model: assumed 1000 nit
+    // reference display, 1.2 system gamma, 203 nit working white.
+    float3 display=rgb*(203.0f/1000.0f);
+    float luminance=dot(display,float3(0.2627f,0.6780f,0.0593f));
+    if(luminance<=0.0f) return float3(0);
+    float3 scene=display/pow(luminance,1.0f-1.0f/1.2f);
+    if(any(scene>1.00001f)){atomic_fetch_or_explicit(validation,8u,memory_order_relaxed);return float3(0);}
+    scene=min(scene,float3(1));
+    return float3(hlgOETF(scene.x),hlgOETF(scene.y),hlgOETF(scene.z));
+}
+kernel void encode_hdr_main10(texture2d<float,access::read> src [[texture(0)]],
+    texture2d<float,access::write> yPlane [[texture(1)]],
+    texture2d<float,access::write> uvPlane [[texture(2)]],
+    constant Params &p [[buffer(0)]],device atomic_uint *validation [[buffer(1)]],
+    uint2 block [[thread_position_in_grid]]) {
+    if(block.x>=p.width/2u||block.y>=p.height/2u)return;
+    float2 chroma=float2(0);
+    for(uint dy=0;dy<2;dy++)for(uint dx=0;dx<2;dx++){
+        uint2 pos=block*2u+uint2(dx,dy);
+        float3 c=hdrSignal(src.read(uint2(pos.x,p.height-1u-pos.y)),p.hlg,validation);
+        float y=dot(c,float3(0.2627f,0.6780f,0.0593f));
+        chroma+=float2((c.b-y)/(2.0f*(1.0f-0.0593f)),(c.r-y)/(2.0f*(1.0f-0.2627f)));
+        float code=round(64.0f+876.0f*y);
+        yPlane.write(float4(code*64.0f/65535.0f,0,0,1),pos);
+    }
+    float2 code=round(float2(512.0f)+896.0f*(chroma/4.0f));
+    uvPlane.write(float4(code*64.0f/65535.0f,0,1),block);
+}
+"""#
+    private let device:MTLDevice
+    private let queue:MTLCommandQueue
+    private let pipeline:MTLComputePipelineState
+    private let ci:CIContext
+    private let source:MTLTexture
+    private let cache:CVMetalTextureCache
+    private let validation:MTLBuffer
+    private let width:Int
+    private let height:Int
+    init(width:Int,height:Int)throws {
+        guard let device=MTLCreateSystemDefaultDevice(),let queue=device.makeCommandQueue() else{throw Failure("HDR conversion requires native Metal")}
+        let library=try device.makeLibrary(source:Self.shader,options:nil)
+        guard let f=library.makeFunction(name:"encode_hdr_main10")else{throw Failure("HDR compute entrypoint missing")}
+        let pipeline=try device.makeComputePipelineState(function:f)
+        let desc=MTLTextureDescriptor.texture2DDescriptor(pixelFormat:.rgba32Float,width:width,height:height,mipmapped:false)
+        desc.storageMode = .private;desc.usage=[.shaderRead,.shaderWrite,.renderTarget]
+        guard let source=device.makeTexture(descriptor:desc),let validation=device.makeBuffer(length:4,options:.storageModeShared)else{throw Failure("HDR source or validation buffer allocation failed")}
+        var opt:CVMetalTextureCache?
+        try demand(CVMetalTextureCacheCreate(kCFAllocatorDefault,nil,device,nil,&opt)==kCVReturnSuccess,"HDR CVMetal texture cache failed")
+        guard let cache=opt else{throw Failure("HDR CVMetal texture cache unavailable")}
+        self.device=device;self.queue=queue;self.pipeline=pipeline;self.source=source;self.cache=cache;self.validation=validation;self.width=width;self.height=height
+        ci=CIContext(mtlDevice:device,options:[.workingColorSpace:NSNull(),.outputColorSpace:NSNull(),.workingFormat:CIFormat.RGBAf,.useSoftwareRenderer:false])
+    }
+    func convert(_ image:CGImage,to buffer:CVPixelBuffer,hlg:Bool)throws{
+        try demand(image.width==width&&image.height==height&&image.bitsPerComponent==32&&image.bitmapInfo.contains(.floatComponents),"HDR delivery requires genuine float EXR32 source samples")
+        try demand(CVPixelBufferGetPixelFormatType(buffer)==kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange&&CVPixelBufferGetPlaneCount(buffer)==2,"HDR native Main10 P010 input unavailable")
+        let ciImage=CIImage(cgImage:image,options:[.colorSpace:NSNull()]);guard let command=queue.makeCommandBuffer()else{throw Failure("HDR command buffer unavailable")}
+        ci.render(ciImage,to:source,commandBuffer:command,bounds:CGRect(x:0,y:0,width:width,height:height),colorSpace:CGColorSpaceCreateDeviceRGB())
+        let attrs=[kCVMetalTextureUsage as String:MTLTextureUsage.shaderWrite.rawValue] as CFDictionary
+        var yOpt:CVMetalTexture?,uvOpt:CVMetalTexture?
+        try demand(CVMetalTextureCacheCreateTextureFromImage(kCFAllocatorDefault,cache,buffer,attrs,.r16Unorm,width,height,0,&yOpt)==kCVReturnSuccess,"HDR P010 luma texture unavailable")
+        try demand(CVMetalTextureCacheCreateTextureFromImage(kCFAllocatorDefault,cache,buffer,attrs,.rg16Unorm,width/2,height/2,1,&uvOpt)==kCVReturnSuccess,"HDR P010 chroma texture unavailable")
+        guard let yCV=yOpt,let uvCV=uvOpt,let y=CVMetalTextureGetTexture(yCV),let uv=CVMetalTextureGetTexture(uvCV),let encoder=command.makeComputeCommandEncoder()else{throw Failure("HDR P010 compute unavailable")}
+        validation.contents().assumingMemoryBound(to:UInt32.self).pointee=0
+        var params=Params(width:UInt32(width),height:UInt32(height),hlg:hlg ? 1:0)
+        encoder.setComputePipelineState(pipeline);encoder.setTexture(source,index:0);encoder.setTexture(y,index:1);encoder.setTexture(uv,index:2)
+        encoder.setBytes(&params,length:MemoryLayout<Params>.stride,index:0);encoder.setBuffer(validation,offset:0,index:1)
+        let group=pipeline.threadExecutionWidth
+        encoder.dispatchThreads(MTLSize(width:width/2,height:height/2,depth:1),threadsPerThreadgroup:MTLSize(width:group,height:max(1,pipeline.maxTotalThreadsPerThreadgroup/group),depth:1))
+        encoder.endEncoding();command.commit();command.waitUntilCompleted()
+        try demand(command.status == .completed,"Native HDR transfer compute failed: \(command.error?.localizedDescription ?? "unknown")")
+        let flags=validation.contents().assumingMemoryBound(to:UInt32.self).pointee
+        try demand((flags&1)==0,"HDR source has invalid nonfinite pixels or alpha")
+        try demand((flags&2)==0,"HDR source contains negative out-of-Rec.2020 gamut radiance; explicitly correct gamut before export")
+        try demand((flags&4)==0,"HDR PQ radiance exceeds 10000 nit signal ceiling; no silent clipping")
+        try demand((flags&8)==0,"HDR HLG radiance exceeds assumed 1000 nit gamma-1.2 domain; no silent clipping")
+        withExtendedLifetime(yCV){};withExtendedLifetime(uvCV){}
+    }
+}
+
+func encode(_ directory: URL, _ destination: URL, _ codec: String = "h264", _ profile: String = "legacy") async throws {
+    try demand(["legacy","srgb","rec709","display-p3","rec2020-pq","rec2020-hlg"].contains(profile),"Unsupported output movie color profile")
     let videoCodec: AVVideoCodecType
     switch codec {
     case "h264": videoCodec = .h264
-    case "hevc": videoCodec = .hevc
-    case "prores422": videoCodec = .proRes422
-    case "prores4444": videoCodec = .proRes4444
+    case "hevc", "hevc-pq", "hevc-hlg": videoCodec = .hevc
+    case "prores422", "prores422-high": videoCodec = .proRes422
+    case "prores4444", "prores4444-high": videoCodec = .proRes4444
     default: throw Failure("Unsupported video codec")
     }
-    let prores = codec == "prores422" || codec == "prores4444"
-    let alpha = codec == "prores4444"
+    let hdr = codec == "hevc-pq" || codec == "hevc-hlg"
+    let hlg = codec == "hevc-hlg"
+    let highBit = codec == "prores422-high" || codec == "prores4444-high"
+    let prores = codec == "prores422" || codec == "prores4444" || highBit
+    let alpha = codec == "prores4444" || codec == "prores4444-high"
     let data = try Data(contentsOf: directory.appendingPathComponent("manifest.json"))
     try demand(data.count <= 1_048_576, "Manifest exceeds limit")
     let m = try JSONDecoder().decode(Manifest.self, from: data)
+    if hdr{
+        try demand(profile==(hlg ? "rec2020-hlg":"rec2020-pq"),"Matching explicit HDR codec and profile required")
+        guard let info=m.hdrDelivery else{throw Failure("Explicit HDR reference manifest required")}
+        try demand(m.outputColorProfile=="linear2020"&&m.movieIntermediateDepth==32&&info.transfer==(hlg ? "hlg":"pq")&&info.referenceWhiteNits==203&&info.signalPeakNits==(hlg ? 1000:10000)&&(hlg ? abs((info.hlgSystemGamma ?? 0)-1.2)<0.00001:info.hlgSystemGamma==nil),"HDR delivery requires exact linear Rec.2020 EXR32/reference-light contract")
+    }else if highBit {
+        try demand(m.hdrDelivery==nil && profile != "rec2020-pq" && profile != "rec2020-hlg","HDR profile requires Main10 HDR codec")
+        let intermediate=profile=="display-p3" ? "display-p3":"srgb"
+        try demand(m.movieIntermediateDepth == 16 && m.outputColorProfile==intermediate,"High precision ProRes requires explicit matching target-gamut PNG16 intermediate manifest")
+    }else{
+        try demand(m.hdrDelivery==nil && profile != "display-p3" && profile != "rec2020-pq" && profile != "rec2020-hlg","Wide gamut or HDR profile requires matching explicit codec")
+        try demand(m.movieIntermediateDepth == nil || m.movieIntermediateDepth == 8,"Legacy movie codec requires PNG8 intermediate")
+        if let intermediate=m.outputColorProfile {try demand(intermediate == "srgb","Movie encoder requires sRGB PNG8 intermediates")}
+        if profile != "legacy" {try demand(m.outputColorProfile == "srgb","Explicit movie profiles require sRGB PNG8 intermediates")}
+    }
     try demand(m.firstFrame >= 0 && m.lastFrame >= m.firstFrame && m.lastFrame <= 216_000, "Invalid frame range")
     try demand(m.status == "complete" && m.completedFrames == m.lastFrame-m.firstFrame+1 && (1...3600).contains(m.completedFrames), "A complete bounded sequence is required")
     try demand(m.width > 0 && m.height > 0 && m.width <= 4096 && m.height <= 4096 && m.width*m.height <= 2_073_600, "Unsupported dimensions")
@@ -569,30 +747,51 @@ func encode(_ directory: URL, _ destination: URL, _ codec: String = "h264") asyn
     let writer = try AVAssetWriter(outputURL: destination, fileType: prores ? .mov : .mp4)
     let snapshot=directory.appendingPathComponent("Source.aetherflow.json")
     if FileManager.default.fileExists(atPath:snapshot.path), let doc=try? sourceDocument(snapshot), let extensions=doc["extensions"] as? [String:Any], let origin=extensions["org.aetherflow.render-origin"] as? [String:Any] {
-        let data=try JSONSerialization.data(withJSONObject:origin,options:[.sortedKeys])
+        // Keep the original JSON four-field locator in Description for
+        // previous AetherFlow readers. The versioned XML packet is separate.
+        let legacy=origin.filter { ["format","version","project_path","composition"].contains($0.key) }
+        let data=try JSONSerialization.data(withJSONObject:legacy,options:[.sortedKeys])
         if data.count<=8192,let text=String(data:data,encoding:.utf8) {
             let item=AVMutableMetadataItem();item.identifier = .quickTimeMetadataDescription;item.value=text as NSString;item.extendedLanguageTag="und"
-            writer.metadata=[item]
+            var items:[AVMetadataItem]=[item]
+            let xmlURL=directory.appendingPathComponent("RenderOrigin.xmp")
+            if let attrs=try? FileManager.default.attributesOfItem(atPath:xmlURL.path),
+                let length=attrs[.size] as? NSNumber,length.intValue<=32768,
+                let xml=try? String(contentsOf:xmlURL,encoding:.utf8),xml.utf8.count<=32768,
+                xml.contains("urn:aetherflow:render-origin:2") {
+                let xmp=AVMutableMetadataItem();xmp.identifier = .quickTimeMetadataComment;xmp.value=xml as NSString;xmp.extendedLanguageTag="und"
+                items.append(xmp)
+            }
+            writer.metadata=items
         }
     }
 
+    let primaries = hdr ? AVVideoColorPrimaries_ITU_R_2020:(profile=="display-p3" ? AVVideoColorPrimaries_P3_D65:AVVideoColorPrimaries_ITU_R_709_2)
+    let matrix=hdr ? AVVideoYCbCrMatrix_ITU_R_2020:AVVideoYCbCrMatrix_ITU_R_709_2
     var transfer = AVVideoTransferFunction_ITU_R_709_2
     var usesSRGB = false
-    if #available(macOS 15.0, *) { transfer = AVVideoTransferFunction_IEC_sRGB; usesSRGB = true }
+    if hdr{transfer=hlg ? AVVideoTransferFunction_ITU_R_2100_HLG:AVVideoTransferFunction_SMPTE_ST_2084_PQ}
+    else if profile != "rec709" {
+        if #available(macOS 15.0, *) { transfer = AVVideoTransferFunction_IEC_sRGB; usesSRGB = true }
+        else if profile == "srgb" || profile == "display-p3" { throw Failure("Explicit sRGB transfer movie requires macOS 15 or later") }
+    }
     writer.movieTimeScale = Int32(m.fps.num)
     var settings: [String:Any] = [AVVideoCodecKey:videoCodec, AVVideoWidthKey:m.width, AVVideoHeightKey:m.height,
-        AVVideoColorPropertiesKey:[AVVideoColorPrimariesKey:AVVideoColorPrimaries_ITU_R_709_2, AVVideoTransferFunctionKey:transfer, AVVideoYCbCrMatrixKey:AVVideoYCbCrMatrix_ITU_R_709_2]]
-    if !prores {settings[AVVideoCompressionPropertiesKey]=[AVVideoAverageBitRateKey:max(1_000_000,m.width*m.height*5), AVVideoMaxKeyFrameIntervalKey:30]}
+        AVVideoColorPropertiesKey:[AVVideoColorPrimariesKey:primaries, AVVideoTransferFunctionKey:transfer, AVVideoYCbCrMatrixKey:matrix]]
+    if hdr{settings[AVVideoCompressionPropertiesKey]=[AVVideoProfileLevelKey:kVTProfileLevel_HEVC_Main10_AutoLevel,AVVideoAverageBitRateKey:max(6_000_000,m.width*m.height*10),AVVideoMaxKeyFrameIntervalKey:30,kVTCompressionPropertyKey_HDRMetadataInsertionMode as String:kVTHDRMetadataInsertionMode_None]}
+    else if !prores {settings[AVVideoCompressionPropertiesKey]=[AVVideoAverageBitRateKey:max(1_000_000,m.width*m.height*5), AVVideoMaxKeyFrameIntervalKey:30]}
     let input = AVAssetWriterInput(mediaType:.video, outputSettings:settings)
     input.expectsMediaDataInRealTime = false
     input.mediaTimeScale = Int32(m.fps.num)
-    let attributes: [String:Any] = [kCVPixelBufferPixelFormatTypeKey as String:kCVPixelFormatType_32BGRA,kCVPixelBufferWidthKey as String:m.width,kCVPixelBufferHeightKey as String:m.height,kCVPixelBufferMetalCompatibilityKey as String:true]
+    var attributes: [String:Any] = [kCVPixelBufferPixelFormatTypeKey as String:hdr ? kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange:(highBit ? kCVPixelFormatType_64ARGB:kCVPixelFormatType_32BGRA),kCVPixelBufferWidthKey as String:m.width,kCVPixelBufferHeightKey as String:m.height]
+    if !highBit{attributes[kCVPixelBufferMetalCompatibilityKey as String]=true}
     let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput:input, sourcePixelBufferAttributes:attributes)
     try demand(writer.canAdd(input), "Video encoder is unavailable")
     writer.add(input)
     try demand(writer.startWriting(), writer.error?.localizedDescription ?? "Cannot start video encoder")
     writer.startSession(atSourceTime:.zero)
-    let converter = try MoviePixelConverter(width: m.width, height: m.height)
+    let converter=hdr ? nil:try MoviePixelConverter(width:m.width,height:m.height)
+    let hdrConverter=hdr ? try HDRMovieConverter(width:m.width,height:m.height):nil
     for index in 0..<m.completedFrames {
         let deadline = Date().addingTimeInterval(30)
         while !input.isReadyForMoreMediaData {
@@ -600,7 +799,7 @@ func encode(_ directory: URL, _ destination: URL, _ codec: String = "h264") asyn
             try await Task.sleep(nanoseconds:2_000_000)
         }
         try autoreleasepool {
-            let url = directory.appendingPathComponent(String(format:"frame-%06d.png",m.firstFrame+index))
+            let url = directory.appendingPathComponent(String(format:hdr ? "frame-%06d.exr":"frame-%06d.png",m.firstFrame+index))
             guard let source = CGImageSourceCreateWithURL(url as CFURL,nil),
                   let props = CGImageSourceCopyPropertiesAtIndex(source,0,nil) as? [CFString:Any],
                   props[kCGImagePropertyPixelWidth] as? Int == m.width, props[kCGImagePropertyPixelHeight] as? Int == m.height,
@@ -613,7 +812,21 @@ func encode(_ directory: URL, _ destination: URL, _ codec: String = "h264") asyn
             // encoded premultiplied samples on the explicit Metal device with
             // color management disabled; the Metal kernel performs sRGB decode,
             // alpha policy, output transfer, clamp, and BGRA packing.
-            try converter.convert(image, to: buffer, preserveAlpha: alpha, useSRGB: usesSRGB)
+            if hdr{
+                try hdrConverter!.convert(image,to:buffer,hlg:hlg)
+                CVBufferSetAttachment(buffer,kCVImageBufferColorPrimariesKey,primaries as CFString,.shouldPropagate)
+                CVBufferSetAttachment(buffer,kCVImageBufferTransferFunctionKey,transfer as CFString,.shouldPropagate)
+                CVBufferSetAttachment(buffer,kCVImageBufferYCbCrMatrixKey,matrix as CFString,.shouldPropagate)
+                CVBufferSetAttachment(buffer,kCVImageBufferChromaLocationTopFieldKey,kCVImageBufferChromaLocation_Center,.shouldPropagate)
+            }else if highBit{
+                try converter!.convertHighPrecision(image,to:buffer,preserveAlpha:alpha,useSRGB:usesSRGB)
+                if profile=="display-p3"{
+                    CVBufferSetAttachment(buffer,kCVImageBufferColorPrimariesKey,primaries as CFString,.shouldPropagate)
+                    CVBufferSetAttachment(buffer,kCVImageBufferTransferFunctionKey,transfer as CFString,.shouldPropagate)
+                    CVBufferSetAttachment(buffer,kCVImageBufferYCbCrMatrixKey,AVVideoYCbCrMatrix_ITU_R_709_2 as CFString,.shouldPropagate)
+                }
+            }
+            else{try demand(image.bitsPerComponent == 8,"Legacy movie requires PNG8 samples");try converter!.convert(image, to: buffer, preserveAlpha: alpha, useSRGB: usesSRGB)}
             let time=CMTime(value:Int64(index)*m.fps.den,timescale:Int32(m.fps.num))
             try demand(adaptor.append(buffer,withPresentationTime:time),writer.error?.localizedDescription ?? "Cannot append frame")
         }
@@ -623,7 +836,30 @@ func encode(_ directory: URL, _ destination: URL, _ codec: String = "h264") asyn
     await writer.finishWriting()
     try demand(writer.status == .completed,writer.error?.localizedDescription ?? "Video export failed")
     try await mixAudio(directory,destination,m,codec)
-    let summary: [String:Any] = ["status":"complete","codec":codec,"frames":m.completedFrames,"transfer":usesSRGB ? "IEC_sRGB" : "ITU_R_709_2"]
+    if profile != "legacy" || highBit {
+        // Verify the published bitstream/container metadata after any audio
+        // remux. Do not claim a profile from requested writer settings alone.
+        let asset=AVURLAsset(url:destination)
+        guard let track=try await asset.loadTracks(withMediaType:.video).first else {throw Failure("Missing encoded video for color verification")}
+        let descriptions=try await track.load(.formatDescriptions)
+        try demand(!descriptions.isEmpty,"Encoded video color metadata unavailable")
+        for description in descriptions {
+            guard let raw=CMFormatDescriptionGetExtensions(description) else {throw Failure("Encoded video color metadata unavailable")}
+            let fields=raw as NSDictionary
+            try demand(fields[kCMFormatDescriptionExtension_ColorPrimaries] as? String == primaries &&
+                fields[kCMFormatDescriptionExtension_TransferFunction] as? String == transfer &&
+                fields[kCMFormatDescriptionExtension_YCbCrMatrix] as? String == matrix,
+                "Encoded video did not preserve the selected color profile")
+            if hdr{
+                guard let atoms=fields[kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms] as? NSDictionary,let bytes=atoms["hvcC"] as? Data,bytes.count>=23 else{throw Failure("Cannot verify encoded HDR Main10 decoder configuration")}
+                let h=Array(bytes.prefix(23))
+                try demand(h[0]==1&&(h[1]&31)==2&&(h[16]&3)==1&&(h[17]&7)==2&&(h[18]&7)==2,"Native HDR file is not verified 10-bit HEVC Main10 4:2:0")
+            }
+        }
+    }
+    var summary: [String:Any] = ["status":"complete","codec":codec,"frames":m.completedFrames,"transfer":usesSRGB ? "IEC_sRGB" : "ITU_R_709_2"]
+    if highBit{summary["movieIntermediateDepth"]=16};if profile=="display-p3"{summary["primaries"]="P3-D65"}
+    if hdr{summary["transfer"]=hlg ? "HLG":"PQ";summary["primaries"]="BT.2020";summary["movieIntermediateDepth"]=32;summary["hdrReferenceWhiteNits"]=203;summary["hdrSignalPeakNits"]=hlg ? 1000:10000}
     print(String(data:try JSONSerialization.data(withJSONObject:summary,options:[.sortedKeys]),encoding:.utf8)!)
 }
 
@@ -1517,6 +1753,7 @@ final class CachedVideoDecoder {
         let primariesCodes: [String: Int] = [
             kCVImageBufferColorPrimaries_ITU_R_709_2 as String: 1,
             kCVImageBufferColorPrimaries_ITU_R_2020 as String: 2,
+            kCVImageBufferColorPrimaries_P3_D65 as String: 3,
         ]
         let primaries = primariesName.map { primariesCodes[$0] ?? 7 } ?? 0
         let chromaName = attachment(kCVImageBufferChromaLocationTopFieldKey)
@@ -1631,6 +1868,7 @@ final class CachedVideoDecoder {
         let primariesCodes: [String: Int] = [
             kCVImageBufferColorPrimaries_ITU_R_709_2 as String: 1,
             kCVImageBufferColorPrimaries_ITU_R_2020 as String: 2,
+            kCVImageBufferColorPrimaries_P3_D65 as String: 3,
         ]
         let primaries = primariesName.map { primariesCodes[$0] ?? 7 } ?? 0
         let chromaName = attachment(kCVImageBufferChromaLocationTopFieldKey)
@@ -2063,6 +2301,9 @@ func audioSources(_ document:[String:Any],_ composition:String?,_ chain:[([Strin
         if let fades=(document["extensions"] as? [String:Any])?["org.aetherflow.audio-fades.v1"] as? [String:[Double]],let id=layer["id"] as? String,let fade=fades[id]{layer["_sequenceFadeOut"]=fade}
         if let allowed=allowed,!allowed.contains(layer["id"] as? String ?? ""){continue}
         guard layer["visible"] as? Bool != false,let source=layer["source"] as? String else{continue}
+        // Retime audio is explicitly muted until a native pitch/rate/reverse
+        // implementation is qualified. Applies equally to preview and export.
+        if (layer["tracks"] as? [[String:Any]] ?? []).contains(where:{$0["property"] as? String=="sourceTime"}) {continue}
         let timing=layer["timing"] as? [String:Any] ?? [:]
         let sourceOffset=offset+seconds(timing["start"])
         let first=max(begin,offset+seconds(timing["inPoint"]),sourceOffset)
@@ -2154,9 +2395,9 @@ func mixAudio(_ directory:URL,_ video:URL,_ manifest:Manifest,_ codec:String) as
     defer { try? FileManager.default.removeItem(at: output) }
     let preset: String
     switch codec {
-    case "hevc": preset = AVAssetExportPresetHEVCHighestQuality
-    case "prores422": preset = AVAssetExportPresetAppleProRes422LPCM
-    case "prores4444": preset = AVAssetExportPresetAppleProRes4444LPCM
+    case "hevc", "hevc-pq", "hevc-hlg": preset = AVAssetExportPresetHEVCHighestQuality
+    case "prores422", "prores422-high": preset = AVAssetExportPresetAppleProRes422LPCM
+    case "prores4444", "prores4444-high": preset = AVAssetExportPresetAppleProRes4444LPCM
     default: preset = AVAssetExportPresetHighestQuality
     }
     guard let exporter = AVAssetExportSession(asset: composition, presetName: preset) else {
@@ -2211,19 +2452,126 @@ func speechAudio(_ url:URL,_ start:Int64,_ end:Int64) async throws {
 func projectOrigin(_ url:URL) async throws {
     let asset=AVURLAsset(url:url)
     let metadata=try await asset.load(.metadata)
+    var legacy:Data?=nil
+    var xml:Data?=nil
     for item in metadata.prefix(256) {
-        if let text=try await item.load(.stringValue),text.utf8.count<=8192,let data=text.data(using:.utf8),let object=try? JSONSerialization.jsonObject(with:data) as? [String:Any],object["format"] as? String == "aetherflow.render-origin" {
-            FileHandle.standardOutput.write(data);return
+        guard let text=try? await item.load(.stringValue),text.utf8.count<=32768,let data=text.data(using:.utf8) else {continue}
+        if text.hasPrefix("<x:xmpmeta") && text.contains("urn:aetherflow:render-origin:2") {
+            try demand(xml == nil || xml == data,"Conflicting render XML metadata")
+            xml=data
+        } else if data.count<=8192,let object=try? JSONSerialization.jsonObject(with:data) as? [String:Any],object["format"] as? String == "aetherflow.render-origin" {
+            try demand(legacy == nil || legacy == data,"Conflicting legacy render metadata")
+            legacy=data
         }
     }
+    if let data=xml ?? legacy {FileHandle.standardOutput.write(data);return}
     throw Failure("No AetherFlow project link in this movie")
 }
+// Explicit local microphone capture, bounded at 60 seconds. No speech
+// transcription, network or microphone access in any other helper command.
+private final class DictationPCM: @unchecked Sendable {
+    private let lock=NSLock()
+    private var pending=[Int16](), envelope=[Float]()
+    private var phase=0.0, sum=0.0, count=0
+    private(set) var total=0
+    func ingest(_ values:[Float],_ rate:Double) {
+        lock.lock();defer{lock.unlock()}
+        guard rate>=16000 && rate<=192000 && total<960000 else{return}
+        for v in values {
+            let sample=Double(v.isFinite ? max(-1,min(1,v)) : 0)
+            sum+=sample;count+=1;phase+=16000
+            if phase>=rate {
+                phase-=rate
+                let out=Int16(max(-32767,min(32767,(sum/Double(count)*32767).rounded())))
+                sum=0;count=0;pending.append(out);total+=1
+                if total % 100 == 0 {
+                    let range=pending.suffix(100);envelope.append(Float(range.map{abs(Int($0))}.max() ?? 0)/32767)
+                    if envelope.count>32{envelope.removeFirst(envelope.count-32)}
+                }
+                if total>=960000{break}
+            }
+        }
+    }
+    func snapshot(_ final:Bool)->([Float],[Int16],Int) {
+        lock.lock();defer{lock.unlock()}
+        let level=Array(envelope.suffix(24))
+        let quiet=level.suffix(16).allSatisfy{$0<0.018}
+        let ready=final || pending.count>=288000 || (pending.count>=144000 && quiet)
+        var chunk=[Int16]()
+        if ready && pending.count>=16 {let n=(pending.count/16)*16;chunk=Array(pending.prefix(n));pending.removeFirst(n)}
+        return(level,chunk,total)
+    }
+}
+private func dictationWave(_ pcm:[Int16],_ path:URL)throws {
+    try demand(!pcm.isEmpty && pcm.count<=960000,"Invalid dictation PCM chunk")
+    var data=Data()
+    func ascii(_ s:String){data.append(contentsOf:s.utf8)}
+    func u16(_ n:UInt16){var x=n.littleEndian;withUnsafeBytes(of:&x){data.append(contentsOf:$0)}}
+    func u32(_ n:UInt32){var x=n.littleEndian;withUnsafeBytes(of:&x){data.append(contentsOf:$0)}}
+    ascii("RIFF");u32(UInt32(36+pcm.count*2));ascii("WAVEfmt ");u32(16);u16(1);u16(1)
+    u32(16000);u32(32000);u16(2);u16(16);ascii("data");u32(UInt32(pcm.count*2))
+    for n in pcm{u16(UInt16(bitPattern:n))}
+    try data.write(to:path,options:.atomic)
+}
+private func dictationEvent(_ value:[String:Any])throws {
+    var b=try JSONSerialization.data(withJSONObject:value,options:[]);b.append(10);FileHandle.standardOutput.write(b)
+}
+private final class DictationStop: @unchecked Sendable {
+    private let lock=NSLock();private var value=false
+    func stop(){lock.lock();value=true;lock.unlock()}
+    func stopped()->Bool{lock.lock();defer{lock.unlock()};return value}
+}
+func recordDictation(_ output:URL) async throws {
+    guard await AVCaptureDevice.requestAccess(for:.audio) else{throw Failure("Microphone access was not granted.")}
+    let engine=AVAudioEngine(),input=engine.inputNode,format=input.outputFormat(forBus:0)
+    try demand(format.channelCount>0 && format.sampleRate>=16000 && format.sampleRate<=192000,"Unsupported microphone input format")
+    let pcm=DictationPCM(),stop=DictationStop()
+    input.installTap(onBus:0,bufferSize:1024,format:format){buffer,_ in
+        guard let channels=buffer.floatChannelData else{return}
+        let n=Int(buffer.frameLength),c=Int(buffer.format.channelCount)
+        guard n<=65536 && c>0 && c<=16 else{return}
+        var mono=[Float](repeating:0,count:n)
+        for channel in 0..<c{for i in 0..<n{mono[i]+=channels[channel][i]/Float(c)}}
+        pcm.ingest(mono,buffer.format.sampleRate)
+    }
+    defer{input.removeTap(onBus:0);engine.stop()}
+    try engine.start()
+    DispatchQueue.global(qos:.utility).async { _=readLine();stop.stop() }
+    try dictationEvent(["state":"ready"])
+    let clock=ContinuousClock();let start=clock.now
+    var index=0,duration=0
+    func emit(_ chunk:[Int16])throws{
+        guard !chunk.isEmpty else{return}
+        try demand(index<64,"Too many dictation chunks")
+        let ms=chunk.count/16
+        let path=output.deletingLastPathComponent().appendingPathComponent("chunk-\(index).wav")
+        try dictationWave(chunk,path);try dictationEvent(["state":"chunk","index":index,"duration_ms":ms,"silent":chunk.allSatisfy{abs(Int($0))<=2}]);duration+=ms;index+=1
+    }
+    while !stop.stopped() && clock.now-start < .seconds(60) {
+        let (wave,chunk,total)=pcm.snapshot(false)
+        try dictationEvent(["state":"waveform","values":wave]);try emit(chunk)
+        if total>=960000{break}
+        try await Task.sleep(nanoseconds:100_000_000)
+    }
+    engine.stop();let (_,last,_)=pcm.snapshot(true);try emit(last)
+    try demand(duration>0 && duration<=60000,"No microphone input captured")
+    try dictationEvent(["state":"finished","duration_ms":duration,"chunks":index])
+}
+func dictationPCMSelfTest(_ output:URL)throws {
+    let pcm=DictationPCM();pcm.ingest([Float](repeating:0,count:4800),48000)
+    let (silence,_,_)=pcm.snapshot(false);try demand(!silence.isEmpty&&silence.allSatisfy{$0==0},"Silence waveform failed")
+    pcm.ingest((0..<48000).map{Float(sin(Double($0)*0.1))*0.5},48000)
+    let (levels,chunk,total)=pcm.snapshot(true)
+    try demand(total==17600 && chunk.count==17600 && levels.contains{$0>0.3},"Synthetic PCM waveform or sample count mismatch")
+    try dictationWave(chunk,output)
+}
+
 @main struct Main {
     static func main() async {
         do {
             let a=CommandLine.arguments
             try demand(a.count>=2,"afs-movie: encode, inspect, probe, frame or play")
-            if a[1] == "encode" && (a.count==4 || a.count==5) {try await encode(URL(fileURLWithPath:a[2]),URL(fileURLWithPath:a[3]),a.count==5 ? a[4] : "h264")}
+            if a[1] == "encode" && (4...6).contains(a.count) {try await encode(URL(fileURLWithPath:a[2]),URL(fileURLWithPath:a[3]),a.count>=5 ? a[4] : "h264",a.count==6 ? a[5] : "legacy")}
             else if a[1] == "pixel-probe" && a.count==6 {try moviePixelProbe(URL(fileURLWithPath:a[2]),URL(fileURLWithPath:a[3]),a[4],a[5])}
             else if a[1] == "artwork" && a.count==4 {try artwork(URL(fileURLWithPath:a[2]),URL(fileURLWithPath:a[3]))}
             else if a[1] == "artwork-premul-pixels" && a.count==3 {try artworkPremultipliedPixels(URL(fileURLWithPath:a[2]))}
@@ -2237,6 +2585,8 @@ func projectOrigin(_ url:URL) async throws {
             else if a[1] == "inspect" && a.count==4 {try await inspect(URL(fileURLWithPath:a[2]),URL(fileURLWithPath:a[3]))}
             else if a[1] == "inspect-samples" && a.count==5 {try await inspectSamples(URL(fileURLWithPath:a[2]),URL(fileURLWithPath:a[3]),a[4])}
             else if a[1] == "inspect-audio" && a.count==4 {try await inspectAudio(URL(fileURLWithPath:a[2]),URL(fileURLWithPath:a[3]))}
+            else if a[1] == "record-dictation" && a.count==3 {try await recordDictation(URL(fileURLWithPath:a[2]))}
+            else if a[1] == "dictation-pcm-self-test" && a.count==3 {try dictationPCMSelfTest(URL(fileURLWithPath:a[2]))}
             else if a[1] == "speech-pcm" && a.count==5,let start=Int64(a[3]),let end=Int64(a[4]) {try await speechAudio(URL(fileURLWithPath:a[2]),start,end)}
             else if a[1] == "audio-plan" && a.count==3 {
                 let doc=try sourceDocument(URL(fileURLWithPath:a[2]))

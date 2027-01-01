@@ -10,13 +10,16 @@ use crate::{
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use wgpu::util::DeviceExt;
 
-const DISPLAY_WGSL: &str = r#"
+use crate::color_finishing::{ProofView,ToneMapping};
+
+const DISPLAY_WGSL: &str = concat!(include_str!("color_finishing.wgsl"), r#"
 struct Params {
     dims: vec4<u32>, // output width, height, mode, checker tile size
     source_dims: vec4<u32>,
     background: vec4<f32>,
     viewport: vec4<f32>, // source origin x/y, output pixels per source pixel, enabled
     checker: vec4<f32>, // composition origin x/y, output pixels per source pixel, enabled
+    tone: vec4<f32>,
 }
 @group(0) @binding(0) var source: texture_2d<f32>;
 @group(0) @binding(1) var<uniform> params: Params;
@@ -121,6 +124,14 @@ fn fs_main(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
         src = vec4<f32>(0.0);
     }
     let alpha = clamp(src.a, 0.0, 1.0);
+    // Display-only channel inspection. RGB solos use straight source values,
+    // Alpha is the exact numerical coverage encoded into a visible gray.
+    if params.dims.z == 16u {return vec4<f32>(vec3<f32>(alpha),1.0);}
+    if params.dims.z >= 12u && params.dims.z <= 15u {
+        if params.dims.z == 15u {return vec4<f32>(srgb_to_linear(vec3<f32>(alpha)),1.0);}
+        let straight=select(vec3<f32>(0.0), src.rgb/max(alpha,1e-20),alpha>0.0);
+        return vec4<f32>(vec3<f32>(clamp(straight[params.dims.z-12u],0.0,1.0)),1.0);
+    }
     if params.dims.z >= 7u {
         if params.dims.z == 7u {
             let straight = select(vec3<f32>(0.0), src.rgb / max(alpha, 1e-20), alpha > 0.0);
@@ -151,6 +162,10 @@ fn fs_main(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
             );
             return vec4<f32>(srgb_to_linear(clamp(overlaid, vec3<f32>(0.0), vec3<f32>(1.0)) * alpha), alpha);
         }
+        if params.dims.z == 17u {
+            let amount=mask*alpha;
+            return vec4<f32>(srgb_to_linear(source_gamma*amount),amount);
+        }
         let checker = vec2<u32>(gid);
         let bg = select(110.0 / 255.0, 70.0 / 255.0, ((checker.x / 12u + checker.y / 12u) % 2u) == 0u);
         let amount = mask * alpha;
@@ -165,7 +180,17 @@ fn fs_main(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
         let straight = select(vec3<f32>(0.0), src.rgb / max(alpha, 1e-20), alpha > 0.0);
         // Match egui's unmultiplied ColorImage upload: texture RGB is
         // premultiplied in gamma space before the native texture is sampled.
-        let gamma_premultiplied = linear_to_srgb(clamp(straight, vec3<f32>(0.0), vec3<f32>(1.0))) * alpha;
+        var adjusted = straight;
+        let proof = u32(params.background.w);
+        if params.tone.z>0.0 {
+            adjusted=sdr_tone_rgb(adjusted,params.tone);
+            if !all(vec3<bool>(finite_scalar(adjusted.r),finite_scalar(adjusted.g),finite_scalar(adjusted.b))){
+                atomicOr(&validation[0],1u);return vec4<f32>(0.0);
+            }
+        }
+        if params.tone.w>0.0 {adjusted=soft_proof_rgb_gamut(adjusted,proof);}
+        else if proof!=0u {adjusted=soft_proof_rgb(adjusted,proof);}
+        let gamma_premultiplied = linear_to_srgb(clamp(adjusted, vec3<f32>(0.0), vec3<f32>(1.0))) * alpha;
         return vec4<f32>(srgb_to_linear(gamma_premultiplied), alpha);
     }
     var bg = params.background.rgb;
@@ -184,10 +209,27 @@ fn fs_main(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
             bg = vec3<f32>(0.18);
         }
     }
-    let linear = src.rgb + bg * (1.0 - alpha);
+    let proof = u32(params.background.w);
+    // For soft proof, transform the actual straight composition color before
+    // compositing the UI checker. The sRGB attachment encodes exactly once.
+    var shown = src.rgb;
+    if proof != 0u || params.tone.z>0.0 {
+        var straight = select(vec3<f32>(0.0), src.rgb / max(alpha,1e-20), alpha > 0.0);
+        if params.tone.z>0.0 {
+            straight=sdr_tone_rgb(straight,params.tone);
+            if !all(vec3<bool>(finite_scalar(straight.r),finite_scalar(straight.g),finite_scalar(straight.b))){
+                atomicOr(&validation[0],1u);return vec4<f32>(0.0);
+            }
+        }
+        if params.tone.w>0.0 {straight=soft_proof_rgb_gamut(straight,proof);}
+        else if proof!=0u {straight=soft_proof_rgb(straight,proof);}
+        else if params.tone.z>0.0 {straight=clamp(straight,vec3<f32>(0.0),vec3<f32>(1.0));}
+        shown=straight*alpha;
+    }
+    let linear = shown + bg * (1.0 - alpha);
     return vec4<f32>(clamp(linear, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
 }
-"#;
+"#);
 
 struct Pipeline {
     device_id: usize,
@@ -217,6 +259,13 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let pixel = gid.y * params.dims.x + gid.x;
     let channels = params.dims.z;
     let base = pixel * channels;
+    if channels == 1u {
+        // Display-only soft amber tint. Never used as a matte sample.
+        let a = (byte_at(base) * 104u + 127u) / 255u;
+        textureStore(output, vec2<i32>(gid.xy), vec4<f32>(
+            f32(a), f32(premultiply(170u, a)), f32(premultiply(24u, a)), f32(a)) / 255.0);
+        return;
+    }
     let r = byte_at(base);
     let g = byte_at(base + 1u);
     let b = byte_at(base + 2u);
@@ -273,8 +322,29 @@ pub fn prepare_static_ui_rgba8(
     channels: u32,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<GpuDisplayTexture> {
+    if !matches!(channels, 3 | 4) {
+        return Err(error("INVALID_VALUE", "gpu-display.static-ui", "expected RGB8 or RGBA8"));
+    }
+    prepare_ui_pixels(source_bytes, width, height, channels, true, cancelled)
+}
+
+/// Overlay for the exact current Roto Brush gesture only. The receiving
+/// renderer uses the shared wgpu queue, so sampling follows this submission.
+pub(crate) fn prepare_provisional_roto_overlay(
+    selection8: &[u8], width: u32, height: u32, cancelled: &dyn Fn() -> bool,
+) -> Result<GpuDisplayTexture> {
+    if width > 512 || height > 512 {
+        return Err(error("LIMIT_EXCEEDED", "gpu-display.roto-provisional", "preview exceeds bounds"));
+    }
+    prepare_ui_pixels(selection8, width, height, 1, false, cancelled)
+}
+
+fn prepare_ui_pixels(
+    source_bytes: &[u8], width: u32, height: u32, channels: u32,
+    wait_for_completion: bool, cancelled: &dyn Fn() -> bool,
+) -> Result<GpuDisplayTexture> {
     const MAX_PIXELS: u64 = 2_000_000;
-    if width == 0 || height == 0 || !matches!(channels, 3 | 4) {
+    if width == 0 || height == 0 || !matches!(channels, 1 | 3 | 4) {
         return Err(error(
             "INVALID_VALUE",
             "gpu-display.static-ui",
@@ -548,6 +618,9 @@ pub fn prepare_static_ui_rgba8(
     }
     let submission = context.queue.submit([encoder.finish()]);
     reservation.track_submission(&submission);
+    if !wait_for_completion {
+        return Ok(GpuDisplayTexture { texture, view, _logical_texture: logical_texture, width, height });
+    }
     let (done_sender, done_receiver) = std::sync::mpsc::sync_channel(1);
     context.queue.on_submitted_work_done(move || {
         let _ = done_sender.send(());
@@ -623,12 +696,15 @@ pub fn prepare(
     prepare_internal(
         frame,
         GpuDisplayPreparation {
+            proof: ProofView::Legacy,
+            tone:ToneMapping::default(),
             extent: [frame.width(), frame.height()],
             project_background_linear,
             preserve_alpha: false,
             viewport: None,
             checker: None,
             roto: None,
+            channel:DisplayChannel::Rgb,
             cancelled,
         },
     )
@@ -646,15 +722,30 @@ pub fn prepare_canvas_sized(
     prepare_internal(
         frame,
         GpuDisplayPreparation {
+            proof: ProofView::Legacy,
+            tone:ToneMapping::default(),
             extent: [width, height],
             project_background_linear: None,
             preserve_alpha: true,
             viewport: None,
             checker: None,
             roto: None,
+            channel:DisplayChannel::Rgb,
             cancelled,
         },
     )
+}
+
+/// Studio presentation texture keeps alpha so the canvas paints a stable
+/// screen-space transparency backdrop independent of render resolution.
+pub fn prepare_viewer_sized_with_tone(
+    frame:&GpuFrame,width:u32,height:u32,proof:ProofView,tone:ToneMapping,
+    cancelled:&dyn Fn()->bool,
+)->Result<GpuDisplayTexture>{
+    prepare_internal(frame,GpuDisplayPreparation {
+        proof,tone,extent:[width,height],project_background_linear:None,preserve_alpha:true,
+        viewport:None,checker:None,roto:None,channel:DisplayChannel::Rgb,cancelled,
+    })
 }
 
 /// Prepare a reduced-resolution Studio preview while retaining the opaque
@@ -668,18 +759,26 @@ pub fn prepare_sized(
     project_background_linear: Option<[f32; 3]>,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<GpuDisplayTexture> {
-    prepare_internal(
-        frame,
-        GpuDisplayPreparation {
-            extent: [width, height],
-            project_background_linear,
-            preserve_alpha: false,
-            viewport: None,
-            checker: None,
-            roto: None,
-            cancelled,
-        },
-    )
+    prepare_sized_with_proof(frame,width,height,project_background_linear,ProofView::Legacy,cancelled)
+}
+pub fn prepare_sized_with_proof(
+    frame: &GpuFrame,
+    width: u32,
+    height: u32,
+    project_background_linear: Option<[f32; 3]>,
+    proof: ProofView,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<GpuDisplayTexture> {
+    prepare_sized_with_tone(frame,width,height,project_background_linear,proof,ToneMapping::default(),cancelled)
+}
+pub fn prepare_sized_with_tone(
+    frame:&GpuFrame,width:u32,height:u32,project_background_linear:Option<[f32;3]>,
+    proof:ProofView,tone:ToneMapping,cancelled:&dyn Fn()->bool
+)->Result<GpuDisplayTexture>{
+    prepare_internal(frame,GpuDisplayPreparation {
+        proof,tone,extent:[width,height],project_background_linear,preserve_alpha:false,
+        viewport:None,checker:None,roto:None,channel:DisplayChannel::Rgb,cancelled,
+    })
 }
 
 /// Crop a resident frame into a viewport and composite it over the project
@@ -697,12 +796,15 @@ pub fn prepare_viewport(
     prepare_internal(
         frame,
         GpuDisplayPreparation {
+            proof: ProofView::Legacy,
+            tone:ToneMapping::default(),
             extent: [width, height],
             project_background_linear,
             preserve_alpha: false,
             viewport: Some([origin[0], origin[1], pixels_per_source_pixel]),
             checker: None,
             roto: None,
+            channel:DisplayChannel::Rgb,
             cancelled,
         },
     )
@@ -717,22 +819,26 @@ pub fn prepare_viewport_frame(
     project_background_linear: Option<[f32; 3]>,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<GpuDisplayTexture> {
-    prepare_internal(
-        frame,
-        GpuDisplayPreparation {
-            extent: [frame.width(), frame.height()],
-            project_background_linear,
-            preserve_alpha: false,
-            viewport: None,
-            checker: Some([
-                composition_origin[0],
-                composition_origin[1],
-                pixels_per_source_pixel,
-            ]),
-            roto: None,
-            cancelled,
-        },
-    )
+    prepare_viewport_frame_with_proof(frame,composition_origin,pixels_per_source_pixel,project_background_linear,ProofView::Legacy,cancelled)
+}
+pub fn prepare_viewport_frame_with_proof(
+    frame: &GpuFrame,
+    composition_origin: [f32; 2],
+    pixels_per_source_pixel: f32,
+    project_background_linear: Option<[f32; 3]>,
+    proof: ProofView,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<GpuDisplayTexture> {
+    prepare_viewport_frame_with_tone(frame,composition_origin,pixels_per_source_pixel,project_background_linear,proof,ToneMapping::default(),cancelled)
+}
+pub fn prepare_viewport_frame_with_tone(
+    frame:&GpuFrame,composition_origin:[f32;2],pixels_per_source_pixel:f32,project_background_linear:Option<[f32;3]>,
+    proof:ProofView,tone:ToneMapping,cancelled:&dyn Fn()->bool
+)->Result<GpuDisplayTexture>{
+    prepare_internal(frame,GpuDisplayPreparation {
+        proof,tone,extent:[frame.width(),frame.height()],project_background_linear,preserve_alpha:false,
+        viewport:None,checker:Some([composition_origin[0],composition_origin[1],pixels_per_source_pixel]),roto:None,channel:DisplayChannel::Rgb,cancelled,
+    })
 }
 
 /// Render the Roto Brush source/selection/segmentation/alpha/composite views
@@ -754,12 +860,15 @@ pub fn prepare_roto(
     prepare_internal(
         frame,
         GpuDisplayPreparation {
+            proof: ProofView::Legacy,
+            tone:ToneMapping::default(),
             extent: [frame.width(), frame.height()],
             project_background_linear: None,
             preserve_alpha: false,
             viewport: None,
             checker: None,
             roto: Some((matte.map(RotoMatteSource::Cpu), view)),
+            channel:DisplayChannel::Rgb,
             cancelled,
         },
     )
@@ -771,6 +880,24 @@ pub fn prepare_roto_resident(
     frame: &GpuFrame,
     matte: Option<&crate::gpu_roto_matte::GpuRotoMatte>,
     view: u8,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<GpuDisplayTexture> {
+    prepare_roto_resident_mode(frame,matte,view,false,cancelled)
+}
+/// Viewer composite keeps actual matte alpha; diagnostic modes remain unchanged.
+pub fn prepare_roto_resident_viewer(
+    frame: &GpuFrame,
+    matte: Option<&crate::gpu_roto_matte::GpuRotoMatte>,
+    view: u8,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<GpuDisplayTexture> {
+    prepare_roto_resident_mode(frame,matte,view,true,cancelled)
+}
+fn prepare_roto_resident_mode(
+    frame: &GpuFrame,
+    matte: Option<&crate::gpu_roto_matte::GpuRotoMatte>,
+    view: u8,
+    preserve_alpha: bool,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<GpuDisplayTexture> {
     if view > 4 || (view != 0 && matte.is_none()) {
@@ -790,12 +917,15 @@ pub fn prepare_roto_resident(
     prepare_internal(
         frame,
         GpuDisplayPreparation {
+            proof: ProofView::Legacy,
+            tone:ToneMapping::default(),
             extent: [frame.width(), frame.height()],
             project_background_linear: None,
-            preserve_alpha: false,
+            preserve_alpha,
             viewport: None,
             checker: None,
             roto: Some((matte.map(RotoMatteSource::Gpu), view)),
+            channel:DisplayChannel::Rgb,
             cancelled,
         },
     )
@@ -806,13 +936,22 @@ enum RotoMatteSource<'a> {
     Gpu(&'a crate::gpu_roto_matte::GpuRotoMatte),
 }
 
+#[derive(Clone,Copy,Debug,Default,PartialEq,Eq)]
+pub enum DisplayChannel { #[default] Rgb, Red, Green, Blue, Alpha }
+impl DisplayChannel {pub fn label(self)->&'static str{match self{Self::Rgb=>"RGB",Self::Red=>"Red",Self::Green=>"Green",Self::Blue=>"Blue",Self::Alpha=>"Alpha"}}}
+pub fn prepare_canvas_channel(frame:&GpuFrame,width:u32,height:u32,channel:DisplayChannel,cancelled:&dyn Fn()->bool)->Result<GpuDisplayTexture>{
+    prepare_internal(frame,GpuDisplayPreparation{proof:ProofView::Legacy,tone:ToneMapping::default(),extent:[width,height],project_background_linear:None,preserve_alpha:true,viewport:None,checker:None,roto:None,channel,cancelled})
+}
 struct GpuDisplayPreparation<'a> {
+    proof: ProofView,
+    tone:ToneMapping,
     extent: [u32; 2],
     project_background_linear: Option<[f32; 3]>,
     preserve_alpha: bool,
     viewport: Option<[f32; 3]>,
     checker: Option<[f32; 3]>,
     roto: Option<(Option<RotoMatteSource<'a>>, u8)>,
+    channel: DisplayChannel,
     cancelled: &'a dyn Fn() -> bool,
 }
 
@@ -841,14 +980,17 @@ fn prepare_internal(
     preparation: GpuDisplayPreparation<'_>,
 ) -> Result<GpuDisplayTexture> {
     let GpuDisplayPreparation {
+        proof,tone,
         extent: [width, height],
         project_background_linear,
         preserve_alpha,
         viewport,
         checker,
         roto,
+        channel,
         cancelled,
     } = preparation;
+    if !tone.valid(){return Err(error("INVALID_TONE_MAPPING","gpu-display","Invalid SDR exposure"));}
     if !frame.role().is_color() && !preserve_alpha {
         return Err(error(
             "INVALID_IMAGE",
@@ -937,7 +1079,7 @@ fn prepare_internal(
             "background components must be finite",
         ));
     }
-    let mut bytes = Vec::with_capacity(80);
+    let mut bytes = Vec::with_capacity(96);
     let matte_source = roto.as_ref().and_then(|(matte, _)| matte.as_ref());
     let (matte_width, matte_height, matte_texture, mut mask_reservation) = match matte_source {
         Some(RotoMatteSource::Cpu(matte)) => {
@@ -1066,8 +1208,10 @@ fn prepare_internal(
         1 => 10,
         2 => 8,
         3 => 9,
+        _ if preserve_alpha => 17,
         _ => 11,
     });
+    let mode=match channel{DisplayChannel::Rgb=>mode,DisplayChannel::Red=>12,DisplayChannel::Green=>13,DisplayChannel::Blue=>14,DisplayChannel::Alpha=>if frame.role().is_color(){15}else{16}};
     for value in [
         width,
         height,
@@ -1080,7 +1224,7 @@ fn prepare_internal(
     ] {
         bytes.extend_from_slice(&value.to_le_bytes());
     }
-    for value in [background[0], background[1], background[2], 1.0] {
+    for value in [background[0], background[1], background[2], proof.code() as f32] {
         bytes.extend_from_slice(&value.to_le_bytes());
     }
     let viewport = viewport.unwrap_or([0.0, 0.0, 1.0]);
@@ -1117,6 +1261,7 @@ fn prepare_internal(
     ] {
         bytes.extend_from_slice(&value.to_le_bytes());
     }
+    for v in tone.uniform(){bytes.extend_from_slice(&v.to_le_bytes());}
     let uniform = context
         .device
         .create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -1292,7 +1437,7 @@ fn pipeline(
                         ty: wgpu::BindingType::Buffer {
                             ty: wgpu::BufferBindingType::Uniform,
                             has_dynamic_offset: false,
-                            min_binding_size: std::num::NonZeroU64::new(80),
+                            min_binding_size: std::num::NonZeroU64::new(96),
                         },
                         count: None,
                     },
@@ -1459,6 +1604,21 @@ mod tests {
         drop(mapped);
         buffer.unmap();
         out
+    }
+
+    #[test]
+    #[ignore = "requires a native Metal or DX12 GPU"]
+    fn provisional_roto_overlay_uses_exact_seed_samples_and_refuses_invalid_inputs() {
+        let context = crate::gpu_context::shared().unwrap();
+        let output = super::prepare_provisional_roto_overlay(&[0, 128, 255], 3, 1, &|| false)
+            .expect("submit standalone native preview");
+        // Independent expected premultiplied amber tint and transparent outside;
+        // an odd extent also checks packed upload bounds.
+        assert_eq!(read_display_rgba8(&context, &output),
+            vec![0, 0, 0, 0, 52, 35, 5, 52, 104, 69, 10, 104]);
+        assert!(super::prepare_provisional_roto_overlay(&[0], 513, 1, &|| false).is_err());
+        assert!(super::prepare_provisional_roto_overlay(&[0], 2, 1, &|| false).is_err());
+        assert!(super::prepare_provisional_roto_overlay(&[0], 1, 1, &|| true).is_err());
     }
 
     // Independent CPU reference. area=true integrates exact source-cell overlap;
@@ -1789,6 +1949,70 @@ mod tests {
         assert!(module.entry_points.iter().any(|entry| {
             entry.name == "fs_main" && entry.stage == wgpu::naga::ShaderStage::Fragment
         }));
+    }
+
+    #[test]
+    #[ignore = "native GPU alpha display fixture; run only with exclusive GPU lease"]
+    fn viewer_display_alpha_exact_native_full_half_and_soft_proof(){
+        let image=crate::render::Image{role:crate::render::ImageRole::Color,width:2,height:2,
+            time:crate::document::Time::new(0,1).unwrap(),pixels:vec![[0.2,0.1,0.05,0.5],[0.0,0.0,0.0,0.0],[0.5,0.4,0.3,1.0],[0.2,0.1,0.05,0.5]]};
+        let frame=crate::gpu_frame::GpuFrame::upload_image(&image,32,true).unwrap();
+        for (w,h) in [(2,2),(1,1)]{
+            let old=super::prepare_canvas_sized(&frame,w,h,&||false).unwrap();
+            let new=super::prepare_viewer_sized_with_tone(&frame,w,h,ProofView::Legacy,ToneMapping::default(),&||false).unwrap();
+            let a=read_display_rgba8(&frame.context(),&old);
+            let b=read_display_rgba8(&frame.context(),&new);
+            assert_eq!(a,b,"default alpha texture matches existing canvas contract");
+            let proof=super::prepare_viewer_sized_with_tone(&frame,w,h,ProofView::DisplayP3,ToneMapping::default(),&||false).unwrap();
+            let c=read_display_rgba8(&frame.context(),&proof);
+            assert_eq!(b.iter().skip(3).step_by(4).collect::<Vec<_>>(),c.iter().skip(3).step_by(4).collect::<Vec<_>>());
+        }
+        assert_eq!(frame.readback_image().unwrap().pixels,image.pixels);
+    }
+
+    #[test]
+    #[ignore = "native GPU Roto viewer alpha; run only with exclusive GPU lease"]
+    fn roto_viewer_composite_preserves_source_times_matte_alpha(){
+        let image=crate::render::Image{role:crate::render::ImageRole::Color,width:1,height:1,time:crate::document::Time::new(0,1).unwrap(),pixels:vec![[0.2,0.1,0.05,0.5]]};
+        let frame=crate::gpu_frame::GpuFrame::upload_image(&image,32,true).unwrap();
+        let matte=crate::gpu_roto_matte::finish_luma16(1,1,&32768u16.to_le_bytes(),&crate::roto::Finish::default(),&||false).unwrap();
+        let legacy=super::prepare_roto_resident(&frame,Some(&matte),4,&||false).unwrap();
+        let viewer=super::prepare_roto_resident_viewer(&frame,Some(&matte),4,&||false).unwrap();
+        assert_eq!(read_display_rgba8(&frame.context(),&legacy)[3],255);
+        assert!(read_display_rgba8(&frame.context(),&viewer)[3].abs_diff(64)<=1);
+        for mode in 1..4{
+            let a=super::prepare_roto_resident(&frame,Some(&matte),mode,&||false).unwrap();
+            let b=super::prepare_roto_resident_viewer(&frame,Some(&matte),mode,&||false).unwrap();
+            assert_eq!(read_display_rgba8(&frame.context(),&a),read_display_rgba8(&frame.context(),&b));
+        }
+        assert_eq!(frame.readback_image().unwrap().pixels,image.pixels);
+    }
+
+    #[test]
+    #[ignore = "real native GPU preview soft proof"]
+    fn native_soft_proof_transforms_straight_color_before_alpha_and_canvas_encoding() {
+        use crate::color_finishing::ProofView;
+        let image=crate::render::Image{role:crate::render::ImageRole::Color,width:2,height:1,
+            time:crate::document::Time::new(0,1).unwrap(),pixels:vec![[0.25,0.1,0.05,0.5],[0.15,1.,0.2,0.5]]};
+        let frame=crate::gpu_frame::GpuFrame::upload_image(&image,32,true).unwrap();
+        let bg=Some([0.2,0.2,0.2]);
+        let old=super::prepare_sized(&frame,2,1,bg,&||false).unwrap();
+        let legacy=super::prepare_sized_with_proof(&frame,2,1,bg,ProofView::Legacy,&||false).unwrap();
+        assert_eq!(read_display_rgba8(&frame.context(),&old),read_display_rgba8(&frame.context(),&legacy));
+        let expected=|a:&[u8],b:&[u8]|{for (x,y) in a.iter().zip(b){assert!(x.abs_diff(*y)<=1,"{a:?} != {b:?}");}};
+        let s=super::prepare_sized_with_proof(&frame,2,1,bg,ProofView::Srgb,&||false).unwrap();
+        let p=super::prepare_sized_with_proof(&frame,2,1,bg,ProofView::DisplayP3,&||false).unwrap();
+        let r=super::prepare_sized_with_proof(&frame,2,1,bg,ProofView::Rec709Gamma24,&||false).unwrap();
+        let srgb=read_display_rgba8(&frame.context(),&s);let p3=read_display_rgba8(&frame.context(),&p);let rec=read_display_rgba8(&frame.context(),&r);
+        expected(&srgb[..4],&[160,124,108,255]);
+        expected(&srgb[4..8],&[137,203,149,255]);
+        expected(&p3[4..8],&[161,203,157,255]);
+        expected(&rec[..4],&[153,114,99,255]);
+        assert_ne!(srgb,p3);assert_ne!(srgb,rec);
+        // Detail/cropped viewer shares the same proof transform.
+        let detail=super::prepare_viewport_frame_with_proof(&frame,[0.,0.],1.,bg,ProofView::DisplayP3,&||false).unwrap();
+        assert_eq!(read_display_rgba8(&frame.context(),&detail),p3);
+        assert_eq!(frame.readback_image().unwrap().pixels,image.pixels,"proof must not modify rendered frame");
     }
 
     #[test]

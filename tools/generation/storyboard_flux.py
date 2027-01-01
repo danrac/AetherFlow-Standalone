@@ -112,7 +112,7 @@ def verify_weights(model_root=WEIGHTS, *, require_framefusion_volume=True):
         if directory.resolve(strict=True) != directory:
             raise ValueError("FLUX component directory must be canonical")
         if require_framefusion_volume and directory.stat().st_dev != VOLUME.stat().st_dev:
-            raise ValueError("FLUX weights must be on FrameFusion_C")
+            raise ValueError("FLUX weights must be on the configured local model library")
         names = {entry.relative_to(model_root).as_posix() for entry in directory.iterdir()}
         if names != {name for name in FILES if name.startswith(component + "/")}:
             raise ValueError(f"FLUX package inventory differs for {component}")
@@ -133,7 +133,7 @@ def verify_weights(model_root=WEIGHTS, *, require_framefusion_volume=True):
 
 def read_batch(path):
     if not path.is_relative_to(ROOT) or path.parent.stat().st_dev != VOLUME.stat().st_dev:
-        raise ValueError("Stage requests on FrameFusion_C")
+        raise ValueError("Stage requests on the configured local model library")
     batch = json.loads(read_file(path, 64 * 1024))
     if not isinstance(batch, dict) or set(batch) != {"boards"}:
         raise ValueError("Expected a list of storyboard panels")

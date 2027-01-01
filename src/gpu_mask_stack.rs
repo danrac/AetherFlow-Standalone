@@ -165,6 +165,7 @@ fn mask_coverage_cache_key(
         key.push(u8::from(entry.inverted));
         key.extend_from_slice(&entry.expansion.to_bits().to_le_bytes());
         key.extend_from_slice(&entry.feather.to_bits().to_le_bytes());
+        key.extend_from_slice(&entry.feather_y.unwrap_or(entry.feather).to_bits().to_le_bytes());
         key.extend_from_slice(&entry.opacity.to_bits().to_le_bytes());
         key.push(match entry.mode {
             MaskCombineMode::Intersect => 0,
@@ -173,6 +174,7 @@ fn mask_coverage_cache_key(
             MaskCombineMode::Difference => 3,
             MaskCombineMode::Lighten => 4,
             MaskCombineMode::Darken => 5,
+            MaskCombineMode::Occlusion => 6,
         });
     }
     (key.len() <= 1024 * 1024).then_some(key)
@@ -225,6 +227,7 @@ fn filtered_mask_cache_key(
     key.push(u8::from(entry.inverted));
     key.extend_from_slice(&entry.expansion.to_bits().to_le_bytes());
     key.extend_from_slice(&entry.feather.to_bits().to_le_bytes());
+        key.extend_from_slice(&entry.feather_y.unwrap_or(entry.feather).to_bits().to_le_bytes());
     (key.len() <= 1024 * 1024).then_some(key)
 }
 
@@ -577,6 +580,15 @@ pub(crate) enum MaskCombineMode {
     Difference,
     Lighten,
     Darken,
+    Occlusion,
+}
+impl MaskCombineMode {
+    pub(crate) fn from_mask(mask:&crate::document::Mask)->Self{
+        match mask.render_mode(){
+            "add"=>Self::Add,"subtract"=>Self::Subtract,"difference"=>Self::Difference,
+            "lighten"=>Self::Lighten,"darken"=>Self::Darken,"occlusion"=>Self::Occlusion,_=>Self::Intersect,
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -585,10 +597,16 @@ pub(crate) struct MaskStackEntry<'a> {
     pub inverted: bool,
     pub expansion: f64,
     pub feather: f64,
+    pub feather_y: Option<f64>,
     pub opacity: f64,
     pub mode: MaskCombineMode,
 }
 
+impl MaskStackEntry<'_> {
+    fn blur_radii(self)->[u32;2] {
+        [self.feather,self.feather_y.unwrap_or(self.feather)].map(|v|(v*2.).round() as u32)
+    }
+}
 fn pipeline(
     context: &GpuContext,
     cache: &'static OnceLock<Mutex<Option<Arc<wgpu::ComputePipeline>>>>,
@@ -1053,7 +1071,8 @@ fn combine_in_place(
     if first {
         for next_byte in 0..=255u32 {
             let next = f64::from(next_byte) / 255.0 * opacity;
-            table_values.push((next.clamp(0.0, 1.0) * 255.0 + 0.5) as u32);
+            let value=if mode==MaskCombineMode::Occlusion{1.-next}else{next};
+            table_values.push((value.clamp(0.0, 1.0) * 255.0 + 0.5) as u32);
         }
     } else {
         for current_byte in 0..=255u32 {
@@ -1063,7 +1082,7 @@ fn combine_in_place(
                 let combined = match mode {
                     MaskCombineMode::Intersect => current * next,
                     MaskCombineMode::Add => current + next - current * next,
-                    MaskCombineMode::Subtract => current * (1.0 - next),
+                    MaskCombineMode::Subtract|MaskCombineMode::Occlusion => current * (1.0 - next),
                     MaskCombineMode::Difference => current + next - 2.0 * current * next,
                     MaskCombineMode::Lighten => current.max(next),
                     MaskCombineMode::Darken => current.min(next),
@@ -1340,7 +1359,42 @@ pub(crate) fn apply_ordered_mask_stack_in_crop(
     crop: [u32; 4],
     cancelled: &dyn Fn() -> bool,
 ) -> Result<GpuFrame> {
+    apply_ordered_mask_stack_in_crop_with_edge(
+        template, outer_shape, layer_size, transform, entries, crop, 0.0, cancelled,
+    )
+}
+
+pub(crate) fn apply_ordered_mask_stack_in_crop_with_edge(
+    template: &GpuFrame,
+    outer_shape: Option<&Shape>,
+    layer_size: [f64; 2],
+    transform: [f64; 6],
+    entries: &[MaskStackEntry<'_>],
+    crop: [u32; 4],
+    edge_feather: f64,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<GpuFrame> {
+    apply_ordered_mask_stack_in_crop_with_source_bounds(template,outer_shape,layer_size,transform,entries,crop,edge_feather,false,cancelled)
+}
+
+pub(crate) fn apply_ordered_mask_stack_in_crop_with_source_bounds(
+    template: &GpuFrame,
+    outer_shape: Option<&Shape>,
+    layer_size: [f64; 2],
+    transform: [f64; 6],
+    entries: &[MaskStackEntry<'_>],
+    crop: [u32; 4],
+    edge_feather: f64,
+    preclipped_source:bool,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<GpuFrame> {
     validate_ordered_mask_stack(outer_shape, layer_size, transform, entries)?;
+    if !edge_feather.is_finite()
+        || !(0.0..=crate::document::SHAPE_EDGE_FEATHER_MAX).contains(&edge_feather)
+        || (edge_feather > 0.0 && outer_shape.is_none())
+    {
+        return Err(fail("shape edge feather outside the supported range or missing native shape"));
+    }
     if crop[0] > crop[2]
         || crop[1] > crop[3]
         || crop[2] > template.width()
@@ -1355,6 +1409,8 @@ pub(crate) fn apply_ordered_mask_stack_in_crop(
             layer_size,
             transform,
             entries,
+            edge_feather,
+            preclipped_source,
             cancelled,
         );
     }
@@ -1378,9 +1434,30 @@ pub(crate) fn apply_ordered_mask_stack_in_crop(
         layer_size,
         crop_transform,
         entries,
+        edge_feather,
+        preclipped_source,
         cancelled,
     )?;
     paste_crop(template, &cropped, crop, cancelled)
+}
+
+fn feather_pages(
+    mut mask: GpuMaskPages,
+    radii: [u32;2],
+    cancelled: &dyn Fn() -> bool,
+) -> Result<GpuMaskPages> {
+    for _ in 0..3 {
+        for (axis,radius) in [PrefixAxis::Horizontal, PrefixAxis::Vertical].into_iter().zip(radii) {
+            if radius==0 {continue;}
+            mask = if mask.prefers_direct_box(axis, radius) {
+                mask.direct_box_blur_stage(axis, radius, cancelled)?
+            } else {
+                let prefix = mask.build_prefix(axis, cancelled)?;
+                mask.box_blur_stage(&prefix, radius, cancelled)?
+            };
+        }
+    }
+    Ok(mask)
 }
 
 fn apply_ordered_mask_stack_full_domain(
@@ -1389,9 +1466,13 @@ fn apply_ordered_mask_stack_full_domain(
     layer_size: [f64; 2],
     transform: [f64; 6],
     entries: &[MaskStackEntry<'_>],
+    edge_feather: f64,
+    preclipped_source:bool,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<GpuFrame> {
-    let required_radius = validate_ordered_mask_stack(outer_shape, layer_size, transform, entries)?;
+    let blur_radius = (edge_feather * 2.0).round() as u32;
+    let required_radius = validate_ordered_mask_stack(outer_shape, layer_size, transform, entries)?
+        .max(blur_radius);
     if template.role() != crate::render::ImageRole::Color {
         return Err(fail("mask pages require a color frame template"));
     }
@@ -1405,7 +1486,12 @@ fn apply_ordered_mask_stack_full_domain(
     };
     let cache_generation = MASK_COVERAGE_CACHE_GENERATION.load(Ordering::Acquire);
     let filtered_cache_generation = FILTERED_MASK_CACHE_GENERATION.load(Ordering::Acquire);
-    let cache_key = mask_coverage_cache_key(template, outer_shape, layer_size, transform, entries);
+    let cache_key = mask_coverage_cache_key(template, outer_shape, layer_size, transform, entries)
+        .map(|mut key| {
+            if blur_radius > 0 { key.extend_from_slice(&blur_radius.to_le_bytes()); }
+            if preclipped_source { key.extend_from_slice(b"preclipped-source"); }
+            key
+        });
     if let Some(key) = cache_key.as_deref() {
         if let Some(coverage) = cached_mask_coverage(key, &template.context(), cache_generation) {
             if MASK_COVERAGE_CACHE_GENERATION.load(Ordering::Acquire) == cache_generation {
@@ -1424,16 +1510,18 @@ fn apply_ordered_mask_stack_full_domain(
             "render canceled",
         ));
     }
+    // A rendered dynamic glyph source already contains its own native
+    // alpha and extent. Do not apply a second AA rectangle to glyph edges.
     let full_domain_bounds = outer_shape.is_none()
-        && axis_aligned_layer_bounds_cover_output(
+        && (preclipped_source || axis_aligned_layer_bounds_cover_output(
             [template.width(), template.height()],
             layer_size,
             transform,
-        );
+        ));
     if full_domain_bounds && entries.is_empty() {
         return Ok(template.clone());
     }
-    let shape_pages = if full_domain_bounds {
+    let mut shape_pages = if full_domain_bounds {
         None
     } else {
         let shape = outer_shape.unwrap_or(&bounds);
@@ -1462,6 +1550,10 @@ fn apply_ordered_mask_stack_full_domain(
             false,
             cancelled,
         )?;
+    }
+    if blur_radius > 0 {
+        let shape = shape_pages.take().expect("validated feather shape");
+        shape_pages = Some(feather_pages(shape, [blur_radius;2], cancelled)?);
     }
     let accumulator = if entries.is_empty() {
         None
@@ -1499,7 +1591,7 @@ fn apply_ordered_mask_stack_full_domain(
                 filtered_mask_cache_key_bytes(),
             );
             let morph_radius = (entry.expansion.abs() * 4.0).round() as u32;
-            let blur_radius = (entry.feather * 2.0).round() as u32;
+            let blur_radii = entry.blur_radii();
             let mut mask =
                 rasterize_shape(template, entry.shape, transform, required_radius, cancelled)?;
             if entry.inverted {
@@ -1521,21 +1613,8 @@ fn apply_ordered_mask_stack_full_domain(
                     mask = next;
                 }
             }
-            if blur_radius > 0 {
-                for _ in 0..3 {
-                    for axis in [PrefixAxis::Horizontal, PrefixAxis::Vertical] {
-                        let next = if mask.prefers_direct_box(axis, blur_radius) {
-                            mask.direct_box_blur_stage(axis, blur_radius, cancelled)?
-                        } else {
-                            let prefix = mask.build_prefix(axis, cancelled)?;
-                            let next = mask.box_blur_stage(&prefix, blur_radius, cancelled)?;
-                            drop(prefix);
-                            next
-                        };
-                        drop(mask);
-                        mask = next;
-                    }
-                }
+            if blur_radii.iter().any(|v|*v>0) {
+                mask = feather_pages(mask, blur_radii, cancelled)?;
             }
             if cancelled() {
                 return Err(error(
@@ -1664,6 +1743,7 @@ fn validate_ordered_mask_stack(
             || !(-500.0..=500.0).contains(&entry.expansion)
             || !entry.feather.is_finite()
             || !(0.0..=500.0).contains(&entry.feather)
+            || entry.feather_y.is_some_and(|v|!v.is_finite()||!(0.0..=500.0).contains(&v))
             || !entry.opacity.is_finite()
             || !(0.0..=1.0).contains(&entry.opacity)
         {
@@ -1673,16 +1753,28 @@ fn validate_ordered_mask_stack(
         }
         required_radius = required_radius
             .max((entry.expansion.abs() * 4.0).round() as u32)
-            .max((entry.feather * 2.0).round() as u32);
+            .max(entry.blur_radii().into_iter().max().unwrap());
     }
     Ok(required_radius)
 }
 
-fn crop_frame(
+pub(crate) fn crop_frame(
     template: &GpuFrame,
     crop: [u32; 4],
     cancelled: &dyn Fn() -> bool,
 ) -> Result<(GpuFrame, crate::gpu_context::TransientReservation)> {
+    if crop[0] >= crop[2]
+        || crop[1] >= crop[3]
+        || crop[2] > template.width()
+        || crop[3] > template.height()
+    {
+        return Err(fail(
+            "GPU crop rectangle is empty or outside the resident frame",
+        ));
+    }
+    if cancelled() {
+        return Err(error("RENDER_SUPERSEDED", "gpu-crop", "crop cancelled"));
+    }
     let width = crop[2] - crop[0];
     let height = crop[3] - crop[1];
     let bytes = u64::from(width)
@@ -1930,6 +2022,7 @@ mod tests {
             inverted: false,
             expansion: 0.5,
             feather: 0.75,
+            feather_y: None,
             opacity: 0.4,
             mode: MaskCombineMode::Intersect,
         };
@@ -1967,6 +2060,7 @@ mod tests {
             },
             MaskStackEntry {
                 feather: entry.feather + 0.25,
+                feather_y: None,
                 ..entry
             },
         ] {
@@ -2155,6 +2249,7 @@ mod tests {
                 mode: "intersect".into(),
                 opacity: 1.0,
                 feather: 0.0,
+                feather_y: None,
                 expansion: 0.0,
             }];
             let expected = vector_coverage::mask(layer, size, transform, width, height)
@@ -2165,6 +2260,7 @@ mod tests {
                 inverted: mask.inverted,
                 expansion: mask.expansion,
                 feather: mask.feather,
+                feather_y: mask.feather_y,
                 opacity: mask.opacity,
                 mode: MaskCombineMode::Intersect,
             };
@@ -2309,13 +2405,14 @@ mod tests {
     ) -> u8 {
         let next = f64::from(next) / 255.0 * opacity;
         if first {
-            return (next.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+            let value=if mode==MaskCombineMode::Occlusion{1.-next}else{next};
+            return (value.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
         }
         let current = f64::from(current) / 255.0;
         let combined = match mode {
             MaskCombineMode::Intersect => current * next,
             MaskCombineMode::Add => current + next - current * next,
-            MaskCombineMode::Subtract => current * (1.0 - next),
+            MaskCombineMode::Subtract|MaskCombineMode::Occlusion => current * (1.0 - next),
             MaskCombineMode::Difference => current + next - 2.0 * current * next,
             MaskCombineMode::Lighten => current.max(next),
             MaskCombineMode::Darken => current.min(next),
@@ -2446,6 +2543,7 @@ mod tests {
             inverted: false,
             expansion: 0.5,
             feather: 0.5,
+            feather_y: None,
             opacity: 0.75,
             mode: MaskCombineMode::Intersect,
         };
@@ -2503,6 +2601,7 @@ mod tests {
             mode: "intersect".into(),
             opacity: 0.75,
             feather: 0.5,
+            feather_y: None,
             expansion: 0.5,
         }];
         let expected = vector_coverage::mask(
@@ -2599,6 +2698,7 @@ mod tests {
                 mode: "intersect".into(),
                 opacity: 0.78,
                 feather: 0.75,
+                feather_y: None,
                 expansion: 0.5,
             },
             Mask {
@@ -2610,6 +2710,7 @@ mod tests {
                 mode: "subtract".into(),
                 opacity: 0.62,
                 feather: 0.5,
+                feather_y: None,
                 expansion: -0.25,
             },
         ];
@@ -2619,6 +2720,7 @@ mod tests {
                 inverted: false,
                 expansion: 0.5,
                 feather: 0.75,
+                feather_y: None,
                 opacity: 0.78,
                 mode: MaskCombineMode::Intersect,
             },
@@ -2627,6 +2729,7 @@ mod tests {
                 inverted: true,
                 expansion: -0.25,
                 feather: 0.5,
+                feather_y: None,
                 opacity: 0.62,
                 mode: MaskCombineMode::Subtract,
             },
@@ -2817,6 +2920,7 @@ mod tests {
             inverted: false,
             expansion: 0.5,
             feather: 0.75,
+            feather_y: None,
             opacity: 0.6,
             mode: MaskCombineMode::Intersect,
         };
@@ -2882,6 +2986,7 @@ mod tests {
             inverted: true,
             expansion: -0.5,
             feather: 0.5,
+            feather_y: None,
             opacity: 0.7,
             mode: MaskCombineMode::Intersect,
         };
@@ -2899,6 +3004,7 @@ mod tests {
             mode: "intersect".into(),
             opacity: entry.opacity,
             feather: entry.feather,
+            feather_y: entry.feather_y,
             expansion: entry.expansion,
         }];
         let expected = vector_coverage::mask(
@@ -2947,6 +3053,7 @@ mod tests {
             inverted: false,
             expansion: 0.0,
             feather: 0.0,
+            feather_y: None,
             opacity: 1.0,
             mode: MaskCombineMode::Intersect,
         };
@@ -3008,6 +3115,7 @@ mod tests {
             inverted: false,
             expansion: 0.0,
             feather: 0.0,
+            feather_y: None,
             opacity: 0.73,
             mode: MaskCombineMode::Intersect,
         };
@@ -3026,6 +3134,7 @@ mod tests {
             mode: "intersect".into(),
             opacity: 0.73,
             feather: 0.0,
+            feather_y: None,
             expansion: 0.0,
         }];
         let expected = vector_coverage::mask(
@@ -3100,6 +3209,7 @@ mod tests {
             inverted: true,
             expansion: 0.25,
             feather: 0.5,
+            feather_y: None,
             opacity: 0.8,
             mode: MaskCombineMode::Add,
         };
@@ -3338,6 +3448,7 @@ mod tests {
             mode: "intersect".into(),
             opacity: 0.73,
             feather: 0.0,
+            feather_y: None,
             expansion: 0.0,
         }];
         let expected = vector_coverage::mask(
@@ -3353,6 +3464,7 @@ mod tests {
             inverted: false,
             expansion: 0.0,
             feather: 0.0,
+            feather_y: None,
             opacity: 0.73,
             mode: MaskCombineMode::Intersect,
         };
@@ -3424,6 +3536,7 @@ mod tests {
             mode: "subtract".into(),
             opacity: 0.73,
             feather: 0.0,
+            feather_y: None,
             expansion: 0.0,
         }];
         let transform = [1.0, 0.15, 0.25, 1.0, -3.0, 7.0];
@@ -3433,6 +3546,7 @@ mod tests {
             inverted: true,
             expansion: 0.0,
             feather: 0.0,
+            feather_y: None,
             opacity: 0.73,
             mode: MaskCombineMode::Subtract,
         };
@@ -3488,6 +3602,7 @@ mod tests {
             mode: "intersect".into(),
             opacity: 1.0,
             feather: 0.0,
+            feather_y: None,
             expansion: 0.0,
         }];
         let offscreen_expected = vector_coverage::mask(
@@ -3503,6 +3618,7 @@ mod tests {
             inverted: true,
             expansion: 0.0,
             feather: 0.0,
+            feather_y: None,
             opacity: 1.0,
             mode: MaskCombineMode::Intersect,
         };
@@ -3615,6 +3731,7 @@ mod tests {
                 mode: "intersect".into(),
                 opacity: 0.5,
                 feather: 0.25,
+                feather_y: None,
                 expansion: 0.0,
             },
             Mask {
@@ -3629,6 +3746,7 @@ mod tests {
                 mode: "add".into(),
                 opacity: 0.5,
                 feather: 0.0,
+                feather_y: None,
                 expansion: -0.25,
             },
         ];
@@ -3648,6 +3766,7 @@ mod tests {
                 inverted: mask.inverted,
                 expansion: mask.expansion,
                 feather: mask.feather,
+                feather_y: mask.feather_y,
                 opacity: mask.opacity,
                 mode: match mask.mode.as_str() {
                     "add" => MaskCombineMode::Add,
@@ -3722,6 +3841,7 @@ mod tests {
             mode: "intersect".into(),
             opacity: 0.5,
             feather: 500.0,
+            feather_y: None,
             expansion: 500.0,
         }];
         let expected = vector_coverage::mask(
@@ -3737,6 +3857,7 @@ mod tests {
             inverted: false,
             expansion: 500.0,
             feather: 500.0,
+            feather_y: None,
             opacity: 0.5,
             mode: MaskCombineMode::Intersect,
         }];
@@ -3792,6 +3913,7 @@ mod tests {
                 mode: "intersect".into(),
                 opacity: 1.0,
                 feather: 0.0,
+                feather_y: None,
                 expansion: 0.0,
             },
             Mask {
@@ -3806,6 +3928,7 @@ mod tests {
                 mode: "subtract".into(),
                 opacity: 0.75,
                 feather: 0.0,
+                feather_y: None,
                 expansion: 0.0,
             },
         ];
@@ -3825,6 +3948,7 @@ mod tests {
                 inverted: mask.inverted,
                 expansion: mask.expansion,
                 feather: mask.feather,
+                feather_y: mask.feather_y,
                 opacity: mask.opacity,
                 mode: match mask.mode.as_str() {
                     "subtract" => MaskCombineMode::Subtract,
@@ -3866,5 +3990,35 @@ mod tests {
                 );
             }
         }
+    }
+    #[test]
+    #[ignore = "requires native GPU; exact-copy vision detail boundary qualification"]
+    fn vision_detail_crop_is_exact_gpu_copy_and_refuses_invalid_regions() -> crate::Result<()> {
+        let source = frame(18, 14);
+        let expected = source.readback_image()?;
+        assert!(crop_frame(&source, [3, 2, 3, 5], &|| false).is_err());
+        assert!(crop_frame(&source, [0, 0, 19, 14], &|| false).is_err());
+        assert!(crop_frame(&source, [0, 0, 4, 4], &|| true).is_err());
+        let started = std::time::Instant::now();
+        let (crop, _reservation) = crop_frame(&source, [3, 2, 15, 11], &|| false)?;
+        let cold = started.elapsed();
+        let actual = crop.readback_image()?;
+        assert_eq!((actual.width, actual.height), (12, 9));
+        for y in 0..9 {
+            for x in 0..12 {
+                assert_eq!(
+                    actual.pixels[(y * 12 + x) as usize],
+                    expected.pixels[((y + 2) * 18 + x + 3) as usize]
+                );
+            }
+        }
+        let warm = std::time::Instant::now();
+        let (again, _) = crop_frame(&source, [3, 2, 15, 11], &|| false)?;
+        again.wait_for_gpu_completion()?;
+        eprintln!(
+            "native exact-copy crop cold={cold:?} warm={:?}",
+            warm.elapsed()
+        );
+        Ok(())
     }
 }

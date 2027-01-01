@@ -55,6 +55,22 @@ pub enum CacheIntent {
         last: i64,
     },
 }
+// Display-only adaptive results must not satisfy authored RAM transport or
+// colour-analysis requests. Exact effective stage and extent are part of the
+// identity even when two stages happen to use the same divisor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) struct AdaptiveCacheKey {
+    pub session: u64,
+    pub revision: u64,
+    pub frame: i64,
+    pub stage: AdaptiveStage,
+    pub divisor: u32,
+    pub extent: [u32; 2],
+}
+impl AdaptiveCacheKey {
+    pub(super) fn for_frame(self, frame: i64) -> Self { Self { frame, ..self } }
+}
+type AdaptiveTexture = Arc<aetherflow_headless::gpu_display::GpuDisplayTexture>;
 #[derive(Default)]
 pub struct Cache {
     pub scope: Option<(u64, u64)>,
@@ -75,6 +91,10 @@ pub struct Cache {
             usize,
         ),
     >,
+    adaptive_order: VecDeque<AdaptiveCacheKey>,
+    adaptive_frames: HashMap<AdaptiveCacheKey, (AdaptiveTexture, usize)>,
+    adaptive_bytes: usize,
+    adaptive_reused_presentations: u64,
     pub bytes: usize,
     pub budget: usize,
     pub warming: bool,
@@ -86,6 +106,9 @@ impl Cache {
             self.warming = true;
         }
         self.budget = next;
+        while self.adaptive_bytes > self.budget / 4 {
+            if !self.evict_adaptive() { break; }
+        }
         while self.bytes > self.budget {
             if !self.evict_oldest() {
                 break;
@@ -95,6 +118,7 @@ impl Cache {
     pub fn reset_scope(&mut self, scope: (u64, u64)) {
         if self.scope != Some(scope) {
             self.scope = Some(scope);
+            self.clear_adaptive();
             self.frames.clear();
             self.by_frame.clear();
             self.gpu_frames.clear();
@@ -106,6 +130,7 @@ impl Cache {
     pub fn purge(&mut self) {
         self.generation = self.generation.wrapping_add(1);
         self.scope = None;
+        self.clear_adaptive();
         self.frames.clear();
         self.by_frame.clear();
         self.gpu_frames.clear();
@@ -179,7 +204,13 @@ impl Cache {
                     .max_by_key(|(start, end)| (end - start, -start))
             })
     }
+    pub(super) fn remove_frame(&mut self,frame:i64){
+        self.remove_cpu(frame);self.remove_gpu(frame);
+        let keys: Vec<_> = self.adaptive_frames.keys().filter(|key|key.frame==frame).copied().collect();
+        for key in keys { self.remove_adaptive(key); }
+    }
     pub fn clear_frames(&mut self) {
+        self.clear_adaptive();
         self.frames.clear();
         self.by_frame.clear();
         self.gpu_frames.clear();
@@ -201,7 +232,7 @@ impl Cache {
             self.bytes -= old;
         }
         self.by_frame.remove(&frame);
-        while self.bytes + bytes > self.budget || self.frame_count() >= MAX_FRAMES {
+        while self.bytes + bytes > self.budget || self.total_frame_count() >= MAX_FRAMES {
             if !self.evict_oldest() {
                 break;
             }
@@ -225,7 +256,7 @@ impl Cache {
         }
         self.remove_cpu(frame);
         self.remove_gpu(frame);
-        while self.bytes + bytes > self.budget || self.frame_count() >= MAX_FRAMES {
+        while self.bytes + bytes > self.budget || self.total_frame_count() >= MAX_FRAMES {
             if !self.evict_oldest() {
                 break;
             }
@@ -237,6 +268,74 @@ impl Cache {
 
     pub(super) fn frame_count(&self) -> usize {
         self.frames.len() + self.gpu_frames.len()
+    }
+
+    pub(super) fn adaptive_frame_count(&self) -> usize { self.adaptive_frames.len() }
+
+    fn total_frame_count(&self) -> usize { self.frame_count() + self.adaptive_frame_count() }
+
+    pub(super) fn adaptive_bytes(&self) -> usize { self.adaptive_bytes }
+    pub(super) fn adaptive_reused_presentations(&self)->u64 {self.adaptive_reused_presentations}
+    pub(super) fn note_adaptive_reuse(&mut self){
+        self.adaptive_reused_presentations=self.adaptive_reused_presentations.saturating_add(1);
+    }
+
+    pub(super) fn clear_adaptive(&mut self) {
+        self.adaptive_order.clear();
+        self.adaptive_frames.clear();
+        self.bytes = self.bytes.saturating_sub(self.adaptive_bytes);
+        self.adaptive_bytes=0;
+    }
+
+    pub(super) fn remove_adaptive(&mut self,key:AdaptiveCacheKey) {
+        if let Some((_,bytes))=self.adaptive_frames.remove(&key) {
+            self.bytes -= bytes;
+            self.adaptive_bytes -= bytes;
+            self.adaptive_order.retain(|candidate|*candidate!=key);
+        }
+    }
+
+    fn evict_adaptive(&mut self)->bool {
+        let Some(key)=self.adaptive_order.pop_front() else{return false;};
+        if let Some((_,bytes))=self.adaptive_frames.remove(&key) {
+            self.bytes-=bytes;
+            self.adaptive_bytes-=bytes;
+        }
+        true
+    }
+
+    pub(super) fn get_adaptive(&mut self,key:AdaptiveCacheKey)->Option<AdaptiveTexture> {
+        if self.scope!=Some((key.session,key.revision)){return None;}
+        let output=self.adaptive_frames.get(&key)?.0.clone();
+        // Reuse should prefer recently visited display frames, rather than
+        // evicting a repeatedly scrubbed region in favour of a distant frame.
+        if self.adaptive_order.back()!=Some(&key) {
+            self.adaptive_order.retain(|candidate|*candidate!=key);
+            self.adaptive_order.push_back(key);
+        }
+        Some(output)
+    }
+
+    pub(super) fn insert_adaptive(&mut self,key:AdaptiveCacheKey,output:AdaptiveTexture) {
+        if self.scope!=Some((key.session,key.revision))
+            || key.stage==AdaptiveStage::Authored || key.divisor<=1
+            || key.extent!=[output.width(),output.height()] {return;}
+        let Some(bytes)=frame_bytes(output.width(),output.height(),1) else{return;};
+        if self.budget==0 {self.set_budget(DEFAULT_MIB);}
+        // One shared memory ceiling. Adaptive display frames may occupy up
+        // to 25% of that budget but are always evicted before authored RAM
+        // frames; they never displace an existing authored frame.
+        if bytes>self.budget/4 {return;}
+        self.remove_adaptive(key);
+        while self.adaptive_bytes.saturating_add(bytes)>self.budget/4
+            || self.bytes.saturating_add(bytes)>self.budget
+            || self.total_frame_count()>=MAX_FRAMES {
+            if !self.evict_adaptive(){return;}
+        }
+        self.adaptive_bytes+=bytes;
+        self.bytes+=bytes;
+        self.adaptive_order.push_back(key);
+        self.adaptive_frames.insert(key,(output,bytes));
     }
 
     fn remove_cpu(&mut self, frame: i64) {
@@ -256,6 +355,7 @@ impl Cache {
     }
 
     fn evict_oldest(&mut self) -> bool {
+        if self.evict_adaptive(){return true;}
         let cpu = self.frames.front().map(|entry| entry.0);
         let gpu = self.gpu_frames.front().map(|entry| entry.0);
         match (cpu, gpu) {
@@ -375,23 +475,28 @@ pub fn cached_ranges(
     ranges
 }
 pub fn scale_corner(
-    layer: &Layer,
-    time: Time,
-    corner: [f64; 2],
-    size: [f64; 2],
-    point: [f64; 2],
-    uniform: bool,
-) -> ([f64; 2], [f64; 2]) {
+    layer: &Layer,time:Time,corner:[f64;2],size:[f64;2],point:[f64;2],uniform:bool,
+)->([f64;2],[f64;2]){
+    scale_bounds_corner(layer,time,corner,([0.,0.],size),point,uniform)
+}
+pub fn scale_bounds_corner(
+    layer:&Layer,time:Time,corner:[f64;2],bounds:([f64;2],[f64;2]),point:[f64;2],uniform:bool,
+)->([f64;2],[f64;2]){
     let (p, _) = evaluate::layer_values(layer, time).unwrap();
     let tr = evaluate::transform(layer, time).unwrap();
-    let opposite = [size[0] - corner[0], size[1] - corner[1]];
+    let opposite = [bounds.0[0]+bounds.1[0]-corner[0],bounds.0[1]+bounds.1[1]-corner[1]];
     let fixed = evaluate::world(opposite, p, &tr);
     let (sin, cos) = tr.rotation.to_radians().sin_cos();
     let delta = [point[0] - fixed[0], point[1] - fixed[1]];
-    let mut scale = [
-        ((cos * delta[0] + sin * delta[1]) / (corner[0] - opposite[0])).clamp(0.000001, 1000.),
-        ((-sin * delta[0] + cos * delta[1]) / (corner[1] - opposite[1])).clamp(0.000001, 1000.),
-    ];
+    let local_delta = [cos * delta[0] + sin * delta[1], -sin * delta[0] + cos * delta[1]];
+    let mut scale = tr.scale;
+    for axis in 0..2 {
+        let span = corner[axis] - opposite[axis];
+        // A side handle is centered along one axis; keep that scale unchanged.
+        if span.abs() > 1e-9 {
+            scale[axis] = (local_delta[axis] / span).clamp(0.000001, 1000.);
+        }
+    }
     if uniform {
         let ratio = if (scale[0] / tr.scale[0] - 1.).abs() > (scale[1] / tr.scale[1] - 1.).abs() {
             scale[0] / tr.scale[0]
@@ -582,6 +687,100 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "native GPU display cache, set PLUME_PROJECT to Hearth"]
+    fn plume_cached_playback_and_scrub() {
+        use std::hash::{DefaultHasher,Hash,Hasher};
+        use eframe::wgpu;
+    fn read_display_rgba8(
+        context: &aetherflow_headless::gpu_context::GpuContext,
+        display: &aetherflow_headless::gpu_display::GpuDisplayTexture,
+    ) -> Vec<u8> {
+        let row = display.width() * 4;
+        let stride =
+            row.div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+        let buffer = context.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("fractional box display readback"),
+            size: u64::from(stride) * u64::from(display.height()),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = context.device.create_command_encoder(&Default::default());
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                texture: display.texture(),
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(stride),
+                    rows_per_image: Some(display.height()),
+                },
+            },
+            wgpu::Extent3d {
+                width: display.width(),
+                height: display.height(),
+                depth_or_array_layers: 1,
+            },
+        );
+        let submission = context.queue.submit([encoder.finish()]);
+        let (tx, rx) = std::sync::mpsc::channel();
+        buffer
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, move |result| {
+                let _ = tx.send(result);
+            });
+        context
+            .device
+            .poll(wgpu::PollType::Wait {
+                submission_index: Some(submission),
+                timeout: Some(std::time::Duration::from_secs(30)),
+            })
+            .expect("display readback completes");
+        rx.recv_timeout(std::time::Duration::from_secs(2))
+            .expect("readback callback arrives")
+            .expect("readback maps");
+        let mapped = buffer
+            .slice(..)
+            .get_mapped_range()
+            .expect("mapped display readback");
+        let mut out = Vec::with_capacity((row * display.height()) as usize);
+        for y in 0..display.height() as usize {
+            let start = y * stride as usize;
+            out.extend_from_slice(&mapped[start..start + row as usize]);
+        }
+        drop(mapped);
+        buffer.unmap();
+        out
+    }
+        let document=aetherflow_headless::storage::open(std::path::Path::new(&std::env::var("PLUME_PROJECT").unwrap())).unwrap();
+        let mut cache=Cache::default();
+        cache.set_budget(256);
+        cache.reset_scope((1,1));
+        let mut hashes=Vec::new();
+        let mut context=None;
+        for f in 0..96 {
+            let frame=render::at_time_gpu_preview_cancelable(&document,Time::new(f,24).unwrap(),1,&||false).unwrap();
+            let display=Arc::new(aetherflow_headless::gpu_display::prepare(&frame,None,&||false).unwrap());
+            let mut h=DefaultHasher::new();
+            read_display_rgba8(&frame.context(),&display).hash(&mut h);
+            hashes.push(h.finish());
+            context=Some(frame.context());
+            cache.insert_gpu(f,display);
+        }
+        assert!(cache.contains_range(0,95));
+        assert_eq!(hashes.iter().collect::<std::collections::HashSet<_>>().len(),96);
+        for f in (0..96).chain([73,2,88,26,0]) {
+            let mut h=DefaultHasher::new();
+            read_display_rgba8(context.as_ref().unwrap(),&cache.get_gpu(f).unwrap()).hash(&mut h);
+            assert_eq!(hashes[f as usize],h.finish());
+        }
+    }
+
+    #[test]
     fn exact_cached_playhead_frame_is_presented_without_rendering_again() {
         let (tx, requests) = mpsc::sync_channel(1);
         let (_results, rx) = mpsc::sync_channel(1);
@@ -665,6 +864,30 @@ mod tests {
         assert!(s.preview_cache.warming);
         assert_eq!(s.stale_count, 1);
     }
+    #[test]
+    fn side_handle_only_scales_its_axis_and_holds_opposite_edge() {
+        let doc = editor::demo();
+        let mut layer = doc.composition().layers[1].clone();
+        layer.tracks.clear();
+        layer.transform.rotation = 28.;
+        layer.transform.anchor = [23., 19.];
+        let time = Time::new(0, 1).unwrap();
+        let [w, h] = layer.size;
+        let (p, _) = evaluate::layer_values(&layer, time).unwrap();
+        let tr = evaluate::transform(&layer, time).unwrap();
+        let fixed = [0., h * 0.5];
+        let desired = evaluate::world([w * 1.4, h * 0.5 + 8.], p, &tr);
+        let (pos, scale) = scale_corner(&layer, time, [w, h * 0.5], [w, h], desired, false);
+        assert!((scale[0] - tr.scale[0] * 1.4).abs() < 1e-8);
+        assert_eq!(scale[1], tr.scale[1]);
+        let expected = evaluate::world(fixed, p, &tr);
+        let mut next = tr;
+        next.scale = scale;
+        let got = evaluate::world(fixed, pos, &next);
+        assert!((expected[0] - got[0]).abs() < 1e-8);
+        assert!((expected[1] - got[1]).abs() < 1e-8);
+    }
+
     #[test]
     fn scaling_preserves_opposite_corner_and_uniform_ratio() {
         let doc = editor::demo();
@@ -847,5 +1070,182 @@ mod resolution_tests {
         assert!(s.texture.is_none());
         assert!(s.preview_cache.frames.is_empty());
         assert_eq!(s.stale_count, 1);
+    }
+}
+
+/// Effective viewport quality only. The authored resolution and document
+/// settings remain untouched, including final/export settings.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub(super) enum AdaptiveStage {
+    #[default]
+    Authored,
+    Proxy,
+    Refine,
+}
+impl AdaptiveStage {
+    pub(super) fn divisor(self, cap:u32)->u32 {
+        match self {Self::Proxy=>4,Self::Refine=>2.max(cap),Self::Authored=>cap}
+    }
+    /// Layout is cheap enough to trial sharper motion independently of
+    /// Shaded. The chosen parked resolution is still the maximum quality.
+    pub(super) fn viewport_divisor(self,cap:u32,layout:bool)->u32 {
+        if layout && self==Self::Proxy {
+            // Test-only override enables matched Quarter/Half/Full native
+            // motion trials without introducing a production setting.
+            #[cfg(test)]
+            let proxy=std::env::var("AF_LAYOUT_MOTION_TEST_DIVISOR").ok()
+                .and_then(|v|v.parse::<u32>().ok()).filter(|d|matches!(*d,1|2|4)).unwrap_or(2);
+            #[cfg(not(test))]
+            let proxy=2;
+            proxy.max(cap)
+        } else {self.divisor(cap)}
+    }
+    pub(super) fn viewport_label(self,divisor:u32)->&'static str {
+        match (self,divisor) {(Self::Proxy,1)=>"Full proxy",(Self::Proxy,2)=>"Half proxy",_=>self.label()}
+    }
+    pub(super) fn label(self)->&'static str {
+        match self {Self::Proxy=>"Quarter proxy",Self::Refine=>"Half refining",Self::Authored=>"Authored quality"}
+    }
+    pub(super) fn apply(self,doc:&mut Document) {
+        let (aa,ray,shadow)=match self {Self::Proxy=>(1,4,1),Self::Refine=>(4,8,4),Self::Authored=>return};
+        // Work-copy only, including nested compositions. Never add or enable
+        // a pass the artist authored as disabled.
+        render::request_adaptive_native_viewport(doc);
+        for c in &mut doc.compositions {
+            c.scene_samples=c.scene_samples.min(aa);
+            c.render_engine.preview.reflection_samples=c.render_engine.preview.reflection_samples.min(ray);
+            if c.render_engine.preview.lens.radius>0 || c.layers.iter().any(|l|l.camera.as_ref().and_then(|c|c.depth_of_field).is_some_and(|d|d.enabled)) {
+                let lens=&mut c.render_engine.preview.lens;
+                lens.samples=lens.samples.min(shadow.max(2));
+            }
+            let cap=match self {Self::Proxy=>1,Self::Refine=>2,Self::Authored=>3};
+            c.render_engine.preview.diffuse_bounce_depth=c.render_engine.preview.diffuse_bounce_depth.min(cap);
+            c.render_engine.preview.transport_samples=c.render_engine.preview.transport_samples.min(shadow);
+            if c.render_engine.preview.diffuse_path_samples>0 {
+                let cap=[1,2,4,8,16].into_iter().filter(|n|*n<=shadow).max().unwrap_or(1);
+                c.render_engine.preview.diffuse_path_samples=c.render_engine.preview.diffuse_path_samples.min(cap);
+            }
+            c.render_engine.preview.ao_samples=c.render_engine.preview.ao_samples.min(ray);
+            for l in &mut c.layers {if let Some(light)=&mut l.light {light.shadow_samples=light.shadow_samples.min(shadow);}}
+        }
+        // A legacy 3D document may have default renderer settings and no
+        // feature marker. Lowered sample budgets are non-default even while
+        // the authored pass is disabled, so admit just the ephemeral work copy.
+        if doc.compositions.iter().any(|c|!c.render_engine.is_default()) {
+            editor::feature(doc,"render-engine-properties.v1");
+        }
+    }
+}
+#[derive(Clone,Debug,PartialEq)]
+pub(super) struct AdaptiveDemand {
+    pub session:u64,pub revision:u64,pub frame:i64,
+    pub view:Option<aetherflow_headless::editor_camera::Navigation>,
+    pub zoom:f32,pub viewport:[u32;2],pub cap:u32,
+}
+#[derive(Default)]
+pub(super) struct AdaptiveViewport {
+    demand:Option<AdaptiveDemand>,
+    pub stage:AdaptiveStage,
+    pub presented:bool,
+    last_motion:Option<Instant>,
+    presented_at:Option<Instant>,
+}
+impl AdaptiveViewport {
+    pub(super) fn update(&mut self,demand:Option<AdaptiveDemand>,moving:bool,now:Instant) {
+        let Some(demand)=demand else{*self=Self::default();return;};
+        let changed=self.demand.as_ref()!=Some(&demand);
+        if changed || moving {
+            if changed || self.stage!=AdaptiveStage::Proxy {self.stage=AdaptiveStage::Proxy;self.presented=false;self.presented_at=None;}
+            self.last_motion=Some(now);
+        } else if self.presented && self.last_motion.is_some_and(|t|now.saturating_duration_since(t)>=Duration::from_millis(180))
+            && self.presented_at.is_some_and(|t|now.saturating_duration_since(t)>=Duration::from_millis(70)) {
+            let next=match self.stage {AdaptiveStage::Proxy if demand.cap==1=>AdaptiveStage::Refine,AdaptiveStage::Proxy|AdaptiveStage::Refine=>AdaptiveStage::Authored,AdaptiveStage::Authored=>AdaptiveStage::Authored};
+            if next!=self.stage {self.stage=next;self.presented=false;self.presented_at=None;}
+        }
+        self.demand=Some(demand);
+    }
+    pub(super) fn note_presented(&mut self,now:Instant) {
+        if self.demand.is_some() && !self.presented {self.presented=true;self.presented_at=Some(now);}
+    }
+    #[cfg(test)]
+    pub(super) fn age_for_test(&mut self) {
+        let old=Instant::now()-Duration::from_secs(1);self.last_motion=Some(old);self.presented_at=Some(old);
+    }
+    pub(super) fn enabled(&self)->bool {self.demand.is_some()}
+    pub(super) fn needs_idle_tick(&self)->bool {
+        self.enabled() && self.presented && self.stage!=AdaptiveStage::Authored
+    }
+}
+
+#[cfg(test)]
+mod adaptive_viewport_tests {
+    use super::*;
+    #[test]
+    fn gi_depth_caps_only_the_preview_work_copy(){
+        let mut d=editor::blank();
+        editor::feature(&mut d,"render-engine-properties.v1");
+        let q=&mut d.composition_mut().render_engine;
+        q.preview.diffuse_bounce=true;
+        q.preview.diffuse_bounce_depth=3;
+        q.preview.transport_samples=16;
+        q.final_render=q.preview;
+        let authored=q.final_render;
+        for (stage,depth,samples) in [(AdaptiveStage::Proxy,1,1),(AdaptiveStage::Refine,2,4),(AdaptiveStage::Authored,3,16)]{
+            let mut work=d.clone();stage.apply(&mut work);work.validate().unwrap();
+            let q=work.composition().render_engine;
+            assert_eq!(q.preview.diffuse_bounce_depth,depth);
+            assert_eq!(q.preview.transport_samples,samples);
+            assert_eq!(q.final_render,authored);
+        }
+    }
+    #[test]
+    fn quality_stages_wait_for_current_preview_and_cancel_on_motion() {
+        let mut a=AdaptiveViewport::default();
+        let now=Instant::now();
+        let mut d=AdaptiveDemand{session:1,revision:2,frame:3,view:None,zoom:1.,viewport:[640,360],cap:1};
+        a.update(Some(d.clone()),true,now);
+        assert_eq!(a.stage,AdaptiveStage::Proxy);
+        a.update(Some(d.clone()),false,now+Duration::from_secs(1));
+        assert_eq!(a.stage,AdaptiveStage::Proxy,"no refinement before current proxy presented");
+        a.note_presented(now+Duration::from_secs(1));
+        a.update(Some(d.clone()),false,now+Duration::from_millis(1100));
+        assert_eq!(a.stage,AdaptiveStage::Refine);
+        a.note_presented(now+Duration::from_millis(1100));
+        a.update(Some(d.clone()),false,now+Duration::from_millis(1200));
+        assert_eq!(a.stage,AdaptiveStage::Authored);
+        d.frame+=1;
+        a.update(Some(d.clone()),true,now+Duration::from_millis(1201));
+        assert_eq!(a.stage,AdaptiveStage::Proxy);assert!(!a.presented);
+        d.cap=2;
+        a.update(Some(d.clone()),false,now+Duration::from_millis(1202));
+        a.note_presented(now+Duration::from_millis(1202));
+        a.update(Some(d),false,now+Duration::from_millis(1500));
+        assert_eq!(a.stage,AdaptiveStage::Authored);assert_eq!(a.stage.divisor(2),2);
+        a.update(None,false,now);assert!(!a.enabled());
+    }
+    #[test]
+    fn transient_quality_only_reduces_working_document_and_not_final_settings() {
+        // A native default primitive is a valid legacy document; its Auto
+        // quality work copy must also validate without modifying the authored one.
+        let (legacy,_)=aetherflow_headless::primitives::add(&editor::blank(),"cube").unwrap();
+        assert!(legacy.required_features.iter().all(|f|f!="render-engine-properties.v1"));
+        let mut work=legacy.clone();AdaptiveStage::Proxy.apply(&mut work);
+        work.validate().unwrap();
+        assert_eq!(work.composition().render_engine.final_render,legacy.composition().render_engine.final_render);
+        assert_eq!(work.composition().render_engine.preview.scene_reflections,legacy.composition().render_engine.preview.scene_reflections);
+        assert_eq!(work.composition().render_engine.preview.geometry_ao,legacy.composition().render_engine.preview.geometry_ao);
+        assert!(legacy.required_features.iter().all(|f|f!="render-engine-properties.v1"));
+        let mut d=editor::blank();
+        d.composition_mut().scene_samples=64;
+        let q=&mut d.composition_mut().render_engine;
+        q.preview.scene_reflections=true;q.preview.reflection_samples=32;q.preview.ao_samples=32;
+        q.final_render=q.preview;
+        let original=d.clone();
+        AdaptiveStage::Proxy.apply(&mut d);
+        assert_eq!(d.composition().scene_samples,1);
+        assert_eq!(d.composition().render_engine.preview.reflection_samples,4);
+        assert_eq!(d.composition().render_engine.preview.ao_samples,4);
+        assert_eq!(d.composition().render_engine.final_render,original.composition().render_engine.final_render);
+        let mut authored=original.clone();AdaptiveStage::Authored.apply(&mut authored);assert_eq!(authored,original);
     }
 }

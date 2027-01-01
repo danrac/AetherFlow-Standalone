@@ -2,7 +2,7 @@
 CPU fast validation is a separate prerequisite: tools/validate.py.
 """
 from pathlib import Path
-import datetime, hashlib, json, math, os, platform, re, subprocess, sys
+import datetime, hashlib, json, math, os, platform, re, shlex, subprocess, sys, tempfile
 from source_inventory import source_paths
 from verify_png import decode, verify
 ROOT=Path(__file__).resolve().parents[1]
@@ -86,6 +86,20 @@ try:
         report['wan_fastmetal'] = dict(status='not_run' if 'skipped=' in result.stderr else 'pass', scope='independent INT8 unpack/projection, FP32-sensitive normalization, dense attention, prescribed warped DMD update, and first-image-latent/zero-token-timestep callsite; not full-model quality equivalence')
     else:
         report['wan_fastmetal'] = dict(status='not_run', reason='Set AETHERFLOW_WAN_FASTMETAL_PYTHON to qualify the local MLX runtime')
+    creative_args=['sh','tools/cargo.sh','test','--offline','--locked','--test','creative_control']
+    with tempfile.TemporaryDirectory(prefix='creative-gpu-runner-',dir=OUT) as runner_dir:
+        if sys.platform=='darwin':
+            runner=shlex.join([sys.executable,str(ROOT/'tools/macos_test_runner.py'),runner_dir])
+            for target in ['aarch64-apple-darwin','x86_64-apple-darwin']:
+                creative_args.extend(['--config',f'target.{target}.runner={json.dumps(runner)}'])
+        creative_args.extend(['--','--ignored'])
+        creative=subprocess.run(creative_args,capture_output=True,text=True)
+    (OUT/'creative-control.stdout.log').write_text(creative.stdout)
+    (OUT/'creative-control.stderr.log').write_text(creative.stderr)
+    commands.append(dict(argv=creative_args,exit_code=creative.returncode))
+    if creative.returncode or '3 passed' not in creative.stdout:
+        raise RuntimeError('creative-control native GPU transaction fixture: '+creative.stderr[-3000:]+creative.stdout[-1500:])
+    report['creative_control']=dict(status='pass',scope='general native text/shape/keyframe scratch render, autonomous validation gate, atomic commit/history/save/reopen, independent exact contact-sheet cell/alpha oracle, and editable native path pixel oracle; subjective creative quality requires benchmark review')
     correctness=run(['/usr/bin/time','-l','target/release/afs-gpu','verify','out/gpu/frames'],'correctness')
     report['luma_key']=run(['sh','tools/cargo.sh','run','--release','--offline','--locked','--example','verify_luma','--','out/gpu/luma-key'],'luma-key')
     report['mesh_scene']=run(['sh','tools/cargo.sh','run','--release','--offline','--locked','--example','verify_scene_gpu','--','out/gpu/mesh-scenes'],'mesh-scene')

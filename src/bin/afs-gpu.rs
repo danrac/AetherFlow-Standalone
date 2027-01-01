@@ -481,7 +481,7 @@ fn verify(out: &Path) -> R<Value> {
                 curve_emitter: None,
                 emitter_source: None,
                 particle_appearance: None,
-                particle_over_life: None,
+                particle_over_life: None, rain_inputs:Default::default(),
                 params: Default::default(),
                 kind: "invert".into(),
                 enabled: true,

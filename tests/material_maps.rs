@@ -5,6 +5,14 @@ use aetherflow_headless::{
     storage,
 };
 #[test]
+fn local_cavity_visibility_preserves_legacy_and_does_not_double_count_broad_ao(){
+    assert_eq!(lighting::ambient_map_visibility(0.5,0.5,None),0.25);
+    assert_eq!(lighting::ambient_map_visibility(0.5,0.5,Some(1.)),0.5);
+    assert_eq!(lighting::ambient_map_visibility(0.5,0.75,Some(0.)),0.75);
+    assert_eq!(lighting::ambient_map_visibility(0.5,1.,Some(0.5)),0.75);
+    assert_eq!(lighting::ambient_map_visibility(1.,0.25,Some(1.)),0.25);
+}
+#[test]
 fn numeric_png16_maps_preserve_values_and_material_bindings_survive_undo() {
     let dir = std::env::temp_dir().join(format!("afs-material-map-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -43,9 +51,11 @@ fn numeric_png16_maps_preserve_values_and_material_bindings_survive_undo() {
                         normal: Some(asset.id.clone()),
                         roughness: Some(asset.id.clone()),
                         metallic: Some(asset.id.clone()),
+                        cavity_strength: None,
                         occlusion: Some(asset.id.clone()),
                         height: None,
                         displacement: 0.,
+                        displacement_direction: Default::default(),
                     },
                     ..Default::default()
                 },

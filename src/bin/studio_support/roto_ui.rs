@@ -482,6 +482,65 @@ enum Outcome {
     Analysis(roto_runtime::Completed),
     Frozen(roto::Object),
 }
+type RotoAttempt = (u64, String, u64, i64);
+
+#[derive(Debug, PartialEq, Eq)]
+enum PendingRotoAction { Keep, Start, Discard, Fail }
+
+fn pending_roto_action(current: bool, debounced: bool, ready: Option<bool>) -> PendingRotoAction {
+    if !current {
+        PendingRotoAction::Discard
+    } else {
+        match ready {
+            Some(false) => PendingRotoAction::Fail,
+            Some(true) if debounced => PendingRotoAction::Start,
+            _ => PendingRotoAction::Keep,
+        }
+    }
+}
+
+#[test]
+fn latest_roto_stroke_survives_probe_but_never_replays_stale_context() {
+    use PendingRotoAction::*;
+    assert_eq!(pending_roto_action(true, false, Some(true)), Keep);
+    assert_eq!(pending_roto_action(true, true, None), Keep);
+    assert_eq!(pending_roto_action(true, true, Some(true)), Start);
+    assert_eq!(pending_roto_action(false, true, Some(true)), Discard);
+    assert_eq!(pending_roto_action(true, true, Some(false)), Fail);
+}
+
+type Overlay = Arc<roto_runtime::ProvisionalOverlay>;
+type OverlaySlot = Arc<std::sync::Mutex<Option<Overlay>>>;
+
+/// The preview cannot outlive a gesture or be revived after leaving its view.
+struct ProvisionalStroke {
+    session: u64,
+    revision: u64,
+    binding: (String, String),
+    frame: i64,
+    stroke_id: String,
+    captured: Instant,
+    slot: OverlaySlot,
+    visible: Option<Overlay>,
+    displayed: Option<egui::TextureId>,
+    reported: bool,
+}
+
+impl ProvisionalStroke {
+    fn matches(&self, session: u64, revision: u64, binding: Option<&(String, String)>, frame: i64) -> bool {
+        self.session == session && self.revision == revision
+            && binding == Some(&self.binding) && self.frame == frame
+    }
+}
+
+struct ViewerFramePrime {
+    frame: i64,
+    cancel: Arc<AtomicBool>,
+}
+impl Drop for ViewerFramePrime {
+    fn drop(&mut self) { self.cancel.store(true, Ordering::Release); }
+}
+
 struct Job {
     session: u64,
     revision: u64,
@@ -496,15 +555,27 @@ type PendingRotoPreview = mpsc::Receiver<(
 
 #[derive(Default)]
 pub struct State {
+    provisional: Option<ProvisionalStroke>,
+    final_display: Option<(u64, u64, (String, String), i64, Instant)>,
+    entry_attempt: Option<((u64, String, String, String), Instant)>,
+    entry_prewarm: Option<((u64, String, String, String), aetherflow_headless::roto_broker::StudioRotoWarmLease, std::time::Instant)>,
+    viewer_prime_attempted: bool,
+    viewer_prime: Option<ViewerFramePrime>,
+    entry_visible_logged: bool,
+    entry_stroke_logged: bool,
     pub manager_open: bool,
     active: String,
     init_key: Option<(u64, u64, String)>,
-    scrub_attempt: Option<(u64, String, u64, i64)>,
+    scrub_attempt: Option<RotoAttempt>,
+    analysis_attempt: Option<RotoAttempt>,
+    analysis_failure: Option<(RotoAttempt, String)>,
     job: Option<Job>,
     #[cfg(test)]
     texture: Option<egui::TextureHandle>,
     preview_key: String,
     shown_key: String,
+    // Stamp only an exact, actually painted matte. Never retain a source-only or provisional image.
+    painted_matte: Option<(String, u64, String, String, u64, usize, i64)>,
     preview: Option<PendingRotoPreview>,
     preview_cancel: Option<Arc<AtomicBool>>,
     native_texture: Option<egui::TextureId>,
@@ -514,6 +585,11 @@ pub struct State {
     stroke_key: String,
     mode: usize,
     view: usize,
+    view_chosen: bool,
+    transport_scope: Option<(u64, String, String)>,
+    transport_review_only: bool,
+    transport_active: bool,
+    transport_matte_job: Option<RotoAttempt>,
     radius: f64,
     device: String,
     debounce: Option<(Instant, String, i64, u64, u64)>,
@@ -543,6 +619,14 @@ pub struct State {
     backup_progress: Option<aetherflow_headless::model_library::BackupProgress>,
     backup_error: Option<String>,
     runtime_locations: Option<aetherflow_headless::runtime_locations::Snapshot>,
+    creative_model_install: Option<(
+        Arc<aetherflow_headless::runtime_locations::creative_models::AssistantInstallControl>,
+        u64,
+        u64,
+    )>,
+    creative_default_started: bool,
+    creative_default_rx: Option<mpsc::Receiver<(u64, Result<Option<PathBuf>, String>)>>,
+    creative_model_preflight_pending: Option<(PathBuf, u64)>,
     runtime_locations_error: Option<String>,
     runtime_locations_check:
         Option<mpsc::Receiver<Result<aetherflow_headless::runtime_locations::Snapshot, String>>>,
@@ -571,6 +655,35 @@ fn propagation_range(o: &roto::Object, frame: i64) -> Option<(i64, i64, i64, boo
     }
     Some((first, last, seed, frame < seed))
 }
+// The signed worker installs prompts for the whole request *before* propagation.
+// Speculative playback must not feed later corrections into the current frame,
+// or compute an extra frame from a different anchor than its own exact request.
+fn playback_batch_last(
+    o: &roto::Object,
+    current: (i64, i64, i64, bool),
+    last_in_viewer: i64,
+    matte_ready: impl Fn(i64) -> bool,
+) -> i64 {
+    let (first, last, anchor, reverse) = current;
+    if reverse {
+        return last;
+    }
+    let end = last.saturating_add(3)
+        .min(last_in_viewer).min(first.saturating_add(roto::MAX_SPAN - 1));
+    let mut next = last;
+    while next < end {
+        let candidate = next + 1;
+        if matte_ready(candidate)
+            || o.strokes.iter().any(|stroke| stroke.frame == candidate)
+            || propagation_range(o, candidate) != Some((first, candidate, anchor, false))
+        {
+            break;
+        }
+        next = candidate;
+    }
+    next
+}
+
 impl Studio {
     pub(super) fn poll_runtime_locations(&mut self, ctx: &egui::Context) {
         if self.roto.runtime_locations.is_none()
@@ -625,8 +738,15 @@ impl Studio {
             Some(Ok(result)) => {
                 self.roto.runtime_locations_operation = None;
                 self.roto.runtime_locations_busy = None;
+                let creative = self.roto.creative_model_install.take();
                 match result {
                     Ok(snapshot) => {
+                        if let Some((control, _, session)) = creative {
+                            if !control.is_cancelled() {
+                                self.roto.creative_model_preflight_pending = snapshot.models_root.clone()
+                                    .map(|library| (library, session));
+                            }
+                        }
                         self.roto.runtime_locations = Some(snapshot);
                         self.roto.runtime_locations_error = None;
                     }
@@ -636,9 +756,21 @@ impl Studio {
                     &mut self.roto.library_snapshot,
                     &mut self.roto.library_force_check,
                 );
+                let root = self
+                    .roto
+                    .runtime_locations
+                    .as_ref()
+                    .and_then(|s| s.models_root.clone());
+                runtime_catalog::refresh(
+                    ctx,
+                    PathBuf::from(env!("CARGO_MANIFEST_DIR")),
+                    runtime_catalog::pilot_root(root.clone()),
+                    root.unwrap_or_default(),
+                );
                 ctx.request_repaint();
             }
             Some(Err(mpsc::TryRecvError::Disconnected)) => {
+                self.roto.creative_model_install = None;
                 self.roto.runtime_locations_operation = None;
                 self.roto.runtime_locations_busy = None;
                 self.roto.runtime_locations_error =
@@ -1338,6 +1470,73 @@ impl Studio {
         }
     }
 
+    fn warm_view_key(&self) -> Option<(u64, String, String, String)> {
+        let (comp,layer)=self.alpha.item_layer.as_ref()?;
+        let snap=self.session.snapshot();
+        if self.tracking.viewing || (!self.alpha.item_view && !self.alpha.item_window && !self.ux.split_item) {
+            return None;
+        }
+        let layer_ref=snap.document.compositions.iter().find(|c|&c.id==comp)?
+            .layers.iter().find(|l|&l.id==layer)?;
+        if !layer_ref.effects.iter().any(|effect| effect.kind=="roto_brush" && effect.enabled) { return None; }
+        let source=layer_ref.source.clone()?;
+        Some((snap.session_id,comp.clone(),layer.clone(),source))
+    }
+    pub(super) fn prewarm_explicit_roto_entry(&mut self) {
+        self.request_roto_entry_prewarm(false);
+    }
+    fn request_roto_entry_prewarm(&mut self, brush_down: bool) {
+        let Some(key) = self.warm_view_key() else { return; };
+        let same_attempt = self.roto.entry_attempt.as_ref().filter(|(old, _)| old == &key);
+        let lease_live = self.roto.entry_prewarm.as_ref().is_some_and(|(old, lease, _)| {
+            old == &key && lease.is_live()
+        });
+        if lease_live || same_attempt.is_some_and(|(_, at)| {
+            !brush_down || at.elapsed() < Duration::from_millis(750)
+        }) {
+            return;
+        }
+        if same_attempt.is_none() {
+            self.roto.viewer_prime_attempted = false;
+            self.roto.viewer_prime.take();
+        }
+        self.roto.entry_prewarm.take();
+        let entered = Instant::now();
+        self.roto.entry_attempt = Some((key.clone(), entered));
+        self.roto.entry_visible_logged = false;
+        self.roto.entry_stroke_logged = false;
+        self.roto.entry_prewarm = aetherflow_headless::roto_broker::prewarm_studio_roto()
+            .map(|lease| (key, lease, entered));
+    }
+
+    pub(super) fn reset_roto_for_detached_layer(&mut self, composition: &str, layer: &str) {
+        if !self.alpha.item_layer.as_ref().is_some_and(|(c, l)| c == composition && l == layer) {
+            return;
+        }
+        self.end_roto_viewer_transport();
+        self.pause_roto_viewer();
+        self.cancel_roto_gpu_preview();
+        self.discard_provisional_roto();
+        self.roto.init_key = None;
+        self.roto.debounce = None;
+        self.roto.scrub_attempt = None;
+        self.roto.analysis_failure = None;
+        self.roto.stroke = None;
+        self.roto.stroke_key.clear();
+        self.roto.active.clear();
+        self.roto.entry_attempt = None;
+        self.roto.entry_prewarm.take();
+        self.roto.viewer_prime_attempted = false;
+        self.roto.viewer_prime.take();
+        // Keep the worker receiver until it is drained: poll_roto rejects
+        // old document revisions and can clean any uncommitted result files.
+        if let Some(job) = &self.roto.job {
+            if job.revision != self.session.revision() {
+                job.cancel.store(true, Ordering::Release);
+            }
+        }
+    }
+
     pub(super) fn cancel_roto_gpu_preview(&mut self) {
         if let Some(cancel) = self.roto.preview_cancel.take() {
             cancel.store(true, Ordering::Release);
@@ -1345,6 +1544,7 @@ impl Studio {
         self.roto.preview = None;
         self.roto.preview_key.clear();
         self.roto.shown_key.clear();
+        self.roto.painted_matte = None;
         self.roto.native_texture = None;
     }
 
@@ -1364,6 +1564,10 @@ impl Studio {
                 })
                 .ok();
         }
+        self.poll_roto_capability_result(ctx);
+    }
+
+    fn poll_roto_capability_result(&mut self, ctx: &egui::Context) {
         if self.roto.capability.is_none() {
             let received = self
                 .roto
@@ -1413,6 +1617,194 @@ impl Studio {
         }
     }
 
+    pub(super) fn default_creative_model_check_running(&self) -> bool {
+        self.roto.creative_default_rx.is_some()
+    }
+
+    pub(super) fn retry_default_creative_model(&mut self) {
+        if !self.default_creative_model_check_running() {
+            self.roto.creative_default_started=false;
+        }
+    }
+
+    pub(super) fn poll_default_creative_model(&mut self, ctx: &egui::Context, eligible: bool) -> Option<Result<(PathBuf,u64),String>> {
+        if let Some(rx)=&self.roto.creative_default_rx {
+            // A busy UI or temporarily closed panel may delay consumption.
+            // Don't lose a verified offline result just because one poll can't launch.
+            if !eligible {
+                return None;
+            }
+            match rx.try_recv() {
+                Ok((session, result)) => {
+                    self.roto.creative_default_rx=None;
+                    if session!=self.session.session_id() {
+                        self.roto.creative_default_started=false;
+                        ctx.request_repaint();
+                        return None;
+                    }
+                    return Some(result.and_then(|root| root.map(|path|(path,session))
+                        .ok_or_else(||"Local model or bundled runtime is missing. Open Setup to check what’s installed.".into())));
+                }
+                Err(mpsc::TryRecvError::Empty) => ctx.request_repaint_after(Duration::from_millis(100)),
+                Err(_) => {
+                    self.roto.creative_default_rx=None;
+                    return Some(Err("The local model verification didn’t finish.".into()));
+                }
+            }
+            return None;
+        }
+        if !eligible || self.roto.creative_default_started || self.roto.creative_model_install.is_some()
+            || self.roto.runtime_locations_busy.is_some() {
+            return None;
+        }
+        self.roto.creative_default_started=true;
+        let session=self.session.session_id();
+        let (tx,rx)=mpsc::sync_channel(1);
+        self.roto.creative_default_rx=Some(rx);
+        let repaint=ctx.clone();
+        std::thread::spawn(move || {
+            let control=aetherflow_headless::runtime_locations::creative_models::AssistantInstallControl::default();
+            let result=aetherflow_headless::agents::qwen::LocalQwen::prepare_bundled_default(
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR")), &control);
+            let _=tx.send((session,result));
+            repaint.request_repaint();
+        });
+        None
+    }
+
+    pub(super) fn take_creative_model_preflight(&mut self) -> Option<(PathBuf, u64)> {
+        self.roto.creative_model_preflight_pending.take()
+    }
+
+    pub(super) fn open_creative_chat_from_runtime_manager(&mut self) {
+        self.enter_ready_creative_chat();
+        self.roto.manager_open = false;
+    }
+
+    pub(super) fn creative_model_setup(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, from_manager: bool) {
+        use aetherflow_headless::runtime_locations::creative_models as models;
+        use std::path::Path;
+
+        ui.strong("Qwen 3.5 9B · Creative Assistant");
+        if self.creative_model_check_running() {
+            ui.spinner();
+            ui.small("Running a short local readiness check with no project data.");
+            if ui.small_button("Cancel readiness check").clicked() {
+                self.cancel_creative_model_check();
+            }
+            return;
+        }
+        if let Some((control, total, _)) = &self.roto.creative_model_install {
+            let verified = control.verified_bytes();
+            ui.add(
+                egui::ProgressBar::new(verified as f32 / *total as f32)
+                    .text(format!("{verified} of {total} bytes verified")),
+            );
+            if control.is_cancelled() {
+                ui.label("Cancelling model setup…");
+            } else {
+                ui.label("Checking or downloading the current file.");
+                if ui.button("Cancel model setup").clicked() {
+                    control.cancel();
+                }
+            }
+            return;
+        }
+        if self.roto.creative_model_preflight_pending.is_some() {
+            ui.label("Model files verified. Waiting for the current task before checking readiness.");
+            return;
+        }
+        let ready = self.creative_model_ready();
+        if ready && from_manager && ui.button("Open Creative Assistant").clicked() {
+            self.open_creative_chat_from_runtime_manager();
+        }
+        let offer = match models::assistant_install_offer() {
+            Ok(offer) => offer,
+            Err(error) => {
+                ui.label(error);
+                if !from_manager && ui.button("Open Runtime Manager").clicked() {
+                    self.roto.manager_open = true;
+                }
+                return;
+            }
+        };
+        ui.small(format!(
+            "Model files: {} bytes · estimated download: {} bytes · destination: {}",
+            offer.artifact_bytes,
+            offer.download_bytes,
+            offer.library.display()
+        ));
+        ui.small("Apple Silicon Mac · 12 GiB of available memory for reasoning · download space plus 2 GiB reserve");
+        ui.small("Source: Ollama registry · pinned manifest and SHA-256 verification · license included in the model package");
+        let mut python =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".tooling/generation/venv/bin/python");
+        if cfg!(debug_assertions) {
+            if let Some(path) = std::env::var_os("AETHERFLOW_LOCAL_AGENT_PYTHON") {
+                python = path.into();
+            }
+        }
+        let runtime_available = aetherflow_headless::agents::qwen::LocalQwen::runtime_present(
+            Path::new(env!("CARGO_MANIFEST_DIR")),
+            &python,
+            models::MODEL,
+        );
+        let disk_available = offer.available_bytes >= offer.required_bytes;
+        if !runtime_available {
+            ui.label("This build is missing the bundled local runtime. Use an Apple Silicon Studio package that includes the Creative Assistant runtime. Existing model files stay in your library.");
+        }
+        let detected = offer.manifest_present && offer.download_bytes == 0;
+        if !disk_available && !detected {
+            ui.label("Free space or select another folder in Runtime Manager → Library folder & backups.");
+        }
+        if detected {
+            ui.small("Model files detected. Verify & Use checks them and runs a short local readiness request without downloading.");
+        }
+        let busy = self.roto.runtime_locations_busy.is_some()
+            || self.roto.library_busy.is_some()
+            || self.roto.library_check.is_some()
+            || self.roto.backup_job.is_some()
+            || self.capability_agent_busy();
+        if ui
+            .add_enabled(
+                runtime_available && (disk_available || detected) && !busy,
+                egui::Button::new(if ready && detected {
+                    "Recheck local readiness"
+                } else if detected {
+                    "Verify & Use"
+                } else {
+                    "Download & Use"
+                }),
+            )
+            .clicked()
+        {
+            self.roto.creative_model_preflight_pending = None;
+            let session = self.session.session_id();
+            let control = Arc::new(models::AssistantInstallControl::default());
+            let worker_control = control.clone();
+            let library = offer.library;
+            self.start_runtime_locations_operation(
+                ctx,
+                "Preparing Creative Assistant model",
+                move || {
+                    aetherflow_headless::agents::qwen::LocalQwen::verify_setup_runtime(
+                        Path::new(env!("CARGO_MANIFEST_DIR")), &python, models::MODEL,
+                        worker_control.cancellation(),
+                    )?;
+                    models::install_assistant_model(&library, &worker_control, !detected)
+                },
+            );
+            if self.roto.runtime_locations_busy.is_some() {
+                self.roto.creative_model_install = Some((control, offer.artifact_bytes, session));
+            }
+        }
+        if let Some(error) = &self.roto.runtime_locations_error {
+            ui.label(error);
+        }
+        if from_manager && !self.creative_model_readiness_status().is_empty() {
+            ui.small(self.creative_model_readiness_status());
+        }
+    }
+
     pub(super) fn runtime_manager_window(&mut self, ctx: &egui::Context) {
         self.poll_runtime_locations(ctx);
         self.poll_model_library(ctx);
@@ -1428,7 +1820,7 @@ impl Studio {
             .show(ctx, |ui| {
                 self.runtime_manager(ui, ctx);
             });
-        self.roto.manager_open = open;
+        self.roto.manager_open &= open;
     }
     pub(super) fn runtime_manager(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let previous_style = ui.style().clone();
@@ -1656,6 +2048,9 @@ impl Studio {
         });
         ui.add_space(8.);
         self.runtime_install_cards(ui, ctx);
+        egui::CollapsingHeader::new("Creative Assistant local model")
+            .default_open(true)
+            .show(ui, |ui| self.creative_model_setup(ui, ctx, true));
         ui.add_space(12.);
         egui::CollapsingHeader::new("Library folder & backups")
             .default_open(false)
@@ -1739,6 +2134,15 @@ impl Studio {
                 ui.strong("Storyboard pilot models");
                 ui.separator();
                 if let Some(catalog) = &catalog {
+                    runtime_catalog_row(ui, &catalog.creative_model);
+                    if ui.add_enabled(self.roto.runtime_locations_busy.is_none() && self.roto.library_busy.is_none() && self.roto.library_check.is_none() && self.roto.backup_job.is_none() && !local_store_root.as_os_str().is_empty(),egui::Button::new("Install / verify Qwen3.5 9B")).clicked(){
+                        self.start_runtime_locations_operation(ctx,"Installing / verifying Qwen3.5 9B (6.6GB)",aetherflow_headless::runtime_locations::creative_models::install_configured);
+                    }
+                    runtime_catalog_row(ui, &catalog.mistral_model);
+                    if ui.add_enabled(self.roto.runtime_locations_busy.is_none() && self.roto.library_busy.is_none() && self.roto.library_check.is_none() && self.roto.backup_job.is_none() && !local_store_root.as_os_str().is_empty(), egui::Button::new("Install / verify Mistral Small 3.2 24B")).clicked() {
+                        self.start_runtime_locations_operation(ctx, "Installing / verifying Mistral Small 3.2 24B (15.2GB)", || aetherflow_headless::runtime_locations::creative_models::install_configured_model(aetherflow_headless::runtime_locations::creative_models::MISTRAL_MODEL));
+                    }
+                    ui.small("Explicit download into the selected model library; verifies pinned files. No model is loaded or selected automatically.");
                     runtime_catalog_row(ui, &catalog.planner_model);
                     runtime_catalog_row(ui, &catalog.planner_workflow);
                     runtime_catalog_row(ui, &catalog.ltx);
@@ -2406,19 +2810,67 @@ impl Studio {
             progress,
         });
     }
+    pub(super) fn discard_provisional_roto(&mut self) {
+        self.roto.provisional = None;
+        self.roto.final_display = None;
+        // Free only on the next UI poll; this frame may already reference it.
+    }
+
     pub(super) fn poll_roto(&mut self, ctx: &egui::Context) {
-        self.ensure_roto_capability_check(ctx);
+        if self.roto.provisional.as_ref().is_some_and(|pending| {
+            let snapshot = self.session.snapshot();
+            !pending.matches(snapshot.session_id, snapshot.revision, self.alpha.item_layer.as_ref(), self.roto_frame())
+                || self.roto.job.as_ref().is_some_and(|job| job.cancel.load(Ordering::Acquire))
+                || self.playing || self.roto.transport_active || self.gpu_device_lost.is_some()
+                || !(self.alpha.item_view || self.ux.split_item || self.alpha.item_window)
+                || pending.visible.as_ref().is_some_and(|overlay| !overlay.source_is_current())
+        }) {
+            self.discard_provisional_roto();
+        }
+        if self.roto.provisional.is_none() {
+            self.clear_roto_provisional_gpu();
+        }
+
+        if self.roto.entry_attempt.as_ref().is_some_and(|(key, _)| {
+            self.warm_view_key().as_ref() != Some(key)
+        }) {
+            self.roto.entry_attempt = None;
+            self.roto.entry_prewarm.take();
+            self.roto.viewer_prime_attempted = false;
+            self.roto.viewer_prime.take();
+        }
+        if self.roto.viewer_prime.as_ref().is_some_and(|prime| {
+            self.roto_frame() != prime.frame || self.playing || self.roto.transport_active
+                || self.gpu_device_lost.is_some()
+        }) {
+            self.roto.viewer_prime.take();
+        }
+        // A project can open several minutes before the artist uses Roto.
+        // Don't start a PyTorch device probe just because the editor is idle.
+        self.poll_roto_capability_result(ctx);
         if self.roto.job.is_none() {
             if let Some((at, id, frame, session, revision)) = self.roto.debounce.clone() {
-                ctx.request_repaint_after(Duration::from_millis(50));
-                if at.elapsed() > Duration::from_millis(350) {
-                    self.roto.debounce = None;
-                    let snap = self.session.snapshot();
-                    if snap.session_id == session && snap.revision == revision {
-                        if let Some(o) = roto::read(&snap.document).into_iter().find(|o| o.id == id)
-                        {
-                            if let Some((first, last, seed, reverse)) = propagation_range(&o, frame)
-                            {
+                let snap = self.session.snapshot();
+                let current = snap.session_id == session && snap.revision == revision
+                    && !self.roto.transport_active
+                    && !(self.playing && self.alpha.item_layer.as_ref()
+                        .is_some_and(|(comp, _)| comp == &snap.document.composition().id))
+                    && self.roto_frame() == frame
+                    && self.viewer_roto_object().is_some_and(|o| o.id == id);
+                let ready = self.roto.capability.as_ref().map(|_| self.gpu_roto_available());
+                match pending_roto_action(current, Instant::now() >= at, ready) {
+                    PendingRotoAction::Keep => ctx.request_repaint_after(Duration::from_millis(50)),
+                    PendingRotoAction::Discard => self.roto.debounce = None,
+                    PendingRotoAction::Fail => {
+                        self.roto.debounce = None;
+                        if let Some(object) = self.viewer_roto_object() {
+                            self.roto.analysis_failure = Some(((session, id, object.revision, frame), self.gpu_roto_status()));
+                        }
+                    }
+                    PendingRotoAction::Start => {
+                        self.roto.debounce = None;
+                        if let Some(o) = self.viewer_roto_object() {
+                            if let Some((first, last, seed, reverse)) = propagation_range(&o, frame) {
                                 self.analyze_roto(ctx, o, first, last, seed, reverse);
                             }
                         }
@@ -2433,9 +2885,13 @@ impl Studio {
             if stale {
                 job.cancel.store(true, Ordering::Release);
             }
+            let cancelled = job.cancel.load(Ordering::Acquire);
             match job.rx.try_recv() {
                 Ok(result) => {
                     self.roto.job = None;
+                    let finished_stroke = self.roto.provisional.take();
+                    self.clear_roto_provisional_gpu();
+                    let attempt = self.roto.analysis_attempt.take();
                     if let Ok(Outcome::Exported(message)) = &result {
                         self.status = message.clone();
                         return;
@@ -2444,7 +2900,9 @@ impl Studio {
                         self.status = message.clone();
                         return;
                     }
-                    if stale {
+                    if stale || cancelled {
+                        // A canceled worker can finish before learning about Stop.
+                        // Even then its staged files and matte must not be accepted.
                         if let Ok(Outcome::Analysis(done)) = result {
                             for a in done.assets {
                                 if let Some(p) = a.path {
@@ -2452,12 +2910,27 @@ impl Studio {
                                 }
                             }
                         }
-                        self.status = "Obsolete roto result discarded".into();
+                        if self.roto.transport_matte_job == attempt {
+                            self.roto.transport_matte_job = None;
+                        }
+                        self.status = if stale {
+                            "Roto stopped because the project changed. The old result was discarded."
+                        } else {
+                            "Roto analysis stopped. No new matte was applied."
+                        }.into();
                         return;
                     }
                     match result {
                         Ok(result) => {
-                            let mut doc = self.session.snapshot().document;
+                            let roi = self.session.snapshot();
+                            let accepted_analysis_binding = match (&result, &attempt) {
+                                (Outcome::Analysis(done), Some((session, _, _, _))) => Some((
+                                    *session, done.object.composition.clone(), done.object.layer.clone(),
+                                    done.object.source.clone(),
+                                )),
+                                _ => None,
+                            };
+                            let mut doc = roi.document;
                             let mut all = roto::read(&doc);
                             let old_mattes: std::collections::BTreeSet<_> = all
                                 .iter()
@@ -2467,7 +2940,23 @@ impl Studio {
                             let object = match result {
                                 Outcome::Model(_) | Outcome::Exported(_) => unreachable!(),
                                 Outcome::New(o) | Outcome::Frozen(o) => o,
-                                Outcome::Analysis(done) => {
+                                Outcome::Analysis(mut done) => {
+                                    if attempt.is_some() && attempt == self.roto.transport_matte_job {
+                                        if let Some(previous) = all.iter().find(|o| o.id == done.object.id) {
+                                            for old in previous.frames.iter().filter(|f| f.frozen || f.revision == previous.revision) {
+                                                done.object.frames.retain(|f| f.frame != old.frame);
+                                                done.object.frames.push(old.clone());
+                                            }
+                                            done.object.frames.sort_by_key(|f| f.frame);
+                                            let keep: std::collections::BTreeSet<_> = done.object.frames.iter()
+                                                .flat_map(|f| [&f.alpha, &f.segmentation]).collect();
+                                            done.assets.retain(|a| {
+                                                if keep.contains(&a.id) { return true; }
+                                                if let Some(path) = &a.path { let _ = std::fs::remove_file(path); }
+                                                false
+                                            });
+                                        }
+                                    }
                                     self.status = done.message;
                                     doc.assets.extend(done.assets);
                                     done.object
@@ -2486,16 +2975,40 @@ impl Studio {
                             match roto::store(&mut doc, &all).and_then(|_| doc.validate()) {
                                 Ok(()) => {
                                     self.replace_project(doc);
+                                    if accepted_analysis_binding.as_ref().is_some_and(|binding| {
+                                        self.warm_view_key().as_ref() == Some(binding)
+                                    }) && self.gpu_device_lost.is_none()
+                                        && aetherflow_headless::roto_broker::studio_roto_completed_budget_requires_handoff()
+                                    {
+                                        // The old child is already reaped. Only a current
+                                        // Roto viewer can claim this one opportunistic handoff.
+                                        // Failed/cancelled analyses never reach this branch.
+                                        self.request_roto_entry_prewarm(true);
+                                    }
+                                    if let Some(stroke) = finished_stroke {
+                                        let updated = self.session.snapshot();
+                                        self.roto.final_display = Some((updated.session_id, updated.revision,
+                                            stroke.binding, stroke.frame, stroke.captured));
+                                    }
                                 }
-                                Err(e) => self.status = e.to_string(),
+                                Err(e) => {
+                                    let message = e.to_string();
+                                    self.roto.analysis_failure = attempt.map(|attempt| (attempt, message.clone()));
+                                    self.status = message;
+                                }
                             }
                         }
-                        Err(e) => self.status = e,
+                        Err(e) => {
+                            self.roto.analysis_failure = attempt.map(|attempt| (attempt, e.clone()));
+                            self.status = e;
+                        }
                     }
                 }
                 Err(mpsc::TryRecvError::Disconnected) => {
                     self.roto.job = None;
-                    self.status = "Roto worker disconnected".into()
+                    self.discard_provisional_roto();
+                    self.status = "Roto worker disconnected".into();
+                    self.roto.analysis_failure = self.roto.analysis_attempt.take().map(|attempt| (attempt, self.status.clone()));
                 }
                 Err(mpsc::TryRecvError::Empty) => {
                     ctx.request_repaint_after(Duration::from_millis(50))
@@ -2517,14 +3030,22 @@ impl Studio {
                                         self.roto.native_size = size;
                                         self.roto.shown_key = key;
                                     }
-                                    Err(error) => self.status = error,
+                                    Err(error) => {
+                                        self.pause_roto_viewer();
+                                        self.status = format!("Could not display Roto matte: {error}");
+                                    }
                                 }
                             }
-                            Err(e) => self.status = e,
+                            Err(e) => {
+                                self.pause_roto_viewer();
+                                self.status = format!("Could not display Roto matte: {e}");
+                            }
                         }
                     }
                 }
                 Err(mpsc::TryRecvError::Disconnected) => {
+                    self.pause_roto_viewer();
+                    self.status = "Roto preview worker disconnected".into();
                     self.roto.preview = None;
                     self.roto.preview_cancel = None;
                 }
@@ -2533,13 +3054,17 @@ impl Studio {
         }
     }
     fn queue_roto_analysis(&mut self) {
-        self.roto.debounce = Some((
-            Instant::now(),
-            self.roto.active.clone(),
-            self.roto_frame(),
-            self.session.snapshot().session_id,
-            self.session.revision(),
-        ));
+        self.queue_roto_analysis_after(Duration::from_millis(350));
+    }
+    fn queue_roto_analysis_after(&mut self, settle:Duration) {
+        let snap = self.session.snapshot();
+        let id = self.roto.active.clone();
+        let frame = self.roto_frame();
+        self.roto.scrub_attempt = self.viewer_roto_object()
+            .filter(|object| object.id == id)
+            .map(|object| (snap.session_id, id.clone(), object.revision, frame));
+        self.roto.analysis_failure = None;
+        self.roto.debounce = Some((Instant::now()+settle, id, frame, snap.session_id, snap.revision));
     }
     fn roto_frame(&self) -> i64 {
         if self.alpha.item_layer.is_some() {
@@ -2577,6 +3102,34 @@ impl Studio {
             Ok(Outcome::Frozen(object))
         });
     }
+    fn cancel_roto_transport_job(&mut self) {
+        if let Some(owned) = self.roto.transport_matte_job.take() {
+            if self.roto.analysis_attempt.as_ref() == Some(&owned) {
+                if let Some(job) = &self.roto.job {
+                    job.cancel.store(true, Ordering::Release);
+                }
+            }
+        }
+    }
+
+    pub(super) fn yield_roto_viewer_to_timeline(&mut self) {
+        if self.roto.transport_scope.is_some() {
+            self.cancel_roto_transport_job();
+            self.pause_roto_viewer();
+            self.roto.stroke = None;
+            self.roto.transport_review_only = true;
+        }
+    }
+
+    pub(super) fn end_roto_viewer_transport(&mut self) {
+        if self.roto.transport_scope.take().is_some() {
+            self.cancel_roto_transport_job();
+            self.pause_roto_viewer();
+            self.roto.transport_active = false;
+            self.roto.transport_review_only = false;
+        }
+    }
+
     pub(super) fn roto_layer_view(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) -> bool {
         let Some((comp_id, layer_id)) = self.alpha.item_layer.clone() else {
             return false;
@@ -2593,18 +3146,58 @@ impl Studio {
         let Some(effect) = layer.effects.iter().find(|e| e.kind == "roto_brush") else {
             return false;
         };
-        ui.label(format!("{} · {} · Layer", comp.name, layer.name));
-        if self.roto.radius == 0. {
-            self.roto.radius = 12.;
+        // This also catches the restored, already-open Layer Viewer without
+        // waiting for an explicit double-click or first paint result.
+        if effect.enabled {
+            self.prewarm_explicit_roto_entry();
         }
+        self.mark_roto_viewer_playback_target(ui);
+        let scope = (snap.session_id, comp_id.clone(), layer_id.clone());
+        if self.roto.transport_scope.as_ref() != Some(&scope) {
+            self.cancel_roto_transport_job();
+            self.pause_roto_viewer();
+            self.roto.transport_scope = Some(scope);
+            self.roto.transport_active = false;
+            self.roto.transport_review_only = false;
+            self.roto.view = 0;
+            self.roto.view_chosen = false;
+        }
+        let Some(bounds) = alpha::ViewerTransportRange::for_layer(comp, layer) else {
+            if let Some(source) = layer.source.as_deref() {
+                let disabled = alpha::ViewerTransportRange { first: 0, last: 0, source_origin: Time { num: 0, den: 1 } };
+                let old = self.alpha.item_frame;
+                let tools = self.viewer_transport(ui, source, disabled, comp.fps, project_properties::timecode(&snap.document), false, false, false, true, true, &[]);
+                self.alpha.item_frame = old;
+                self.roto_bottom_tools(ui, tools, |_, ui| { ui.small("No visible frames in this layer."); });
+            }
+            return true;
+        };
+        let same_composition = snap.document.composition().id == comp_id;
+        let follow_composition = self.playing && same_composition;
+        let mut outside_layer = same_composition && !(bounds.first..=bounds.last).contains(&self.frame);
+        let mapped = if same_composition { self.frame } else { self.alpha.item_frame }
+            .clamp(bounds.first, bounds.last);
+        if self.alpha.item_frame != mapped || follow_composition || outside_layer {
+            self.yield_roto_viewer_to_timeline();
+        }
+        self.alpha.item_frame = mapped;
+        if self.roto.radius == 0. { self.roto.radius = 12.; }
         self.roto.device = "mps".into();
+        self.ensure_roto_capability_check(ctx);
         let Some(mut o) = self.viewer_roto_object() else {
             let init_key = (snap.session_id, snap.revision, layer_id.clone());
-            ui.label("Preparing Roto Brush source…");
-            if self.roto.init_key.as_ref() == Some(&init_key) && self.roto.job.is_none() {
-                ui.label(&self.status);
-                if ui.button("Retry source initialization").clicked() {
-                    self.roto.init_key = None;
+            let failed = self.roto.init_key.as_ref() == Some(&init_key) && self.roto.job.is_none();
+            if let Some(source) = layer.source.as_deref() {
+                let tools = self.viewer_transport(ui, source, bounds, comp.fps, project_properties::timecode(&snap.document), false, follow_composition, false, true, true, &[]);
+                self.roto_bottom_tools(ui, tools, |s, ui| {
+                    ui.small(if failed { "Couldn’t open Roto source" } else { "Preparing Roto source…" });
+                    if failed && ui.small_button("Retry").clicked() {
+                        s.roto.init_key = None;
+                    }
+                });
+                if same_composition && self.alpha.item_frame != mapped && !follow_composition {
+                    self.frame = self.alpha.item_frame;
+                    self.request_render(ctx);
                 }
             }
             if self.roto.job.is_none() && self.roto.init_key.as_ref() != Some(&init_key) {
@@ -2624,54 +3217,12 @@ impl Studio {
             || layer.timing != o.timing
             || comp.fps != o.fps
         {
-            ui.label("Source or timing changed. Reset subject in Effect Controls before painting.");
+            self.cancel_roto_transport_job();
+            self.pause_roto_viewer();
+            let tools = self.viewer_transport(ui, &o.source, bounds, comp.fps, project_properties::timecode(&snap.document), false, follow_composition, false, true, true, &[]);
+            self.roto_bottom_tools(ui, tools, |_, ui| { ui.small("Source changed. Reset Roto in Effect Controls."); });
             return true;
         }
-        if !effect.enabled {
-            ui.weak("Roto Brush is bypassed in the composition.");
-        }
-        ui.horizontal_wrapped(|ui| {
-            egui::ComboBox::from_id_salt("roto-brush-mode")
-                .selected_text(
-                    [
-                        "Foreground",
-                        "Background",
-                        "Refine Edge / Unknown",
-                        "Known foreground",
-                        "Known background",
-                    ][self.roto.mode],
-                )
-                .show_ui(ui, |ui| {
-                    for (i, name) in [
-                        "Foreground",
-                        "Background",
-                        "Refine Edge / Unknown",
-                        "Known foreground",
-                        "Known background",
-                    ]
-                    .iter()
-                    .enumerate()
-                    {
-                        ui.selectable_value(&mut self.roto.mode, i, *name);
-                    }
-                });
-            ui.label("Radius");
-            ui.add(icons::Number::new(&mut self.roto.radius).range(0.5..=512.))
-                .on_hover_text("Brush radius in source pixels · [ smaller · ] larger");
-            ui.small("px");
-            egui::ComboBox::from_id_salt("roto-view-mode")
-                .selected_text(
-                    ["Source", "Selection", "Segmentation", "Alpha", "Composite"][self.roto.view],
-                )
-                .show_ui(ui, |ui| {
-                    for (i, name) in ["Source", "Selection", "Segmentation", "Alpha", "Composite"]
-                        .iter()
-                        .enumerate()
-                    {
-                        ui.selectable_value(&mut self.roto.view, i, *name);
-                    }
-                });
-        });
         if self.roto_viewer_focused() && !ctx.egui_wants_keyboard_input() {
             if ctx.input(|i| i.key_pressed(egui::Key::OpenBracket)) {
                 self.roto.radius = (self.roto.radius / 1.2).max(0.5);
@@ -2683,132 +3234,113 @@ impl Studio {
                 self.roto.mode = 0;
             }
         }
-        let last = (comp.duration.seconds() * comp.fps.seconds()).ceil() as i64 - 1;
-        self.alpha.item_frame = self.alpha.item_frame.clamp(0, last.max(0));
-        egui::Panel::bottom(ui.id().with("roto-layer-time"))
-            .exact_size(62.)
-            .show(ui, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    let frozen = o
-                        .frames
-                        .iter()
-                        .filter(|f| f.frame >= o.first && f.frame <= o.last && f.frozen)
-                        .count();
-                    ui.small(format!("{frozen}/{} frozen", o.last - o.first + 1));
-                    if ui
-                        .add_enabled(
-                            self.roto.job.is_none(),
-                            egui::Button::new(if frozen > 0 { "Unfreeze" } else { "Freeze" }),
-                        )
-                        .on_hover_text(
-                            "Keep approved mattes for rendering; Unfreeze to paint corrections",
-                        )
-                        .clicked()
-                    {
-                        if frozen > 0 {
-                            for f in &mut o.frames {
-                                if f.frame >= o.first && f.frame <= o.last {
-                                    f.frozen = false;
-                                }
-                            }
-                            let first = o.first;
-                            roto::invalidate_forward(&mut o, first);
-                            self.commit_roto(o.clone());
-                        } else {
-                            self.freeze_roto(ctx, o.clone());
-                        }
-                    }
-                    if ui
-                        .add_enabled(self.roto.job.is_none(), egui::Button::new("Cache span"))
-                        .on_hover_text("Analyze the selected span; review before Freeze")
-                        .clicked()
-                    {
-                        self.analyze_roto(ctx, o.clone(), o.first, o.last, o.seed, false);
-                    }
-                    if let Some(job) = &self.roto.job {
-                        ui.spinner();
-                        ui.small(job.progress.lock().unwrap().clone());
-                        if ui.small_button("Stop").clicked() {
-                            job.cancel.store(true, Ordering::Release);
-                        }
-                    }
-                });
-                ui.horizontal(|ui| {
-                    ui.add(
-                        icons::Number::new(&mut self.alpha.item_frame)
-                            .range(0..=last.max(0))
-                            .prefix("Frame "),
-                    );
-                    let (r, response) = ui.allocate_exact_size(
-                        egui::vec2(ui.available_width().max(24.), 22.),
-                        egui::Sense::click_and_drag(),
-                    );
-                    ui.painter()
-                        .rect_filled(r, 2., Color32::from_rgb(20, 23, 29));
-                    for f in &o.frames {
-                        let x = r.left() + r.width() * f.frame as f32 / last.max(1) as f32;
-                        ui.painter().hline(
-                            x..=(x + r.width() / (last + 1).max(1) as f32).min(r.right()),
-                            r.top() + 2.,
-                            egui::Stroke::new(
-                                2.,
-                                if f.frozen {
-                                    Color32::LIGHT_BLUE
-                                } else if f.revision == o.revision {
-                                    Color32::LIGHT_GREEN
-                                } else {
-                                    Color32::GRAY
-                                },
-                            ),
+        let expected_preview = format!("{}:{}:{}:{}:{}",
+            snap.session_id, snap.revision, self.roto_frame(), o.id, self.roto.view);
+        let matte_ready = |frame| o.frames.iter()
+            .any(|f| f.frame == frame && (f.frozen || f.revision == o.revision));
+        let can_advance = matte_ready(self.alpha.item_frame)
+            && self.roto.shown_key == expected_preview && self.roto.preview.is_none()
+            && self.roto.painted_matte.as_ref().is_some_and(|(key, ..)| key == &expected_preview);
+        let current_frames: Vec<_> = o.frames.iter()
+            .filter(|frame| frame.frozen || frame.revision == o.revision)
+            .map(|frame| frame.frame).collect();
+        let frame_before_transport = self.alpha.item_frame;
+        let was_playing = self.roto_viewer_is_playing();
+        if self.roto.job.is_none() {
+            if let Some(attempt) = self.roto.transport_matte_job.take() {
+                if !matte_ready(attempt.3) && self.roto.analysis_failure.is_none() {
+                    self.roto.analysis_failure = Some((attempt, "No current matte was returned for this frame.".into()));
+                }
+            }
+        }
+        let owned = self.roto.transport_matte_job.as_ref();
+        if owned.is_some_and(|(session, id, revision, frame)|
+            *session != snap.session_id || id != &o.id || *revision != o.revision
+                || *frame != self.alpha.item_frame)
+        {
+            self.cancel_roto_transport_job();
+            self.pause_roto_viewer();
+        }
+        let propagation_bounds = alpha::ViewerTransportRange {
+            last: bounds.last.min(o.last).max(bounds.first),
+            ..bounds
+        };
+        let tools = self.viewer_transport(
+            ui, &o.source, if self.roto_viewer_is_playing() { propagation_bounds } else { bounds },
+            comp.fps, project_properties::timecode(&snap.document),
+            !outside_layer, follow_composition, can_advance, true, true, &current_frames,
+        );
+        let frame = self.alpha.item_frame;
+        if same_composition && !self.playing && frame != frame_before_transport {
+            self.frame = frame;
+            outside_layer = false;
+            self.request_render(ctx);
+        }
+        let mut notice = if outside_layer { Some("Playhead outside this clip") } else { None };
+        let playing = self.roto_viewer_is_playing() && !follow_composition;
+        if playing && !was_playing && self.roto.view == 0 {
+            self.roto.view = 1;
+        }
+        if !playing {
+            self.cancel_roto_transport_job();
+        } else if frame < o.first || frame > o.last {
+            self.pause_roto_viewer();
+            notice = Some("Move inside the Roto span");
+        } else if !matte_ready(frame) {
+            let attempt = (snap.session_id, o.id.clone(), o.revision, frame);
+            if self.roto.analysis_failure.as_ref().is_some_and(|(failed, _)| failed == &attempt) {
+                notice = Some("Couldn’t process matte");
+                self.pause_roto_viewer();
+            } else if let Some((first, last, seed, reverse)) = propagation_range(&o, frame) {
+                notice = Some("Processing mattes…");
+                if self.roto.job.is_none() && self.roto.debounce.is_none() {
+                    if self.gpu_roto_available() {
+                        // Amortize a forward solve without moving the playhead: future
+                        // frames still present individually only after exact preview readiness.
+                        let batch_last = playback_batch_last(
+                            &o, (first, last, seed, reverse), propagation_bounds.last, matte_ready,
                         );
+                        self.analyze_roto_scoped(ctx, o.clone(), first, batch_last, seed, reverse, true);
+                        self.roto.transport_matte_job = self.roto.analysis_attempt.clone();
+                    } else if self.roto.capability.as_ref().is_some_and(Result::is_err) {
+                        self.pause_roto_viewer();
                     }
-                    for stroke in &o.strokes {
-                        let x = r.left() + r.width() * stroke.frame as f32 / last.max(1) as f32;
-                        let y = r.center().y;
-                        ui.painter().add(egui::Shape::convex_polygon(
-                            vec![egui::pos2(x, y-4.), egui::pos2(x+4., y), egui::pos2(x,y+4.), egui::pos2(x-4.,y)],
-                            Color32::from_rgb(245, 180, 113), egui::Stroke::NONE));
-                    }
-                    if response.clicked() || response.dragged() {
-                        if let Some(p) = response.interact_pointer_pos() {
-                            self.alpha.item_frame = (((p.x - r.left()) / r.width()).clamp(0., 1.)
-                                * last.max(0) as f32)
-                                .round() as i64;
-                        }
-                    }
-                    let x =
-                        r.left() + r.width() * self.alpha.item_frame as f32 / last.max(1) as f32;
-                    ui.painter().vline(
-                        x,
-                        r.y_range(),
-                        egui::Stroke::new(1.5, Color32::from_rgb(245, 180, 113)),
-                    );
-                    ui.painter().add(egui::Shape::convex_polygon(vec![egui::pos2(x-5.,r.top()),egui::pos2(x+5.,r.top()),egui::pos2(x,r.top()+7.)],Color32::from_rgb(245,180,113),egui::Stroke::NONE));
-
-                    response.on_hover_text(
-                        "Scrub layer time · diamonds: painted correction frames · blue: frozen · green: draft · gray: stale",
-                    );
-                });
-            });
-        ui.small(
-            match o.frames.iter().find(|f| f.frame == self.alpha.item_frame) {
-                Some(f) if f.frozen => "Frozen · Unfreeze to paint",
-                Some(f) if f.revision == o.revision => "Draft matte · review before Freeze",
-                Some(_) => "Stale matte · previous result retained",
-                None => "Unprocessed · paint to select your subject",
-            },
-        );
-        let attempt = (
-            self.session.snapshot().session_id,
-            o.id.clone(),
-            o.revision,
-            self.alpha.item_frame,
-        );
-        let needs_analysis = !o
-            .frames
-            .iter()
-            .any(|f| f.frame == self.alpha.item_frame && (f.frozen || f.revision == o.revision));
+                }
+            } else {
+                self.pause_roto_viewer();
+                notice = Some("Paint a foreground stroke first");
+            }
+        }
+        self.roto.transport_active = outside_layer || self.roto_viewer_is_playing() || (follow_composition && self.playing);
+        if self.roto.transport_active || was_playing {
+            self.roto.transport_review_only = true;
+            self.roto.stroke = None;
+        } else if self.alpha.item_frame != frame_before_transport && !follow_composition {
+            self.roto.transport_review_only = false;
+        }
+        let needs_analysis = !matte_ready(frame);
+        self.roto_bottom_tools(ui, tools, |s, ui| {
+            s.roto_brush_toolbar(ui);
+            s.roto_action_toolbar(ui, ctx, &mut o, outside_layer);
+            s.viewer_clip_tools(ui, &o.source, bounds, comp.fps);
+            if outside_layer && !follow_composition && ui.small_button("Go to nearest clip frame").clicked() {
+                s.frame = mapped;
+                s.request_render(ctx);
+            }
+            if s.roto.capability.as_ref().is_some_and(Result::is_err) {
+                if ui.small_button("Retry Roto").on_hover_text("Roto couldn’t start. Retry its local runtime check.").clicked() {
+                    s.roto.capability = None;
+                    s.roto.capability_check_started = false;
+                }
+            }
+            let status = notice.or_else(|| (!effect.enabled).then_some("Roto is bypassed"))
+                .or_else(|| (s.roto.job.is_some() || s.roto.debounce.is_some()).then_some("Preparing matte…"));
+            if let Some(status) = status { ui.small(status); }
+        });
+        let attempt = (snap.session_id, o.id.clone(), o.revision, self.alpha.item_frame);
         if needs_analysis
+            && !self.roto.transport_review_only
+            && !self.roto.transport_active
             && self.roto.job.is_none()
             && self.roto.debounce.is_none()
             && self.roto.scrub_attempt.as_ref() != Some(&attempt)
@@ -2817,9 +3349,109 @@ impl Studio {
             self.roto.scrub_attempt = Some(attempt);
             self.queue_roto_analysis();
         }
+        if self.roto.provisional.as_ref().is_some_and(|pending| {
+            !pending.matches(snap.session_id, snap.revision, self.alpha.item_layer.as_ref(), self.alpha.item_frame)
+                || self.roto.transport_active || follow_composition
+        }) {
+            self.discard_provisional_roto();
+        }
         self.roto_source(ui, ctx, &o);
         true
     }
+    fn roto_bottom_tools(
+        &mut self, parent: &mut egui::Ui, rect: Option<Rect>,
+        contents: impl FnOnce(&mut Self, &mut egui::Ui),
+    ) {
+        let Some(rect) = rect else { return };
+        let mut ui = parent.new_child(egui::UiBuilder::new().id_salt("roto-bottom-tools").max_rect(rect));
+        ui.set_clip_rect(rect);
+        ui.painter().rect_filled(rect, 0., ui.visuals().panel_fill);
+        super::transport::inline_viewer_tools(&mut ui, |ui| contents(self, ui));
+    }
+
+    fn roto_brush_toolbar(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            if icons::viewer_tool_button(ui, icons::Icon::Fit, false, "Fit image").clicked() {
+                self.roto.navigation = Default::default();
+            }
+            ui.add_sized([39., 21.], icons::Number::new(&mut self.roto.navigation.zoom).fixed_width(39.).range(0.1..=8.).suffix("×"))
+                .on_hover_text("Viewer zoom");
+            super::transport::source_display_buttons(ui, &mut self.authoring.guides.rulers, &mut self.pen.thirds);
+            let bg=view_navigation::source_background(self.session.document(),None);
+            view_navigation::backdrop_button(ui,&mut self.viewer_checker,bg);
+            egui::ComboBox::from_id_salt("roto-brush-mode").width(40.).truncate()
+                .selected_text(["Add", "Sub", "Edge", "Keep", "Drop"][self.roto.mode])
+                .show_ui(ui, |ui| {
+                    for (i, name) in [
+                        "Foreground",
+                        "Subtract",
+                        "Refine Edge",
+                        "Known foreground",
+                        "Known background",
+                    ]
+                    .iter()
+                    .enumerate()
+                    {
+                        ui.selectable_value(&mut self.roto.mode, i, *name);
+                    }
+                }).response.on_hover_text("Brush mode · Foreground, Subtract, Refine Edge and constraints");
+            ui.add_sized([48., 21.], icons::Number::new(&mut self.roto.radius).fixed_width(48.).range(0.5..=512.).suffix(" px"))
+                .on_hover_text("Brush radius in source pixels · [ smaller · ] larger");
+            egui::ComboBox::from_id_salt("roto-view-mode").width(41.).truncate()
+                .selected_text(
+                    ["Src", "Sel", "Seg", "α", "Comp"][self.roto.view],
+                )
+                .show_ui(ui, |ui| {
+                    for (i, name) in ["Source", "Selection", "Segmentation", "Alpha", "Composite"]
+                        .iter()
+                        .enumerate()
+                    {
+                        if ui.selectable_value(&mut self.roto.view, i, *name).clicked() {
+                            self.roto.view_chosen = true;
+                        }
+                    }
+                }).response.on_hover_text("Display mode · Source, Selection, Segmentation, Alpha or Composite");
+        });
+    }
+
+    fn roto_action_toolbar(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, o: &mut roto::Object, outside: bool) {
+        ui.horizontal(|ui| {
+            let has_frozen = o.frames.iter().any(|f| (o.first..=o.last).contains(&f.frame) && f.frozen);
+            let editable = self.roto.job.is_none() && !self.roto.transport_active && !outside;
+            if ui.add_enabled_ui(editable, |ui| icons::viewer_tool_button(ui, icons::Icon::FreezeMatte, has_frozen,
+                if has_frozen { "Unfreeze matte to paint corrections" } else { "Freeze reviewed matte" })).inner.clicked()
+            {
+                if has_frozen {
+                    for frame in &mut o.frames {
+                        if (o.first..=o.last).contains(&frame.frame) { frame.frozen = false; }
+                    }
+                    let first = o.first;
+                    roto::invalidate_forward(o, first);
+                    self.commit_roto(o.clone());
+                } else {
+                    self.freeze_roto(ctx, o.clone());
+                }
+            }
+            if ui.add_enabled_ui(editable, |ui| icons::viewer_tool_button(ui, icons::Icon::PropagateMatte, false,
+                "Propagate span · Analyze the selected span before Freeze")).inner.clicked()
+            {
+                self.analyze_roto(ctx, o.clone(), o.first, o.last, o.seed, false);
+            }
+            if let Some(job) = &self.roto.job {
+                if ui.small_button("Stop").clicked() {
+                    job.cancel.store(true, Ordering::Release);
+                    self.pause_roto_viewer();
+                }
+            }
+            let attempt = (self.session.snapshot().session_id, o.id.clone(), o.revision, self.alpha.item_frame);
+            if self.roto.analysis_failure.as_ref().is_some_and(|(failed, _)| failed == &attempt)
+                && ui.add_enabled(editable, egui::Button::new("Retry matte")).clicked()
+            {
+                self.queue_roto_analysis();
+            }
+        });
+    }
+
     fn commit_roto(&mut self, object: roto::Object) {
         let mut doc = self.session.snapshot().document;
         let mut all = roto::read(&doc);
@@ -2841,30 +3473,62 @@ impl Studio {
         seed: i64,
         reverse: bool,
     ) {
+        self.analyze_roto_scoped(ctx, o, first, last, seed, reverse, false);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn analyze_roto_scoped(
+        &mut self,
+        ctx: &egui::Context,
+        o: roto::Object,
+        first: i64,
+        last: i64,
+        seed: i64,
+        reverse: bool,
+        playback: bool,
+    ) {
+        if self.roto.job.is_some() {
+            return;
+        }
         self.ensure_roto_capability_check(ctx);
         if !self.gpu_roto_available() {
             self.status = self.gpu_roto_status();
             return;
         }
+        let snap = self.session.snapshot();
+        self.roto.analysis_attempt = Some((snap.session_id, o.id.clone(), o.revision, self.roto_frame()));
+        self.roto.analysis_failure = None;
         let directory = media::media_directory(&self.path);
         let device = self.roto.device.clone();
+        let observer: Option<roto_runtime::ProvisionalObserver> = self.roto.provisional.as_ref()
+            .filter(|pending| pending.matches(snap.session_id, snap.revision, self.alpha.item_layer.as_ref(), seed)
+                && o.strokes.iter().rev().find(|stroke| stroke.frame == seed)
+                    .is_some_and(|stroke| stroke.id == pending.stroke_id))
+            .map(|pending| {
+                let slot = pending.slot.clone();
+                let ctx = ctx.clone();
+                Box::new(move |overlay| {
+                    // The UI only clones the slot's Arc under this short lock.
+                    // No GPU registration/polling or scene mutation under it.
+                    if let Ok(mut value) = slot.lock() {
+                        let previous = std::mem::replace(&mut *value, overlay);
+                        drop(value);
+                        drop(previous);
+                    }
+                    ctx.request_repaint();
+                }) as roto_runtime::ProvisionalObserver
+            });
         self.start_roto_job(ctx, move |mut doc, cancel, progress| {
             doc.active_composition = Some(o.composition.clone());
-            roto_runtime::analyze(
-                &doc,
-                o,
-                roto_runtime::Analysis {
-                    first,
-                    last,
-                    seed,
-                    reverse,
-                    device: &device,
-                    assets_dir: &directory,
-                },
-                cancel,
-                |s| *progress.lock().unwrap() = s,
-            )
-            .map(Outcome::Analysis)
+            let request = roto_runtime::Analysis {
+                first, last, seed, reverse, device: &device, assets_dir: &directory,
+            };
+            let update = |s| *progress.lock().unwrap() = s;
+            if playback {
+                roto_runtime::analyze_playback(&doc, o, request, cancel, update, snap.session_id)
+            } else {
+                roto_runtime::analyze_with_provisional(&doc, o, request, cancel, update, observer)
+            }.map(Outcome::Analysis)
         });
     }
     pub(super) fn roto_effect_controls(
@@ -2873,7 +3537,6 @@ impl Studio {
         ctx: &egui::Context,
         layer: &Layer,
     ) {
-        self.ensure_roto_capability_check(ctx);
         let frame = if self
             .alpha
             .item_layer
@@ -2888,16 +3551,12 @@ impl Studio {
             self.roto.radius = 12.;
         }
         self.roto.device = "mps".into();
-        egui::CollapsingHeader::new("Advanced · offline runtime").show(ui, |ui| {
-            self.runtime_manager(ui, ctx);
-        });
-        ui.label(self.gpu_roto_status());
         let snap = self.session.snapshot();
         let Some(mut o) = roto::read(&snap.document)
             .into_iter()
             .find(|o| o.layer == layer.id)
         else {
-            ui.label("Double-click this layer to paint in its Item Viewer.");
+            ui.label("Open this footage in Layer Viewer to paint and propagate.");
             return;
         };
         self.roto.active = o.id.clone();
@@ -2974,6 +3633,7 @@ impl Studio {
         let mut analyze = None;
         let mut freeze = false;
         egui::CollapsingHeader::new("Analysis and span").show(ui,|ui|{
+   self.ensure_roto_capability_check(ctx);
    ui.horizontal(|ui|{ui.text_edit_singleline(&mut o.name);ui.label("MPS inference · GPU source prep and matte refinement").on_hover_text("Roto analysis requires the signed MPS helper. Source preparation and matte refinement run through GPU processing; CPU and CUDA analysis routes are unavailable.");});
    let analysis_enabled = self.roto.job.is_none() && self.gpu_roto_available();
     icons::property_row(ui,"Span start",|ui|ui.add(icons::Number::new(&mut o.first).range(0..=frame.max(o.last))));
@@ -3063,7 +3723,7 @@ impl Studio {
             self.commit_roto(o.clone());
             if self.roto.debounce.is_some() {
                 self.roto.debounce = Some((
-                    Instant::now(),
+                    Instant::now()+Duration::from_millis(350),
                     o.id.clone(),
                     frame,
                     self.session.snapshot().session_id,
@@ -3105,9 +3765,40 @@ impl Studio {
         if self.roto.stroke.is_some() && self.roto.stroke_key != key {
             self.roto.stroke = None;
         }
+        if self.roto.shown_key == key && self.roto.entry_attempt.is_some()
+            && !self.roto.viewer_prime_attempted && self.roto.job.is_none()
+            && self.gpu_roto_available() && !self.playing && !self.roto.transport_active
+        {
+            self.roto.viewer_prime_attempted = true;
+            let frame = self.roto_frame();
+            let source = snap.document.assets.iter().find(|item| item.id == o.source).cloned();
+            let time = aetherflow_headless::tracking::source_time(&snap.document, &o.layer, frame);
+            if let (Some(source), Ok(time)) = (source, time) {
+                let cancel = Arc::new(AtomicBool::new(false));
+                self.roto.viewer_prime = Some(ViewerFramePrime { frame, cancel: cancel.clone() });
+                let expected_fingerprint = o.fingerprint.clone();
+                let expected_size = o.source_size;
+                let _ = std::thread::Builder::new().name("roto-viewer-frame-prime".into())
+                    .spawn(move || roto_runtime::prime_roto_viewer_analysis_frame(
+                        &source, time, &expected_fingerprint, expected_size, &cancel,
+                    ));
+            }
+        }
+        let current_frame = self.roto_frame();
+        let exact_matte = o.frames.iter().any(|f| f.frame == current_frame
+            && (f.frozen || f.revision == o.revision));
+        let matte_playback = self.roto_viewer_is_playing();
+        let held_frame = if matte_playback && self.roto.shown_key != key {
+            self.roto.painted_matte.as_ref().and_then(|(shown, session, id, fingerprint, revision, view, frame)| {
+                (shown == &self.roto.shown_key && *session == snap.session_id && id == &o.id
+                    && fingerprint == &o.fingerprint && *revision == o.revision && *view == self.roto.view)
+                    .then_some(*frame)
+            })
+        } else { None };
         self.roto.preview_key = key.clone();
         if self.gpu_device_lost.is_none()
             && self.roto.shown_key != key
+            && (!matte_playback || exact_matte)
             && self.roto.preview.is_none()
         {
             let object = o.clone();
@@ -3178,7 +3869,9 @@ impl Studio {
                     .map_err(|e| e.to_string())?;
                     let mut matte = None;
                     if view != 0 {
-                        if let Some(f) = object.frames.iter().find(|f| f.frame == frame) {
+                        if let Some(f) = object.frames.iter().find(|f| {
+                            f.frame == frame && (f.frozen || f.revision == object.revision)
+                        }) {
                             let loaded = if view == 2 {
                                 aetherflow_headless::gpu_roto_matte::load_segmentation(
                                     &snap.document,
@@ -3198,7 +3891,7 @@ impl Studio {
                         }
                     }
                     let display_view = if matte.is_some() { view } else { 0 };
-                    let display = aetherflow_headless::gpu_display::prepare_roto_resident(
+                    let display = aetherflow_headless::gpu_display::prepare_roto_resident_viewer(
                         &source_frame,
                         matte.as_ref(),
                         display_view as u8,
@@ -3214,7 +3907,7 @@ impl Studio {
         let native_texture = self
             .roto
             .native_texture
-            .filter(|_| self.roto.shown_key == key);
+            .filter(|_| self.roto.shown_key == key || held_frame.is_some());
         #[cfg(test)]
         let test_texture = self.roto.texture.clone();
         let Some((texture_id, texture_size)) = native_texture
@@ -3234,35 +3927,126 @@ impl Studio {
             })
         else {
             ui.spinner();
+            if matte_playback { ui.small("Preparing the first exact matte…"); }
             return;
         };
-        let (viewport, _) = ui.allocate_exact_size(
-            ui.available_size().max(Vec2::splat(1.)),
-            egui::Sense::click_and_drag(),
-        );
+        if let Some((_,_,entered))=self.roto.entry_prewarm.as_ref() {
+            if !self.roto.entry_visible_logged {
+                self.roto.entry_visible_logged=true;
+                aetherflow_headless::roto_broker::studio_roto_warm_event(true,entered.elapsed());
+            }
+        }
+        let outer = ui.available_rect_before_wrap().intersect(ui.clip_rect());
+        let viewport = super::rulers::content(outer, self.authoring.guides.rulers);
+        ui.allocate_rect(outer, egui::Sense::hover());
         let nav = &mut self.roto.navigation;
-        let navigating = nav.interact(ui, viewport, alpha::Tool::Select);
+        let navigating = nav.interact_for(ui, viewport, alpha::Tool::Select,"layer-roto",view_navigation::HandTap::Item);
         let size = egui::vec2(texture_size[0] as f32, texture_size[1] as f32);
         let fit = (viewport.width() / size.x).min(viewport.height() / size.y);
         let target = Rect::from_center_size(viewport.center() + nav.pan, size * fit * nav.zoom);
         let painter = ui
             .painter()
             .with_clip_rect(viewport.intersect(ui.clip_rect()));
+        view_navigation::paint_backdrop(&painter,target,view_navigation::backdrop(self.viewer_checker,view_navigation::source_background(self.session.document(),None)));
         painter.image(
             texture_id,
             target,
             Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1., 1.)),
             Color32::WHITE,
         );
+        self.paint_rulers(ui, outer, viewport, target.min, target.width() / texture_size[0] as f32);
+        super::transport::viewer_thirds(ui, viewport, target, self.pen.thirds, self.ux.prefs.guide_appearance.thirds_stroke());
+        if let Some(held) = held_frame {
+            let label = format!("Showing frame {held} · preparing frame {current_frame}");
+            let pos = viewport.min + egui::vec2(10., 10.);
+            let text = painter.layout_no_wrap(label, egui::FontId::proportional(13.), Color32::WHITE);
+            painter.rect_filled(Rect::from_min_size(pos, text.size() + egui::vec2(12., 8.)), 3., Color32::from_black_alpha(200));
+            painter.galley(pos + egui::vec2(6., 4.), text, Color32::WHITE);
+            return; // No strokes, provisional overlay or paint hits on a held image.
+        }
+        if exact_matte && self.roto.shown_key == key {
+            self.roto.painted_matte = Some((key.clone(), snap.session_id, o.id.clone(),
+                o.fingerprint.clone(), o.revision, self.roto.view, current_frame));
+        }
         let scale = target.width() / o.source_size[0] as f32;
         let to_view = |p: [f64; 2]| target.min + egui::vec2(p[0] as f32, p[1] as f32) * scale;
-        // Authored corrections remain in the document; only the live gesture overlays the plate.
-        if let Some(stroke) = &self.roto.stroke {
-            let color = match stroke.mode.as_str() {
-                "foreground" => Color32::LIGHT_GREEN,
-                "background" => Color32::LIGHT_RED,
-                _ => Color32::LIGHT_BLUE,
-            };
+        let selected_mode = self.roto.mode;
+        let brush_mode = |alt: bool| {
+            if alt {
+                "background"
+            } else {
+                ["foreground", "background", "unknown", "known_foreground", "known_background"]
+                    [selected_mode]
+            }
+        };
+        let mode_color = |mode: &str| match mode {
+            "foreground" | "known_foreground" => Color32::LIGHT_GREEN,
+            "background" | "known_background" => Color32::LIGHT_RED,
+            _ => Color32::LIGHT_BLUE,
+        };
+        let current_matte = o.frames.iter().any(|frame| frame.frame == self.roto_frame()
+            && (frame.frozen || frame.revision == o.revision));
+        if self.roto.provisional.as_ref().is_some_and(|pending| {
+            !pending.matches(snap.session_id, snap.revision, self.alpha.item_layer.as_ref(), current_frame)
+                || self.playing || self.roto.transport_active
+                || self.gpu_device_lost.is_some()
+                || ctx.input(|i| i.key_pressed(egui::Key::Escape))
+                || self.roto.job.as_ref().is_some_and(|job| job.cancel.load(Ordering::Acquire))
+        }) {
+            self.discard_provisional_roto();
+        }
+        let starts_stroke = ctx.input(|i| i.pointer.primary_pressed());
+        if !current_matte && matches!(self.roto.view, 1 | 2)
+            && self.roto.stroke.is_none() && !starts_stroke
+        {
+            let selected = self.roto.provisional.as_ref().and_then(|pending| {
+                pending.slot.lock().ok().and_then(|slot| slot.clone())
+            }).filter(|overlay| overlay.source_is_current());
+            let changed = self.roto.provisional.as_ref().is_some_and(|pending| {
+                match (&pending.visible, &selected) {
+                    (Some(a), Some(b)) => !Arc::ptr_eq(a, b),
+                    (None, None) => false,
+                    _ => true,
+                }
+            });
+            if changed {
+                let id = selected.clone().and_then(|image| self.present_roto_provisional_gpu(image.texture.clone()).ok());
+                if let Some(pending) = self.roto.provisional.as_mut() {
+                    pending.visible = selected;
+                    pending.displayed = id;
+                }
+            }
+            if let Some(pending) = self.roto.provisional.as_mut() {
+                if let Some(overlay) = pending.displayed {
+                    painter.image(overlay, target,
+                        Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1., 1.)), Color32::WHITE);
+                    let label = "Provisional selection · refining final matte";
+                    let pos = target.intersect(viewport).min + egui::vec2(8., 8.);
+                    let text = painter.layout_no_wrap(label.into(), egui::FontId::proportional(13.), Color32::BLACK);
+                    painter.rect_filled(Rect::from_min_size(pos, text.size() + egui::vec2(12., 8.)), 3., Color32::from_rgb(255, 194, 75));
+                    painter.galley(pos + egui::vec2(6., 4.), text, Color32::BLACK);
+                    if !pending.reported {
+                        pending.reported = true;
+                        aetherflow_headless::roto_broker::studio_roto_visible_timing(true, pending.captured.elapsed());
+                    }
+                }
+            }
+        } else if current_matte && self.roto.shown_key == key && self.roto.view != 0
+            && o.frames.iter().any(|frame| frame.frame == current_frame && !frame.absent
+                && frame.revision == o.revision)
+        {
+            if let Some((session, revision, binding, frame, captured)) = self.roto.final_display.take() {
+                if session == snap.session_id && revision == snap.revision
+                    && self.alpha.item_layer.as_ref() == Some(&binding) && frame == current_frame
+                {
+                    aetherflow_headless::roto_broker::studio_roto_visible_timing(false, captured.elapsed());
+                }
+            }
+        }
+        // Keep the accepted strokes visible after mouse-up until real results replace them.
+        let pending_strokes = o.strokes.iter().filter(|stroke| !current_matte && stroke.frame == self.roto_frame());
+        for stroke in pending_strokes.chain(self.roto.stroke.iter()) {
+            let color = mode_color(&stroke.mode);
             for pair in stroke.points.windows(2) {
                 painter.line_segment(
                     [to_view(pair[0]), to_view(pair[1])],
@@ -3289,16 +4073,47 @@ impl Studio {
             self.roto.stroke = None;
         }
         let mut finished = false;
-        if self.roto.shown_key == key && !navigating && !frozen && !cancelled_gesture {
+        if !current_matte && self.roto.shown_key == key
+            && !self.roto.transport_active && !navigating && !frozen && !cancelled_gesture
+            && starts_stroke && ctx.pointer_hover_pos().is_some_and(|pos| {
+                target.contains(pos) && viewport.contains(pos) && ui.clip_rect().contains(pos)
+                    && ctx.layer_id_at(pos) == Some(ui.layer_id())
+            })
+        {
+            // A very early or idle-expired entry can recover on deliberate
+            // paint. Never keep restarting an idle worker on repaint.
+            // The LRU retains work already completed. If preparation was
+            // late, prioritize the actual incoming stroke over speculative GPU work.
+            self.roto.viewer_prime.take();
+            self.request_roto_entry_prewarm(true);
+        }
+        if self.roto.shown_key == key && !self.roto.transport_active
+            && !navigating && !frozen && !cancelled_gesture {
             if let Some(pointer) = ctx
                 .pointer_hover_pos()
                 .filter(|p| viewport.contains(*p) && target.contains(*p))
             {
-                painter.circle_stroke(
-                    pointer,
-                    self.roto.radius as f32 * scale,
-                    egui::Stroke::new(1., Color32::WHITE),
+                let hover_mode = brush_mode(ctx.input(|i| i.modifiers.alt));
+                let (mode, radius) = self.roto.stroke.as_ref().map_or(
+                    (hover_mode, self.roto.radius),
+                    |stroke| (stroke.mode.as_str(), stroke.radius),
                 );
+                let r = (radius as f32 * scale).max(3.);
+                let color = mode_color(mode);
+                painter.circle_stroke(pointer, r, egui::Stroke::new(3., Color32::BLACK));
+                painter.circle_stroke(pointer, r, egui::Stroke::new(1.5, color));
+                if mode != "unknown" {
+                    painter.line_segment(
+                        [pointer - egui::vec2(2., 0.), pointer + egui::vec2(2., 0.)],
+                        egui::Stroke::new(1., color),
+                    );
+                    if matches!(mode, "foreground" | "known_foreground") {
+                        painter.line_segment(
+                            [pointer - egui::vec2(0., 2.), pointer + egui::vec2(0., 2.)],
+                            egui::Stroke::new(1., color),
+                        );
+                    }
+                }
             }
             // Preserve event order even when a complete fast stroke arrives in one repaint.
             // Widget drag thresholds can otherwise lose the press and intermediate samples.
@@ -3315,17 +4130,7 @@ impl Studio {
                         && ctx.layer_id_at(pos) == Some(ui.layer_id()) =>
                     {
                         let point = (pos - target.min) / scale;
-                        let mode = if modifiers.alt {
-                            "background"
-                        } else {
-                            [
-                                "foreground",
-                                "background",
-                                "unknown",
-                                "known_foreground",
-                                "known_background",
-                            ][self.roto.mode]
-                        };
+                        let mode = brush_mode(modifiers.alt);
                         self.roto.stroke_key = key.clone();
                         self.roto.stroke = Some(roto::Stroke {
                             id: format!("stroke-{}-{}", snap.revision, o.strokes.len()),
@@ -3362,11 +4167,50 @@ impl Studio {
             if let Some(stroke) = self.roto.stroke.take() {
                 let mut object = o.clone();
                 if object.strokes.len() < 256 && self.roto.stroke_key == key && !frozen {
+                    if stroke.frame < object.first {
+                        if stroke.mode != "foreground" || stroke.frame < 0
+                            || object.last.saturating_sub(stroke.frame) >= roto::MAX_SPAN
+                        {
+                            self.status = "Paint foreground within a 48-frame Roto span, or adjust Span start first.".into();
+                            ctx.request_repaint();
+                            return;
+                        }
+                        // A fresh earlier foreground stroke is its own exact
+                        // anchor. Extend bounds before dispatch, not only after
+                        // propagation_range has silently rejected it.
+                        object.first = stroke.frame;
+                    }
+                    if !self.roto.view_chosen && object.strokes.is_empty()
+                        && matches!(stroke.mode.as_str(), "foreground" | "background")
+                    {
+                        self.roto.view = 1;
+                    }
+                    self.roto.transport_review_only = false;
+                    if let Some((_,_,entered))=self.roto.entry_prewarm.as_ref() {
+                        if !self.roto.entry_stroke_logged {
+                            self.roto.entry_stroke_logged=true;
+                            aetherflow_headless::roto_broker::studio_roto_warm_event(false,entered.elapsed());
+                        }
+                    }
+                    let preview_stroke = matches!(stroke.mode.as_str(), "foreground" | "background")
+                        .then(|| (stroke.id.clone(), stroke.frame, Instant::now()));
                     object.strokes.push(stroke);
                     roto::invalidate_forward(&mut object, self.roto_frame());
+                    self.discard_provisional_roto();
                     self.commit_roto(object);
-                    self.queue_roto_analysis();
-                    ctx.request_repaint_after(Duration::from_millis(50));
+                    let updated = self.session.snapshot();
+                    if updated.revision != snap.revision {
+                        if let Some(((stroke_id, frame, captured), binding)) = preview_stroke.zip(self.alpha.item_layer.clone()) {
+                            self.roto.provisional = Some(ProvisionalStroke {
+                                session: updated.session_id, revision: updated.revision, binding, frame,
+                                stroke_id, captured, slot: Arc::default(), visible: None,
+                                displayed: None, reported: false,
+                            });
+                        }
+                    }
+                    // Mouse-up committed one complete stroke; only auto-scrub needs settling.
+                    self.queue_roto_analysis_after(Duration::ZERO);
+                    ctx.request_repaint();
                 }
             }
         }
@@ -3745,6 +4589,8 @@ mod tests {
                     "/Users/artist/Library/Application Support/AetherFlow/Models",
                 )),
                 image_provider: ImageProvider::Flux2Klein,
+                legacy_image_available: false,
+                flux_enabled: true,
                 components: [
                     ComponentId::RotoSamSmall,
                     ComponentId::Flux2KleinModel,
@@ -3798,6 +4644,8 @@ mod tests {
         studio.roto.runtime_locations = Some(Snapshot {
             models_root: Some(PathBuf::from("/tmp/AetherFlow/Models")),
             image_provider: ImageProvider::Flux2Klein,
+            legacy_image_available: false,
+            flux_enabled: true,
             components: vec![ComponentResolution {
                 id: ComponentId::RotoSamSmall,
                 path: None,
@@ -4019,10 +4867,10 @@ mod tests {
             status: runtime_catalog::ProbeStatus::AdapterWired,
             details: vec![
                 std::path::PathBuf::from(
-                    "/Volumes/FrameFusion_C/AetherFlow-Local-AI/models/flux2-klein-4b-4bit",
+                    "C:/Example/AetherFlow/RuntimeManager/Models/LongRepresentativeModelLocation/weights-and-tokenizer",
                 ),
                 std::path::PathBuf::from(
-                    "/Volumes/FrameFusion_C/AetherFlow-Local-AI/runtime/flux2-klein-4b/bin/python",
+                    "C:/Example/AetherFlow/RuntimeManager/Models/LongRepresentativeModelLocation/weights-and-tokenizer",
                 ),
             ],
         };
@@ -4278,6 +5126,201 @@ mod tests {
         out.textures_delta.clear();
     }
     #[test]
+    fn default_assistant_verification_is_retained_when_busy_and_reports_failure() {
+        let (mut s, _, root)=fixture();
+        let ctx=egui::Context::default();
+        let (tx,rx)=mpsc::sync_channel(1);
+        s.roto.creative_default_rx=Some(rx);
+        let session=s.session.session_id();
+        tx.send((session,Ok(Some(root.clone())))).unwrap();
+        assert!(s.poll_default_creative_model(&ctx,false).is_none());
+        assert!(s.default_creative_model_check_running());
+        assert_eq!(s.poll_default_creative_model(&ctx,true).unwrap().unwrap(),(root.clone(),session));
+        assert!(!s.default_creative_model_check_running());
+        let (tx,rx)=mpsc::sync_channel(1);
+        s.roto.creative_default_rx=Some(rx);
+        tx.send((session,Err("Bundled verification failed".into()))).unwrap();
+        assert_eq!(s.poll_default_creative_model(&ctx,true).unwrap().unwrap_err(),"Bundled verification failed");
+        s.roto.creative_default_started=true;
+        s.retry_default_creative_model();
+        assert!(!s.roto.creative_default_started);
+        drop(s);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn idle_project_and_folded_effect_dont_probe_device_but_explicit_roto_view_does() {
+        let (mut s, object, root) = fixture();
+        let ctx = egui::Context::default();
+        for _ in 0..3 {
+            s.poll_roto(&ctx);
+            assert!(!s.roto.capability_check_started);
+            assert!(s.roto.capability_check.is_none());
+        }
+        let snap = s.session.snapshot();
+        let layer = snap.document.composition().layers.first().unwrap();
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            s.roto_effect_controls(ui, &ctx, layer);
+        });
+        output.textures_delta.clear();
+        assert!(!s.roto.capability_check_started, "a folded inspector must not run a device probe");
+        s.alpha.item_layer = Some((object.composition.clone(), object.layer.clone()));
+        s.alpha.item_view = true;
+        s.roto.shown_key = format!("{}:{}:0:{}:0", snap.session_id, snap.revision, object.id);
+        s.roto.texture = Some(ctx.load_texture("already-decoded-offscreen",
+            egui::ColorImage::filled([64,64], Color32::WHITE), Default::default()));
+        draw(&mut s, &object, &ctx, vec![]);
+        assert!(s.roto.capability_check_started, "visible Roto view requests real readiness checks");
+        drop(s);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn cancelled_roto_analysis_is_not_a_codec_error_and_discards_late_results() {
+        let (mut s, o, root) = fixture();
+        s.roto.capability_check_started = true;
+        let ctx = egui::Context::default();
+        let staging = root.join("late-staging.alpha");
+        std::fs::write(&staging, b"discard me").unwrap();
+        let snap = s.session.snapshot();
+        let mut asset = snap.document.assets.first().unwrap().clone();
+        asset.id = "late-staging".into();
+        asset.path = Some(staging.to_string_lossy().into_owned());
+        let (tx, rx) = mpsc::sync_channel(1);
+        let attempt = (snap.session_id, o.id.clone(), o.revision, 0);
+        s.roto.analysis_attempt = Some(attempt.clone());
+        s.roto.transport_matte_job = Some(attempt);
+        s.roto.job = Some(Job { session: snap.session_id, revision: snap.revision,
+            cancel: Arc::new(AtomicBool::new(true)), rx, progress: Arc::new(std::sync::Mutex::new(String::new())) });
+        tx.send(Ok(Outcome::Analysis(roto_runtime::Completed { object: o,
+            assets: vec![asset], message: "late result".into() }))).unwrap();
+        s.poll_roto(&ctx);
+        assert_eq!(s.session.snapshot().document, snap.document);
+        assert!(!staging.exists());
+        assert!(s.roto.job.is_none() && s.roto.analysis_failure.is_none() && s.roto.transport_matte_job.is_none());
+        assert!(s.status.contains("analysis stopped"));
+        drop(s);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn provisional_roto_gesture_is_ephemeral_on_seek_cancel_and_completion() {
+        let (mut s, o, root) = fixture();
+        let ctx = egui::Context::default();
+        s.roto.capability = Some(Err("offscreen test uses an inert broker".into()));
+        s.roto.capability_check_started = true;
+        s.open_layer_source(&o.layer);
+        s.roto.texture = Some(ctx.load_texture("provisional-test-source",
+            egui::ColorImage::filled([64, 64], Color32::WHITE), Default::default()));
+        let draw_here = |s: &mut Studio, events: Vec<egui::Event>| {
+            let snap = s.session.snapshot();
+            s.roto.shown_key = format!("{}:{}:{}:{}:{}", snap.session_id, snap.revision,
+                s.alpha.item_frame, o.id, s.roto.view);
+            let mut output = ctx.run_ui(egui::RawInput { screen_rect: Some(Rect::from_min_size(
+                egui::Pos2::ZERO, egui::vec2(600., 400.))), events, ..Default::default() },
+                |ui| { assert!(s.roto_layer_view(ui, &ctx)); });
+            output.textures_delta.clear();
+            output
+        };
+        draw_here(&mut s, vec![]);
+        let pos = s.roto.navigation.viewport.unwrap().0.center();
+        let stroke = |s: &mut Studio| {
+            draw_here(s, vec![egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton { pos, button: egui::PointerButton::Primary,
+                    pressed: true, modifiers: Default::default() },
+                egui::Event::PointerButton { pos, button: egui::PointerButton::Primary,
+                    pressed: false, modifiers: Default::default() }]);
+            let snap = s.session.snapshot();
+            let pending = s.roto.provisional.as_mut().expect("real mouse-up created a provisional ticket");
+            assert_eq!(pending.revision, snap.revision);
+            // Synthetic texture ID tests the drawing/label and state without a worker.
+            pending.displayed = s.roto.texture.as_ref().map(|texture| texture.id());
+            let (tx, rx) = mpsc::sync_channel(1);
+            let cancel = Arc::new(AtomicBool::new(false));
+            s.roto.job = Some(Job { session: snap.session_id, revision: snap.revision,
+                cancel: cancel.clone(), rx, progress: Arc::new(std::sync::Mutex::new(String::new())) });
+            (tx, cancel)
+        };
+        let (tx, cancel) = stroke(&mut s);
+        let painted = s.session.snapshot().document;
+        let output = draw_here(&mut s, vec![]);
+        assert!(s.roto.provisional.as_ref().is_some_and(|value| value.reported));
+        assert!(output.shapes.iter().any(|shape| matches!(&shape.shape,
+            egui::epaint::Shape::Text(text) if text.galley.job.text.contains("Provisional selection"))));
+        assert_eq!(s.session.snapshot().document, painted, "overlay authored no assets or matte");
+        // In a ganged same-composition viewer the composition clock is
+        // authoritative. Mutating only the mirror is not an artist seek.
+        s.frame = 1;
+        s.alpha.item_frame = 1;
+        draw_here(&mut s, vec![]);
+        assert!(s.roto.provisional.is_none());
+        s.frame = 0;
+        s.alpha.item_frame = 0;
+        draw_here(&mut s, vec![]);
+        assert!(s.roto.provisional.is_none(), "returning to seek frame must not revive the overlay");
+        assert!(!cancel.load(Ordering::Acquire), "seeking does not alter final analysis");
+        tx.send(Err("test completion".into())).unwrap();
+        s.poll_roto(&ctx);
+
+        let (tx, cancel) = stroke(&mut s);
+        cancel.store(true, Ordering::Release);
+        s.poll_roto(&ctx);
+        assert!(s.roto.provisional.is_none());
+        tx.send(Err("cancelled".into())).unwrap();
+        s.poll_roto(&ctx);
+
+        let (tx, _) = stroke(&mut s);
+        let snap = s.session.snapshot();
+        let object = roto::read(&snap.document).into_iter().next().unwrap();
+        tx.send(Ok(Outcome::Analysis(roto_runtime::Completed {
+            object, assets: vec![], message: "exact result handoff".into(),
+        }))).unwrap();
+        s.poll_roto(&ctx);
+        assert!(s.roto.provisional.is_none());
+        assert!(s.roto.final_display.is_some(), "only completion arms exact-draw logging");
+        drop(s);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn foreground_before_initial_anchor_extends_and_queues_exact_frame() {
+        let (mut s, mut o, root) = fixture();
+        o.first = 3;
+        o.seed = 3;
+        o.last = 4;
+        o.strokes.push(roto::Stroke {
+            id: "initial".into(), frame: 3, mode: "foreground".into(),
+            radius: 8.0, points: vec![[16.,16.]],
+        });
+        s.commit_roto(o.clone());
+        let ctx = egui::Context::default();
+        s.frame = 0;
+        s.roto.texture = Some(ctx.load_texture(
+            "before-anchor", egui::ColorImage::new([64,64], vec![Color32::WHITE;4096]),
+            Default::default(),
+        ));
+        let snap = s.session.snapshot();
+        s.roto.shown_key = format!("{}:{}:0:{}:0",snap.session_id,snap.revision,o.id);
+        draw(&mut s,&o,&ctx,vec![]);
+        let pos = s.roto.navigation.viewport.unwrap().0.center();
+        let button = |pressed| egui::Event::PointerButton {
+            pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default(),
+        };
+        assert_eq!(propagation_range(&o, 0), None);
+        draw(&mut s,&o,&ctx,vec![egui::Event::PointerMoved(pos),button(true),button(false)]);
+        let updated = roto::read(&s.session.snapshot().document).remove(0);
+        assert_eq!((updated.first,updated.seed,updated.last),(0,3,4));
+        assert_eq!(updated.strokes.iter().map(|s| s.frame).collect::<Vec<_>>(),vec![3,0]);
+        assert_eq!(propagation_range(&updated,0),Some((0,0,0,false)));
+        assert_eq!(s.roto.debounce.as_ref().map(|row|row.2),Some(0));
+        assert_eq!(propagation_range(&updated,2),Some((2,3,3,true)));
+        s.session.undo(s.session.revision()).unwrap();
+        assert_eq!(s.session.snapshot().document,snap.document);
+        drop(s);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn brush_drag_is_one_undo_and_frame_change_discards_gesture() {
         let (mut s, o, root) = fixture();
         let ctx = egui::Context::default();
@@ -4311,9 +5354,13 @@ mod tests {
         draw(&mut s, &o, &ctx, vec![button(q, false)]);
         let authored = roto::read(&s.session.snapshot().document);
         assert_eq!(authored[0].strokes.len(), 1);
+        let due=s.roto.debounce.as_ref().expect("brush mouse-up queued").0;
+        assert!(due<=Instant::now(),"committed stroke must not wait for scrub settle");
+        assert_eq!(s.roto.view, 1);
         let point = authored[0].strokes[0].points[0];
         assert!((point[0] - 16.).abs() < 0.1 && (point[1] - 16.).abs() < 0.1);
         s.session.undo(s.session.revision()).unwrap();
+        s.roto.view = 0;
         assert_eq!(s.session.snapshot().document, snap.document);
         let snap = s.session.snapshot();
         s.roto.shown_key = format!("{}:{}:0:{}:0", snap.session_id, snap.revision, o.id);
@@ -4332,6 +5379,7 @@ mod tests {
         assert_eq!(authored[0].strokes[0].points.len(), 2);
         assert!((authored[0].strokes[0].points[0][0] - 16.).abs() < 0.1);
         s.session.undo(s.session.revision()).unwrap();
+        s.roto.view = 0;
         let snap = s.session.snapshot();
         s.roto.shown_key = format!("{}:{}:0:{}:0", snap.session_id, snap.revision, o.id);
         draw(
@@ -4360,6 +5408,7 @@ mod tests {
             s.alpha.item_layer,
             Some((o.composition.clone(), o.layer.clone()))
         );
+        s.frame = 3;
         s.alpha.item_frame = 3;
         let ctx = egui::Context::default();
         s.roto.texture = Some(ctx.load_texture(
@@ -4393,7 +5442,7 @@ mod tests {
         );
         let authored = roto::read(&s.session.snapshot().document);
         assert_eq!(authored[0].strokes[0].frame, 3);
-        assert_eq!(s.frame, 2);
+        assert_eq!(s.frame, 3);
         let source = s.project_selection.clone();
         s.open_source_view();
         assert!(s.alpha.item_layer.is_none());
@@ -4402,6 +5451,262 @@ mod tests {
         drop(s);
         std::fs::remove_dir_all(root).unwrap();
     }
+    #[test]
+    fn roto_tools_are_inline_with_scroll_at_narrow_width() {
+        let (mut s, o, root) = fixture();
+        s.alpha.tool = alpha::Tool::RotoBrush;
+        s.open_layer_source(&o.layer);
+        let ctx = egui::Context::default();
+        let paint = |s: &mut Studio, width, events| {
+            let mut out = ctx.run_ui(egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 440.))),
+                events, ..Default::default()
+            }, |ui| assert!(s.roto_layer_view(ui, &ctx)));
+            out.textures_delta.clear();
+            out.shapes.into_iter().filter_map(|shape| match shape.shape {
+                egui::Shape::Text(text) if shape.clip_rect.contains_rect(Rect::from_min_size(text.pos, text.galley.size())) => Some((text.galley.text().to_owned(), text.pos)),
+                _ => None,
+            }).collect::<Vec<_>>()
+        };
+        let wide = paint(&mut s, 1100., vec![]);
+        for label in ["Add", "Src"] {
+            let pos = wide.iter().find(|(t, _)| t == label).unwrap_or_else(|| panic!("missing {label} in {wide:?}")).1;
+            assert!(pos.x >= 120. && pos.x <= 955. && (384. ..414.).contains(&pos.y), "{label}: {pos:?}");
+        }
+        assert!(!wide.iter().any(|(t, _)| t.contains("sandbox") || t.contains("Roto ▾") || t == "View"));
+        let origin = wide.iter().find(|(t, _)| t == "Add").unwrap().1 + egui::vec2(16., 6.);
+        let click = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary,
+            pressed, modifiers: egui::Modifiers::NONE };
+        paint(&mut s, 1100., vec![egui::Event::PointerMoved(origin), click(origin,true)]);
+        paint(&mut s, 1100., vec![click(origin,false)]);
+        let selector = paint(&mut s, 1100., vec![]);
+        let subtract = selector.iter().find(|(t, _)| t == "Subtract").unwrap_or_else(|| panic!("brush selector missing: {selector:?}")).1 + egui::vec2(12.,6.);
+        paint(&mut s, 1100., vec![egui::Event::PointerMoved(subtract), click(subtract,true)]);
+        paint(&mut s, 1100., vec![click(subtract,false)]);
+        assert_eq!(s.roto.mode, 1, "inline selector should activate Subtract");
+        let inline_icons_visible = || [false, true].into_iter().all(|is_propagate| {
+            ctx.data(|data| data.get_temp::<(Rect, Rect)>(egui::Id::new(("matte-inline-control", is_propagate))))
+                .is_some_and(|(button, clip)| clip.contains_rect(button) && button.top() >= 380.)
+        });
+        let mut minimum = None;
+        for width in 490..=555 {
+            paint(&mut s, width as f32, vec![]);
+            if inline_icons_visible() {
+                minimum = Some(width);
+                break;
+            }
+        }
+        let minimum = minimum.expect("all requested inline Roto tools should fit by 1000px");
+        eprintln!("minimum 1px sample with requested inline tools fully displayed: {minimum}");
+        assert!(minimum <= 531, "required controls overflow the standard center pane");
+        let narrow = paint(&mut s, 305., vec![]);
+        assert!(!narrow.iter().any(|(t, _)| t == "View" || t == "Roto ▾"));
+        let far_right_buttons = narrow.iter().filter(|(t, p)| t.is_empty() && p.x > 165. && p.y > 384.).count();
+        assert!(far_right_buttons >= 5, "playback stays at the right edge when tools scroll");
+        drop(s);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn roto_playback_keeps_last_exact_image_while_next_matte_is_pending() {
+        let (mut s, mut o, root) = fixture();
+        let ctx = egui::Context::default();
+        s.alpha.item_layer = Some((o.composition.clone(), o.layer.clone()));
+        s.roto.view = 1;
+        let tex = egui::TextureId::User(4123);
+        s.roto.native_texture = Some(tex);
+        s.roto.native_size = [64, 64];
+        let snap = s.session.snapshot();
+        let key = |frame| format!("{}:{}:{frame}:{}:1", snap.session_id, snap.revision, o.id);
+        let frame_zero_key = key(0);
+        let frame_one_key = key(1);
+        let frame = |frame| {
+            let time = Time::new(frame, 24).unwrap();
+            roto::Frame {
+                frame, identity: media::FrameIdentity { requested: time, pts: time,
+                    full_size: [64, 64], analysis_size: [64, 64], pixel_aspect: 1.,
+                    fingerprint: o.fingerprint.clone() },
+                alpha: "alpha".into(), segmentation: "seg".into(), alpha_hash: String::new(),
+                segmentation_hash: String::new(), size: [64, 64], revision: o.revision,
+                frozen: false, absent: false,
+            }
+        };
+        let frame0 = frame(0);
+        let frame1 = frame(1);
+        o.frames.push(frame0);
+        s.roto.shown_key = frame_zero_key.clone();
+        s.set_roto_playback_for_test();
+        let draw = |s: &mut Studio, o: &roto::Object| {
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| s.roto_source(ui, &ctx, o));
+            output.textures_delta.clear();
+            output.shapes.iter().any(|shape| matches!(&shape.shape,
+                egui::Shape::Mesh(mesh) if mesh.texture_id == tex))
+        };
+        assert!(draw(&mut s, &o));
+        assert_eq!(s.roto.painted_matte.as_ref().unwrap().0, frame_zero_key);
+        s.alpha.item_frame = 1;
+        assert!(draw(&mut s, &o), "pending matte should keep the previous image visible");
+        assert_eq!(s.roto.painted_matte.as_ref().unwrap().0, frame_zero_key);
+        assert!(s.roto.preview.is_none(), "do not enqueue a source-only replacement during matte playback");
+        o.frames.push(frame1);
+        s.roto.shown_key = frame_one_key.clone();
+        assert!(draw(&mut s, &o));
+        assert_eq!(s.roto.painted_matte.as_ref().unwrap().0, frame_one_key);
+        assert!(s.roto.stroke.is_none());
+        drop(s);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn ganged_roto_playheads_use_trimmed_source_clock_and_leave_project_unchanged() {
+        let (mut s, original, root) = fixture();
+        let mut doc = s.session.snapshot().document;
+        let rate = Time::new(30_000, 1001).unwrap();
+        let timing = aetherflow_headless::document::LayerTiming {
+            start: Time::new(1, 2).unwrap(),
+            in_point: Time::new(1, 1).unwrap(),
+            out_point: Time::new(3, 1).unwrap(),
+        };
+        doc.composition_mut().fps = rate;
+        editor::feature(&mut doc, "layer-timing.v1");
+
+        doc.composition_mut().layers[0].timing = Some(timing);
+        roto::store(&mut doc, &[]).unwrap();
+
+        let o = roto::new(&doc, &original.layer, 35).unwrap();
+        roto::store(&mut doc, std::slice::from_ref(&o)).unwrap();
+        s.session = Session::new(doc).unwrap();
+        s.alpha.tool = alpha::Tool::RotoBrush;
+        s.frame = 35;
+        s.open_layer_source(&o.layer);
+        let ctx = egui::Context::default();
+        let bounds = alpha::ViewerTransportRange::for_layer(
+            s.session.snapshot().document.composition(),
+            &s.session.snapshot().document.composition().layers[0],
+        ).unwrap();
+        let baseline = s.session.snapshot().document;
+        draw(&mut s, &o, &ctx, vec![]);
+        s.reveal_composition_for_timeline_input();
+        s.frame = 40; // Companion work-area test drives the actual pointer scrub.
+        assert!(!s.alpha.item_view);
+        s.alpha.item_view = true; // Explicit return to the existing Layer Viewer tab.
+        draw(&mut s, &o, &ctx, vec![]);
+        assert_eq!(s.alpha.item_frame, 40);
+        assert_eq!(
+            aetherflow_headless::tracking::source_time(&baseline, &o.layer, s.alpha.item_frame).unwrap(),
+            Time::new(25040, 30000).unwrap(),
+        );
+        assert!(s.roto.debounce.is_none() && s.roto.job.is_none());
+        let screen = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(600., 400.));
+        let mut draw_controls = |events| {
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| {
+                assert!(s.roto_layer_view(ui, &ctx));
+            });
+            out.textures_delta.clear();
+            out.shapes.into_iter().find_map(|shape| match shape.shape {
+                egui::Shape::Rect(r) if r.fill == Color32::from_rgb(20, 23, 29) => Some(r.rect),
+                _ => None,
+            }).unwrap()
+        };
+        let scrub = draw_controls(vec![]);
+        let p = egui::pos2(scrub.left() + scrub.width() * 0.7, scrub.top() + 5.);
+        let pointer = |pressed| egui::Event::PointerButton {
+            pos: p, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE,
+        };
+        draw_controls(vec![egui::Event::PointerMoved(p), pointer(true)]);
+        draw_controls(vec![pointer(false)]);
+        assert_ne!(s.frame, 40);
+        assert_eq!(s.frame, s.alpha.item_frame);
+        s.frame = bounds.first - 1;
+        draw(&mut s, &o, &ctx, vec![]);
+        assert_eq!(s.frame, bounds.first - 1);
+        assert_eq!(s.alpha.item_frame, bounds.first);
+        assert!(s.roto.transport_active && s.roto.stroke.is_none());
+        assert_eq!(s.session.snapshot().document, baseline);
+        drop(s);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn roto_layer_space_without_seed_does_not_move_or_start_composition() {
+        let (mut s, o, root) = fixture();
+        s.alpha.tool = alpha::Tool::RotoBrush;
+        s.open_layer_source(&o.layer);
+        let ctx = egui::Context::default();
+        s.roto.texture = Some(ctx.load_texture(
+            "roto-local-space-test",
+            egui::ColorImage::new([64, 64], vec![Color32::WHITE; 4096]),
+            Default::default(),
+        ));
+        let snap = s.session.snapshot();
+        s.roto.shown_key = format!("{}:{}:0:{}:0", snap.session_id, snap.revision, o.id);
+        draw(&mut s, &o, &ctx, vec![]);
+        assert!(s.roto.navigation.viewport.unwrap().0.max.y < 355., "transport must reserve visible canvas space");
+        let p = s.roto.navigation.viewport.unwrap().0.center();
+        let mut output = ctx.run_ui(egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(600., 400.))),
+            events: vec![
+                egui::Event::PointerMoved(p),
+                egui::Event::Key {
+                    key: egui::Key::Space, physical_key: Some(egui::Key::Space),
+                    pressed: true, repeat: false, modifiers: Default::default(),
+                },
+            ],
+            ..Default::default()
+        }, |ui| {
+            assert!(s.route_item_playback_space(&ctx));
+            assert!(s.roto_layer_view(ui, &ctx));
+        });
+        output.textures_delta.clear();
+        assert!(!s.roto_viewer_is_playing());
+        std::thread::sleep(Duration::from_millis(65));
+        draw(&mut s, &o, &ctx, vec![]);
+        assert_eq!(s.alpha.item_frame, 0);
+        assert_eq!(s.frame, 0);
+        assert!(!s.playing && s.roto.debounce.is_none());
+        drop(s);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn roto_playback_follows_comp_without_implicit_paint_or_analysis() {
+        let (mut s, mut o, root) = fixture();
+        s.alpha.tool = alpha::Tool::RotoBrush;
+        s.open_layer_source(&o.layer);
+        o.strokes.push(roto::Stroke {
+            id: "anchor".into(), frame: 0, mode: "foreground".into(),
+            radius: 8., points: vec![[20., 20.]],
+        });
+        s.commit_roto(o.clone());
+        s.playing = true;
+        s.frame = 4;
+        let ctx = egui::Context::default();
+        s.roto.texture = Some(ctx.load_texture(
+            "layer-brush-transport-test",
+            egui::ColorImage::new([64, 64], vec![Color32::WHITE; 4096]),
+            Default::default(),
+        ));
+        let snap = s.session.snapshot();
+        s.roto.shown_key = format!("{}:{}:4:{}:0", snap.session_id, snap.revision, o.id);
+        draw(&mut s, &o, &ctx, vec![]);
+        assert_eq!(s.alpha.item_frame, 4);
+        assert!(s.roto.transport_active && s.roto.transport_review_only);
+        let p = s.roto.navigation.viewport.unwrap().0.center();
+        let button = |pressed| egui::Event::PointerButton {
+            pos: p, button: egui::PointerButton::Primary, pressed,
+            modifiers: Default::default(),
+        };
+        draw(&mut s, &o, &ctx, vec![egui::Event::PointerMoved(p), button(true), button(false)]);
+        assert!(s.roto.debounce.is_none());
+        assert_eq!(roto::read(&s.session.snapshot().document)[0].strokes.len(), 1);
+        s.playing = false;
+        draw(&mut s, &o, &ctx, vec![]);
+        assert!(!s.roto.transport_active && s.roto.transport_review_only);
+        assert!(s.roto.debounce.is_none());
+        drop(s);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn painted_anchors_drive_bounded_forward_and_backward_propagation() {
         let (s, mut o, root) = fixture();
@@ -4421,6 +5726,31 @@ mod tests {
         drop(s);
         std::fs::remove_dir_all(root).unwrap();
     }
+    #[test]
+    fn playback_lookahead_keeps_the_requested_anchor_and_skips_future_conditioning() {
+        let (s, mut o, root) = fixture();
+        o.first = 0;
+        o.last = 47;
+        o.strokes.clear();
+        let stroke = |id: &str, frame, mode: &str| roto::Stroke {
+            id: id.into(), frame, mode: mode.into(), radius: 8., points: vec![[20., 20.]],
+        };
+        o.strokes.push(stroke("anchor", 3, "foreground"));
+        let current = propagation_range(&o, 6).unwrap();
+        assert_eq!(playback_batch_last(&o, current, 47, |_| false), 9);
+        assert_eq!(playback_batch_last(&o, current, 47, |f| f == 8), 7);
+        assert_eq!(playback_batch_last(&o, current, 7, |_| false), 7);
+        o.strokes.push(stroke("local-correction", 8, "background"));
+        assert_eq!(playback_batch_last(&o, current, 47, |_| false), 7);
+        o.strokes.pop();
+        o.strokes.push(stroke("next-anchor", 12, "foreground"));
+        assert_eq!(propagation_range(&o, 8), Some((8, 12, 12, true)));
+        assert_eq!(playback_batch_last(&o, current, 47, |_| false), 7);
+        assert_eq!(playback_batch_last(&o, (8, 12, 12, true), 47, |_| false), 12);
+        drop(s);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn roto_tool_opens_one_layer_without_duplicating_existing_effect_or_subject() {
         let (mut s, o, root) = fixture();
@@ -4445,6 +5775,143 @@ mod tests {
         drop(s);
         std::fs::remove_dir_all(root).unwrap();
     }
+    #[test]
+    fn deleting_roto_effect_reopens_clean_and_undo_restores_authored_subject() {
+        let (mut s, mut original, root) = fixture();
+        let ctx = egui::Context::default();
+        s.roto.capability_check_started = true;
+        let mut doc = s.session.snapshot().document;
+        let mut other_layer = doc.composition().layers[0].clone();
+        other_layer.id = "untouched-roto-layer".into();
+        doc.composition_mut().layer_order.push(other_layer.id.clone());
+        doc.composition_mut().layers.push(other_layer.clone());
+        let mut other = original.clone();
+        other.id = "untouched-subject".into();
+        other.layer = other_layer.id;
+        original.strokes.push(roto::Stroke {
+            id: "old-stroke".into(),
+            frame: 0,
+            mode: "foreground".into(),
+            radius: 12.,
+            points: vec![[10., 12.], [28., 35.]],
+        });
+        let alpha_path = root.join("retained-alpha.png");
+        let seg_path = root.join("retained-selection.png");
+        for (id, path) in [("original-alpha", &alpha_path), ("original-selection", &seg_path)] {
+            std::fs::write(path, b"preexisting undoable asset").unwrap();
+            let mut asset = doc.assets[0].clone();
+            asset.id = id.into();
+            asset.path = Some(path.display().to_string());
+            doc.assets.push(asset);
+        }
+        let time = Time::new(0, 1).unwrap();
+        original.frames.push(roto::Frame {
+            frame: 0,
+            identity: media::FrameIdentity {
+                requested: time, pts: time, full_size: [64, 64], analysis_size: [64, 64],
+                pixel_aspect: 1., fingerprint: original.fingerprint.clone(),
+            },
+            alpha: "original-alpha".into(), segmentation: "original-selection".into(),
+            alpha_hash: roto::hash(&alpha_path).unwrap(),
+            segmentation_hash: roto::hash(&seg_path).unwrap(),
+            size: [64, 64], revision: original.revision, frozen: true, absent: false,
+        });
+        roto::store(&mut doc, &[original.clone(), other.clone()]).unwrap();
+        s.session = Session::new(doc).unwrap();
+        s.alpha.tool = alpha::Tool::RotoBrush;
+        s.open_layer_source(&original.layer);
+
+        let snap = s.session.snapshot();
+        let staged = root.join("late-result.png");
+        std::fs::write(&staged, b"abandoned result").unwrap();
+        let mut late = snap.document.assets[0].clone();
+        late.id = "late-result".into();
+        late.path = Some(staged.display().to_string());
+        let (tx, rx) = mpsc::sync_channel(1);
+        let cancel = Arc::new(AtomicBool::new(false));
+        s.roto.job = Some(Job {
+            session: snap.session_id, revision: snap.revision, cancel: cancel.clone(), rx,
+            progress: Arc::new(std::sync::Mutex::new(String::new())),
+        });
+
+        s.authoring.effect_selection = [0].into_iter().collect();
+        s.ux.hover_panel = "Effects".into();
+        s.dispatch("delete", &ctx);
+        assert_eq!(roto::read(s.session.document()), vec![other.clone()]);
+        assert!(!s.layer().unwrap().effects.iter().any(|effect| effect.kind == "roto_brush"));
+        assert!(s.session.document().assets.iter().any(|asset| asset.id == "plate"));
+        assert!(cancel.load(Ordering::Acquire));
+        s.session.undo(s.session.revision()).unwrap();
+        assert_eq!(*s.session.document(), snap.document, "one Undo restores original effect, strokes and frozen frame");
+        s.session.redo(s.session.revision()).unwrap();
+
+        // This is the same entry point used by a double-click with Roto selected.
+        s.open_layer_source(&original.layer);
+        assert!(s.layer().unwrap().effects.iter().any(|effect| effect.kind == "roto_brush"));
+        assert!(s.viewer_roto_object().is_none());
+        tx.send(Ok(Outcome::Analysis(roto_runtime::Completed {
+            object: original.clone(), assets: vec![late], message: "old worker completed".into(),
+        }))).unwrap();
+        s.poll_roto(&ctx);
+        assert!(!staged.exists() && s.viewer_roto_object().is_none());
+        assert!(alpha_path.exists() && seg_path.exists() && root.join("source.png").exists());
+
+        draw(&mut s, &original, &ctx, vec![]);
+        for _ in 0..1000 {
+            s.poll_roto(&ctx);
+            if s.viewer_roto_object().is_some() { break; }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let fresh = s.viewer_roto_object().expect("new source initialization");
+        assert_ne!(fresh.id, original.id);
+        assert!(fresh.strokes.is_empty() && fresh.frames.is_empty());
+        assert!(roto::read(s.session.document()).contains(&other));
+        drop(s);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn reapplying_roto_effect_does_not_revive_orphaned_legacy_subject() {
+        let (mut s, mut original, root) = fixture();
+        original.strokes.push(roto::Stroke {
+            id: "orphaned".into(), frame: 0, mode: "foreground".into(),
+            radius: 12., points: vec![[10., 12.]],
+        });
+        let mut doc = s.session.snapshot().document;
+        roto::store(&mut doc, std::slice::from_ref(&original)).unwrap();
+        // Reproduce an older project's saved state: effect absent but its
+        // authored object still present in the modern Roto extension.
+        doc.composition_mut().layers[0].effects.clear();
+        s.session = Session::new(doc).unwrap();
+        s.alpha.tool = alpha::Tool::RotoBrush;
+        s.open_layer_source(&original.layer);
+        assert!(s.layer().unwrap().effects.iter().any(|effect| effect.kind == "roto_brush"));
+        assert!(s.viewer_roto_object().is_none());
+        assert!(roto::read(s.session.document()).is_empty());
+        drop(s);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn generic_roto_effect_stack_deletion_undo_and_bypass_preserve_distinct_semantics() {
+        let (mut s, original, root) = fixture();
+        let mut effects = s.session.document().composition().layers[0].effects.clone();
+        effects[0].enabled = false;
+        let update = |effects| Command::SetCreativeStack {
+            composition: original.composition.clone(), layer: original.layer.clone(),
+            masks: None, effects: Some(effects),
+        };
+        s.session.apply(s.session.revision(), &[update(effects)]).unwrap();
+        let bypass = s.session.snapshot().document;
+        assert_eq!(roto::read(&bypass), vec![original.clone()]);
+        s.session.apply(s.session.revision(), &[update(vec![])]).unwrap();
+        assert!(roto::read(s.session.document()).is_empty());
+        s.session.undo(s.session.revision()).unwrap();
+        assert_eq!(*s.session.document(), bypass);
+        drop(s);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn stale_result_is_discarded_and_delete_does_not_remove_layer() {
         let (mut s, mut o, root) = fixture();

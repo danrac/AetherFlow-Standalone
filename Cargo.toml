@@ -6,9 +6,11 @@ rust-version = "1.95"
 build = "build.rs"
 
 [dependencies]
+tiff = "=0.11.3"
 exr = { version = "=1.74.2", default-features = false }
 psd = "=0.3.5"
 image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp", "tiff", "bmp", "exr"] }
+roxmltree = "=0.21.1"
 resvg = { version = "=0.48.1", default-features = false, features = ["text", "raster-images"] }
 serde = { version = "=1.0.228", features = ["derive"] }
 serde_json = { version = "=1.0.145", features = ["float_roundtrip"] }
@@ -17,9 +19,11 @@ wgpu = { version = "=30.0.1", default-features = false, features = ["std", "park
 pollster = "=0.4.0"
 rfd = { version = "=0.17.2", default-features = false }
 eframe = { version = "=0.36.2", default-features = false, features = ["default_fonts", "wgpu", "accesskit"] }
+unicode-segmentation = "=1.13.3"
 uuid = { version = "=1.26.0", features = ["v4"] }
 
 [build-dependencies]
+cc = "=1.4.5"
 serde_json = "=1.0.145"
 
 [[bin]]
@@ -38,6 +42,10 @@ path = "src/bin/studio.rs"
 name = "afs-bridge"
 path = "src/bin/bridge.rs"
 
+[[bin]]
+name = "afs-mcp"
+path = "src/bin/mcp.rs"
+
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "=0.6.4"
 objc2-foundation = { version = "=0.3.2", default-features = false, features = ["std", "NSObject", "NSArray", "NSNotification", "NSURL", "NSString"] }
@@ -48,4 +56,5 @@ muda = { version = "=0.19.3", default-features = false }
 libc = "=0.2.189"
 
 [patch.crates-io]
+wgpu-hal = { path = "vendor/wgpu-hal" }
 egui-wgpu = { path = "vendor/egui-wgpu" }

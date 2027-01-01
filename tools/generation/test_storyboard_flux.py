@@ -1,7 +1,7 @@
 """Unit tests for text-to-image and reference-edit pipeline routing."""
 import unittest
 
-from storyboard_flux import FluxModelSession, generate_panel
+from storyboard_flux import WEIGHTS, FluxModelSession, generate_panel
 
 
 class FakeMx:
@@ -54,7 +54,7 @@ class StoryboardFluxRoutingTests(unittest.TestCase):
 
         self.assertEqual(len(self.text_models), 1)
         self.assertEqual(self.edit_models, [])
-        self.assertEqual(self.text_models[0][1], {"model_path": "/Volumes/FrameFusion_C/AetherFlow-Local-AI/models/flux2-klein-4b-4bit"})
+        self.assertEqual(self.text_models[0][1], {"model_path": str(WEIGHTS)})
         self.assertEqual(model.calls[0]["image_path"], None)
         self.assertNotIn("image_paths", model.calls[0])
 

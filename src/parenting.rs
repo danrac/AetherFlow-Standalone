@@ -55,13 +55,16 @@ pub fn link(doc: &Document, id: &str) -> Option<Link> {
         .and_then(|v| serde_json::from_value(v.clone()).ok())
 }
 pub fn active(doc: &Document) -> bool {
-    doc.extensions
+    crate::mograph_spatial_publication::has_2d(doc)||doc.extensions
         .get(EXT)
         .and_then(|v| v.as_object())
         .is_some_and(|m| !m.is_empty())
 }
 pub fn correction(doc: &Document, l: &Layer, t: Time) -> Result<Matrix> {
-    correction_inner(doc, l, t, 0)
+    let prior=correction_inner(doc,l,t,0)?;
+    if !crate::mograph_spatial_publication::member(doc,&l.id){return Ok(prior)}
+    let m=crate::mograph_spatial_publication::correction(doc,&l.id,t)?;
+    Ok(multiply([m[0],m[4],m[1],m[5],m[3],m[7]],prior))
 }
 fn correction_inner(doc: &Document, l: &Layer, t: Time, depth: usize) -> Result<Matrix> {
     if depth >= 32 {
@@ -92,7 +95,7 @@ fn correction_inner(doc: &Document, l: &Layer, t: Time, depth: usize) -> Result<
     }
     Ok(IDENTITY)
 }
-fn local(l: &Layer, t: Time) -> Result<Matrix> {
+pub(crate) fn local(l: &Layer, t: Time) -> Result<Matrix> {
     let (p, _) = evaluate::layer_values(l, t)?;
     let tr = evaluate::transform(l, t)?;
     let (s, c) = tr.rotation.to_radians().sin_cos();
@@ -108,8 +111,11 @@ fn local(l: &Layer, t: Time) -> Result<Matrix> {
     Ok([m[0], m[1], m[2], m[3], p[0] - a[0], p[1] - a[1]])
 }
 pub fn world(doc: &Document, l: &Layer, t: Time) -> Result<Matrix> {
-    let t = l.render_time.unwrap_or(t);
-    Ok(multiply(correction(doc, l, t)?, local(l, t)?))
+    let local_time=l.render_time.unwrap_or(t);
+    if crate::mograph_spatial_publication::member(doc,&l.id){
+        return Ok(multiply(correction(doc,l,t)?,local(l,local_time)?));
+    }
+    Ok(multiply(correction(doc,l,local_time)?,local(l,local_time)?))
 }
 pub fn assign(doc: &Document, child: &str, parent: Option<&str>, t: Time) -> Result<Document> {
     let mut d = doc.clone();

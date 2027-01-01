@@ -1,6 +1,16 @@
 //! Shared implemented session capabilities. Coverage is intentionally explicit.
 use crate::{session::Session, Result};
 use serde_json::{json, Value};
+pub mod control;
+pub mod dispatch;
+pub mod ipc;
+pub mod operator_launch;
+pub mod paired_operator;
+pub mod preview_artifact;
+pub mod live;
+pub mod external_prompts;
+pub mod vision_review;
+mod accepted_preview_witness;
 pub fn registry() -> Value {
     let convention = "History indices identify retained in-memory states, not frame numbers. Expected revision is mandatory for navigation.";
     let mut registry = json!({"version":1,"coverage":"history metadata slice; validated document transactions and explicit desktop Python are integrated, but their full capability schemas, jobs and exports are not yet covered","capabilities":[
@@ -24,7 +34,7 @@ pub fn registry() -> Value {
     registry["capabilities"].as_array_mut().unwrap().push(json!({
         "id":"scene.primitive.create", "version":1,
         "description":"Create a native geometry project source and a selected-composition 3D instance",
-        "parameters":{"type":"object","required":["expectedRevision","kind"],"additionalProperties":false,"properties":{"expectedRevision":{"type":"integer","minimum":0},"kind":{"enum":["cube","sphere","cylinder"]}}},
+        "parameters":{"type":"object","required":["expectedRevision","kind"],"additionalProperties":false,"properties":{"expectedRevision":{"type":"integer","minimum":0},"kind":{"enum":["cube","sphere","cylinder","plane"]}}},
         "result":{"type":"object","required":["revision"]},
         "units":"Geometry normalized to +/-1; existing mesh layer size/scale determines world size; positioned at composition center, Z=0",
         "preconditions":["current revision","project item/layer capacity"], "sideEffects":["creates project source and layer","enables 3D transforms and default authored material"],
@@ -67,7 +77,7 @@ pub fn registry() -> Value {
         .unwrap()
         .last_mut()
         .unwrap()["parameters"]["properties"]["value"]["oneOf"][1]["properties"];
-    props["bevel"] = json!({"type":["object","null"],"additionalProperties":false,"required":["width","depth","segments","controls"],"properties":{"width":{"type":"number","minimum":0.01,"maximum":100},"depth":{"type":"number","minimum":0.01,"description":"At most half extrusion depth"},"segments":{"type":"integer","minimum":1,"maximum":16},"controls":{"type":"array","minItems":2,"maxItems":2,"items":{"type":"array","minItems":2,"maxItems":2,"items":{"type":"number","minimum":0,"maximum":1}},"description":"Monotone cubic handles [axial fraction,outward fraction]"}}});
+    props["bevel"] = json!({"type":["object","null"],"additionalProperties":false,"required":["width","depth","segments","controls"],"properties":{"width":{"type":"number","minimum":0.01,"maximum":100},"depth":{"type":"number","minimum":0.01,"description":"At most half extrusion depth"},"segments":{"type":"integer","minimum":1,"maximum":16},"smooth":{"type":"boolean"},"adaptive":{"type":"boolean","description":"Use certified variable width; newly enabled adaptive bevel defaults to regularized transitions."},"adaptiveTransition":{"enum":["regularized","legacy"],"description":"Optional native adaptive profile transition. New adaptive authoring defaults regularized; existing saved omission retains exact legacy geometry. Explicit legacy opt-out supported."},"controls":{"type":"array","minItems":2,"maxItems":2,"items":{"type":"array","minItems":2,"maxItems":2,"items":{"type":"number","minimum":0,"maximum":1}},"description":"Monotone cubic handles [axial fraction,outward fraction]"}}});
     props["materials"] = json!({"type":"array","minItems":4,"maxItems":4,"items":{"type":["string","null"]},"description":"Shared text material IDs for front, back, sides and bevel; null inherits"});
     registry["capabilities"].as_array_mut().unwrap().push(json!({
         "id":"text.material","version":1,"description":"Create or edit a shared native text-region surface material; remove only when unreferenced",
@@ -118,20 +128,23 @@ pub fn registry() -> Value {
         (
             "layer.light.create",
             "addSceneLight",
-            "Create a non-rendering directional or point light layer",
-            json!({"type":"object","required":["kind"],"additionalProperties":false,"properties":{"kind":{"enum":["directional","point"]}}}),
+            "Create a non-rendering directional, point, spot, area or ambient light layer",
+            json!({"type":"object","required":["kind"],"additionalProperties":false,"properties":{"kind":{"enum":["directional","point","spot","area","ambient"]}}}),
         ),
         (
             "layer.light.settings",
             "lightSettings",
-            "Edit light settings; use property/track for animation",
-            json!({"type":"object","required":["layer","value"],"additionalProperties":false,"properties":{"layer":{"type":"string"},"value":{"type":"object","required":["kind","intensity","color","distance","shadows","bias"],"additionalProperties":false,"properties":{"kind":{"enum":["directional","point"]},"intensity":{"type":"number","minimum":0,"maximum":100},"color":{"type":"array","minItems":3,"maxItems":3,"items":{"type":"number","minimum":0,"maximum":1}},"distance":{"type":"number","minimum":1,"maximum":100000},"shadows":{"type":"boolean"},"bias":{"type":"number","minimum":0.0001,"maximum":10}}}}}),
+            "Replace complete native light settings in active composition; use property/track for animation. For patch edits without resetting omitted values use scoped creative.edit lightSettings; light kind-specific controls are native-validated. Ambient cannot cast shadows; Area uses physical emitter size.",
+            json!({"type":"object","required":["layer","value"],"additionalProperties":false,"properties":{"layer":{"type":"string"},"value":{"type":"object","required":["kind","intensity","color","distance","shadows","bias"],"additionalProperties":false,"properties":{"kind":{"enum":["directional","point","spot","area","ambient"]},"intensity":{"type":"number","minimum":0,"maximum":100},"color":{"type":"array","minItems":3,"maxItems":3,"items":{"type":"number","minimum":0,"maximum":1}},"distance":{"type":"number","minimum":1,"maximum":100000},"shadows":{"type":"boolean"},"bias":{"type":"number","minimum":0.0001,"maximum":10},"area_shape":{"enum":["rectangle","square","disk"]},"area_width":{"type":"number","minimum":1,"maximum":10000},"area_height":{"type":"number","minimum":1,"maximum":10000},"cone_angle":{"type":"number","minimum":1,"maximum":179},"cone_feather":{"type":"number","minimum":0,"maximum":100},"softness":{"type":"number","minimum":0,"maximum":10000},"shadow_samples":{"enum":[1,4,8,16]}}}}}),
         ),
     ] {
         registry["capabilities"].as_array_mut().unwrap().push(json!({"id":id,"version":1,"description":description,"parameters":parameters,"result":{"type":"object","required":["revision"]},"units":"Linear RGB; intensity multiplier; falloff distance and shadow bias in world units; XYZ degrees; rational composition time","preconditions":["Expected revision; active composition; up to eight unparented light layers"],"sideEffects":["Document light settings and preview change; native lights replace legacy direct key/fill contribution"],"permissions":"document-edit","undo":"Atomic transaction","errors":["INVALID_VALUE","MISSING_OBJECT","LIMIT_EXCEEDED","REVISION_CONFLICT"],"command":{"op":op,"handler":"capabilities::apply / Session"}}));
     }
     for capability in registry["capabilities"].as_array_mut().unwrap() {
         let id = capability["id"].as_str().unwrap_or("").to_string();
+        if id == "text.material" {
+            capability["parameters"]["properties"]["value"]["oneOf"][1]["properties"]["graph"] = json!({"type":["object","null"],"additionalProperties":false,"required":["workflow","node"],"properties":{"workflow":{"type":"string"},"node":{"type":"string"}},"description":"Optional live Material or Mesh Material node used as this text-region shader"});
+        }
         if id == "layer.material" || id == "text.material" {
             let props = if id == "layer.material" {
                 &mut capability["parameters"]["properties"]["surface"]["properties"]
@@ -144,6 +157,15 @@ pub fn registry() -> Value {
             props["metallic"] = json!({"type":"number","minimum":0,"maximum":1,"default":0});
             props["ior"] = json!({"type":"number","minimum":1,"maximum":3,"default":1.5});
             props["emissionColor"] = json!({"type":"array","minItems":3,"maxItems":3,"items":{"type":"number","minimum":0,"maximum":100},"default":[1,1,1]});
+            if id == "text.material" {
+                props["texture"] = json!({"type":["string","null"],"description":"Albedo image asset ID for this editable text region; requires metallicRoughness"});
+                props["maps"] = json!({"type":"object","additionalProperties":false,"properties":{"normal":{"type":["string","null"]},"roughness":{"type":["string","null"]},"metallic":{"type":["string","null"]},"occlusion":{"type":["string","null"]},"workflow":{"type":"object","description":"Live map output references workflow:<unique-node-id>:<matching-role>","additionalProperties":false,"properties":{"Image":{"type":"string"},"Normal":{"type":"string"},"Roughness":{"type":"string"},"Metallic":{"type":"string"},"Occlusion":{"type":"string"}}}}});
+                props["mapping"] = json!({"type":"object","additionalProperties":false,"required":["address","scale","offset"],"properties":{"address":{"enum":["clamp","repeat","mirror"]},"scale":{"type":"array","minItems":2,"maxItems":2,"items":{"type":"number","minimum":-64,"maximum":64}},"offset":{"type":"array","minItems":2,"maxItems":2,"items":{"type":"number","minimum":-1024,"maximum":1024}}}});
+                props["filter"] = json!({"enum":["bilinear","trilinear"]});
+                props["emission_color"] = props["emissionColor"].clone();
+                props.as_object_mut().unwrap().remove("emissionColor");
+            }
+
         }
         if capability["command"]["op"] == "lightSettings" {
             let props = &mut capability["parameters"]["properties"]["value"]["properties"];
@@ -151,6 +173,7 @@ pub fn registry() -> Value {
             props["shadow_samples"] = json!({"enum":[1,4,8,16],"default":1});
         }
     }
+    registry["nativeDispatch"] = dispatch::contract();
     registry
 }
 pub fn history(session: &Session) -> crate::session::History {
@@ -167,8 +190,20 @@ pub struct PreparedEdit {
     revision: u64,
     commands: Vec<crate::session::Command>,
     summary: Value,
+    scratch: std::sync::Arc<crate::document::Document>,
 }
 impl PreparedEdit {
+    /// Validated immutable scratch state. The live document is never exposed mutably.
+    pub fn scratch_document(&self) -> &crate::document::Document {
+        &self.scratch
+    }
+    pub fn shared_scratch_document(&self) -> std::sync::Arc<crate::document::Document> {
+        self.scratch.clone()
+    }
+    pub fn is_current(&self, session: &Session) -> bool {
+        self.session == session.session_id() && self.revision == session.revision()
+    }
+
     pub fn summary(&self) -> Value {
         self.summary.clone()
     }
@@ -214,6 +249,7 @@ pub fn prepare(
         session: before.session_id,
         revision,
         commands: commands.to_vec(),
+        scratch: std::sync::Arc::new(after.clone()),
         summary: json!({"prepared":true,"revision":revision,"commands":commands.len(),"changedLayers":changed,"removedLayers":removed,"projectItemsChanged":before.document.assets!=after.assets,"extensionsChanged":before.document.extensions!=after.extensions,"noChange":before.document==after}),
     })
 }

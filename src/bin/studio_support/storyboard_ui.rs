@@ -199,7 +199,7 @@ impl Studio {
             }
             root.join("pilots/sugi-nawa")
         } else {
-            PathBuf::from("/Volumes/FrameFusion_C/AetherFlow-Local-AI/pilots/sugi-nawa")
+            aetherflow_headless::runtime_locations::default_models_root()?.join("pilots/sugi-nawa")
         };
         let runtime = project.join(".tooling/generation/venv/bin/python");
         Ok((project, pilot, runtime, library))

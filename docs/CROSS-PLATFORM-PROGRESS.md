@@ -3,7 +3,7 @@
 Updated 2026-12-11 (America/Los_Angeles). Scope: repository audit and the first
 incremental CI/compilation milestone. No Windows compatibility or release claim.
 
-Canonical checkout: `/Volumes/FrameFusion_C/AetherFlow-Standalone`, branch
+Canonical checkout: `<local path omitted>`, branch
 `agent/core/afs-001-headless`, base HEAD
 `8cd4b1075312603d8d9025c3009989eadde15e96`. Existing changes and concurrent native-agent
 work were preserved. The milestone and CI repair are now committed/pushed; no

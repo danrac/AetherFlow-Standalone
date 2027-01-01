@@ -10,10 +10,10 @@ The first pose of each shot has a layer marker. Right-click it to change the dir
 
 ## Generate a draft
 
-These commands use the existing Standalone generation interpreter. Replace `$BOARD_DIR` with a new folder under the Sugi & Nawa pilot on FrameFusion_C and `$PRIOR_DRAFT` with one of the generated draft folders inside it.
+These commands use the existing Standalone generation interpreter. Replace `$BOARD_DIR` with a new folder under the Sugi & Nawa pilot on the configured local model library and `$PRIOR_DRAFT` with one of the generated draft folders inside it.
 
 ```sh
-cd /Volumes/FrameFusion_C/AetherFlow-Standalone
+cd <local path omitted>
 .tooling/generation/venv/bin/python -B tools/generation/storyboard_pilot.py plan "$BOARD_DIR" \
   --prompt 'Create two Nawa shots at 24 fps. Nawa watches for 12 frames. Then Nawa holds for six frames and takes one cautious high-knee sneak step. Make the second shot 23 frames in total.'
 .tooling/generation/venv/bin/python -B tools/generation/storyboard_pilot.py animate "$BOARD_DIR/Storyboard.afp"
@@ -25,7 +25,7 @@ Every animation run creates a new draft folder with `Animation.afp`, `Draft.json
 
 ## Measured December 4, 2026
 
-The example used an installed Qwen 2.5 Coder 7B at about 9 seconds of planner time on the M4. The verified 4.36 GiB model copy lives under `/Volumes/FrameFusion_C/AetherFlow-Local-AI/models/ollama-storyboard`. The temporary Ollama runner used Metal for all 29 layers and could connect only over loopback. RIFE Metal used the pinned SSD package with the network denied. The 35-frame draft took about one second.
+The example used an installed Qwen 2.5 Coder 7B at about 9 seconds of planner time on the M4. The verified 4.36 GiB model copy lives under `<local path omitted>`. The temporary Ollama runner used Metal for all 29 layers and could connect only over loopback. RIFE Metal used the pinned SSD package with the network denied. The 35-frame draft took about one second.
 
 The revision verification used AetherFlow's native bridge to move the middle pose from frame 26 to 28 and extend the six-frame hold to eight. The changed shot was generated again, and the untouched 12-frame shot was copied with identical PNG hashes. All 35 final renders matched their staged frames exactly. A native prepared transaction applied and undid a draft, and a stale draft was refused. The interactive Studio click path still needs a live pass.
 

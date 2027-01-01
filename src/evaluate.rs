@@ -52,6 +52,60 @@ pub fn weighted_progress(time: f64, outgoing: [f64; 2], incoming: [f64; 2]) -> f
     }
     cubic((low + high) / 2., outgoing[1], 1. - incoming[1])
 }
+/// A single source of truth for the evaluator and graph editor. Hold belongs
+/// to the left/outgoing key and overrides its segment until the right key.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum SegmentInterpolation {
+    Linear, Smooth, Hold, Weighted { outgoing: [f64; 2], incoming: [f64; 2] },
+}
+use crate::document::{Key, TemporalMode};
+
+pub fn side_mode(interpolation: &str, key: &Key, incoming: bool) -> Option<TemporalMode> {
+    let handles = key.tangents.unwrap_or_default();
+    let explicit = if incoming { handles.incoming_mode } else { handles.outgoing_mode };
+    explicit.or_else(|| match interpolation {
+        "linear" => Some(TemporalMode::Linear),
+        "hold" if !incoming => Some(TemporalMode::Hold),
+        "hold" => Some(TemporalMode::Linear),
+        "smooth" | "weighted" => Some(TemporalMode::Bezier),
+        _ => None,
+    })
+}
+pub fn side_weights(interpolation: &str, key: &Key, incoming: bool) -> Option<[f64; 2]> {
+    let handles = key.tangents.unwrap_or_default();
+    let explicit = if incoming { handles.incoming_mode } else { handles.outgoing_mode };
+    match side_mode(interpolation, key, incoming)? {
+        TemporalMode::Linear => Some([1./3., 1./3.]),
+        TemporalMode::Hold => None,
+        TemporalMode::Bezier if interpolation == "smooth" && explicit.is_none() => Some([1./3., 0.]),
+        TemporalMode::Bezier => Some(if incoming { handles.incoming } else { handles.outgoing }),
+    }
+}
+pub fn segment_interpolation(interpolation: &str, a: &Key, b: &Key) -> Option<SegmentInterpolation> {
+    let ah = a.tangents.unwrap_or_default();
+    let bh = b.tangents.unwrap_or_default();
+    // Preserve the exact legacy fast paths and smoothstep evaluation, including
+    // unused tangent weights stored on a non-weighted track.
+    if ah.outgoing_mode.is_none() && bh.incoming_mode.is_none() {
+        return Some(match interpolation {
+            "linear" => SegmentInterpolation::Linear,
+            "smooth" => SegmentInterpolation::Smooth,
+            "hold" => SegmentInterpolation::Hold,
+            "weighted" => SegmentInterpolation::Weighted { outgoing: ah.outgoing, incoming: bh.incoming },
+            _ => return None,
+        });
+    }
+    let out = side_mode(interpolation, a, false)?;
+    if out == TemporalMode::Hold { return Some(SegmentInterpolation::Hold); }
+    let in_mode = side_mode(interpolation, b, true)?;
+    if out == TemporalMode::Linear && in_mode == TemporalMode::Linear {
+        return Some(SegmentInterpolation::Linear);
+    }
+    Some(SegmentInterpolation::Weighted {
+        outgoing: side_weights(interpolation, a, false)?,
+        incoming: side_weights(interpolation, b, true)?,
+    })
+}
 pub fn sample(track: &Track, t: Time) -> Result<Value> {
     let first = track
         .keys
@@ -59,6 +113,12 @@ pub fn sample(track: &Track, t: Time) -> Result<Value> {
         .ok_or_else(|| error("INVALID_TRACK", "keys", "empty track"))?;
     if !t.compare(first.time).is_gt() {
         return Ok(first.value.clone());
+    }
+    if track.property==crate::text_animation::PROPERTY {
+        if track.interpolation!="hold" || track.keys.iter().any(|k|k.tangents.is_some()){
+            return Err(error("INVALID_TRACK", &track.property, "Source Text requires Hold"));
+        }
+        return Ok(track.keys.iter().rev().find(|key|!key.time.compare(t).is_gt()).unwrap_or(first).value.clone());
     }
     for pair in track.keys.windows(2) {
         let (a, b) = (&pair[0], &pair[1]);
@@ -72,22 +132,12 @@ pub fn sample(track: &Track, t: Time) -> Result<Value> {
             let span =
                 b.time.num as i128 * a.time.den as i128 - a.time.num as i128 * b.time.den as i128;
             let u = (dt as f64 / span as f64) * (b.time.den as f64 / t.den as f64);
-            let u = match track.interpolation.as_str() {
-                "linear" => u,
-                "smooth" => u * u * (3. - 2. * u),
-                "hold" => 0.,
-                "weighted" => weighted_progress(
-                    u,
-                    a.tangents.unwrap_or_default().outgoing,
-                    b.tangents.unwrap_or_default().incoming,
-                ),
-                _ => {
-                    return Err(error(
-                        "UNSUPPORTED_FEATURE",
-                        "interpolation",
-                        "unknown interpolation",
-                    ));
-                }
+            let u = match segment_interpolation(&track.interpolation, a, b)
+                .ok_or_else(|| error("UNSUPPORTED_FEATURE", "interpolation", "unknown interpolation"))? {
+                SegmentInterpolation::Linear => u,
+                SegmentInterpolation::Smooth => u * u * (3. - 2. * u),
+                SegmentInterpolation::Hold => 0.,
+                SegmentInterpolation::Weighted { outgoing, incoming } => weighted_progress(u, outgoing, incoming),
             };
             if crate::mask_animation::address(&track.property)
                 .is_some_and(|(_, leaf)| leaf == "path")
@@ -148,6 +198,9 @@ pub fn sample(track: &Track, t: Time) -> Result<Value> {
                 return Ok(Value::Array(values));
             }
             if ["position", "anchor", "scale"].contains(&track.property.as_str()) {
+                if track.property=="position" {
+                    if let Some(path)=crate::spatial_path::sample(a,b,u)? {return Ok(serde_json::json!(path));}
+                }
                 let (av, bv) = (position(&a.value)?, position(&b.value)?);
                 return Ok(serde_json::json!([
                     av[0] + (bv[0] - av[0]) * u,
@@ -181,6 +234,10 @@ pub fn layer_values(layer: &Layer, time: Time) -> Result<([f64; 2], f64)> {
     p[0] = crate::expressions::value(layer, "positionX", t, p[0]);
     p[1] = crate::expressions::value(layer, "positionY", t, p[1]);
     o = crate::expressions::value(layer, "opacity", t, o);
+    if !layer.scene_3d {
+        for i in 0..2 {p[i]=crate::animation_nodes::channel(layer,crate::animation_nodes::Target::Position,i,t.seconds(),p[i],false);}
+    }
+    o=crate::animation_nodes::channel(layer,crate::animation_nodes::Target::Opacity,0,t.seconds(),o,layer.scene_3d);
     Ok((p, o))
 }
 
@@ -203,10 +260,17 @@ pub fn transform(layer: &Layer, time: Time) -> Result<crate::document::Transform
     result.rotation = crate::expressions::value(layer, "rotation", time, result.rotation);
     result.scale[0] = crate::expressions::value(layer, "scaleX", time, result.scale[0]);
     result.scale[1] = crate::expressions::value(layer, "scaleY", time, result.scale[1]);
+    if !layer.scene_3d {
+        result.rotation=crate::animation_nodes::channel(layer,crate::animation_nodes::Target::Rotation,2,time.seconds(),result.rotation,false);
+        for i in 0..2 {result.scale[i]=crate::animation_nodes::channel(layer,crate::animation_nodes::Target::Scale,i,time.seconds(),result.scale[i],false);}
+    }
     Ok(result)
 }
 pub fn value(layer: &Layer, property: &str, time: Time) -> Result<Value> {
     let time = layer.render_time.unwrap_or(time);
+    if property=="lightAreaHeight" && layer.light.as_ref().is_some_and(|l|l.kind==crate::scene_lights::Kind::Area&&!l.area_shape.is_rectangle()){
+        return value(layer,"lightAreaWidth",time);
+    }
     if let Some((id, leaf)) = crate::mask_animation::address(property) {
         let mask = layer
             .masks
@@ -219,6 +283,7 @@ pub fn value(layer: &Layer, property: &str, time: Time) -> Result<Value> {
         return match leaf {
             "opacity" => Ok(serde_json::json!(mask.opacity)),
             "feather" => Ok(serde_json::json!(mask.feather)),
+            "featherY" => Ok(serde_json::json!(mask.feather_y.unwrap_or(mask.feather))),
             "expansion" => Ok(serde_json::json!(mask.expansion)),
             "path" => crate::mask_animation::path_value(&mask.shape),
             _ => unreachable!("mask address parser only returns supported leaves"),
@@ -234,6 +299,9 @@ pub fn value(layer: &Layer, property: &str, time: Time) -> Result<Value> {
             .find(|m| m.id == id)
             .ok_or_else(|| crate::error("MISSING_OBJECT", id, "Modifier missing"))?;
         return Ok(serde_json::json!(m.value(p, time)?));
+    }
+    if property == crate::footage_time::PROPERTY {
+        return Ok(serde_json::json!(source_time(layer,time)?.seconds()));
     }
     if property == "opacity" {
         return Ok(serde_json::json!(layer_values(layer, time)?.1));
@@ -265,15 +333,14 @@ pub fn value(layer: &Layer, property: &str, time: Time) -> Result<Value> {
     if let Some((base, axis)) = crate::channels::axis(property) {
         return Ok(value(layer, base, time)?[axis].clone());
     }
+    if let Some((group, axis)) = crate::document::object_property(property) {
+        let tr=object_transform(layer,time)?.unwrap_or_default();
+        return Ok(serde_json::json!([tr.position,tr.rotation,tr.scale][group][axis]));
+    }
     if let Some(track) = layer.tracks.iter().find(|t| t.property == property) {
         return sample(track, time);
     }
-    if let Some((group, axis)) = crate::document::object_property(property) {
-        let tr = layer.object_transform.clone().unwrap_or_default();
-        return Ok(serde_json::json!(
-            [tr.position, tr.rotation, tr.scale][group][axis]
-        ));
-    }
+    if let Some(v)=layer.camera.as_ref().and_then(|c|c.depth_of_field).and_then(|lens|lens.base(property)){return Ok(serde_json::json!(v));}
     if let Some(i) = crate::scene_lights::property(property) {
         if let Some(light) = &layer.light {
             return Ok(serde_json::json!(crate::scene_lights::base(light, i)));
@@ -511,12 +578,54 @@ pub(crate) fn solo_render_scope(
     }
     let mut scoped = doc.clone();
     for layer in &mut scoped.composition_mut().layers {
-        // Cameras, lights and nulls still provide scene/parenting context.
-        let controller = layer.camera.is_some() || layer.light.is_some() || layer.kind == "null";
-        layer.visible &= layer.solo || controller;
+        layer.visible = layer.visible && in_solo_scope(layer, true);
         layer.solo = false;
     }
     Some(scoped)
+}
+
+/// Match the render scope without cloning the composition. Controllers
+/// remain available to provide camera, lighting and parenting context.
+fn in_solo_scope(layer: &Layer, has_solo: bool) -> bool {
+    !has_solo || layer.solo || layer.camera.is_some() || layer.light.is_some()
+        || (layer.kind == "null" && !crate::mograph3d::generator(layer))
+}
+
+/// Effective visibility for editor overlays and picking, including the same
+/// composition-local solo policy as the renderer and the current layer range.
+pub fn layer_enabled_in_scope(doc: &crate::document::Document, layer: &Layer, time: Time) -> bool {
+    layer_enabled(layer, time)
+        && in_solo_scope(layer, doc.composition().layers.iter().any(|l| l.solo))
+}
+
+#[cfg(test)]
+mod solo_visibility_tests {
+    use super::*;
+    #[test]
+    fn effective_scope_matches_render_for_artwork_and_controllers() {
+        let mut doc=crate::editor::blank();
+        {let c=doc.composition_mut();c.layers.clear();c.layer_order.clear();}
+        let (doc,a)=crate::primitives::add(&doc,"cube").unwrap();
+        let (doc,b)=crate::primitives::add(&doc,"cube").unwrap();
+        let (mut doc,camera)=crate::scene3d::add_camera(&doc).unwrap();
+        let time=Time::new(0,1).unwrap();
+        for solo in [false,true] {
+            for hide in [false,true] {
+                for layer in &mut doc.composition_mut().layers {
+                    layer.solo=solo && layer.id==a;
+                    layer.visible=!(hide && layer.id==a);
+                }
+                let scoped=solo_render_scope(&doc);
+                let rendered=scoped.as_ref().unwrap_or(&doc);
+                for layer in &doc.composition().layers {
+                    let actual=rendered.composition().layers.iter().find(|l|l.id==layer.id).unwrap();
+                    assert_eq!(layer_enabled_in_scope(&doc,layer,time),layer_enabled(actual,time),"{}",layer.id);
+                }
+                assert_eq!(layer_enabled_in_scope(&doc,doc.composition().layers.iter().find(|l|l.id==b).unwrap(),time),!solo);
+                assert!(layer_enabled_in_scope(&doc,doc.composition().layers.iter().find(|l|l.id==camera).unwrap(),time));
+            }
+        }
+    }
 }
 
 pub fn layer_active(layer: &Layer, time: Time) -> bool {
@@ -534,6 +643,7 @@ pub fn layer_enabled(layer: &Layer, time: Time) -> bool {
 }
 pub fn source_time(layer: &Layer, time: Time) -> Result<Time> {
     let time = layer.render_time.unwrap_or(time);
+    if let Some(mapped)=crate::footage_time::mapped_time(layer,time)?{return Ok(mapped);}
     layer
         .timing
         .as_ref()
@@ -556,6 +666,14 @@ pub fn object_transform(
                 1 => tr.rotation[axis] = value,
                 _ => tr.scale[axis] = value,
             }
+        }
+    }
+    if layer.scene_3d {
+        use crate::animation_nodes::{channel,Target};
+        for i in 0..3{
+            tr.position[i]=channel(layer,Target::Position,i,time.seconds(),tr.position[i],true);
+            tr.rotation[i]=channel(layer,Target::Rotation,i,time.seconds(),tr.rotation[i],true);
+            tr.scale[i]=channel(layer,Target::Scale,i,time.seconds(),tr.scale[i],true);
         }
     }
     Ok(Some(tr))
@@ -617,6 +735,7 @@ mod mask_base_value_tests {
             mode: "add".into(),
             opacity: 0.4,
             feather: 12.5,
+            feather_y: None,
             expansion: -3.0,
         });
         layer

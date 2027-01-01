@@ -5,6 +5,8 @@ pub struct State {
     pub zoom: f64,
     pub start: f64,
     pub vertical_offset: f32,
+    pub outline_scroll: f32,
+    pub scrub_drag: Option<timeline_layout::ScrubDrag>,
 }
 impl Studio {
     pub(super) fn timeline_view(&self, doc: &Document) -> (f64, f64) {
@@ -12,25 +14,98 @@ impl Studio {
         let span = (frames / self.time_view.zoom.max(1.)).clamp(1., frames);
         (self.time_view.start.clamp(0., frames - span), span)
     }
-    pub(super) fn timeline_navigation(&mut self, ui: &mut egui::Ui, doc: &Document) {
+    pub(super) fn timeline_zoom_controls(&mut self, ui: &mut egui::Ui, doc: &Document) {
+        let frames = editor::timeline_frames(doc).unwrap_or(1) as f64;
+        let old_zoom = self.time_view.zoom.max(1.);
+        let mut zoom = old_zoom;
+        ui.horizontal(|ui| {
+            if ui
+                .add_enabled(old_zoom > 1., egui::Button::new("−"))
+                .on_hover_text("Zoom out in time")
+                .clicked()
+            {
+                zoom = old_zoom / 1.5;
+            }
+            ui.add_enabled_ui(frames > 1., |ui| {
+                ui.spacing_mut().slider_width = 100.;
+                ui.add(
+                    egui::Slider::new(&mut zoom, 1.0..=frames)
+                        .logarithmic(true)
+                        .show_value(false),
+                )
+                .on_hover_text("Timeline zoom");
+            });
+            if ui
+                .add_enabled(old_zoom < frames, egui::Button::new("+"))
+                .on_hover_text("Zoom in in time")
+                .clicked()
+            {
+                zoom = old_zoom * 1.5;
+            }
+            if ui
+                .small_button("Fit")
+                .on_hover_text("Show full composition duration")
+                .clicked()
+            {
+                zoom = 1.;
+            }
+            if old_zoom > 1. && zoom == old_zoom {
+                let (_, span) = self.timeline_view(doc);
+                ui.spacing_mut().slider_width = 75.;
+                ui.add(
+                    egui::Slider::new(&mut self.time_view.start, 0.0..=frames - span)
+                        .show_value(false),
+                )
+                .on_hover_text("Pan visible time range");
+            }
+        });
+        if zoom != old_zoom {
+            self.set_timeline_zoom(doc, zoom);
+            ui.ctx().request_repaint();
+        }
+    }
+
+    pub(super) fn set_timeline_zoom(&mut self, doc: &Document, zoom: f64) {
+        let frames = editor::timeline_frames(doc).unwrap_or(1).max(1) as f64;
+        let (start, span) = self.timeline_view(doc);
+        let playhead = self.frame as f64;
+        let (anchor, fraction) = if (start..=start + span).contains(&playhead) {
+            (playhead, (playhead - start) / span)
+        } else {
+            (start + span / 2., 0.5)
+        };
+        self.time_view.zoom = zoom.clamp(1., frames);
+        let new_span = frames / self.time_view.zoom;
+        self.time_view.start = (anchor - fraction * new_span).clamp(0., frames - new_span);
+    }
+
+    pub(super) fn sync_timeline_view_context(&mut self, doc: &Document) {
         let context = (
             self.session.snapshot().session_id,
             doc.composition().id.clone(),
         );
         if self.time_view.context.as_ref() != Some(&context) {
+            self.timeline_scrub=false;
             self.time_view = State {
                 context: Some(context),
                 zoom: 1.,
                 start: 0.,
                 vertical_offset: 0.,
+                outline_scroll: 0.,
+                scrub_drag: None,
             };
         }
+    }
+
+    pub(super) fn timeline_navigation(&mut self, ui: &mut egui::Ui, doc: &Document) {
+        self.sync_timeline_view_context(doc);
         let frames = editor::timeline_frames(doc).unwrap_or(1) as f64;
         let hovered = ui.rect_contains_pointer(ui.max_rect());
         if hovered
             && !self.dialog_open()
             && self.key_drag.is_none()
             && self.clip_drag.is_none()
+            && self.time_view.scrub_drag.is_none()
             && self.authoring.graph_drag.is_none()
         {
             for e in ui.input(|i| i.events.clone()) {
@@ -74,23 +149,6 @@ impl Studio {
                     }
                 }
             }
-        }
-        if self.time_view.zoom > 1. {
-            ui.horizontal(|ui| {
-                if ui.small_button("Fit time").clicked() {
-                    self.time_view.zoom = 1.;
-                    self.time_view.start = 0.;
-                }
-                let (_, span) = self.timeline_view(doc);
-                ui.add(
-                    egui::Slider::new(&mut self.time_view.start, 0.0..=(frames - span).max(0.))
-                        .show_value(false),
-                )
-                .on_hover_text(
-                    "Pan the visible time range · Shift-scroll to zoom around the pointer",
-                );
-                ui.small(format!("{:.1}×", self.time_view.zoom));
-            });
         }
     }
 }
@@ -176,21 +234,38 @@ mod tests {
         run(&mut s, vec![], egui::Modifiers::NONE);
         let output = run(&mut s, vec![], egui::Modifiers::NONE);
         let doc = s.session.snapshot().document;
-        let points: Vec<_> = output
-            .shapes
-            .iter()
-            .filter_map(|s| {
-                if let egui::Shape::Text(t) = &s.shape {
-                    t.galley
-                        .text()
-                        .contains("  –  ")
-                        .then_some(t.pos + t.galley.size() * 0.5)
-                } else {
-                    None
-                }
-            })
-            .collect();
-        assert_eq!(points.len(), 2);
+        // Test the actual painted duration bars, not text that used to be
+        // painted over them. Their fill, clip, geometry and hit targets remain.
+        let ruler = s.ux.timeline_ruler.unwrap();
+        let colors: Vec<_> = doc.composition().layers.iter().map(|l|
+            workspace::layer_color(&doc, &l.id).gamma_multiply(if l.visible {0.65} else {0.25})
+        ).collect();
+        let mut points: Vec<_> = output.shapes.iter().filter_map(|paint| {
+            let egui::Shape::Rect(rect) = &paint.shape else {return None};
+            let center = rect.rect.center();
+            ((rect.rect.height() - (timeline_columns::ROW_HEIGHT - 6.)).abs() < 0.01
+                && rect.rect.width() > 95.
+                && colors.contains(&rect.fill)
+                && center.x >= ruler.left() && center.x <= ruler.right()
+                && center.y > ruler.bottom()
+                && paint.clip_rect.contains(center)).then_some(center)
+        }).collect();
+        points.sort_by(|a,b|a.y.total_cmp(&b.y));
+        assert_eq!(points.len(), 2, "Both duration bars must remain painted");
+        let assert_clean_bars = |output: &egui::FullOutput, ruler: Rect, doc: &Document| {
+            let texts = output.shapes.iter().filter_map(|p| {
+                let egui::Shape::Text(t) = &p.shape else {return None};
+                Some((t.galley.text(), t.pos+t.galley.size()*0.5))
+            }).collect::<Vec<_>>();
+            assert!(!texts.iter().any(|(t,_)|t.contains("  –  ")),
+                "Duration bars must not paint in/out frame or timecode ranges");
+            for f in [0,editor::timeline_frames(doc).unwrap()] {
+                let label=project_properties::frame_label(doc,f);
+                assert!(texts.iter().any(|(t,p)|*t==label&&ruler.contains(*p)),
+                    "Time ruler must still paint {label}");
+            }
+        };
+        assert_clean_bars(&output,ruler,&doc);
         let button = |pos, pressed, modifiers| egui::Event::PointerButton {
             pos,
             button: egui::PointerButton::Primary,
@@ -240,6 +315,14 @@ mod tests {
         assert_eq!(s.selected_ids().len(), 2);
         assert_eq!(s.frame, 10);
         assert_eq!(s.session.snapshot().document, doc);
+        // Timecode mode previously drew the same ranges in a wider bar;
+        // verify only ruler numbering remains in this display mode too.
+        let mut timed=doc.clone();
+        timed.extensions.insert("org.aetherflow.display".into(),serde_json::json!({"timecode":true}));
+        s.replace_project(timed);
+        run(&mut s,vec![],egui::Modifiers::NONE);
+        let output=run(&mut s,vec![],egui::Modifiers::NONE);
+        assert_clean_bars(&output,s.ux.timeline_ruler.unwrap(),&s.session.snapshot().document);
     }
     #[test]
     fn background_deselect_and_axis_scrolling_are_independent() {

@@ -186,7 +186,7 @@ superseded by the corrected run. No model was loaded by those helper checks.
 
 ### Managed captions and normal-route timing
 
-A new task-owned managed caption package on FrameFusion_C was installed from
+A new task-owned managed caption package on the configured local model library was installed from
 the existing verified payload. Its receipt verifies Transcribe and Translate
 separately. The existing `language::runtime_tests::real_packaged_job_and_cancellation`
 probe passed against this explicit binding: English “Hello world” translated
@@ -287,7 +287,7 @@ model inference, playback acceptance or artist quality approval.
 ## External model storage migration (2026-12-07)
 
 The 38 selected legacy CEP model directories and eight physical App Support
-model directories were copied to FrameFusion_C, fully verified, linked at their
+model directories were copied to the configured local model library, fully verified, linked at their
 original paths, and their verified internal backups removed. All 34 existing
 legacy aliases remain valid. The observed internal free-space gain was about
 197.8 GiB, leaving about 315.3 GiB free. The active checkout and newer AI store
@@ -308,7 +308,7 @@ The main user profile's `generation-package.json` points through the migrated ch
 There are two distinct existing model stores:
 
 - `~/Library/Application Support/AetherFlow/models` on the internal Mac drive. Many entries link to `~/Documents/AetherFlow_CEP_Source/AetherFlow_Assets/models`; others are real directories. Discovery follows those links read-only for display. It neither modifies CEP nor treats a detected folder as a compatible Standalone package.
-- `/Volumes/FrameFusion_C/AetherFlow-Local-AI/models`, with the newer pilot weights and corresponding `runtime/` environments. The verified FLUX image workflow uses this store. Its caches and generated pilot assets remain on FrameFusion_C.
+- `<local path omitted>`, with the newer pilot weights and corresponding `runtime/` environments. The verified FLUX image workflow uses this store. Its caches and generated pilot assets remain on the configured local model library.
 
 ### Runtime Manager behavior
 
@@ -365,4 +365,4 @@ The new non-DMG local app is `out/local-test/AetherFlow Studio GPU Runtime Model
 
 Native Finder launch succeeded and the new bundle appeared running in desktop inventory. However, two desktop-control attachment calls returned expired continuations after long waits, so native model rows, collapse/refresh and Open Storyboard have **not** been verified in this window. A read-only process sample showed AppKit/winit and Metal surface acquisition; no filesystem/TCC blocker, lock state or UI responsiveness was established. The normal external test-profile guard was preserved, with no in-memory override or security-setting change. The app remains running for user review; the model worker tests above remain separate successful evidence.
 
-The live-blocker receipt and a durable report are at `/Users/danracusin/Documents/AetherFlow/diagnostics/runtime-models-20261207/`. No model weights were downloaded, moved or deleted. No production assets, version, dependencies, global model selection, Git commit/push or published binaries changed.
+The live-blocker receipt and a durable report are at `<local path omitted>`. No model weights were downloaded, moved or deleted. No production assets, version, dependencies, global model selection, Git commit/push or published binaries changed.

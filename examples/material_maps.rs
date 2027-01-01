@@ -54,9 +54,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     normal: None,
                     roughness: Some("rough-map".into()),
                     metallic: Some("metal-map".into()),
-                    occlusion: Some("ao-map".into()),
+                    cavity_strength: None,
+                        occlusion: Some("ao-map".into()),
                     height: None,
                     displacement: 0.,
+                    displacement_direction: Default::default(),
                 },
                 filter: mesh_texture::Filter::Trilinear,
                 ..Default::default()

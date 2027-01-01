@@ -1,0 +1,433 @@
+[
+  {
+    "id": "composition",
+    "concept": "Graphic composition",
+    "intendedApplication": "Build an intentional focal point and supporting rhythm.",
+    "designRationale": "A clear reading order reduces effort.",
+    "implementationTechniques": [
+      "Block the major masses; compare positive and negative space."
+    ],
+    "exampleParameters": [
+      "Use a small number of visibly different scales."
+    ],
+    "capabilities": [
+      "composition.inspect",
+      "creative.edit"
+    ],
+    "commonMistakes": [
+      "Filling all empty space."
+    ],
+    "validationConsiderations": [
+      "Inspect at delivery size and in grayscale."
+    ],
+    "approvedReferenceExamples": [],
+    "provenance": "Original AetherFlow design guidance; parameter examples are starting points, not mandatory aesthetics."
+  },
+  {
+    "id": "hierarchy",
+    "concept": "Visual hierarchy",
+    "intendedApplication": "Guide attention from message to evidence to context.",
+    "designRationale": "Size, position, contrast and motion compete for attention.",
+    "implementationTechniques": [
+      "Choose one primary message; subordinate labels and supporting copy."
+    ],
+    "exampleParameters": [
+      "Three role scales are a useful starting point."
+    ],
+    "capabilities": [
+      "creative.edit",
+      "aetherflow.render"
+    ],
+    "commonMistakes": [
+      "Giving every element the same weight."
+    ],
+    "validationConsiderations": [
+      "Identify the first and second things read."
+    ],
+    "approvedReferenceExamples": [],
+    "provenance": "Original AetherFlow design guidance; parameter examples are starting points, not mandatory aesthetics."
+  },
+  {
+    "id": "typography",
+    "concept": "Typography and legibility",
+    "intendedApplication": "Set editable type appropriate to content and delivery.",
+    "designRationale": "Actual glyph bounds and contrast matter more than nominal size.",
+    "implementationTechniques": [
+      "Inspect fonts and text bounds; use restrained families and distinct roles."
+    ],
+    "exampleParameters": [
+      "Readable body size depends on viewing distance."
+    ],
+    "capabilities": [
+      "fonts.inspect",
+      "text.bounds",
+      "creative.edit"
+    ],
+    "commonMistakes": [
+      "Shrinking approved text to conceal overflow."
+    ],
+    "validationConsiderations": [
+      "Measure real outlines and inspect rendered text."
+    ],
+    "approvedReferenceExamples": [],
+    "provenance": "Original AetherFlow design guidance; parameter examples are starting points, not mandatory aesthetics."
+  },
+  {
+    "id": "grid",
+    "concept": "Grid systems, alignment and spacing",
+    "intendedApplication": "Coordinate text, charts and image edges.",
+    "designRationale": "Repeated relationships establish visual coherence.",
+    "implementationTechniques": [
+      "Use shared margins, consistent gutters and optical corrections."
+    ],
+    "exampleParameters": [
+      "Begin with one spacing unit and deliberate multiples."
+    ],
+    "capabilities": [
+      "creative.edit",
+      "design.diagnostics"
+    ],
+    "commonMistakes": [
+      "Near-alignments that look accidental."
+    ],
+    "validationConsiderations": [
+      "Compare edge positions and spacing at sampled frames."
+    ],
+    "approvedReferenceExamples": [],
+    "provenance": "Original AetherFlow design guidance; parameter examples are starting points, not mandatory aesthetics."
+  },
+  {
+    "id": "contrast",
+    "concept": "Contrast and colour theory",
+    "intendedApplication": "Separate information without overwhelming the composition.",
+    "designRationale": "Luminance, hue and saturation serve different roles.",
+    "implementationTechniques": [
+      "Use neutral structure and a small accent palette; inspect against the actual background."
+    ],
+    "exampleParameters": [
+      "Treat colour as a semantic role rather than decoration."
+    ],
+    "capabilities": [
+      "creative.edit",
+      "aetherflow.render"
+    ],
+    "commonMistakes": [
+      "Using hue alone for categories or tiny low-contrast labels."
+    ],
+    "validationConsiderations": [
+      "Inspect grayscale and actual output; do not claim accessibility from hue alone."
+    ],
+    "approvedReferenceExamples": [],
+    "provenance": "Original AetherFlow design guidance; parameter examples are starting points, not mandatory aesthetics."
+  },
+  {
+    "id": "information",
+    "concept": "Information and chart design",
+    "intendedApplication": "Communicate accurate quantities and relationships.",
+    "designRationale": "Graph geometry must preserve the meaning of the data.",
+    "implementationTechniques": [
+      "Use truthful scales, units, labels and a suitable chart type."
+    ],
+    "exampleParameters": [
+      "For bars, use a shared zero baseline unless clearly justified."
+    ],
+    "capabilities": [
+      "creative.edit",
+      "design.diagnostics"
+    ],
+    "commonMistakes": [
+      "Inconsistent baselines or decorative area distorting magnitude."
+    ],
+    "validationConsiderations": [
+      "Independently compare numeric data to authored dimensions."
+    ],
+    "approvedReferenceExamples": [],
+    "provenance": "Original AetherFlow design guidance; parameter examples are starting points, not mandatory aesthetics."
+  },
+  {
+    "id": "branding",
+    "concept": "Branding",
+    "intendedApplication": "Maintain approved identity while creating original work.",
+    "designRationale": "Consistency is more than repeating a logo.",
+    "implementationTechniques": [
+      "Inspect supplied brand assets, typography, palette and tone."
+    ],
+    "exampleParameters": [
+      "Preserve explicitly protected identity properties."
+    ],
+    "capabilities": [
+      "design.library",
+      "creative.edit"
+    ],
+    "commonMistakes": [
+      "Treating a reference as permission to redesign a brand."
+    ],
+    "validationConsiderations": [
+      "Check against approved guidelines and original constraints."
+    ],
+    "approvedReferenceExamples": [],
+    "provenance": "Original AetherFlow design guidance; parameter examples are starting points, not mandatory aesthetics."
+  },
+  {
+    "id": "timing",
+    "concept": "Animation timing and easing",
+    "intendedApplication": "Make motion readable and intentional.",
+    "designRationale": "Duration, spacing and sequencing communicate weight and importance.",
+    "implementationTechniques": [
+      "Inspect native tracks; choose entry, settle and hold intervals; render intermediate frames."
+    ],
+    "exampleParameters": [
+      "Use rational seconds or exact frames."
+    ],
+    "capabilities": [
+      "creative.edit",
+      "layer.inspect",
+      "aetherflow.render"
+    ],
+    "commonMistakes": [
+      "Moving every item simultaneously with identical timing."
+    ],
+    "validationConsiderations": [
+      "Inspect opening, transition, settle and final frames; samples are incomplete temporal evidence."
+    ],
+    "approvedReferenceExamples": [],
+    "provenance": "Original AetherFlow design guidance; parameter examples are starting points, not mandatory aesthetics."
+  },
+  {
+    "id": "anticipation",
+    "concept": "Anticipation",
+    "intendedApplication": "Prepare the viewer for a significant movement.",
+    "designRationale": "A small preparation can clarify cause and direction.",
+    "implementationTechniques": [
+      "Add a restrained pre-motion only when it improves the message."
+    ],
+    "exampleParameters": [
+      "Preparation should be shorter or quieter than the main action."
+    ],
+    "capabilities": [
+      "creative.edit"
+    ],
+    "commonMistakes": [
+      "Adding unnecessary bounces to informational graphics."
+    ],
+    "validationConsiderations": [
+      "Check whether the preparation improves comprehension."
+    ],
+    "approvedReferenceExamples": [],
+    "provenance": "Original AetherFlow design guidance; parameter examples are starting points, not mandatory aesthetics."
+  },
+  {
+    "id": "overshoot",
+    "concept": "Overshoot and settling",
+    "intendedApplication": "Suggest mass or emphasis through controlled settling.",
+    "designRationale": "A motion may pass its target before resolving.",
+    "implementationTechniques": [
+      "Use explicit editable keys past the target and a smaller return; inspect curves."
+    ],
+    "exampleParameters": [
+      "Do not require value-overshooting interpolation when native curves are bounded."
+    ],
+    "capabilities": [
+      "creative.edit"
+    ],
+    "commonMistakes": [
+      "Excessive oscillation or hidden clipping during overshoot."
+    ],
+    "validationConsiderations": [
+      "Inspect extrema and settle frames; preserve final values."
+    ],
+    "approvedReferenceExamples": [],
+    "provenance": "Original AetherFlow design guidance; parameter examples are starting points, not mandatory aesthetics."
+  },
+  {
+    "id": "follow-through",
+    "concept": "Follow-through and secondary motion",
+    "intendedApplication": "Support a primary gesture without competing with it.",
+    "designRationale": "Related elements may settle at different times.",
+    "implementationTechniques": [
+      "Delay a subordinate response while preserving the main hierarchy."
+    ],
+    "exampleParameters": [
+      "Keep secondary displacement smaller than primary motion."
+    ],
+    "capabilities": [
+      "creative.edit"
+    ],
+    "commonMistakes": [
+      "Secondary motion that obscures text or breaks grouping."
+    ],
+    "validationConsiderations": [
+      "Inspect relative motion and end-state alignment."
+    ],
+    "approvedReferenceExamples": [],
+    "provenance": "Original AetherFlow design guidance; parameter examples are starting points, not mandatory aesthetics."
+  },
+  {
+    "id": "stagger",
+    "concept": "Staggered animation",
+    "intendedApplication": "Create a readable reveal sequence.",
+    "designRationale": "Temporal spacing can express ordering and relationships.",
+    "implementationTechniques": [
+      "Offset related native tracks; use semantic order rather than arbitrary layer order."
+    ],
+    "exampleParameters": [
+      "Choose step relative to motion duration and content density."
+    ],
+    "capabilities": [
+      "creative.edit"
+    ],
+    "commonMistakes": [
+      "Staggers so long that comparison becomes difficult."
+    ],
+    "validationConsiderations": [
+      "Compare track times and inspect the complete reveal."
+    ],
+    "approvedReferenceExamples": [],
+    "provenance": "Original AetherFlow design guidance; parameter examples are starting points, not mandatory aesthetics."
+  },
+  {
+    "id": "continuity",
+    "concept": "Visual continuity and transitions",
+    "intendedApplication": "Connect states so the viewer retains context.",
+    "designRationale": "Stable anchors reduce the cost of interpreting change.",
+    "implementationTechniques": [
+      "Keep a shared reference or motivated motion direction across a transition."
+    ],
+    "exampleParameters": [
+      "A cut may be clearer than an elaborate transition."
+    ],
+    "capabilities": [
+      "creative.edit",
+      "aetherflow.render"
+    ],
+    "commonMistakes": [
+      "Unmotivated directional changes or unnecessary transitions."
+    ],
+    "validationConsiderations": [
+      "Inspect frames before, during and after each transition."
+    ],
+    "approvedReferenceExamples": [],
+    "provenance": "Original AetherFlow design guidance; parameter examples are starting points, not mandatory aesthetics."
+  },
+  {
+    "id": "broadcast",
+    "concept": "Broadcast graphics",
+    "intendedApplication": "Create coordinated title, lower-third, bug and end-card roles.",
+    "designRationale": "Each graphic serves a different editorial function.",
+    "implementationTechniques": [
+      "Share a visual identity while adapting hierarchy and persistent placement."
+    ],
+    "exampleParameters": [
+      "Use supplied delivery safe areas rather than assuming a universal standard."
+    ],
+    "capabilities": [
+      "creative.edit",
+      "design.library"
+    ],
+    "commonMistakes": [
+      "Treating all screen text as a lower-third."
+    ],
+    "validationConsiderations": [
+      "Inspect against representative footage and supplied broadcast requirements."
+    ],
+    "approvedReferenceExamples": [],
+    "provenance": "Original AetherFlow design guidance; parameter examples are starting points, not mandatory aesthetics."
+  },
+  {
+    "id": "social",
+    "concept": "Social media and format adaptation",
+    "intendedApplication": "Adapt hierarchy for delivery formats and exclusion zones.",
+    "designRationale": "Simple cropping rarely preserves intended relationships.",
+    "implementationTechniques": [
+      "Recompose editable groups and inspect actual platform guides."
+    ],
+    "exampleParameters": [
+      "Do not assume an undecided mobile ratio."
+    ],
+    "capabilities": [
+      "composition.update",
+      "creative.edit",
+      "design.diagnostics"
+    ],
+    "commonMistakes": [
+      "Putting essential information behind interface overlays."
+    ],
+    "validationConsiderations": [
+      "Verify requested dimensions and approved exclusion geometry."
+    ],
+    "approvedReferenceExamples": [],
+    "provenance": "Original AetherFlow design guidance; parameter examples are starting points, not mandatory aesthetics."
+  },
+  {
+    "id": "accessibility",
+    "concept": "Accessibility and legibility",
+    "intendedApplication": "Keep important information perceivable.",
+    "designRationale": "Colour, motion and text can create barriers.",
+    "implementationTechniques": [
+      "Use clear labels, adequate contrast, meaningful holds and restrained flashes."
+    ],
+    "exampleParameters": [
+      "Assess at the intended display size; formal conformance needs appropriate checks."
+    ],
+    "capabilities": [
+      "aetherflow.render",
+      "creative.edit"
+    ],
+    "commonMistakes": [
+      "Declaring accessibility compliance from a few geometry checks."
+    ],
+    "validationConsiderations": [
+      "Human review and relevant accessibility requirements remain necessary."
+    ],
+    "approvedReferenceExamples": [],
+    "provenance": "Original AetherFlow design guidance; parameter examples are starting points, not mandatory aesthetics."
+  },
+  {
+    "id": "camera",
+    "concept": "Camera composition",
+    "intendedApplication": "Frame native 3D forms to communicate shape.",
+    "designRationale": "Perspective, focal length and lighting jointly determine readability.",
+    "implementationTechniques": [
+      "Choose a clear silhouette and useful view; inspect actual rendered geometry."
+    ],
+    "exampleParameters": [
+      "Keep camera and object animation purposeful."
+    ],
+    "capabilities": [
+      "creative.edit",
+      "aetherflow.render"
+    ],
+    "commonMistakes": [
+      "A camera move that hides the product or clips geometry."
+    ],
+    "validationConsiderations": [
+      "Inspect start, extremes, intermediate and final camera views."
+    ],
+    "approvedReferenceExamples": [],
+    "provenance": "Original AetherFlow design guidance; parameter examples are starting points, not mandatory aesthetics."
+  },
+  {
+    "id": "lighting",
+    "concept": "Basic lighting and materials",
+    "intendedApplication": "Reveal native 3D form and surface character.",
+    "designRationale": "Specular response and diffuse shading describe different properties.",
+    "implementationTechniques": [
+      "Use a simple key/fill arrangement and test roughness, base colour and reflections."
+    ],
+    "exampleParameters": [
+      "Start with few lights and explicit native material parameters."
+    ],
+    "capabilities": [
+      "creative.edit",
+      "aetherflow.render"
+    ],
+    "commonMistakes": [
+      "Using more lights to compensate for unclear composition."
+    ],
+    "validationConsiderations": [
+      "Render actual materials; viewport wireframes do not establish final appearance."
+    ],
+    "approvedReferenceExamples": [],
+    "provenance": "Original AetherFlow design guidance; parameter examples are starting points, not mandatory aesthetics."
+  }
+]

@@ -1433,6 +1433,8 @@ fn draw_levels_handle_row(
 ) {
     let painter = ui.painter_at(rect);
     let input_bar = specs.iter().any(|(name, _)| *name == "Gamma");
+    #[cfg(test)]
+    if input_bar{ui.ctx().data_mut(|d|d.insert_temp(egui::Id::new("r62-levels-input-handle-proof"),rect));}
     let black_name = if input_bar {
         "InputBlack"
     } else {
@@ -1522,6 +1524,12 @@ fn draw_levels_handle_row(
             };
             let property = format!("{prefix}{name}");
             set_value(effect, &property, time, value);
+            // The Node Editor can reuse its exact source-free numeric draft
+            // for this real Levels handle; other effect/owner routes retain
+            // their existing draft/commit behavior.
+            if ui.input(|i|i.pointer.primary_down()){
+                ui.ctx().data_mut(|d|d.insert_temp(egui::Id::new("native-graph-numeric-drag-parameter"),property.clone()));
+            }
             if let Some(edit) = state.active_handles.get_mut(&identity) {
                 edit.draft = effect.clone();
             }

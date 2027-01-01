@@ -98,6 +98,94 @@ Compact icon toolbar, grouped properties, floating workspace panels, Item Viewer
 
 File → Scripts now provides an explicit Python proposal/preview/apply workflow against the open Session. It is separate from this private headless bridge. See [Live scripting](docs/LIVE-SCRIPTING.md) for the input/output protocol, trust model, cancellation and installation limits.
 
+### Native capability dispatch and live Studio tools (2026-12-11)
+
+File → Scripts → **Native Application Tools…** opens the advanced native tool
+console. Connect to the active composition to inspect it. Reversible edits,
+composition creation, and generation of portable text assets require separate
+host grants selected in the console. Permission changes close the previous
+connection and invalidate its prepared state. No tool runs on project load,
+graph reevaluation, scrubbing, or import. No external endpoint is enabled.
+
+`capabilities::dispatch` defines a typed Invocation and host-created,
+non-deserializable Grant. Its schemas are included in the registry's additive
+`nativeDispatch` contract. Older registry entries remain partial metadata;
+only the native dispatch subset is invocable through this interface.
+Invocation v1 requires `sessionId`, `expectedRevision`, `capability`, and
+`arguments`; unknown fields and stale sessions/revisions are rejected.
+
+| Capability | Native arguments / behavior |
+| --- | --- |
+| composition.inspect | compositionId; dimensions and stable layer IDs/names |
+| layer.inspect | compositionId, layerId; text metadata, source dimensions, shape and masks |
+| layer.rename | compositionId, layerId, name; prepare a scoped rename |
+| composition.create | id, name, width, height, fps, duration; prepare a new empty composition |
+| composition.update | compositionId, patch; change only supplied name/dimensions/fps/duration |
+| geometry.layerShape | compositionId, layerId, shape; primitive/polygon/cubic geometry or null to remove the local shape |
+| geometry.maskShape | compositionId, layerId, maskId, shape; address an existing stable-ID mask; preserve tracks and validate topology |
+| text.content | compositionId, layerId, content; preserve typography and fork only the target layer's text source |
+
+All edits use the existing typed `session::Command` and atomic validation/history
+path. The added serialized command operations are `createComposition`,
+`updateComposition`, `renameLayer`, `setLayerShape`, `setMaskShape`, and
+`setTextContent`. They never change active composition selection implicitly.
+Old project schemas and existing commands are unchanged. `setTextContent` carries
+host-prepared outline information; Rust verifies it against the captured content
+and the original typography before using it. It does not admit arbitrary SVG
+content as a native tool argument.
+
+`capabilities::live::Host` is held by each Studio window and polled by its owner
+thread. Internal workers receive a Client with bounded nonblocking requests, not
+mutable Session access. There are at most eight clients, sixteen queued requests,
+and eight requests drained per frame. Arguments are bounded to 64 KiB and queued
+inspection results to 1 MiB. This bounds queue work by count; it is not a latency
+or application-responsiveness qualification. Validation and text shaping still
+have owner-thread costs.
+
+Prepared edits retain an immutable validated scratch document. Each pending edit
+has an opaque preview ID, original session/revision, and grant. Clients may read
+that scratch composition/layer and request a composition/frame-bound GPU preview.
+Live reads preserve the pending edit; preparing another edit, an invalid new edit,
+discard, disconnection, cancellation, session replacement, or a revision change
+invalidates the previous preview. There is one pending journal per connection.
+Failed Extend operations are distinct from replacement: they keep the previous
+valid journal and its preview identity unchanged.
+The console renders off the UI thread using the existing strict GPU renderer and
+native GPU display path, without CPU pixel fallback or file export. Results are
+checked again against the exact live session/revision/preview before display.
+
+**Approve & Apply** is a separate host-only path. Worker requests cannot carry
+approval, commit, grants, paths, fonts, replacement documents, or raw Commands.
+The host consumes the exact pending journal once, rechecks every accumulated
+operation's authority and the live revision, and commits one labeled undo action.
+**Extend current edit** / `Client::extend(previewId, invocation)` appends a
+registered tool operation against the validated scratch state. Successful writes
+rotate the preview ID and retire old render handles. Failed extensions preserve
+the previous valid journal for recovery; they do not become part of it. Scratch
+reads through Extend do not consume the 64-command journal limit or rotate its
+identity. Ordinary Invoke / Prepare retains its replacement semantics.
+
+Creation authority permits settings edits and inspection only for exact new
+composition IDs already created in that private journal; it grants no rights to
+other compositions. Every extension must leave a valid document. Coupled changes
+that require an invalid intermediate state still need an atomic domain command
+or a future batch-tool interface. Trusted callers retain the existing atomic
+Command batch API.
+
+Text outline creation additionally requires an existing canonical host asset
+root. The console explicitly enables the project's Media folder; tool arguments
+cannot choose a directory. Each grant allows at most eight text preparation
+attempts, each outline at most 4 MiB, with the existing 16,384-byte text and
+1920×1080 source bounds. Native text edits require a regular installed font file
+at most 64 MiB. Files use fresh IDs and exclusive creation, and are retained for
+history/save/redo, including after discard or failed later validation. Document
+undo does not delete generated files. This asset mechanism is not an untrusted
+Python sandbox. Typography changes, composition duplication/remapping, broader
+path/effect commands, agent execution and MCP remain later milestones.
+
+See the [native-agent audit](docs/NATIVE-AGENTS-AUDIT.md) and
+[progress record](docs/NATIVE-AGENTS-PROGRESS.md) for test scope and remaining work.
+
 The `expression` command sets/removes a versioned scalar layer expression. Inputs: `layer`, `property`, `value` (null to remove, otherwise `{version:1,enabled:boolean,source:string}`). See [Expressions](docs/EXPRESSIONS.md) for syntax, units, fallback and limits. It follows normal atomic batch and stale-revision rules.
 
 `addPrimitive` takes `kind` (`cube`, `sphere`, `cylinder`) and creates a native
@@ -167,3 +255,95 @@ binds the key light, unless already bound. Inspect `Light.controller` for its
 stable layer ID. Use the existing Track/Property commands for objectRotation
 keys (Channels is only for separated 2D dimensions). Material.light.controller
 can bind an unparented 3D null in the active composition or clear with null.
+
+
+### Native agent orchestration (development)
+
+`agents::Run` uses the same live capability Client/Host and retained scratch
+journal. The reasoning provider receives discovered schemas and scoped
+observations; Rust constructs Invocation session/revision fields and validates
+every action. Only a registered `call` or `finish` action is admitted. `finish`
+with pending edits stops at host approval; it cannot commit. Agent execution has
+bounded steps, error recoveries, context/output bytes and elapsed time. Stop,
+drop, stale session/revision and failure revoke its client. This introduces no
+new external protocol or MCP listener. See `docs/NATIVE-AGENT-RUNTIME.md`.
+
+## Native agent packages and reference nodes (development)
+
+Agent manifests use `format: "aetherflow.agent"`, `schemaVersion: 1`, a bounded
+ID/three-part version, model, tools, Rust permission flags, input/output types,
+execution limits, `approval: "always"` and `validation: "latestScratch"`.
+Markdown behavior is stored in `INSTRUCTIONS.md`; portable import/export bundles
+contain `{manifest, instructions}`. They cannot supply executable code or grants.
+A package allowlist narrows both native discovery and invocation. The host alone
+constructs object scopes and approves transactions.
+
+Workflow `agent` and `resource_ref` kinds require `agent-nodes.v1`. Optional Agent
+settings persist only `{package, prompt, requireEdit}`. Typed CompositionRef,
+LayerRef and AssetRef edges carry validated IDs; completed Agent Text/Data outputs
+are scoped to their exact live session/revision. These outputs and all execution
+state are transient, never loaded as executable work from a project or package.
+Only an explicit host Run action may start the native Qwen runtime. Reference
+resolution, preview/render, graph reevaluation and undo/redo never start or replay
+an agent. The existing Host consumes approval exactly once. See
+[Agent Manager and nodes](docs/AGENT-MANAGER-AND-NODES.md) for current supported
+connections, text-only provider limits and separate acceptance evidence.
+
+## Adaptive lower-third preparation (development)
+
+Native capabilities now expose `composition.duplicate`, `text.bounds` and
+`production.lowerThird`; discovery includes their input/output schemas and
+permission, precondition, side-effect, error and undo metadata. Duplication
+uses stable fresh layer IDs and remaps supported internal ownership links.
+Unknown ownership references are rejected. `text.bounds` reads portable outline
+geometry at a scoped composition/frame, with explicit mask/effect exclusions.
+
+`production.lowerThird` accepts `{binding, variations}` with exactly three
+name/title pairs. The binding selects composition, two text roles, one plate,
+explicit mask references and a fully revealed reference frame. It requires
+separate host-scoped production, composition-creation and text-asset permissions.
+It proposes twelve granular commands in one private scratch journal. Font size,
+graphic height and authored transforms/animation stay unchanged. Unsupported
+layouts or impossible canvas/padding/overlap constraints return structured errors.
+Text preparation is bounded to eighteen attempts for a production grant; ordinary
+text grants retain eight. The journal remains limited to 64 commands and permits
+one successful production batch. Text outline file writes require separate
+approval and are retained for redo rather than document-undoable.
+
+Prepared results expose all three composition IDs and actual name/title labels.
+The runtime must inspect every resulting composition in the latest scratch
+generation before finish. Only explicit host approval commits; one approval is
+consumed once and yields one undo operation. Native previews can select each
+variation. Agent outputs return all three live revision-tagged references. Graph
+reevaluation cannot start a run or replay its edits. This slice performs geometry
+validation; model-driven visual validation is still unqualified. See
+[adaptive lower-thirds](docs/ADAPTIVE-LOWER-THIRDS.md) for limits and acceptance.
+
+Production discovery narrows resource-reference fields to actual granted live
+templates, editable text/background layers and mask owner/ID pairs. Its
+`resourceScope` records the origin session/revision. These are selection schemas,
+not copies of authoritative project state; invocation independently revalidates
+IDs, ownership and revision. Internal Qwen chat uses a transient `af_finish`
+control function when Rust permits completion. It returns Finish only and is
+not an application capability or an approval/commit command.
+
+### Local production vision controls (development)
+
+`production.review` takes an empty object and produces a bounded asynchronous
+native frame-review request. The runtime returns structured per-composition local
+vision critiques and native mask measurements with exact preview/frame provenance.
+`production.correctMasks` takes `compositionId` and appends one native validated
+right-edge text-mask correction to an existing production journal. It cannot
+modify the template or take model-supplied geometry. The vision-enabled manifest
+validation is `latestScratchVision`; host approval requires fresh completed review
+evidence and no unresolved native mask clipping. Models cannot record approval
+evidence or commit. Mutation invalidates evidence. See
+[local vision review](docs/LOCAL-VISION-REVIEW.md) for limits and CPU/readback scope.
+
+
+Host-scoped story preparation can admit an exact resource budget of up to 128
+commands for a new-composition-only authoring grant. Ordinary grants retain the
+64-command limit; model/tool JSON cannot change this resource admission. This
+does not authorize additional operations, sources, existing-composition edits or
+commits. Discovery reports the current grant budget. Native validation and the
+one-preview/explicit-approval/one-Undo contract remain unchanged.

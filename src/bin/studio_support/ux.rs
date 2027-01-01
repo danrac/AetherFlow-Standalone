@@ -1,12 +1,39 @@
 use super::*;
+include!("effect_clipboard.rs");
+#[path = "preferences_ui.rs"]
+mod preferences_ui;
+use preferences_ui::{GuideAppearance, PreferencePage};
 use std::collections::{BTreeMap, BTreeSet};
+
+#[derive(Default)]
+struct ProjectColorEdit{
+    working:Option<aetherflow_headless::project_color::WorkingSpace>,
+    assumed:Option<aetherflow_headless::assumed_input::AssumedInputSpace>,
+    depth:Option<u32>,
+    format:Option<aetherflow_headless::export::ImageFormat>,
+    output:Option<aetherflow_headless::color_finishing::OutputProfile>,
+}
+/// Native document owners only; a frame of edits becomes one validated
+/// document replacement and hence one Undo step. Opening the dialog never
+/// enrolls explicit precision or output features in an archived project.
+fn project_color_edit(doc:&Document,edit:ProjectColorEdit)->aetherflow_headless::Result<Option<Document>>{
+    use aetherflow_headless::{precision,color_finishing,export};
+    let mut next=doc.clone();
+    if let Some(space)=edit.assumed{next=aetherflow_headless::assumed_input::set(&next,space)?;}
+    if let Some(depth)=edit.depth.filter(|value|!precision::explicit(doc)||precision::depth(doc)!=*value){precision::set(&mut next,depth)?;}
+    if let Some(format)=edit.format.filter(|value|export::image_format(doc)!=*value){export::set_image_format(&mut next,format);}
+    if let Some(output)=edit.output.filter(|value|color_finishing::output(doc)!=*value){color_finishing::set_output(&mut next,output)?;}
+    if let Some(working)=edit.working{next=aetherflow_headless::project_color::set(&next,working)?;}
+    if next==*doc{return Ok(None);}
+    next.validate()?;Ok(Some(next))
+}
 
 const EFFECT_PICKER_SHORTCUT: &str = "Ctrl+Space";
 
 pub const SHORTCUTS: &[(&str, &str, &str)] = &[
     (
         "effect_picker",
-        "Search and apply effects",
+        "Search effects or nodes (focused panel)",
         EFFECT_PICKER_SHORTCUT,
     ),
     ("select", "Selection tool", "V"),
@@ -14,6 +41,28 @@ pub const SHORTCUTS: &[(&str, &str, &str)] = &[
     ("zoom", "Zoom tool", "Z"),
     ("shape", "Cycle rectangle / ellipse", "Q"),
     ("orbit", "Orbit 3D", "C"),
+    ("pen", "Pen tool", "G"),
+    ("roto_brush", "Roto Brush tool", "Alt+W"),
+    ("viewer_fit", "Composition · Fit", "Shift+/"),
+    ("viewer_safe", "Composition · Title and action safe guides", "'"),
+    ("layer_new_solid", "Layer · New Solid…", if cfg!(target_os="macos"){"Command+Y"}else{"Ctrl+Y"}),
+    ("layer_solid_settings", "Layer · Edit selected Solid source…", if cfg!(target_os="macos"){"Command+Shift+Y"}else{"Ctrl+Shift+Y"}),
+    ("layer_new_adjustment", "Layer · New Adjustment Layer", if cfg!(target_os="macos"){"Command+Alt+Y"}else{"Ctrl+Alt+Y"}),
+    ("layer_new_null", "Layer · New Null", if cfg!(target_os="macos"){"Command+Alt+Shift+Y"}else{"Ctrl+Alt+Shift+Y"}),
+    ("layer_new_text", "Layer · New Text…", if cfg!(target_os="macos"){"Command+Alt+Shift+T"}else{"Ctrl+Alt+Shift+T"}),
+    ("layer_fit_comp", "Layer · Fit to Composition", if cfg!(target_os="macos"){"Command+Shift+F"}else{"Ctrl+Shift+F"}),
+    ("layer_fit_width", "Layer · Fit to Composition Width", if cfg!(target_os="macos"){"Command+Shift+G"}else{"Ctrl+Shift+G"}),
+    ("layer_fit_height", "Layer · Fit to Composition Height", if cfg!(target_os="macos"){"Command+Shift+H"}else{"Ctrl+Shift+H"}),
+    ("reveal_add_position", "Timeline · Add Position to revealed properties", "Shift+P"),
+    ("reveal_add_scale", "Timeline · Add Scale to revealed properties", "Shift+S"),
+    ("reveal_add_rotation", "Timeline · Add Rotation to revealed properties", "Shift+R"),
+    ("reveal_add_opacity", "Timeline · Add Opacity to revealed properties", "Shift+T"),
+    ("reveal_add_anchor", "Timeline · Add Anchor to revealed properties", "Shift+A"),
+    ("reveal_add_effects", "Timeline · Add Effects to revealed properties", "Shift+E"),
+    ("reveal_add_masks", "Timeline · Add Masks to revealed properties", "Shift+M"),
+    ("reveal_add_feather", "Timeline · Add Mask Feather to revealed properties", "Shift+F"),
+    ("reveal_add_audio", "Timeline · Add Audio Levels to revealed properties", "Shift+L"),
+    ("reveal_add_animated", "Timeline · Add keyframed properties to revealed properties", "Shift+U"),
     ("position", "Show Position", "P"),
     ("scale", "Show Scale", "S"),
     ("rotation", "Show Rotation", "R"),
@@ -34,20 +83,28 @@ pub struct Preferences {
     pub workspaces: BTreeMap<String, workspace_presets::Layout>,
     pub history: bool,
     pub render_defaults: Option<alpha::RenderDefaults>,
+    pub composition_render_settings: properties_layout::RenderSettingsView,
     pub output_presets: BTreeMap<String, alpha::OutputPreset>,
     pub embed_project_path: bool,
     pub preview_cache_mib: usize,
+    pub resident_scene_stage_preview: bool,
     pub preview_divisor: u32,
     pub show_layer_bounds: bool,
     pub node_positions: BTreeMap<String, [f32; 2]>,
+    pub node_library_width:f32,
+    pub node_inspector_width:f32,
     pub keys: BTreeMap<String, String>,
     pub space_hand: bool,
     pub ui_scale: f32,
+    pub ui_brightness: f32,
+    pub guide_appearance: GuideAppearance,
+    pub scratch_disk: Option<PathBuf>,
     pub docks: BTreeMap<String, String>,
     pub floating: BTreeMap<String, [f32; 4]>,
     pub split_item: bool,
     pub effects: bool,
     pub font: bool,
+    pub alignment: bool,
     pub hidden_panels: BTreeSet<String>,
     pub collapsed_panels: BTreeSet<String>,
     pub timeline_width: f32,
@@ -81,6 +138,80 @@ pub enum SmartViewerMode {
 mod tests {
     use super::*;
     #[test]
+    fn invalid_explicit_test_profile_never_falls_back_live_preferences(){
+        let key="AETHERFLOW_LOCAL_TEST_PROFILE";let old=std::env::var_os(key);
+        struct Restore(Option<std::ffi::OsString>);impl Drop for Restore{fn drop(&mut self){if let Some(value)=&self.0{std::env::set_var("AETHERFLOW_LOCAL_TEST_PROFILE",value);}else{std::env::remove_var("AETHERFLOW_LOCAL_TEST_PROFILE");}}}
+        let _restore=Restore(old);std::env::set_var(key,"relative-invalid-test-profile");
+        assert!(preferences_path().is_none(),"invalid explicit isolated profile must not fall back to HOME");
+    }
+    #[test]
+    fn native_project_settings_color_owners_are_independent_and_undoable(){
+        use aetherflow_headless::{precision,color_finishing::{self,ProofView,OutputProfile},export::{self,ImageFormat}};
+        let(tx,_)=mpsc::sync_channel(1);let(_,rx)=mpsc::sync_channel(1);
+        let mut studio=Studio::from_parts(tx,rx,std::env::temp_dir());
+        let mut initial=aetherflow_headless::starter::stock_example(Document::parse(include_bytes!("../../../examples/two-solids.json")).unwrap()).unwrap();
+        let id=initial.composition().id.clone();
+        color_finishing::set_proof(&mut initial,&id,ProofView::DisplayP3).unwrap();
+        studio.session=Session::new(initial.clone()).unwrap();
+        studio.sync_fields();
+        let ctx=egui::Context::default();ctx.all_styles_mut(|style|style.animation_time=0.);
+        let frame=|s:&mut Studio,events:Vec<egui::Event>|{
+            let mut input=egui::RawInput::default();input.screen_rect=Some(egui::Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(640.,800.)));input.events=events;
+            let mut out=ctx.run_ui(input,|ui|{egui::CentralPanel::default().show(ui,|ui|s.project_settings_contents(ui));});
+            out.textures_delta.clear();out
+        };
+        let at=|out:&egui::FullOutput,text:&str|out.shapes.iter().find_map(|shape|match &shape.shape{
+            egui::Shape::Text(t) if t.galley.text()==text=>Some(t.pos+t.galley.size()*0.5),_=>None
+        }).unwrap_or_else(||panic!("missing Project Settings control {text}"));
+        let click=|s:&mut Studio,pos:egui::Pos2|{
+            for pressed in [true,false]{frame(s,vec![egui::Event::PointerMoved(pos),egui::Event::PointerButton{pos,button:egui::PointerButton::Primary,pressed,modifiers:egui::Modifiers::NONE}]);}
+            frame(s,vec![])
+        };
+        frame(&mut studio,vec![]);let out=frame(&mut studio,vec![]);
+        assert_eq!(studio.session.snapshot().document,initial);assert!(!studio.session.can_undo());
+        at(&out,"General");at(&out,"Color Management");at(&out,"Output Defaults");at(&out,"Display");
+        at(&out,"Linear sRGB / Rec.709 · D65");at(&out,"Native scene-linear");at(&out,"Working Color Space");at(&out,"Assumed Color Space");
+        assert!(!precision::explicit(&initial),"opening Project Settings keeps legacy precision");
+        let out=click(&mut studio,at(&out,"Legacy import (unchanged)"));
+        let out=click(&mut studio,at(&out,"Rec.709 (camera transfer)"));
+        assert_eq!(aetherflow_headless::assumed_input::get(&studio.session.snapshot().document).unwrap(),aetherflow_headless::assumed_input::AssumedInputSpace::Rec709);
+        let out=click(&mut studio,at(&out,"32 bpc · legacy processing"));
+        let out=click(&mut studio,at(&out,"32 bpc · floating point HDR"));
+        assert!(precision::hdr(&studio.session.snapshot().document));
+        let out=click(&mut studio,at(&out,"Linear sRGB / Rec.709 · D65"));
+        let out=click(&mut studio,at(&out,"Rec.709 camera transfer · encoded 2D processing"));
+        assert_eq!(aetherflow_headless::project_color::working_space(&studio.session.snapshot().document).unwrap(),aetherflow_headless::project_color::WorkingSpace::Rec709Encoded);
+        let out=click(&mut studio,at(&out,"PNG · 8 bpc RGBA"));
+        let out=click(&mut studio,at(&out,"TIFF · 16 bpc RGBA"));
+        let out=click(&mut studio,at(&out,"Legacy (format default)"));
+        click(&mut studio,at(&out,"Display P3"));
+        let actual=studio.session.snapshot().document;
+        assert_eq!(export::image_format(&actual),ImageFormat::Tiff16);
+        assert_eq!(color_finishing::output(&actual),OutputProfile::DisplayP3);
+        assert_eq!(color_finishing::proof(&actual,&id),ProofView::DisplayP3);
+        assert_eq!(actual.compositions,initial.compositions,"no per-comp color owner or authored colors changed");
+        assert_eq!(actual.assets,initial.assets,"assumption cannot reinterpret existing assets");
+        assert_eq!(Document::parse(&actual.serialize().unwrap()).unwrap(),actual);
+        for _ in 0..5{studio.session.undo(studio.session.revision()).unwrap();}
+        assert_eq!(studio.session.snapshot().document,initial);
+    }
+    #[test]
+    fn project_settings_pure_edit_does_not_enroll_legacy_and_validates_atomic_change(){
+        use aetherflow_headless::{precision,export::ImageFormat,color_finishing::OutputProfile};
+        let doc=editor::blank();
+        assert!(project_color_edit(&doc,ProjectColorEdit::default()).unwrap().is_none());
+        let flat=Document::parse(include_bytes!("../../../examples/two-solids.json")).unwrap();
+        let chosen=project_color_edit(&flat,ProjectColorEdit{depth:Some(16),working:Some(aetherflow_headless::project_color::WorkingSpace::Rec709Encoded),..Default::default()}).unwrap().unwrap();
+        assert_eq!(aetherflow_headless::project_color::working_space(&chosen).unwrap(),aetherflow_headless::project_color::WorkingSpace::Rec709Encoded);
+        assert_eq!(precision::depth(&chosen),16);assert_eq!(chosen.compositions,flat.compositions);
+
+        assert!(project_color_edit(&doc,ProjectColorEdit{depth:Some(7),..Default::default()}).is_err());
+        let next=project_color_edit(&doc,ProjectColorEdit{depth:Some(32),format:Some(ImageFormat::Exr32),output:Some(OutputProfile::LinearP3),..Default::default()}).unwrap().unwrap();
+        assert!(!precision::explicit(&doc));assert!(precision::hdr(&next));
+        assert_eq!(next.compositions,doc.compositions);
+        assert!(project_color_edit(&next,ProjectColorEdit{depth:Some(32),format:Some(ImageFormat::Exr32),output:Some(OutputProfile::LinearP3),..Default::default()}).unwrap().is_none());
+    }
+    #[test]
     fn optional_preferences_roundtrip_and_older_preferences_default_empty() {
         let old: Preferences = serde_json::from_str("{}").unwrap();
         assert!(old.openmvg_runtime.is_empty());
@@ -97,128 +228,6 @@ mod tests {
         assert_eq!(reopened.smart_viewer_mode, SmartViewerMode::NodeEditor);
     }
 
-    #[test]
-    fn bundled_plugin_defaults_apply_once_and_preserve_existing_choices() {
-        let bundled = [
-            "com.aetherflow.builtin.blur".to_owned(),
-            "com.aetherflow.builtin.glow".to_owned(),
-            "com.aetherflow.builtin.particles".to_owned(),
-        ]
-        .into_iter()
-        .collect::<BTreeSet<_>>();
-        let mut fresh = Preferences::default();
-        assert!(initialize_bundled_effect_defaults(&mut fresh, &bundled));
-        assert_eq!(fresh.enabled_effect_plugins, bundled);
-        let mut reopened: Preferences =
-            serde_json::from_slice(&serde_json::to_vec(&fresh).unwrap()).unwrap();
-        assert!(reopened.bundled_effect_defaults_initialized);
-        assert_eq!(
-            reopened.enabled_effect_plugins,
-            fresh.enabled_effect_plugins
-        );
-        let upgraded_bundle = [
-            "com.aetherflow.builtin.blur".to_owned(),
-            "com.aetherflow.builtin.glow".to_owned(),
-            "com.aetherflow.builtin.particles".to_owned(),
-            "com.aetherflow.builtin.wave-distort".to_owned(),
-        ]
-        .into_iter()
-        .collect::<BTreeSet<_>>();
-        assert!(!initialize_bundled_effect_defaults(
-            &mut reopened,
-            &upgraded_bundle
-        ));
-        assert_eq!(
-            reopened.enabled_effect_plugins,
-            fresh.enabled_effect_plugins
-        );
-        assert!(!initialize_bundled_effect_defaults(
-            &mut fresh,
-            &BTreeSet::new()
-        ));
-
-        // Empty means the user deliberately disabled every bundle after the
-        // one-time migration. A package update must not turn those choices on.
-        let mut all_disabled = Preferences {
-            bundled_effect_defaults_initialized: true,
-            ..Preferences::default()
-        };
-        assert!(!initialize_bundled_effect_defaults(
-            &mut all_disabled,
-            &upgraded_bundle
-        ));
-        assert!(all_disabled.enabled_effect_plugins.is_empty());
-
-        let mut existing = Preferences::default();
-        existing
-            .enabled_effect_plugins
-            .insert("developer.custom.effect".into());
-        assert!(initialize_bundled_effect_defaults(&mut existing, &bundled));
-        assert_eq!(
-            existing.enabled_effect_plugins,
-            ["developer.custom.effect".to_owned()].into_iter().collect()
-        );
-    }
-
-    #[test]
-    fn refreshing_bundled_package_preserves_all_disabled_preferences() {
-        let unique = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let root = std::env::temp_dir().join(format!(
-            "aetherflow-disabled-plugin-refresh-{}-{unique}",
-            std::process::id()
-        ));
-        let bundled = root.join("bundle");
-        let installed = root.join("Effects");
-        let package = bundled.join("external-builtin-gradient");
-        std::fs::create_dir_all(&package).unwrap();
-        std::fs::write(
-            package.join("aetherflow-effect.json"),
-            include_bytes!(
-                "../../../examples/plugins/external-builtin-gradient/aetherflow-effect.json"
-            ),
-        )
-        .unwrap();
-        std::fs::write(
-            package.join("generator_worker.py"),
-            include_bytes!(
-                "../../../examples/plugins/external-builtin-gradient/generator_worker.py"
-            ),
-        )
-        .unwrap();
-        aetherflow_headless::plugin_api::synchronize_bundled_effect_packages(&bundled, &installed)
-            .unwrap();
-
-        let mut prefs = Preferences {
-            bundled_effect_defaults_initialized: true,
-            ..Preferences::default()
-        };
-        // Empty is an intentional all-disabled choice once migration ran.
-        assert!(prefs.enabled_effect_plugins.is_empty());
-        let before = serde_json::to_vec(&prefs).unwrap();
-        std::fs::write(
-            package.join("generator_worker.py"),
-            b"new bundled worker bytes",
-        )
-        .unwrap();
-        let sync = aetherflow_headless::plugin_api::synchronize_bundled_effect_packages(
-            &bundled, &installed,
-        )
-        .unwrap();
-        assert!(sync
-            .updated
-            .contains(&"com.aetherflow.builtin.gradient".into()));
-        let ids = aetherflow_headless::plugin_api::bundled_effect_package_ids_exact_match(
-            &bundled, &installed,
-        )
-        .unwrap();
-        assert!(!initialize_bundled_effect_defaults(&mut prefs, &ids));
-        assert_eq!(serde_json::to_vec(&prefs).unwrap(), before);
-        assert!(prefs.enabled_effect_plugins.is_empty());
-        let _ = std::fs::remove_dir_all(root);
-    }
     fn studio() -> Studio {
         let (tx, _) = mpsc::sync_channel(1);
         let (_, rx) = mpsc::sync_channel(1);
@@ -231,8 +240,112 @@ mod tests {
         (studio(), guard)
     }
     #[test]
+    fn disabled_blur_packages_are_discoverable_but_cannot_author_broken_effects() {
+        use aetherflow_headless::{gpu_effects,plugin_api};
+        let guard=crate::isolate_external_effects_for_cpu_reference_tests();
+        let root=&guard.package_directory;
+        let source=std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/plugins");
+        let variants:Vec<_>=include_str!("../../../native/gpu/effects.tsv").lines()
+            .filter_map(|line|{
+                let mut fields=line.split('|');
+                let id=fields.next()?;
+                let folder=fields.next()?;
+                (id.starts_with("com.aetherflow.builtin.") && id.contains("blur")).then_some((id,folder))
+            }).collect();
+        assert!(variants.len()>=12);
+        // Absent legacy package is already classified exactly as the renderer.
+        assert!(gpu_effects::is_gpu_effect("blur"));
+        assert!(unavailable_adjustment_package("blur"));
+        for (id,folder) in &variants {
+            assert!(unavailable_adjustment_package(id),"{id} missing package should preflight");
+            crate::copy_studio_test_package(&source.join(folder),&root.join(folder)).unwrap();
+        }
+        plugin_api::configure_external_effects(root,BTreeSet::new()).unwrap();
+        let mut s=studio();
+        let before=s.session.snapshot();
+        let preferences=s.ux.prefs.enabled_effect_plugins.clone();
+        let results=effect_picker_results("blur");
+        for (id,_) in &variants {
+            let (_,name,_)=results.iter().find(|(candidate,_,_)|candidate==id)
+                .unwrap_or_else(||panic!("{id} must be discoverable while disabled"));
+            assert!(effect_picker_label(id,name).contains("Load in Plugin Manager"));
+            s.apply_effect_to_selection(id);
+            assert!(s.ux.plugin_manager_open);
+            assert_eq!(s.session.revision(),before.revision);
+            assert_eq!(s.session.snapshot().document,before.document);
+            assert!(s.status.contains("restart"));
+        }
+        s.ux.plugin_manager_open=false;
+        let index=results.iter().position(|(id,_,_)|id=="com.aetherflow.builtin.blur").unwrap();
+        s.ux.effect_picker=Some(EffectPicker{query:"blur".into(),cursor:index,focused:true});
+        let ctx=egui::Context::default();
+        let mut output=ctx.run_ui(egui::RawInput{
+            events:vec![egui::Event::Key{key:egui::Key::Enter,physical_key:None,pressed:true,repeat:false,modifiers:egui::Modifiers::NONE}],
+            ..Default::default()
+        },|_|s.effect_picker_ui(&ctx));
+        output.textures_delta.clear();
+        assert!(s.ux.plugin_manager_open);
+        assert!(s.ux.effect_picker.is_none());
+        assert_eq!(s.session.snapshot().document,before.document);
+        assert_eq!(s.ux.prefs.enabled_effect_plugins,preferences,"No implicit trust change");
+        assert!(!plugin_api::external_effect_is_enabled("com.aetherflow.builtin.blur"));
+        s.ux.plugin_manager_open=false;
+        s.apply_effect_to_selection("blur");
+        assert_eq!(s.session.snapshot().document,before.document);
+        assert!(s.ux.plugin_manager_open);
+        // Simulate explicit enrollment + restart in only the isolated test registry.
+        plugin_api::configure_external_effects(root,["com.aetherflow.builtin.blur".to_owned()].into_iter().collect()).unwrap();
+        assert!(!unavailable_adjustment_package("blur"));
+        assert!(!unavailable_adjustment_package("com.aetherflow.builtin.blur"));
+        assert!(unavailable_adjustment_package("com.aetherflow.builtin.gaussian-blur"));
+        assert_eq!(effect_picker_label("blur","Blur"),"Blur");
+        s.ux.plugin_manager_open=false;
+        s.apply_effect_to_selection("blur");
+        assert!(s.layer().unwrap().effects.iter().any(|e|e.kind=="blur"));
+        s.session.undo(s.session.revision()).unwrap();
+        assert_eq!(s.session.snapshot().document,before.document);
+    }
+
+    #[test]
+    fn regular_fractal_alias_picker_and_layer_modes_are_canonical_and_undoable(){
+        let stock=std::path::PathBuf::from(std::env::var_os("AF_FRACTAL_STOCK_EFFECTS").expect("exact native stock Fractal Noise fixture"));
+        let id=aetherflow_headless::effects::FRACTAL_NOISE_ID;
+        aetherflow_headless::plugin_api::configure_external_effects(&stock,BTreeSet::from([id.to_owned()])).unwrap();
+        let mut s=studio();
+        for query in ["Fractal Noise","Marble","Pitting","mineral veins"]{
+            let found=effect_picker_results(query);
+            assert_eq!(found.iter().filter(|(k,_,_)|k==id).count(),1,"canonical result for {query}");
+        }
+        let before=s.session.snapshot();
+        s.ux.effect_picker=Some(EffectPicker{query:"Marble".into(),cursor:0,focused:false});
+        let ctx=egui::Context::default();ctx.all_styles_mut(|style|style.animation_time=0.);
+        let screen=Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1200.,1600.));
+        let picker_draw=|s:&mut Studio,events|{let mut out=ctx.run_ui(egui::RawInput{screen_rect:Some(screen),events,focused:true,..Default::default()},|_|s.effect_picker_ui(&ctx));out.textures_delta.clear();};
+        let btn=|p,pressed|egui::Event::PointerButton{pos:p,button:egui::PointerButton::Primary,pressed,modifiers:Default::default()};
+        picker_draw(&mut s,vec![]);picker_draw(&mut s,vec![]);
+        let p=ctx.data(|d|d.get_temp::<Rect>(egui::Id::new(("native-effect-picker-row",id)))).expect("visible canonical Fractal Noise row").center();
+        picker_draw(&mut s,vec![egui::Event::PointerMoved(p),btn(p,true)]);picker_draw(&mut s,vec![btn(p,false)]);
+        assert!(s.ux.effect_picker.is_none());assert_eq!(s.session.revision(),before.revision+1);
+        let applied=s.session.snapshot();let effect=s.layer().unwrap().effects.last().unwrap().clone();
+        let w=aetherflow_headless::workflows::new_workflow("parity","Parity");let n=aetherflow_headless::workflows::new_node(&w,&format!("effect:{id}"));
+        let graph_effect=n.effect.unwrap();assert_eq!(effect.kind,graph_effect.kind);assert_eq!(effect.params,graph_effect.params);assert_eq!(effect.amount,graph_effect.amount);
+        let draw=|s:&mut Studio,events|{let mut out=ctx.run_ui(egui::RawInput{screen_rect:Some(screen),events,focused:true,..Default::default()},|ctx|{egui::CentralPanel::default().show(ctx,|ui|{let l=s.layer().unwrap();s.layer_effect_controls(ui,&l);});});out.textures_delta.clear();};
+        let click=|s:&mut Studio,p|{draw(s,vec![egui::Event::PointerMoved(p),btn(p,true)]);draw(s,vec![btn(p,false)]);draw(s,vec![]);};
+        draw(&mut s,vec![]);draw(&mut s,vec![]);
+        for family in [14usize,13usize]{
+            let dropdown=ctx.data(|d|d.get_temp::<Rect>(egui::Id::new("fractal-family-combo-test"))).expect("regular Effect Controls actual Fractal dropdown");click(&mut s,dropdown.center());
+            let row=ctx.data(|d|d.get_temp::<Rect>(egui::Id::new(("fractal-family-option-test",family)))).expect("regular Fractal family mode");click(&mut s,row.center());
+            let l=s.layer().unwrap();assert_eq!(aetherflow_headless::effects::parameter(l.effects.last().unwrap(),"fractal_type"),family as f64);
+        }
+        assert_eq!(s.session.revision(),applied.revision+2);
+        for _ in 0..2{s.history(false);}
+        assert_eq!(s.session.snapshot().document,applied.document);
+        s.history(false);assert_eq!(s.session.snapshot().document,before.document);
+    }
+
+    #[test]
     fn quick_effect_search_accepts_keyboard_selection_on_multiple_layers() {
-        let mut studio = studio();
+        let (mut studio, _gpu_effects) = studio_with_gpu_effects();
         let doc = Document::parse(include_bytes!("../../../examples/two-solids.json")).unwrap();
         let ids = doc.composition().layer_order.clone();
         studio.session = Session::new(doc).unwrap();
@@ -267,8 +380,12 @@ mod tests {
         let no_mod = egui::Modifiers::NONE;
         run(vec![key(egui::Key::Space, primary)]);
         run(vec![egui::Event::Text("blur".into())]);
-        let expected = effect_picker_results("blur")[1].0.clone();
-        run(vec![key(egui::Key::ArrowDown, no_mod)]);
+        let choices = effect_picker_results("blur");
+        let index=choices.iter().position(|(id,_,_)| id==aetherflow_headless::plugin_api::BUILTIN_DIRECTIONAL_BLUR_ID).unwrap();
+        assert!(index>0);
+        let expected=choices[index].0.clone();
+        assert!(!unavailable_adjustment_package(&expected));
+        for _ in 0..index { run(vec![key(egui::Key::ArrowDown, no_mod)]); }
         run(vec![key(egui::Key::Enter, no_mod)]);
         let document = studio.session.snapshot().document;
         assert!(document
@@ -307,6 +424,129 @@ mod tests {
         assert!(!studio.expanded_layers.contains(&ids[1]));
         studio.toggle_timeline_properties("position");
         assert!(studio.expanded_layers.is_empty());
+    }
+
+    #[test]
+    fn expanded_layer_keyboard_commands_actual_native_modal_fit_and_undo(){
+        use egui::{Key,Modifiers};
+        let mut s=studio();let ctx=egui::Context::default();ctx.all_styles_mut(|style|style.animation_time=0.);
+        let primary=if cfg!(target_os="macos"){Modifiers::COMMAND}else{Modifiers{command:true,ctrl:true,..Modifiers::NONE}};
+        let shift=Modifiers{shift:true,..primary};let alt=Modifiers{alt:true,..primary};
+        let draw=|s:&mut Studio,events:Vec<egui::Event>|ctx.run_ui(egui::RawInput{events,screen_rect:Some(Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1000.,900.))),..Default::default()},|_|{s.app_shortcuts(&ctx);s.solid_dialog(&ctx);s.item_editor_ui(&ctx);});
+        let send=|s:&mut Studio,key,modifiers|{let _=draw(s,[true,false].into_iter().map(|pressed|egui::Event::Key{key,physical_key:None,pressed,repeat:false,modifiers}).collect());};
+        let click_ok=|s:&mut Studio|{for _ in 0..3{let _=draw(s,vec![]);}let o=draw(s,vec![]);let pos=o.shapes.iter().find_map(|shape|match &shape.shape{egui::Shape::Text(t) if t.galley.text()=="OK"=>Some(t.pos+t.galley.size()*0.5),_=>None}).expect("native modal OK");let event=|pressed|egui::Event::PointerButton{pos,button:egui::PointerButton::Primary,pressed,modifiers:Modifiers::NONE};let _=draw(s,vec![egui::Event::PointerMoved(pos),event(true)]);let _=draw(s,vec![event(false)]);};
+        s.ux.hover_panel="Timeline".into();let before=s.session.snapshot().document;
+        send(&mut s,Key::Y,primary);assert!(s.solid_draft.is_some());assert_eq!(s.session.document(),&before);
+        s.solid_draft.as_mut().unwrap().size=[100.,50.];click_ok(&mut s);assert!(s.solid_draft.is_none());let created=s.session.snapshot().document;assert_eq!(created.composition().layers.len(),before.composition().layers.len()+1);let layer=s.layer().unwrap();let source=layer.source.clone().unwrap();assert_eq!(created.assets.iter().find(|a|a.id==source).unwrap().size,[100.,50.]);
+        s.history(false);assert_eq!(s.session.document(),&before);s.history(true);assert_eq!(s.session.document(),&created);s.select_layer(&layer.id);
+        send(&mut s,Key::Y,shift);assert_eq!(s.item_editor.as_ref().unwrap().id,source);assert_eq!(s.session.document(),&created);s.item_editor.as_mut().unwrap().size=[80.,40.];click_ok(&mut s);assert!(s.item_editor.is_none());let edited=s.session.snapshot().document;assert_eq!(edited.assets.iter().find(|a|a.id==source).unwrap().size,[80.,40.]);assert_eq!(edited.composition().layers.len(),created.composition().layers.len());s.history(false);assert_eq!(s.session.document(),&created);s.history(true);assert_eq!(s.session.document(),&edited);s.select_layer(&layer.id);
+        send(&mut s,Key::G,shift);let fitted=s.session.snapshot().document;assert_ne!(fitted,edited);let actual=fitted.composition().layers.iter().find(|l|l.id==layer.id).unwrap();let t=evaluate::transform(actual,s.time()).unwrap();assert!((t.scale[0].abs()*80.-fitted.composition().width as f64).abs()<1e-6);s.history(false);assert_eq!(s.session.document(),&edited);s.select_layer(&layer.id);
+        send(&mut s,Key::H,shift);let fitted=s.session.snapshot().document;let actual=fitted.composition().layers.iter().find(|l|l.id==layer.id).unwrap();let t=evaluate::transform(actual,s.time()).unwrap();assert!((t.scale[1].abs()*40.-fitted.composition().height as f64).abs()<1e-6);s.history(false);assert_eq!(s.session.document(),&edited);
+        send(&mut s,Key::Y,alt);assert_eq!(s.layer().unwrap().kind,"adjustment");s.history(false);assert_eq!(s.session.document(),&edited);
+        // Unsupported contexts must not mutate or open the new Solid dialog.
+        s.ux.hover_panel="Node Editor".into();send(&mut s,Key::Y,primary);assert!(s.solid_draft.is_none());assert_eq!(s.session.document(),&edited);
+        s.ux.hover_panel="Timeline".into();let mut text=String::new();let _=ctx.run_ui(egui::RawInput::default(),|ui|{ui.add(egui::TextEdit::singleline(&mut text)).request_focus();});send(&mut s,Key::Y,primary);assert!(s.solid_draft.is_none());assert_eq!(s.session.document(),&edited);
+    }
+    #[test]
+    fn expanded_timeline_keys_relative_clip_shift_selection_and_legacy_custom_priority(){
+        use egui::{Key,Modifiers};let mut s=studio();let doc=Document::parse(include_bytes!("../../../examples/two-solids.json")).unwrap();let layer=doc.composition().layer_order[1].clone();let lower=doc.composition().layer_order[0].clone();let Command::ReplaceDocument{document}=editor::set_clip(&doc,&layer,0,15,0).unwrap()else{unreachable!()};s.session=Session::new(document.clone()).unwrap();s.select_layer(&layer);s.ux.hover_panel="Timeline".into();let ctx=egui::Context::default();
+        let send=|s:&mut Studio,key,modifiers|{let _=ctx.run_ui(egui::RawInput{events:[true,false].into_iter().map(|pressed|egui::Event::Key{key,physical_key:None,pressed,repeat:false,modifiers}).collect(),..Default::default()},|_|s.app_shortcuts(&ctx));};
+        s.frame=3;send(&mut s,Key::PageDown,Modifiers::NONE);assert_eq!(s.frame,4);send(&mut s,Key::PageUp,Modifiers::NONE);assert_eq!(s.frame,3);
+        send(&mut s,Key::End,Modifiers::SHIFT);assert_eq!(s.selected,lower);send(&mut s,Key::Home,Modifiers::SHIFT);assert_eq!(s.selected,layer);
+        let before=s.session.snapshot().document;send(&mut s,Key::PageDown,Modifiers::ALT);let after=s.session.snapshot().document;let moved=after.composition().layers.iter().find(|l|l.id==layer).unwrap();assert_eq!(editor::clip_frames(&after,moved),(1.,16.));assert_eq!(moved.tracks[0].keys[0].time,Time::new(1,24).unwrap());s.history(false);assert_eq!(s.session.document(),&before);s.select_layer(&layer);
+        send(&mut s,Key::PageUp,Modifiers::ALT);assert_eq!(s.session.document(),&before,"outside-comp shift must be atomic refusal");
+        // A custom prior binding wins; the new default may be left unassigned.
+        s.ux.prefs.keys.remove("time_shift_layer_later");s.ux.prefs.keys.insert("select".into(),"Alt+PageDown".into());s.alpha.tool=alpha::Tool::Hand;send(&mut s,Key::PageDown,Modifiers::ALT);assert!(s.alpha.tool==alpha::Tool::Select);assert_eq!(s.session.document(),&before);
+        let _=ctx.run_ui(egui::RawInput::default(),|ui|s.keyboard_preferences(ui));assert_eq!(s.ux.prefs.keys.get("time_shift_layer_later").map(String::as_str),Some(""));assert_eq!(s.ux.prefs.keys.get("select").map(String::as_str),Some("Alt+PageDown"));
+    }
+
+    #[test]
+    fn effectcraft_shortcuts_dispatch_in_scope_without_editing_the_project() {
+        let mut s = studio();
+        let doc = Document::parse(include_bytes!("../../../examples/two-solids.json")).unwrap();
+        let layer = doc.composition().layer_order[0].clone();
+        s.session = Session::new(doc).unwrap();
+        let ctx = egui::Context::default();
+        let send = |s: &mut Studio, key, modifiers| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    events: [true, false].into_iter().map(|pressed| egui::Event::Key {
+                        key,
+                        physical_key: None,
+                        pressed,
+                        repeat: false,
+                        modifiers,
+                    }).collect(),
+                    ..Default::default()
+                },
+                |_| s.app_shortcuts(&ctx),
+            );
+            output.textures_delta.clear();
+        };
+        use egui::{Key, Modifiers};
+        s.ux.hover_panel = "Timeline".into();
+        send(&mut s, Key::F4, Modifiers::NONE);
+        let initial = s.session.snapshot();
+        s.select_layer(&layer);
+        send(&mut s, Key::P, Modifiers::NONE);
+        send(&mut s, Key::S, Modifiers::SHIFT);
+        send(&mut s, Key::E, Modifiers::SHIFT);
+        assert_eq!(s.timeline_property_filter(&layer), "position|scale|effects");
+
+        s.playing = true;
+        s.frame = 10;
+        send(&mut s, Key::Semicolon, Modifiers::NONE);
+        assert_eq!(s.timeline_view(&initial.document), (10., 1.));
+        send(&mut s, Key::Colon, Modifiers::SHIFT);
+        assert_eq!(s.timeline_view(&initial.document).0, 0.);
+        assert!(s.timeline_view(&initial.document).1 > 1.);
+        send(&mut s, Key::Equals, Modifiers::NONE);
+        assert!(s.time_view.zoom > 1.);
+        s.frame = (s.timeline_view(&initial.document).1 * 0.75) as i64;
+        send(&mut s, Key::D, Modifiers::NONE);
+        assert!(s.time_view.start > 0.);
+        send(&mut s, Key::Minus, Modifiers::NONE);
+        assert_eq!(s.time_view.zoom, 1.);
+        let previous_modes = s.ux.show_modes;
+        send(&mut s, Key::F4, Modifiers::NONE);
+        assert_ne!(s.ux.show_modes, previous_modes);
+        assert!(s.playing);
+
+        s.ux.hover_panel = "Project".into();
+        send(&mut s, Key::Equals, Modifiers::NONE);
+        send(&mut s, Key::G, Modifiers::NONE);
+        assert_eq!(s.time_view.zoom, 1.);
+        assert!(s.alpha.tool == alpha::Tool::Select);
+
+        s.ux.hover_panel = "Composition".into();
+        s.zoom = 2.;
+        send(&mut s, Key::Questionmark, Modifiers::SHIFT);
+        assert_eq!(s.zoom, 1.);
+        let safe = s.pen.safe;
+        send(&mut s, Key::Quote, Modifiers::NONE);
+        assert_ne!(s.pen.safe, safe);
+        send(&mut s, Key::G, Modifiers::NONE);
+        assert!(s.alpha.tool == alpha::Tool::Pen);
+        send(&mut s, Key::W, Modifiers::ALT);
+        assert!(s.alpha.tool == alpha::Tool::RotoBrush);
+
+        s.ux.prefs.keys.insert("select".into(), "G".into());
+        send(&mut s, Key::G, Modifiers::NONE);
+        assert!(s.alpha.tool == alpha::Tool::Select);
+
+        let editor_id = egui::Id::new("effectcraft-shortcut-text-focus");
+        let mut text = String::new();
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            ui.add(egui::TextEdit::singleline(&mut text).id(editor_id)).request_focus();
+        });
+        output.textures_delta.clear();
+        assert!(ctx.egui_wants_keyboard_input());
+        let safe = s.pen.safe;
+        send(&mut s, Key::Quote, Modifiers::NONE);
+        assert_eq!(s.pen.safe, safe);
+
+        assert_eq!(s.session.snapshot().document, initial.document);
+        assert_eq!(s.session.revision(), initial.revision);
     }
 
     #[test]
@@ -760,6 +1000,50 @@ mod tests {
         }
     }
     #[test]
+    fn composition_space_hand_pointer_moves_canvas_without_authoring_or_playback(){
+        let mut s=studio();
+        s.ux.prefs.smart_viewer_mode=SmartViewerMode::Timeline;
+        s.ux.hover_panel="Composition".into();
+        s.ux.selected_panel="Composition".into();
+        s.alpha.tool=alpha::Tool::Rectangle;
+        s.zoom=2.;
+        let before=s.session.snapshot();
+        assert!(s.session.saved(&before));
+        let selection=s.selected_ids();
+        let ctx=egui::Context::default();
+        let draw=|s:&mut Studio,events|{
+            let mut out=ctx.run_ui(egui::RawInput{
+                screen_rect:Some(Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(700.,430.))),
+                events,..Default::default()
+            },|ui|{
+                s.app_shortcuts(&ctx);
+                s.timeline_playback_shortcut(&ctx);
+                let doc=s.session.snapshot().document;
+                s.composition_contents(ui,&ctx,&doc);
+            });
+            out.textures_delta.clear();
+        };
+        draw(&mut s,vec![]);
+        let p=s.ux.viewer_rect.unwrap().center();
+        let key=|pressed|egui::Event::Key{key:egui::Key::Space,physical_key:Some(egui::Key::Space),pressed,repeat:false,modifiers:egui::Modifiers::NONE};
+        let button=|pos,pressed|egui::Event::PointerButton{pos,button:egui::PointerButton::Primary,pressed,modifiers:egui::Modifiers::NONE};
+        draw(&mut s,vec![egui::Event::PointerMoved(p),key(true),button(p,true)]);
+        assert!(!s.playing);
+        let end=p+egui::vec2(45.,-18.);
+        draw(&mut s,vec![egui::Event::PointerMoved(end)]);
+        draw(&mut s,vec![button(end,false),key(false)]);
+        assert_eq!(s.alpha.pan,egui::vec2(45.,-18.));
+        assert!(s.alpha.tool==alpha::Tool::Rectangle);
+        assert_eq!(s.zoom,2.);
+        assert_eq!(s.selected_ids(),selection);
+        assert!(s.session.current(&before)&&!s.session.dirty()&&!s.session.can_undo());
+        assert!(!s.playing);
+        draw(&mut s,vec![key(true)]);
+        assert!(!s.playing,"Viewer tap waits until release");
+        draw(&mut s,vec![key(false)]);
+        assert!(s.playing,"A clean viewer Space tap still plays");
+    }
+    #[test]
     fn hand_shortcut_returns_to_selection_without_starting_playback() {
         let mut s = studio();
         let ctx = egui::Context::default();
@@ -846,6 +1130,39 @@ mod tests {
         s.session.undo(s.session.revision()).unwrap();
         assert_eq!(s.session.snapshot().document, before);
     }
+    #[test]
+    fn effect_command_on_linked_mograph_source_preserves_owner_and_undo() {
+        use aetherflow_headless::{creative,mograph};
+        let guard=crate::isolate_external_effects_for_cpu_reference_tests();
+        let root=&guard.package_directory;
+        let folder=include_str!("../../../native/gpu/effects.tsv").lines()
+            .find_map(|line| {let mut f=line.split('|');(f.next()?=="com.aetherflow.builtin.blur").then(||f.next()).flatten()}).unwrap();
+        let source=std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/plugins");
+        crate::copy_studio_test_package(&source.join(folder),&root.join(folder)).unwrap();
+        aetherflow_headless::plugin_api::configure_external_effects(root,BTreeSet::from(["com.aetherflow.builtin.blur".into()])).unwrap();
+        assert!(!unavailable_adjustment_package("blur"));
+        let mut s=studio();
+        let mut d=editor::blank();
+        let src="effect-source".to_string();
+        {let c=d.composition_mut();c.layers.clear();c.layer_order.clear();
+         c.layers.push(creative::solid(src.clone(),"Source".into(),[25.,20.],[12.,18.],[0.8,0.2,0.1,0.6],None));
+         c.layer_order.push(src.clone());}
+        let owner=mograph::create(&mut d,mograph::Source::Layer(src.clone())).unwrap();
+        s.replace_project(d);
+        s.select_layer(&src);
+        assert_eq!(s.selected_ids(),BTreeSet::from([src.clone()]));
+        let before=s.session.snapshot().document;
+        s.apply_effect_to_selection("blur");
+        let after=s.session.snapshot().document;
+        let source=after.composition().layers.iter().find(|l|l.id==src).unwrap();
+        assert_eq!(source.effects.len(),1,"{}",s.status);
+        assert_eq!(source.effects[0].kind,"blur");
+        assert_eq!(after.composition().layers.iter().find(|l|l.id==owner),
+                   before.composition().layers.iter().find(|l|l.id==owner));
+        s.session.undo(s.session.revision()).unwrap();
+        assert_eq!(s.session.snapshot().document,before);
+    }
+
     #[test]
     fn camera_tracker_effect_is_added_to_video_layer_and_opens_tracking_panel() {
         let mut s = studio();
@@ -1010,19 +1327,27 @@ impl Default for Preferences {
             python_executable: aetherflow_headless::scripting::default_python_executable().into(),
             openmvg_runtime: String::new(),
             render_defaults: None,
+            composition_render_settings: Default::default(),
             output_presets: BTreeMap::new(),
             embed_project_path: true,
             preview_cache_mib: preview::DEFAULT_MIB,
+            resident_scene_stage_preview: false,
             preview_divisor: 1,
-            show_layer_bounds: false,
+            show_layer_bounds: true,
             node_positions: Default::default(),
+            node_library_width:160.,
+            node_inspector_width:230.,
             space_hand: true,
             ui_scale: 1.,
+            ui_brightness: 1.,
+            guide_appearance: GuideAppearance::default(),
+            scratch_disk: None,
             docks: BTreeMap::new(),
             floating: BTreeMap::new(),
             split_item: false,
             effects: false,
             font: false,
+            alignment: false,
             hidden_panels: BTreeSet::new(),
             collapsed_panels: BTreeSet::new(),
             timeline_width: 340.,
@@ -1063,12 +1388,13 @@ fn effect_picker_results(query: &str) -> Vec<(String, String, String)> {
     use aetherflow_headless::{effects, plugin_api};
     let mut choices = BTreeMap::new();
     for (id, name, category) in effects::menu_catalog() {
-        if !unavailable_adjustment_package(id) && !plugin_api::has_bundled_legacy_adapter(id) {
+        if !plugin_api::has_bundled_legacy_adapter(id) {
             choices.insert(id.to_owned(), (name.to_owned(), category.to_owned()));
         }
     }
     for (plugin, enabled) in plugin_api::external_effect_plugins() {
-        if enabled && plugin.manifest.implementation.kind != "worker.job.stdio.v1" {
+        if plugin.manifest.implementation.kind != "worker.job.stdio.v1"
+            && (enabled || aetherflow_headless::gpu_effects::is_gpu_effect(&plugin.manifest.id)) {
             let manifest = plugin.manifest;
             choices.insert(manifest.id, (manifest.name, manifest.category));
         }
@@ -1093,7 +1419,7 @@ fn effect_picker_results(query: &str) -> Vec<(String, String, String)> {
                 return None;
             }
             let lower = name.to_lowercase();
-            let haystack = format!("{lower} {} {id}", category.to_lowercase());
+            let haystack = format!("{lower} {} {id} {}", category.to_lowercase(),effects::search_aliases(&id));
             words
                 .iter()
                 .all(|word| haystack.contains(word))
@@ -1111,6 +1437,8 @@ pub struct State {
     pub workspace_dialog: bool,
     pub workspace_name: String,
     pub imported_drop_frame: Option<u64>,
+    pub(super) media_import: Option<super::workspace::PendingMediaImport>,
+    pub(super) media_relink: super::media_relink_ui::State,
     pub panel_regions: BTreeMap<String, (Rect, egui::LayerId)>,
     pub hover_panel: String,
     pub selected_panel: String,
@@ -1123,11 +1451,16 @@ pub struct State {
     pub middle_zoom: Option<egui::Pos2>,
     pub anchor_drag: Option<(aetherflow_headless::document::Layer, egui::Pos2)>,
     pub open_comps: Vec<String>,
+    /// The document always keeps a valid native active composition. This
+    /// separate editor-view flag records an intentionally empty tab strip.
+    pub comp_tabs_suspended: bool,
     pub comp_frames: BTreeMap<String, i64>,
     pub comp_session: Option<u64>,
     pub project_selected: BTreeSet<String>,
+    pub reveal_generated: Option<(u64,String)>,
     pub project_visible: Vec<String>,
     pub project_focus: bool,
+    pub(super) project_delete: Option<super::workspace::ProjectDeleteDraft>,
     pub project_rect: Option<Rect>,
     pub project_layer: Option<egui::LayerId>,
     pub closed_folders: BTreeSet<String>,
@@ -1140,11 +1473,17 @@ pub struct State {
     pub effect_search: String,
     pub(super) effect_picker: Option<EffectPicker>,
     pub preferences_open: bool,
+    preference_page: PreferencePage,
+    preference_draft: Option<Preferences>,
+    preference_drawing_draft: bool,
+    scratch_space: Option<Result<u64, String>>,
+    appearance_seed: Option<egui::Visuals>,
     pub project_settings: bool,
     pub inspector_project: bool,
     pub project_rename: Option<(String, String, bool)>,
     pub mask_rename: Option<MaskRenameDraft>,
     pub effects_open: bool,
+    pub(super) focused_effect: Option<(u64, String, String, super::workspace::EffectRevealIdentity)>,
     pub prefs: Preferences,
     pub selected: BTreeSet<String>,
     pub selection_context: Option<(u64, String)>,
@@ -1165,9 +1504,13 @@ pub struct State {
     pub dock_tab_regions: BTreeMap<String, Rect>,
 }
 fn preferences_path() -> Option<PathBuf> {
-    if let Some(path) = aetherflow_headless::app_profile::local_test_path("preferences.json") {
-        Some(path)
-    } else if cfg!(target_os = "windows") {
+    // An explicitly configured but invalid isolated profile must never fall
+    // through to the live user's preferences. Normal launches without the
+    // isolation variable retain the exact platform path policy.
+    if std::env::var_os("AETHERFLOW_LOCAL_TEST_PROFILE").is_some() {
+        return aetherflow_headless::app_profile::local_test_path("preferences.json");
+    }
+    if cfg!(target_os = "windows") {
         std::env::var_os("LOCALAPPDATA")
             .map(|p| PathBuf::from(p).join("AetherFlow/preferences.json"))
     } else if cfg!(target_os = "macos") {
@@ -1193,21 +1536,254 @@ fn bundled_effects_path() -> Option<PathBuf> {
     .find(|path| path.is_dir())
 }
 
-fn initialize_bundled_effect_defaults(
-    preferences: &mut Preferences,
-    bundled_ids: &BTreeSet<String>,
-) -> bool {
-    if preferences.bundled_effect_defaults_initialized {
-        return false;
-    }
-    if preferences.enabled_effect_plugins.is_empty() {
-        preferences
-            .enabled_effect_plugins
-            .extend(bundled_ids.iter().cloned());
-    }
-    preferences.bundled_effect_defaults_initialized = true;
-    true
+pub(super) enum StartupEffectsEvent {
+    Status(String),
+    Finished(StartupEffectsResult),
 }
+pub(super) struct StartupEffectsResult {
+    bundled_ids: BTreeSet<String>,
+    conflicts: BTreeSet<String>,
+    enabled: BTreeSet<String>,
+    migrated: bool,
+    notice: Option<String>,
+    error: Option<String>,
+}
+
+fn setup_startup_effects(
+    directory: PathBuf, source: Option<PathBuf>, mut enabled: BTreeSet<String>,
+    initialized: bool, auto_enable_stock: bool, python: PathBuf, mut progress: impl FnMut(String),
+) -> StartupEffectsResult {
+    use aetherflow_headless::plugin_api;
+    let mut result = StartupEffectsResult {
+        bundled_ids: BTreeSet::new(), conflicts: BTreeSet::new(),
+        enabled: enabled.clone(), migrated: false, notice: None, error: None,
+    };
+    progress("Preparing effect package folder…".into());
+    if let Err(error) = std::fs::create_dir_all(&directory) {
+        result.error = Some(format!("Cannot create effect package folder: {error}"));
+        return result;
+    }
+    if let Some(source) = source {
+        progress("Synchronizing bundled stock effects…".into());
+        match plugin_api::synchronize_bundled_effect_packages_with_progress(&source, &directory,
+            |id| progress(if auto_enable_stock {format!("Synchronizing shipped effect: {id}")} else {format!("Synchronizing configured package: {id}")})) {
+            Ok(sync) => {
+                result.conflicts = sync.conflicts.iter().filter(|id| !id.contains(" (")).cloned().collect();
+                if !sync.conflicts.is_empty() {
+                    result.error=Some(format!("{} bundled effect package(s) differ from the shipped copy and were kept unchanged. Review them in Plugin Manager.",sync.conflicts.len()));
+                } else if !sync.installed.is_empty() || !sync.updated.is_empty() {
+                    result.notice=Some(format!("Installed {} and updated {} bundled effect package(s). Third-party enable choices were preserved.",sync.installed.len(),sync.updated.len()));
+                }
+            }
+            Err(error) => { result.error=Some(format!("Could not synchronize bundled effects: {error}")); }
+        }
+        if auto_enable_stock {
+            // Remove formerly auto-enrolled IDs before independent verification.
+            // A conflict/verification error must not inherit a historical trust bit.
+            match plugin_api::EffectPluginRegistry::load_directory(&source) {
+                Ok(stock)=>enabled.retain(|id|stock.get(id).is_none()),
+                Err(error)=>{
+                    result.error=Some(format!("Could not read shipped stock identities: {error}"));
+                    return result;
+                }
+            }
+        }
+        progress("Verifying bundled stock effects…".into());
+        match plugin_api::bundled_effect_package_ids_exact_match_with_progress(&source, &directory,
+            |id| progress(if auto_enable_stock { format!("Verified stock effect: {id}") } else { format!("Verified configured effect package: {id}") })) {
+            Ok(ids) => {
+                if auto_enable_stock {
+                    // This set is runtime-only. Old enabled preferences may
+                    // contain legacy first-run defaults, not an explicit trust
+                    // decision for a modified package claiming the stock ID.
+                    enabled.extend(ids.iter().filter(|id|!result.conflicts.contains(*id)).cloned());
+                    result.migrated=!initialized && !ids.is_empty() && result.error.is_none();
+                }
+                if auto_enable_stock { result.bundled_ids=ids.into_iter().filter(|id|!result.conflicts.contains(id)).collect(); }
+            }
+            Err(error) => { result.error=Some(format!("Could not verify bundled effects: {error}")); }
+        }
+    }
+    progress("Registering enabled effects…".into());
+    match plugin_api::configure_external_effects_with_python(&directory,enabled.clone(),Some(&python)) {
+        Ok(_) => { result.enabled=enabled; }
+        Err(error) => {
+            result.migrated=false;
+            let message=format!("Could not register enabled effects: {error}");
+            result.error=Some(match result.error {Some(prior)=>format!("{prior} {message}"),None=>message});
+        }
+    }
+    result
+}
+
+#[cfg(test)]
+mod startup_stock_tests {
+    use super::*;
+    use aetherflow_headless::plugin_api;
+    #[test]
+    #[ignore = "requires exact signed bundled stock effects fixture"]
+    fn startup_stock_real_bundle_verified_progress_and_preserves_choices() {
+        let Some(bundle)=std::env::var_os("AF_STARTUP_TEST_BUNDLE").map(PathBuf::from) else {
+            panic!("AF_STARTUP_TEST_BUNDLE must identify the verified review bundle");
+        };
+        let root=std::env::temp_dir().join(format!("startup-stock-{}",std::process::id()));
+        let directory=std::env::var_os("AF_STARTUP_TEST_INSTALLED").map(PathBuf::from)
+            .unwrap_or_else(||root.join("Effects"));
+        std::fs::create_dir_all(&root).unwrap();
+        let mut status=vec![];
+        let result=setup_startup_effects(directory.clone(),Some(bundle.clone()),BTreeSet::new(),false,true,PathBuf::new(),|line|status.push(line));
+        assert!(result.error.is_none(),"{:?}",result.error);
+        assert_eq!(result.bundled_ids.len(),226);
+        assert_eq!(result.enabled,result.bundled_ids);
+        assert!(result.migrated);
+        let verified=status.iter().filter_map(|line|line.strip_prefix("Verified stock effect: ").map(str::to_owned)).collect::<BTreeSet<_>>();
+        assert_eq!(verified,result.bundled_ids);
+        let synchronized=status.iter().filter_map(|line|line.strip_prefix("Synchronizing shipped effect: ").map(str::to_owned)).collect::<BTreeSet<_>>();
+        assert_eq!(synchronized,result.bundled_ids);
+        assert_eq!(status.first().unwrap(),"Preparing effect package folder…");
+        assert_eq!(status.last().unwrap(),"Registering enabled effects…");
+        assert!(plugin_api::external_replacement_is_enabled_for_legacy_effect("blur"));
+        assert!(plugin_api::external_effect_is_enabled("com.aetherflow.builtin.gaussian-blur"));
+        let (tx,_)=std::sync::mpsc::sync_channel(1);
+        let (_,rx)=std::sync::mpsc::sync_channel(1);
+        let mut studio=Studio::from_parts(tx,rx,std::env::temp_dir());
+        let doc=Document::parse(include_bytes!("../../../examples/two-solids.json")).unwrap();
+        studio.selected=doc.composition().layer_order[0].clone();
+        studio.session=Session::new(doc).unwrap();
+        studio.sync_fields();
+        assert!(!studio.layer().unwrap().scene_3d);
+        studio.apply_effect_to_selection("blur");
+        studio.apply_effect_to_selection("com.aetherflow.builtin.gaussian-blur");
+        assert!(!studio.ux.plugin_manager_open);
+        let effects=studio.layer().unwrap().effects;
+        assert!(effects.iter().any(|e|e.kind=="blur"));
+        assert!(effects.iter().any(|e|e.kind=="com.aetherflow.builtin.gaussian-blur"));
+        if let Some(path)=std::env::var_os("AF_STARTUP_TEST_EFFECT_PROJECT") {
+            std::fs::write(path,serde_json::to_vec_pretty(&studio.session.snapshot().document).unwrap()).unwrap();
+        }
+        let trusted=BTreeSet::from(["com.aetherflow.builtin.gaussian-blur".to_string(),"developer.custom.effect".to_string()]);
+        let reopened=setup_startup_effects(directory.clone(),Some(bundle.clone()),trusted.clone(),true,true,PathBuf::new(), |_|{});
+        assert!(reopened.error.is_none(),"{:?}",reopened.error);
+        assert!(!reopened.migrated);
+        let mut expected=reopened.bundled_ids.clone(); expected.insert("developer.custom.effect".into());
+        assert_eq!(reopened.enabled,expected);
+        assert!(trusted.is_subset(&reopened.enabled));
+        assert_eq!(reopened.bundled_ids.len(),226);
+        assert!(plugin_api::external_replacement_is_enabled_for_legacy_effect("blur"));
+        let explicit_override=setup_startup_effects(directory.clone(),Some(bundle),BTreeSet::new(),false,false,PathBuf::new(), |_|{});
+        assert!(!explicit_override.migrated);
+        assert!(explicit_override.enabled.is_empty());
+        assert!(!plugin_api::external_replacement_is_enabled_for_legacy_effect("blur"));
+        let bad=root.join("not-a-directory");
+        std::fs::write(&bad,"blocked").unwrap();
+        let failure=setup_startup_effects(bad,None,BTreeSet::new(),false,false,PathBuf::new(),|_|{});
+        assert!(failure.error.as_deref().unwrap().contains("Cannot create"));
+        assert!(!failure.migrated);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    #[ignore = "exclusive native GPU, genuine signed stock, legacy19 preference fixture, actual saved project"]
+    fn actual_legacy19_stock_startup_opens_saved_wayobikal_and_renders() {
+        let bundle=PathBuf::from(std::env::var_os("AF_STARTUP_TEST_BUNDLE").expect("verified bundled stock"));
+        let prefs_path=PathBuf::from(std::env::var_os("AF_STARTUP_LEGACY_PREFS").expect("legacy19 fixture"));
+        let project=PathBuf::from(std::env::var_os("AF_STARTUP_ACTUAL_PROJECT").expect("actual saved project"));
+        let prefs_bytes=std::fs::read(&prefs_path).unwrap();
+        let prefs:Preferences=serde_json::from_slice(&prefs_bytes).unwrap();
+        assert_eq!(prefs.enabled_effect_plugins.len(),19);
+        assert!(prefs.bundled_effect_defaults_initialized);
+        let missing=["studio.aetherflow.levels","com.aetherflow.builtin.fractal-noise","com.aetherflow.builtin.gradient"];
+        for id in missing {assert!(!prefs.enabled_effect_plugins.contains(id));}
+        let root=std::env::temp_dir().join(format!("legacy19-stock-{}",uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let directory=root.join("Effects");
+        let result=setup_startup_effects(directory.clone(),Some(bundle.clone()),prefs.enabled_effect_plugins.clone(),true,true,PathBuf::new(), |_|{});
+        assert!(result.error.is_none(),"{:?}",result.error);
+        assert_eq!(result.bundled_ids.len(),226);
+        assert!(prefs.enabled_effect_plugins.is_subset(&result.enabled));
+        assert!(result.bundled_ids.is_subset(&result.enabled));
+        for id in missing {assert!(plugin_api::external_effect_is_enabled(id),"{id}");}
+        let original=std::fs::read(&project).unwrap();
+        let doc=aetherflow_headless::storage::open(&project).unwrap();
+        let time=aetherflow_headless::evaluate::frame_time(doc.composition(),0).unwrap();
+        let start=std::time::Instant::now();
+        let rendered=aetherflow_headless::render::at_time_gpu_preview_cancelable(&doc,time,4,&||false).unwrap();
+        assert_eq!(rendered.width(),doc.composition().width.div_ceil(4));
+        eprintln!("actual legacy19 normal startup: 226 verified built-ins, actual Quarter {}x{} {:.3}s",rendered.width(),rendered.height(),start.elapsed().as_secs_f64());
+        assert_eq!(std::fs::read(&project).unwrap(),original);
+        assert_eq!(std::fs::read(&prefs_path).unwrap(),prefs_bytes);
+    }
+
+    #[test]
+    #[ignore = "requires verified signed stock effect bundle and isolated test profile"]
+    fn combined_cube_startup_holds_first_authoring_frame_until_real_stock_registry_is_ready(){
+        let bundle=std::env::var_os("AF_STARTUP_TEST_BUNDLE").map(PathBuf::from).expect("verified bundle");
+        let root=std::env::temp_dir().join(format!("combined-cube-stock-{}",std::process::id()));
+        let directory=root.join("Effects");
+        std::fs::create_dir_all(&root).unwrap();
+        let mut statuses=vec![];
+        let result=setup_startup_effects(directory,Some(bundle),BTreeSet::new(),false,true,PathBuf::new(),|line|statuses.push(line));
+        assert!(result.error.is_none(),"{:?}",result.error);assert_eq!(result.bundled_ids.len(),226);assert_eq!(result.enabled,result.bundled_ids);
+        let(tx,_)=std::sync::mpsc::sync_channel(1);let(_,rx)=std::sync::mpsc::sync_channel(1);
+        let mut studio=Studio::from_startup_parts(tx,rx,std::env::temp_dir());
+        let before=studio.session.snapshot();let cube=studio.selected.clone();
+        assert_eq!(before.document.composition().name,"Default Cube");assert_eq!(before.document.composition().layers.len(),3);
+        studio.session.saved(&before);
+        studio.splash_texture_attempts=2;studio.splash_logo_attempts=2;studio.show_splash=true;
+        let(send,receive)=std::sync::mpsc::channel();
+        studio.startup_loading=Some(StartupLoading{status:"Preparing workspace…".into(),failure:None,receiver:Some(receive),project:None,operator_mcp:None});
+        let status=statuses.iter().find(|line|line.starts_with("Verified stock effect: ")).unwrap().clone();
+        send.send(StartupEffectsEvent::Status(status.clone())).unwrap();
+        let ctx=egui::Context::default();
+        let _=ctx.run_ui(egui::RawInput::default(),|_|{assert!(studio.startup_loading_frame(&ctx));});
+        assert!(studio.show_splash);assert_eq!(studio.startup_loading.as_ref().unwrap().status,status);
+        assert_eq!(studio.session.snapshot().document,before.document);assert_eq!(studio.frame,0);
+        send.send(StartupEffectsEvent::Finished(result)).unwrap();
+        let _=ctx.run_ui(egui::RawInput::default(),|_|{assert!(!studio.startup_loading_frame(&ctx));});
+        assert!(studio.startup_loading.is_none());assert!(!studio.show_splash);
+        assert!(studio.ux.prefs.enabled_effect_plugins.is_empty());assert!(studio.ux.prefs.bundled_effect_defaults_initialized);
+        assert!(plugin_api::external_replacement_is_enabled_for_legacy_effect("blur"));
+        assert!(plugin_api::external_effect_is_enabled("com.aetherflow.builtin.gaussian-blur"));
+        assert_eq!(studio.session.snapshot().document,before.document);assert_eq!(studio.selected,cube);assert_eq!(studio.frame,0);assert!(!studio.session.dirty());
+        assert_eq!(studio.layer().unwrap().name,"Cube");
+        // Keep isolated Effects directory available to the process for the
+        // remainder of this test; the entire temporary profile is disposable.
+    }
+
+    #[test]
+    fn startup_stock_frame_waits_for_actual_completion_and_reports_disconnect() {
+        let (tx,_)=std::sync::mpsc::sync_channel(1);
+        let (_,rx)=std::sync::mpsc::sync_channel(1);
+        let mut studio=Studio::from_parts(tx,rx,std::env::temp_dir());
+        let ctx=egui::Context::default();
+        studio.show_splash=true;
+        studio.splash_texture_attempts=2;
+        studio.splash_logo_attempts=2;
+        let (send,receive)=std::sync::mpsc::channel();
+        studio.startup_loading=Some(StartupLoading {status:"Preparing workspace…".into(),failure:None,receiver:Some(receive),project:None,operator_mcp:None});
+        send.send(StartupEffectsEvent::Status("Verified stock effect: test".into())).unwrap();
+        let _=ctx.run_ui(egui::RawInput::default(),|_|{assert!(studio.startup_loading_frame(&ctx));});
+        assert!(studio.show_splash);
+        assert_eq!(studio.startup_loading.as_ref().unwrap().status,"Verified stock effect: test");
+        let pointer=egui::pos2(12.,12.);
+        for pressed in [true,false] {
+            let input=egui::RawInput {events:vec![egui::Event::PointerMoved(pointer),egui::Event::PointerButton {pos:pointer,button:egui::PointerButton::Primary,pressed,modifiers:egui::Modifiers::NONE}],..Default::default()};
+            let _=ctx.run_ui(input,|_|{assert!(studio.startup_loading_frame(&ctx));});
+        }
+        assert!(studio.show_splash,"startup must not dismiss on a click");
+        send.send(StartupEffectsEvent::Finished(StartupEffectsResult {bundled_ids:BTreeSet::new(),conflicts:BTreeSet::new(),enabled:BTreeSet::new(),migrated:false,notice:None,error:None})).unwrap();
+        let _=ctx.run_ui(egui::RawInput::default(),|_|{assert!(!studio.startup_loading_frame(&ctx));});
+        assert!(!studio.show_splash);
+        let (send,receive)=std::sync::mpsc::channel();
+        studio.show_splash=true;
+        studio.startup_loading=Some(StartupLoading {status:"Preparing workspace…".into(),failure:None,receiver:Some(receive),project:None,operator_mcp:None});
+        drop(send);
+        let _=ctx.run_ui(egui::RawInput::default(),|_|{assert!(studio.startup_loading_frame(&ctx));});
+        assert!(studio.show_splash);
+        assert!(studio.startup_loading.as_ref().unwrap().failure.as_deref().unwrap().contains("stopped"));
+    }
+}
+
 impl Studio {
     pub(super) fn adjustment_package_available(&self, kind: &str) -> bool {
         !unavailable_adjustment_package(kind)
@@ -1216,6 +1792,12 @@ impl Studio {
     pub(super) fn update_hover_panel(&mut self, ctx: &egui::Context) {
         if self.dialog_open() || egui::Popup::is_any_open(ctx) {
             return;
+        }
+        if ctx.input(|i|i.pointer.primary_pressed()){
+            self.authoring.nodes.workflows.canvas_keyboard_focus=
+                ctx.pointer_hover_pos().is_some_and(|pos|
+                    self.authoring.nodes.workflows.canvas_drop.is_some_and(|(rect,layer)|
+                        rect.contains(pos)&&ctx.layer_id_at(pos)==Some(layer)));
         }
         if let Some(pos) = ctx.input(|i| i.pointer.hover_pos()) {
             if let Some((name, _)) = self.ux.panel_regions.iter().find(|(_, (rect, layer))| {
@@ -1239,6 +1821,14 @@ impl Studio {
             || (self.ux.hover_panel == "Timeline" && self.authoring.inline_effect_focus)
     }
     pub(super) fn copy_authoring_selection(&mut self) {
+        if self.refuse_handle_only_command(){return;}
+        if !self.authoring.effect_selection.is_empty()
+            && self.authoring.selected_keys.is_empty()
+            && (self.ux.hover_panel=="Effects" || (self.authoring.inline_effect_focus
+                && !matches!(self.ux.selected_panel.as_str(),"Node Editor"|"Project"))) {
+            self.copy_selected_effects();
+            return;
+        }
         if self.ux.hover_panel == "Node Editor" {
             self.copy_workflow_nodes();
             return;
@@ -1255,23 +1845,6 @@ impl Studio {
             return;
         }
         self.authoring.key_clipboard = None;
-        if self.effect_keyboard_focus() {
-            if let Some(l) = self.layer() {
-                let effects: Vec<_> = l
-                    .effects
-                    .into_iter()
-                    .enumerate()
-                    .filter(|(i, _)| self.authoring.effect_selection.contains(i))
-                    .map(|(_, e)| e)
-                    .collect();
-                if !effects.is_empty() {
-                    self.authoring.effect_clipboard = Some(effects);
-                    self.ux.clipboard = None;
-                    self.status = "Effects copied".into();
-                }
-            }
-            return;
-        }
         self.authoring.effect_clipboard = None;
         if !self.flush_fields() {
             return;
@@ -1306,29 +1879,8 @@ impl Studio {
             }
             return;
         }
-        if let Some(effects) = self.authoring.effect_clipboard.clone() {
-            if self.ux.project_focus || !self.flush_fields() {
-                return;
-            }
-            let ids = self.selected_ids();
-            let mut doc = self.session.snapshot().document;
-            let mut assigned_identity = false;
-            for l in &mut doc.composition_mut().layers {
-                if ids.contains(&l.id) {
-                    let mut pasted = effects.clone();
-                    for effect in &mut pasted {
-                        effect.id = None;
-                    }
-                    l.effects.extend(pasted);
-                    assigned_identity |= editor::ensure_effect_ids(l);
-                }
-            }
-            if assigned_identity {
-                editor::feature(&mut doc, "effect-identities.v1");
-            }
-            editor::feature(&mut doc, "color-effects.v1");
-            editor::feature(&mut doc, "image-effects.v1");
-            self.replace_project(doc);
+        if self.authoring.effect_clipboard.is_some() {
+            if !self.ux.project_focus { self.paste_effect_stack(); }
             return;
         }
         if !self.flush_fields() {
@@ -1524,6 +2076,46 @@ impl Studio {
             self.status = "Use the node graph to add another local instance".into();
             return;
         }
+        if self.ux.project_focus && self.ux.project_selected.len() == 1 {
+            let source = self.ux.project_selected.iter().next().unwrap().clone();
+            if let Some(c) = self
+                .session
+                .document()
+                .compositions
+                .iter()
+                .find(|c| c.id == source)
+                .cloned()
+            {
+                let id = format!("comp-{}", uuid::Uuid::new_v4());
+                let command = Command::DuplicateComposition {
+                    source: source.clone(),
+                    id: id.clone(),
+                    name: format!("{} copy", c.name),
+                };
+                let mut candidate = self.session.snapshot().document;
+                if aetherflow_headless::production::duplicate(
+                    &mut candidate,
+                    &c.id,
+                    &id,
+                    &format!("{} copy", c.name),
+                )
+                .is_ok()
+                {
+                    self.apply(vec![command]);
+                    if self
+                        .session
+                        .document()
+                        .compositions
+                        .iter()
+                        .any(|c| c.id == id)
+                    {
+                        self.project_selection = id.clone();
+                        self.ux.project_selected = std::collections::BTreeSet::from([id]);
+                    }
+                    return;
+                }
+            }
+        }
         if self.ux.project_focus {
             let clipboard = self.ux.clipboard.clone();
             self.copy_authoring_selection();
@@ -1571,7 +2163,30 @@ impl Studio {
             .map_or(self.ux.property_filter.as_str(), String::as_str)
     }
 
-    fn toggle_timeline_properties(&mut self, property: &str) {
+    pub(super) fn reveal_timeline_property_for_layer(&mut self, layer: &str, property: &str) {
+        self.expanded_layers.insert(layer.to_owned());
+        self.ux.property_filters.insert(layer.to_owned(), property.to_owned());
+    }
+
+    fn add_timeline_property(&mut self, property: &str) {
+        for id in self.timeline_property_targets() {
+            let mut filter = if self.expanded_layers.contains(&id) {
+                self.timeline_property_filter(&id).to_owned()
+            } else {
+                String::new()
+            };
+            if !filter.split('|').any(|part| part == property) {
+                if !filter.is_empty() {
+                    filter.push('|');
+                }
+                filter.push_str(property);
+            }
+            self.expanded_layers.insert(id.clone());
+            self.ux.property_filters.insert(id, filter);
+        }
+    }
+
+    fn timeline_property_targets(&self) -> BTreeSet<String> {
         let mut targets = self.selected_ids();
         if targets.is_empty() {
             targets.extend(
@@ -1584,6 +2199,11 @@ impl Studio {
                     .cloned(),
             );
         }
+        targets
+    }
+
+    fn toggle_timeline_properties(&mut self, property: &str) {
+        let targets = self.timeline_property_targets();
         if targets.is_empty() {
             return;
         }
@@ -1686,6 +2306,10 @@ impl Studio {
     }
 
     fn insert_sources(&mut self, sources: Vec<String>, frame: i64, point: Option<[f64; 2]>) {
+        if self.composition_tab_suspended(){
+            self.status="Open a composition from Project before inserting items".into();
+            return;
+        }
         if !self.flush_fields() {
             return;
         }
@@ -1705,7 +2329,7 @@ impl Studio {
         let mut layers = BTreeSet::new();
         for (index, source) in sources.into_iter().enumerate() {
             let range = self.item_source_range(&next, &source);
-            match editor::instance_at_source_range(&next, &source, frame, range) {
+            match editor::independent_instance_at_source_range(&next, &source, frame, range) {
                 Ok((id, Command::ReplaceDocument { mut document })) => {
                     if let Some(p) = point {
                         let layer = document
@@ -1714,12 +2338,20 @@ impl Studio {
                             .iter_mut()
                             .find(|l| l.id == id)
                             .unwrap();
+                        if aetherflow_headless::glb_import::has_assembly(&next,&source){
+                            // Dragging an assembly changes its native controller,
+                            // never the legacy 2D position; its children follow.
+                            let tr=layer.object_transform.as_mut().expect("validated 3D assembly root");
+                            tr.position[0]=p[0]+index as f64*24.;
+                            tr.position[1]=p[1]+index as f64*24.;
+                        }else{
                         layer.position = [
                             p[0] + index as f64 * 24. - layer.size[0] / 2.
                                 + layer.transform.anchor[0],
                             p[1] + index as f64 * 24. - layer.size[1] / 2.
                                 + layer.transform.anchor[1],
                         ];
+                        }
                     }
                     next = document;
                     layers.insert(id);
@@ -1745,6 +2377,7 @@ impl Studio {
         self.fields_for = None;
     }
     pub(super) fn open_source_view(&mut self) {
+        self.discard_provisional_roto();
         self.tracking.viewing = false;
         self.alpha.item_layer = None;
         self.alpha.item_frame = 0;
@@ -1753,7 +2386,8 @@ impl Studio {
     pub(super) fn apply_effect_to_selection(&mut self, kind: &str) {
         if unavailable_adjustment_package(kind) {
             self.ux.plugin_manager_open = true;
-            self.status = format!("Enable {kind} in Plugin Manager before adding it.");
+            self.status = format!("{} is not loaded. Enable its package in Plugin Manager, then restart before adding the effect.",
+                aetherflow_headless::effects::display_name(kind));
             return;
         }
         if !(aetherflow_headless::effects::CATALOG
@@ -1799,9 +2433,36 @@ impl Studio {
             .into();
             return;
         }
+        // Refuse unsupported source-specific operations explicitly before
+        // changing any selected layer; do not silently fail validation of an
+        // otherwise valid attached MoGraph owner or filter the selection.
+        if !aetherflow_headless::mograph::source_effect_supported(
+            &aetherflow_headless::effects::new_effect(kind))
+            && eligible.iter().any(|id| aetherflow_headless::mograph::linked_2d_source(doc.composition(), id))
+        {
+            self.status = format!("{} cannot be inherited by a MoGraph source. Precompose the effected artwork first.",
+                aetherflow_headless::effects::display_name(kind));
+            return;
+        }
         if kind == "roto_brush" {
             aetherflow_headless::roto::migrate_effects(&mut doc);
             editor::feature(&mut doc, "roto-effect.v1");
+            let composition = doc.composition().id.clone();
+            let new_targets: Vec<_> = doc.composition().layers.iter()
+                .filter(|layer| eligible.contains(&layer.id)
+                    && !layer.effects.iter().any(|effect| effect.kind == "roto_brush"))
+                .map(|layer| layer.id.clone())
+                .collect();
+            for target in new_targets {
+                // Older builds left dormant subjects behind when the effect
+                // was removed. A newly applied effect must never resume them.
+                if let Err(e) = aetherflow_headless::roto::detach_layer_subjects(
+                    &mut doc, &composition, &target,
+                ) {
+                    self.status = e.to_string();
+                    return;
+                }
+            }
         }
         let mut assigned_identity = false;
         for layer in &mut doc.composition_mut().layers {
@@ -1827,10 +2488,11 @@ impl Studio {
             editor::feature(&mut doc, "image-effects.v1");
         }
         self.replace_project(doc);
-        self.ux.effects_open = true;
-        self.ux.prefs.hidden_panels.remove("Effects");
+        self.ux.focused_effect = None;
+        self.show_effects_panel();
         if kind == "camera_tracker" {
             self.tracking.open = true;
+            self.reveal_camera_tracker_controls();
             self.ux.prefs.hidden_panels.remove("Tracking");
             self.status = "3D Camera Tracker added to the selected layer; configure and analyze it in Tracking".into();
         }
@@ -1886,9 +2548,14 @@ impl Studio {
                 .max_height(240.)
                 .show(ui, |ui| {
                     for (index, (id, label, category)) in results.into_iter().enumerate() {
+                        let unavailable = unavailable_adjustment_package(&id);
                         let response = ui
-                            .selectable_label(picker.cursor == index, label)
-                            .on_hover_text(category);
+                            .selectable_label(picker.cursor == index,
+                                effect_picker_label(&id, &label))
+                            .on_hover_text(if unavailable {
+                                format!("{category} · Open Plugin Manager to load this package, then restart")
+                            } else { category });
+                        #[cfg(test)]ctx.data_mut(|d|d.insert_temp(egui::Id::new(("native-effect-picker-row",id.as_str())),response.rect));
                         if (up || down || field.changed()) && picker.cursor == index {
                             response.scroll_to_me(None);
                         }
@@ -1935,12 +2602,12 @@ impl Studio {
         categories.extend(
             aetherflow_headless::plugin_api::external_effect_plugins()
                 .into_iter()
-                .filter(|(_, enabled)| *enabled)
+                .filter(|(plugin, enabled)| *enabled || aetherflow_headless::gpu_effects::is_gpu_effect(&plugin.manifest.id))
                 .map(|(plugin, _)| plugin.manifest.category),
         );
         let external_ids: BTreeSet<_> = aetherflow_headless::plugin_api::external_effect_plugins()
             .into_iter()
-            .filter(|(_, enabled)| *enabled)
+            .filter(|(plugin, enabled)| *enabled || aetherflow_headless::gpu_effects::is_gpu_effect(&plugin.manifest.id))
             .map(|(plugin, _)| plugin.manifest.id)
             .collect();
         for category in categories {
@@ -1948,10 +2615,10 @@ impl Studio {
             let search = self.ux.effect_search.to_lowercase();
             for (plugin, _enabled) in aetherflow_headless::plugin_api::external_effect_plugins()
                 .into_iter()
-                .filter(|(plugin, enabled)| *enabled && plugin.manifest.category == category)
+                .filter(|(plugin, enabled)| (*enabled || aetherflow_headless::gpu_effects::is_gpu_effect(&plugin.manifest.id)) && plugin.manifest.category == category)
             {
-                if plugin.manifest.name.to_lowercase().contains(&search)
-                    && ui.button(&plugin.manifest.name).clicked()
+                if format!("{} {}",plugin.manifest.name.to_lowercase(),aetherflow_headless::effects::search_aliases(&plugin.manifest.id)).contains(&search)
+                    && ui.button(effect_picker_label(&plugin.manifest.id,&plugin.manifest.name)).clicked()
                 {
                     self.apply_effect_to_selection(&plugin.manifest.id);
                     ui.close();
@@ -1963,7 +2630,7 @@ impl Studio {
                         && !external_ids.contains(&plugin.manifest.id)
                 }) {
                     let name = plugin.manifest.name.clone();
-                    if name.to_lowercase().contains(&search) && ui.button(&name).clicked() {
+                    if format!("{} {}",name.to_lowercase(),aetherflow_headless::effects::search_aliases(&plugin.manifest.id)).contains(&search) && ui.button(effect_picker_label(&plugin.manifest.id,&name)).clicked() {
                         self.apply_effect_to_selection(&plugin.manifest.id);
                         ui.close();
                     }
@@ -1991,20 +2658,9 @@ impl Studio {
                     continue;
                 }
                 if group == category
-                    && name
-                        .to_lowercase()
-                        .contains(&self.ux.effect_search.to_lowercase())
+                    && format!("{} {}",name.to_lowercase(),aetherflow_headless::effects::search_aliases(id)).contains(&search)
                 {
-                    if unavailable_adjustment_package(id) {
-                        ui.add_enabled(false, egui::Button::new(name))
-                            .on_disabled_hover_text(
-                                "Enable this effect package in Plugin Manager first.",
-                            );
-                        if ui.small_button("Open Plugin Manager…").clicked() {
-                            self.ux.plugin_manager_open = true;
-                            ui.close();
-                        }
-                    } else if ui.button(name).clicked() {
+                    if ui.button(effect_picker_label(id,name)).clicked() {
                         self.apply_effect_to_selection(id);
                         ui.close();
                     }
@@ -2236,7 +2892,7 @@ impl Studio {
             }
         }
     }
-    pub(super) fn load_preferences(&mut self) {
+    pub(super) fn load_startup_preferences(&mut self) {
         if let Some(path) = preferences_path() {
             if let Ok(bytes) = std::fs::read(path) {
                 if let Ok(prefs) = serde_json::from_slice::<Preferences>(&bytes) {
@@ -2257,6 +2913,7 @@ impl Studio {
                 }
             }
         }
+        aetherflow_headless::media_scratch::configure(self.ux.prefs.scratch_disk.clone());
         if self.ux.prefs.effect_plugin_directory.is_empty() {
             self.ux.prefs.effect_plugin_directory = preferences_path()
                 .and_then(|path| path.parent().map(|parent| parent.join("Effects")))
@@ -2264,72 +2921,46 @@ impl Studio {
                 .display()
                 .to_string();
         }
+    }
+    pub(super) fn start_effect_setup(&self, ctx: egui::Context) -> std::sync::mpsc::Receiver<StartupEffectsEvent> {
+        let (tx, rx) = std::sync::mpsc::channel();
         let directory = PathBuf::from(&self.ux.prefs.effect_plugin_directory);
-        if let Err(error) = std::fs::create_dir_all(&directory) {
-            self.ux.preference_error = format!("Cannot create effect package folder: {error}");
-            return;
-        }
-        let bundled_directory = bundled_effects_path();
-        let install_source = std::env::var_os("AETHERFLOW_EFFECTS_BUNDLE")
-            .map(PathBuf::from)
-            .or_else(|| bundled_directory.clone());
-        let package_sync = install_source.as_ref().and_then(|bundled| {
-            match aetherflow_headless::plugin_api::synchronize_bundled_effect_packages(
-                bundled, &directory,
-            ) {
-                Ok(result) => Some(result),
-                Err(error) => {
-                    self.ux.preference_error =
-                        format!("Could not synchronize bundled effects: {error}");
-                    None
-                }
-            }
+        let bundled = bundled_effects_path();
+        let override_source = std::env::var_os("AETHERFLOW_EFFECTS_BUNDLE").map(PathBuf::from);
+        // A development override can install/synchronize packages but never
+        // silently adopt its unknown IDs as trusted startup defaults.
+        let auto_enable_stock = override_source.is_none() && bundled.is_some();
+        let source = override_source.or(bundled);
+        let enabled = self.ux.prefs.enabled_effect_plugins.clone();
+        let initialized = self.ux.prefs.bundled_effect_defaults_initialized;
+        let python = PathBuf::from(self.ux.prefs.python_executable.trim());
+        std::thread::spawn(move || {
+            let publish = |event| {
+                let _ = tx.send(event);
+                ctx.request_repaint();
+            };
+            let result = setup_startup_effects(directory, source, enabled, initialized, auto_enable_stock, python,
+                |status| publish(StartupEffectsEvent::Status(status)));
+            publish(StartupEffectsEvent::Finished(result));
         });
-        let verified_bundled_ids = install_source.as_ref().and_then(|bundled| {
-            aetherflow_headless::plugin_api::bundled_effect_package_ids_exact_match(
-                bundled, &directory,
-            )
-            .map_err(|error| {
-                self.ux.preference_error = format!("Could not verify bundled effects: {error}");
-            })
-            .ok()
-        });
-        let bundled_ids = verified_bundled_ids.clone().unwrap_or_default();
-        self.ux.bundled_effect_plugin_ids = bundled_ids.clone();
-        self.ux.bundled_effect_plugin_conflicts = package_sync
-            .as_ref()
-            .into_iter()
-            .flat_map(|result| result.conflicts.iter())
-            .filter(|id| !id.contains(" ("))
-            .cloned()
-            .collect();
-        let migrated_plugin_defaults = verified_bundled_ids
-            .as_ref()
-            .is_some_and(|ids| !ids.is_empty())
-            && initialize_bundled_effect_defaults(&mut self.ux.prefs, &bundled_ids);
-        if let Err(error) = aetherflow_headless::plugin_api::configure_external_effects_with_python(
-            &directory,
-            self.ux.prefs.enabled_effect_plugins.clone(),
-            Some(std::path::Path::new(self.ux.prefs.python_executable.trim())),
-        ) {
-            self.ux.preference_error = error.to_string();
-        } else if let Some(result) = package_sync {
-            if !result.conflicts.is_empty() {
-                self.ux.preference_error = format!(
-                    "{} bundled effect package(s) differ from the shipped copy and were kept unchanged. Review them in Plugin Manager.",
-                    result.conflicts.len()
-                );
-            } else if !result.updated.is_empty() || !result.installed.is_empty() {
-                self.ux.preference_error = format!(
-                    "Installed {} and updated {} bundled effect package(s). Existing enable choices were preserved.",
-                    result.installed.len(),
-                    result.updated.len()
-                );
-            }
-        }
-        if migrated_plugin_defaults {
+        rx
+    }
+
+    pub(super) fn apply_startup_effects(&mut self, results: StartupEffectsResult) -> Option<String> {
+        self.ux.bundled_effect_plugin_ids = results.bundled_ids;
+        self.ux.bundled_effect_plugin_conflicts = results.conflicts;
+        let mut failure = results.error;
+        if results.migrated {
+            self.ux.prefs.bundled_effect_defaults_initialized = true;
             self.save_preferences();
+            if self.ux.preference_error != "Preferences and workspace saved" {
+                failure=Some(format!("Stock effects registered but preferences could not be saved: {}",self.ux.preference_error));
+            }
         }
+        if let Some(message) = failure.as_ref().or(results.notice.as_ref()) {
+            self.ux.preference_error = message.clone();
+        }
+        failure
     }
     pub(super) fn save_preferences(&mut self) {
         self.ux.prefs.split_item = self.ux.split_item;
@@ -2362,6 +2993,7 @@ impl Studio {
         self.fields_for = None;
     }
     pub(super) fn selected_ids(&self) -> BTreeSet<String> {
+        if self.composition_tab_suspended() {return BTreeSet::new();}
         let doc = self.session.document();
         let mut ids: BTreeSet<_> = doc
             .composition()
@@ -2376,6 +3008,8 @@ impl Studio {
         ids
     }
     pub(super) fn select_with_modifiers(&mut self, id: &str, mods: egui::Modifiers) {
+        self.authoring.effect_selection.clear();
+        self.authoring.effect_selection_ids.clear();
         self.authoring.inline_effect_focus = false;
         self.ux.inspector_project = false;
         if !self.flush_fields() {
@@ -2410,6 +3044,7 @@ impl Studio {
             ids.iter().next().cloned().unwrap_or_default()
         };
         self.ux.selected = ids;
+        self.select_tool_for_3d_object();
         self.fields_for = None;
     }
     pub(super) fn delete_selected_layers(&mut self) {
@@ -2452,6 +3087,14 @@ impl Studio {
                 return;
             }
         };
+        if bridges.bridges.iter().any(|b|b.target_composition==target_composition&&b.native_lights.iter().any(|m|ids.contains(&m.layer))){
+            self.status="Disconnect the Light Collection cable or edit its graph membership before deleting native members".into();
+            return;
+        }
+        if bridges.bridges.iter().any(|b|b.target_composition==target_composition&&b.native_spatial_members.iter().any(|m|ids.contains(&m.layer))){
+            self.status="Disconnect the native Collection cable or edit its graph membership before deleting existing members".into();
+            return;
+        }
         let bridge_owners: BTreeSet<_> = bridges
             .bridges
             .iter()
@@ -2617,6 +3260,10 @@ impl Studio {
             .clamp(0., (frames - 1) as f32) as i64
     }
     pub(super) fn timeline_playback_shortcut(&mut self, ctx: &egui::Context) {
+        if self.composition_tab_suspended() {return;}
+        // While a camera drag owns the input, Space must not toggle the
+        // timeline or move the playhead beneath the authored camera gesture.
+        if self.authoring.live_layer.is_some() || self.authoring.views.editor.drag.is_some() {return;}
         if self.route_item_playback_space(ctx) {
             return;
         }
@@ -2652,9 +3299,61 @@ impl Studio {
     }
 
     pub(super) fn app_shortcuts(&mut self, ctx: &egui::Context) {
+        let hand_blocked=self.dialog_open() || self.authoring.live_layer.is_some()
+            || ctx.text_edit_focused() || egui::Popup::is_any_open(ctx);
+        if let Some(tap)=super::view_navigation::route_space_hand(ctx,self.ux.prefs.space_hand,hand_blocked){
+            use super::view_navigation::HandTap;
+            match tap {
+                HandTap::Timeline if !self.composition_tab_suspended()=>self.toggle_cache_then_play(),
+                HandTap::Item=>self.queue_hand_item_tap(),
+                HandTap::Node if !self.composition_tab_suspended()=>self.toggle_node_viewer_playback(),
+                _=>(),
+            }
+            ctx.request_repaint();
+        }
+        for key in [egui::Key::Enter,egui::Key::Escape] {
+            let id=egui::Id::new(("material-modal-held",key));
+            if ctx.data_mut(|d|d.get_temp::<bool>(id)).unwrap_or(false) {
+                ctx.input_mut(|i|i.events.retain(|event|!matches!(event,egui::Event::Key{key:k,..} if *k==key)));
+                if !ctx.input(|i|i.key_down(key)) {ctx.data_mut(|d|d.remove::<bool>(id));}
+            }
+        }
+        if !self.native_menus() && ctx.input_mut(|input| {
+            input.consume_key(egui::Modifiers::COMMAND,egui::Key::Q)
+        }) {
+            self.dispatch("close",ctx);
+            return;
+        }
+        if !self.native_menus() && ctx.input_mut(|input| {
+            input.consume_key(egui::Modifiers::COMMAND,egui::Key::W)
+        }) {
+            self.dispatch("close_window",ctx);
+            return;
+        }
+        if self.material_delete.is_some() || self.authoring.live_layer.is_some() { return; }
+        let graph_escape=egui::Id::new("graph-gesture-escape-held");
+        if ctx.data(|d|d.get_temp::<bool>(graph_escape)).unwrap_or(false){
+            ctx.input_mut(|i|{i.events.retain(|event|!matches!(event,egui::Event::Key{key:egui::Key::Escape,..}));});
+            if !ctx.input(|i|i.key_down(egui::Key::Escape)){ctx.data_mut(|d|d.remove::<bool>(graph_escape));}
+        }
+        if !self.dialog_open()&&!ctx.egui_wants_keyboard_input()&&ctx.input(|i|i.key_pressed(egui::Key::Escape))
+            &&self.cancel_live_graph_gesture_from_escape(){
+            ctx.data_mut(|d|d.insert_temp(graph_escape,true));
+            ctx.input_mut(|i|{i.events.retain(|event|!matches!(event,egui::Event::Key{key:egui::Key::Escape,..}));});
+            ctx.request_repaint();return;
+        }
+        if !self.dialog_open() && self.editor_view().is_some()
+            && (self.authoring.views.editor.drag.is_some()||!ctx.egui_wants_keyboard_input())
+            && ctx.input(|i|i.key_pressed(egui::Key::Escape))
+            && self.cancel_camera_navigation(true) {
+            ctx.input_mut(|i|{i.events.retain(|event|!matches!(event,egui::Event::Key{key:egui::Key::Escape,..}));});
+            ctx.request_repaint();
+            return;
+        }
+        if self.authoring.views.editor.drag.is_some() { return; }
         self.reconcile_effect_key_targets();
         self.update_hover_panel(ctx);
-        if self.ux.effect_picker.is_some() {
+        if self.ux.effect_picker.is_some() || self.node_palette_open() {
             return;
         }
         let picker_binding = self
@@ -2664,7 +3363,8 @@ impl Studio {
             .get("effect_picker")
             .map(String::as_str)
             .unwrap_or(EFFECT_PICKER_SHORTCUT);
-        if !self.dialog_open()
+        if !self.composition_tab_suspended()
+            && !self.dialog_open()
             && !ctx.text_edit_focused()
             && !egui::Popup::is_any_open(ctx)
             && ctx.input_mut(|input| {
@@ -2688,7 +3388,7 @@ impl Studio {
                 open
             })
         {
-            self.open_effect_picker();
+            self.open_context_picker(ctx);
             return;
         }
         if self.ux.project_focus
@@ -2706,6 +3406,7 @@ impl Studio {
             self.remove_project_selection();
             return;
         }
+        if self.composition_tab_suspended() {return;}
         if self.workflow_effect_key_shortcut(ctx) {
             return;
         }
@@ -2762,8 +3463,7 @@ impl Studio {
                 self.deselect_layers();
             }
             self.authoring.selected_keys.clear();
-            self.authoring.graph_drag = None;
-            self.authoring.graph_scrub = false;
+            self.deselect_graph_handles();
             self.key_drag = None;
         }
         let snap = self.session.snapshot();
@@ -2789,6 +3489,10 @@ impl Studio {
             self.delete_workflow_node();
             return;
         }
+        if self.graph_handles_only()&&!self.dialog_open()&&!ctx.egui_wants_keyboard_input()&&ctx.input_mut(|i|{
+            let a=i.consume_key(egui::Modifiers::NONE,egui::Key::Delete);
+            let b=i.consume_key(egui::Modifiers::NONE,egui::Key::Backspace);a||b
+        }){self.refuse_handle_only_command();return;}
         if self.effect_keyboard_focus() && !self.dialog_open() && !ctx.egui_wants_keyboard_input() {
             let delete = ctx.input_mut(|i| {
                 let a = i.consume_key(egui::Modifiers::NONE, egui::Key::Delete);
@@ -2801,13 +3505,13 @@ impl Studio {
             }
         }
         if self.ux.hover_panel == "Timeline"
-            && !self.authoring.selected_keys.is_empty()
+            && (self.authoring.shape_key.is_some()||!self.authoring.selected_keys.is_empty())
             && !self.dialog_open()
             && !ctx.egui_wants_keyboard_input()
-            && ctx
-                .input(|i| i.key_pressed(egui::Key::Delete) || i.key_pressed(egui::Key::Backspace))
+            && ctx.input(|i|i.key_pressed(egui::Key::Delete)||i.key_pressed(egui::Key::Backspace))
         {
-            self.delete_selected_keys();
+            if self.authoring.shape_key.is_some(){self.delete_shape_modifier_key();}
+            else{self.delete_selected_keys();}
             return;
         }
 
@@ -2911,8 +3615,7 @@ impl Studio {
                             .unwrap_or(0);
                         let next = (index + if modifiers.shift { count - 1 } else { 1 }) % count;
                         let id = self.ux.open_comps[next].clone();
-                        self.activate_comp(&id);
-                        self.alpha.item_view = false;
+                        self.open_authored_comp(&id);
                     }
                     continue;
                 }
@@ -2948,7 +3651,7 @@ impl Studio {
                 let action = SHORTCUTS
                     .iter()
                     .chain(timeline_commands::COMMANDS)
-                    .find(|(id, _, default)| {
+                    .filter(|(id, _, default)| {
                         let binding = self
                             .ux
                             .prefs
@@ -2958,8 +3661,14 @@ impl Studio {
                             .unwrap_or(default);
                         timeline_commands::matches(binding, key, modifiers)
                     })
-                    .map(|(id, _, _)| id.to_string());
-                if let Some(action) = action.as_deref().filter(|s| s.starts_with("time_")) {
+                    // A newly shipped default must not steal an existing custom chord.
+                    .min_by_key(|(id, _, default)| {
+                        self.ux.prefs.keys.get(*id).is_none_or(|binding| {
+                            timeline_commands::binding(binding) == timeline_commands::binding(default)
+                        })
+                    })
+                    .map(|(id, _, _)| *id);
+                if let Some(action) = action.filter(|s| s.starts_with("time_")) {
                     if repeat
                         && !(action.starts_with("time_stack_")
                             || action.starts_with("time_nudge_")
@@ -2975,14 +3684,49 @@ impl Studio {
                         continue;
                     }
                     self.timeline_command(action);
+                    ctx.request_repaint();
                     continue;
                 }
-                match action.as_deref() {
+                if let Some(action)=action.filter(|a|a.starts_with("layer_")){
+                    if matches!(self.ux.hover_panel.as_str(),"Timeline"|"Composition")&&!self.ux.project_focus
+                        &&self.clip_drag.is_none()&&self.key_drag.is_none()&&!self.pen.drawing&&!self.point_editor_has_canvas_focus(ctx)&&!repeat{
+                        let native=match action{"layer_new_solid"=>"add","layer_solid_settings"=>"solid_settings","layer_new_adjustment"=>"adjustment","layer_new_null"=>"new_null","layer_new_text"=>"new_text","layer_fit_comp"=>"fit_layer_comp","layer_fit_width"=>"fit_layer_width","layer_fit_height"=>"fit_layer_height",_=>continue};
+                        if ctx.input_mut(|i|i.consume_key(modifiers,key)){self.dispatch(native,ctx);ctx.request_repaint();}
+                    }
+                    continue;
+                }
+                match action {
                     Some("select") => self.alpha.tool = alpha::Tool::Select,
                     Some("hand") => self.alpha.tool = alpha::Tool::Hand,
                     Some("zoom") => self.alpha.tool = alpha::Tool::Zoom,
                     Some("orbit") => self.alpha.tool = alpha::Tool::Orbit,
+                    Some(tool @ ("pen" | "roto_brush"))
+                        if matches!(self.ux.hover_panel.as_str(), "Composition" | "Timeline")
+                            && !self.pen.drawing =>
+                    {
+                        self.alpha.tool = if tool == "pen" { alpha::Tool::Pen } else { alpha::Tool::RotoBrush };
+                        self.alpha.gesture = None;
+                        ctx.request_repaint();
+                    }
+                    Some("viewer_fit") if self.ux.hover_panel == "Composition" => {
+                        if self.authoring.views.enabled {
+                            self.authoring.views.navigation[self.authoring.views.focus] = Default::default();
+                        } else {
+                            self.zoom = 1.;
+                            self.alpha.pan = Vec2::ZERO;
+                        }
+                        ctx.request_repaint();
+                    }
+                    Some("viewer_safe") if self.ux.hover_panel == "Composition" => {
+                        self.pen.safe = !self.pen.safe;
+                        ctx.request_repaint();
+                    }
+                    Some(action) if self.ux.hover_panel == "Timeline" && action.starts_with("reveal_add_") => {
+                        self.add_timeline_property(action.trim_start_matches("reveal_add_"));
+                        ctx.request_repaint();
+                    }
                     Some("shape") => {
+                        self.alpha.shape_draw_item = false;
                         self.alpha.tool = if self.alpha.tool == alpha::Tool::Rectangle {
                             alpha::Tool::Ellipse
                         } else {
@@ -3015,22 +3759,71 @@ impl Studio {
             {
                 self.ux.project_settings = true;
             }
-            if ui
-                .add_enabled(
-                    !self.project_selection.is_empty(),
-                    egui::Button::new("Delete").small(),
-                )
-                .on_hover_text("Delete the selected project items")
-                .clicked()
-            {
-                self.remove_project_selection();
-            }
             ui.weak(format!(
-                "{} bpc · linear sRGB",
+                "{}-bit linear RGB",
                 aetherflow_headless::precision::depth(&self.session.snapshot().document)
             ));
         });
     }
+    fn keyboard_preferences(&mut self, ui: &mut egui::Ui) {
+        ui.add(
+            egui::TextEdit::singleline(&mut self.ux.shortcut_search)
+                .hint_text("Find command"),
+        );
+        let search = self.ux.shortcut_search.to_lowercase();
+        egui::ScrollArea::vertical()
+            .id_salt("preferences-keyboard-commands")
+            .max_height(300.)
+            .show(ui, |ui| {
+                egui::Grid::new("key_commands")
+                    .striped(true)
+                    .show(ui, |ui| {
+                        for (id, label, default) in
+                            SHORTCUTS.iter().chain(timeline_commands::COMMANDS)
+                        {
+                            if !label.to_lowercase().contains(&search) {
+                                continue;
+                            }
+                            ui.label(*label);
+                            let conflict=timeline_commands::new_command(id)&&!self.ux.prefs.keys.contains_key(*id)
+                                &&SHORTCUTS.iter().chain(timeline_commands::COMMANDS).any(|(other,_,other_default)|other!=id&&self.ux.prefs.keys.get(*other).is_some_and(|bound|timeline_commands::binding(bound)==timeline_commands::binding(default)&&timeline_commands::binding(bound)!=timeline_commands::binding(other_default)));
+                            let key = self.ux.prefs.keys.entry(id.to_string()).or_insert_with(||if conflict{String::new()}else{default.to_string()});
+                            ui.add(
+                                egui::TextEdit::singleline(key)
+                                    .desired_width(130.)
+                                    .char_limit(32),
+                            );
+                            ui.end_row();
+                        }
+                    });
+            });
+        ui.weak("Clear a binding to leave a command unassigned. Existing custom keys take priority over newly added defaults.");
+        ui.weak("⌘N New Comp · ⌘D Duplicate · ⌘S Save · Delete Remove");
+        if ui.button("Restore keyboard defaults").clicked() {
+            self.ux.prefs.keys = Preferences::default().keys;
+        }
+    }
+
+    fn save_preferences_from_window(&mut self) {
+        let mut bindings = BTreeSet::new();
+        for (id, _, default) in SHORTCUTS.iter().chain(timeline_commands::COMMANDS) {
+            let setting = self.ux.prefs.keys.get(*id).map_or(*default, String::as_str);
+            if setting.trim().is_empty(){continue;}
+            // A legacy custom mapping may occupy a new default even before
+            // the artist opens the Keyboard Commands page. Keep the older key.
+            if timeline_commands::new_command(id)&&!self.ux.prefs.keys.contains_key(*id)&&SHORTCUTS.iter().chain(timeline_commands::COMMANDS).any(|(other,_,other_default)|other!=id&&self.ux.prefs.keys.get(*other).is_some_and(|bound|timeline_commands::binding(bound)==timeline_commands::binding(setting)&&timeline_commands::binding(bound)!=timeline_commands::binding(other_default))){continue;}
+            let Some(binding) = timeline_commands::binding(setting) else {
+                self.ux.preference_error = format!("Invalid keyboard binding: {setting}. Check Keyboard Commands.");
+                return;
+            };
+            if !bindings.insert(binding) {
+                self.ux.preference_error = format!("Duplicate keyboard binding: {setting}. Check Keyboard Commands.");
+                return;
+            }
+        }
+        self.save_preferences();
+    }
+
     pub(super) fn application_windows(&mut self, ctx: &egui::Context) {
         let mut browser = self.ux.effects_browser;
         egui::Window::new("Effects System")
@@ -3043,167 +3836,13 @@ impl Studio {
         let mut open = self.ux.project_settings;
         egui::Window::new("Project Settings")
             .open(&mut open)
-            .resizable(false)
+            .default_width(500.)
+            .resizable(true)
             .show(ctx, |ui| {
-                self.time_display_settings(ui);
-                let mut document=self.session.snapshot().document;
-                let previous=aetherflow_headless::precision::depth(&document);
-                let mut bpc=previous;
-                let mut precision_changed=false;
-                egui::ComboBox::from_label("Bits per channel").selected_text(format!("{bpc} bpc")).show_ui(ui,|ui| {
-                    for value in [8,16,32] {precision_changed |= ui.selectable_value(&mut bpc,value,format!("{value} bpc{}",if value==32 {" · floating point"}else{" · integer"})).clicked();}
-                });
-                if precision_changed && aetherflow_headless::precision::set(&mut document,bpc).is_ok(){self.replace_project(document);}
-
-                egui::Grid::new("project_color_info")
-                    .spacing([28., 12.])
-                    .show(ui, |ui| {
-                        for (label, value) in [
-                            ("Working profile", "Linear sRGB / D65"),
-                            ("Processing", "Selected precision at image/effect boundaries"),
-                            ("Display / PNG output", "sRGB · 8-bit per channel"),
-                            ("16-bit output", "Not supported in this alpha"),
-                            ("Compositing", "Linear light · premultiplied alpha"),
-                        ] {
-                            ui.label(label);
-                            ui.strong(value);
-                            ui.end_row();
-                        }
-                    });
-                ui.separator();
-                ui.weak("Working precision is separate from output format. Integer modes clamp to 0–1; 32 bpc retains HDR. Explicit precision currently uses CPU compositing.");
+                self.project_settings_contents(ui);
             });
         self.ux.project_settings = open;
-        let mut open = self.ux.preferences_open;
-        egui::Window::new("AetherFlow Preferences")
-            .open(&mut open)
-            .default_width(500.)
-            .show(ctx, |ui| {
-                egui::CollapsingHeader::new("Runtime & Models")
-                    .default_open(false)
-                    .show(ui, |ui| self.runtime_manager(ui, ctx));
-
-                egui::CollapsingHeader::new("Playback & Cache")
-                    .default_open(true)
-                    .show(ui, |ui| {
-                        icons::property_row(ui, "Preview cache", |ui| {
-                            ui.add(
-                                icons::Number::new(&mut self.ux.prefs.preview_cache_mib)
-                                    .range(256..=8192)
-                                    .suffix(" MiB"),
-                            );
-                        });
-                        ui.label("Default: 2048 MiB")
-                            .on_hover_text("Preview textures share system memory on Apple Silicon.");
-                    });
-
-                egui::CollapsingHeader::new("Project & Recovery")
-                    .default_open(false)
-                    .show(ui, |ui| {
-                        ui.checkbox(
-                            &mut self.ux.prefs.embed_project_path,
-                            "Link renders to their saved project",
-                        )
-                        .on_hover_text("File → Open Project from Render can follow this link.");
-                        ui.checkbox(
-                            &mut self.ux.prefs.automatic_recovery,
-                            "Save recovery checkpoints every 30 seconds",
-                        )
-                        .on_hover_text(
-                            "Recovery keeps media references; it does not duplicate media files.",
-                        );
-                    });
-
-                egui::CollapsingHeader::new("Interface & Interaction")
-                    .default_open(false)
-                    .show(ui, |ui| {
-                        ui.checkbox(
-                            &mut self.ux.prefs.space_hand,
-                            "Hold Option+Space over Composition for Hand tool",
-                        );
-                        let mut scale = self.ux.prefs.ui_scale * 100.;
-                        if icons::property_row(ui, "Interface scale", |ui| {
-                            ui.add(icons::Number::new(&mut scale).range(80.0..=150.0).suffix("%"))
-                        }).changed() {
-                            self.ux.prefs.ui_scale = scale / 100.;
-                            ctx.set_zoom_factor(self.ux.prefs.ui_scale);
-                        }
-                    });
-
-                egui::CollapsingHeader::new("Keyboard Commands")
-                    .default_open(false)
-                    .show(ui, |ui| {
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.ux.shortcut_search)
-                                .hint_text("Find command"),
-                        );
-                        let search = self.ux.shortcut_search.to_lowercase();
-                        egui::ScrollArea::vertical()
-                            .id_salt("preferences-keyboard-commands")
-                            .max_height(300.)
-                            .show(ui, |ui| {
-                                egui::Grid::new("key_commands")
-                                    .striped(true)
-                                    .show(ui, |ui| {
-                                        for (id, label, default) in
-                                            SHORTCUTS.iter().chain(timeline_commands::COMMANDS)
-                                        {
-                                            if !label.to_lowercase().contains(&search) {
-                                                continue;
-                                            }
-                                            ui.label(*label);
-                                            let key = self
-                                                .ux
-                                                .prefs
-                                                .keys
-                                                .entry(id.to_string())
-                                                .or_insert_with(|| default.to_string());
-                                            ui.add(
-                                                egui::TextEdit::singleline(key)
-                                                    .desired_width(130.)
-                                                    .char_limit(32),
-                                            );
-                                            ui.end_row();
-                                        }
-                                    });
-                            });
-                        ui.weak("⌘N New Comp · ⌘D Duplicate · ⌘S Save · Delete Remove");
-                        ui.horizontal(|ui| {
-                            if ui.button("Restore defaults").clicked() {
-                                self.ux.prefs.keys = Preferences::default().keys;
-                            }
-                            if ui.button("Save Preferences").clicked() {
-                                let values: Vec<_> = SHORTCUTS
-                                    .iter()
-                                    .chain(timeline_commands::COMMANDS)
-                                    .map(|(id, _, default)| {
-                                        timeline_commands::binding(
-                                            self.ux
-                                                .prefs
-                                                .keys
-                                                .get(*id)
-                                                .map(String::as_str)
-                                                .unwrap_or(default),
-                                        )
-                                    })
-                                    .collect();
-                                let unique: BTreeSet<_> =
-                                    values.iter().map(|v| format!("{v:?}")).collect();
-                                if unique.len() != values.len()
-                                    || values.iter().any(Option::is_none)
-                                {
-                                    self.ux.preference_error = "Use unique shortcuts. Primary-key combinations support Up, Down, and Space.".into();
-                                } else {
-                                    self.save_preferences();
-                                }
-                            }
-                        });
-                        if !self.ux.preference_error.is_empty() {
-                            ui.colored_label(Color32::LIGHT_RED, &self.ux.preference_error);
-                        }
-                    });
-            });
-        self.ux.preferences_open = open;
+        self.preferences_window(ctx);
 
         let mut manager_open = self.ux.plugin_manager_open;
         egui::Window::new("Plugin Manager")
@@ -3212,6 +3851,85 @@ impl Studio {
             .resizable(true)
             .show(ctx, |ui| self.plugin_manager_contents(ui));
         self.ux.plugin_manager_open = manager_open;
+    }
+
+    /// Project-owned time, processing and delivery settings. Per-comp
+    /// proof/exposure remain in Composition Properties; output is never
+    /// mislabeled as the working gamut.
+    fn project_settings_contents(&mut self,ui:&mut egui::Ui){
+        use aetherflow_headless::{precision,color_finishing::{self,OutputProfile},export::{self,ImageFormat}};
+        ui.heading("General");
+        self.time_display_settings(ui);
+        ui.separator();
+        ui.heading("Color Management");
+        let document=self.session.snapshot().document;
+        let mut edit=ProjectColorEdit::default();
+        use aetherflow_headless::project_color::{self,WorkingSpace};
+        icons::property_row(ui,"Color engine",|ui|{let encoded=project_color::working_space(&document).is_ok_and(|s|s.encoded());let scene=document.compositions.iter().any(|c|c.layers.iter().any(|l|l.scene_3d||l.camera.is_some()||l.light.is_some()));ui.strong(if encoded&&scene{"Native scene-linear 3D · encoded composite"}else if encoded{"Native encoded 2D"}else{"Native scene-linear"});});
+        if let Ok(current)=project_color::working_space(&document){
+            let mut selected=current;
+            icons::property_row(ui,"Working Color Space",|ui|{
+                egui::ComboBox::from_id_salt("project-working-color-space").selected_text(current.label()).show_ui(ui,|ui|{
+                    for value in WorkingSpace::ALL {
+                        let supported=value==WorkingSpace::LinearSrgb||precision::explicit(&document)&&project_color::set(&document,value).is_ok();
+                        ui.add_enabled_ui(supported,|ui|{ui.selectable_value(&mut selected,value,value.label());});
+                    }
+                });
+            });
+            if selected!=current{edit.working=Some(selected);}
+        }
+        ui.small("Alternative working spaces require explicit depth and qualified sources/effects. Encoded sRGB/Rec.709 supports pure native scene-linear 3D compositions nested into 2D composites; move directly interleaved 3D/2D into a separate scene comp. Wide P3/2020 physical 3D lighting, unqualified source/effect routes and mixed direct 3D require the default Linear sRGB / Rec.709. Output and proof remain independent.");
+        use aetherflow_headless::assumed_input::{self,AssumedInputSpace};
+        if let Ok(current)=assumed_input::get(&document){
+            let mut assumed=current;
+            icons::property_row(ui,"Assumed Color Space",|ui|{
+                egui::ComboBox::from_id_salt("project-assumed-still-input")
+                    .selected_text(assumed.label()).show_ui(ui,|ui|{
+                    for value in AssumedInputSpace::ALL{ui.selectable_value(&mut assumed,value,value.label());}
+                });
+            });
+            if assumed!=current{edit.assumed=Some(assumed);}
+            ui.small("New untagged stills and supported raw SDR footage only. Embedded color metadata and explicit source overrides take precedence; existing assets keep their interpretation. Unsupported video codecs/profiles, direct 3D color maps and Frame Mix require a qualified source path or Legacy decoding.");
+        }
+
+        let explicit=precision::explicit(&document);let depth=precision::depth(&document);
+        icons::property_row(ui,"Depth",|ui|{
+            egui::ComboBox::from_id_salt("project-color-depth")
+                .selected_text(if !explicit{"32 bpc · legacy processing".to_owned()}else{format!("{depth} bpc{}",if depth==32{" · float HDR"}else{" · integer"})})
+                .show_ui(ui,|ui|{
+                    for (value,label) in [(8,"8 bpc · integer"),(16,"16 bpc · integer"),(32,"32 bpc · floating point HDR")]{
+                        if ui.selectable_label(explicit&&depth==value,label).clicked(){edit.depth=Some(value);}
+                    }
+                });
+        });
+        ui.small("Premultiplied alpha stays linear; color blending uses selected working basis. Integer modes clamp RGB at processing boundaries; explicit 32 bpc retains signed HDR values.");
+        ui.separator();
+        ui.heading("Output Defaults");
+        let mut format=export::image_format(&document);let old_format=format;
+        icons::property_row(ui,"Still format",|ui|{
+            egui::ComboBox::from_id_salt("project-still-format").selected_text(format.label())
+                .show_ui(ui,|ui|{for value in ImageFormat::ALL{ui.selectable_value(&mut format,value,value.label());}});
+        });
+        if format!=old_format{edit.format=Some(format);}
+        let mut output=color_finishing::output(&document);let old_output=output;
+        icons::property_row(ui,"Output profile",|ui|{
+            egui::ComboBox::from_id_salt("project-output-profile").selected_text(output.label())
+                .show_ui(ui,|ui|{for value in OutputProfile::ALL{ui.selectable_value(&mut output,value,value.label());}});
+        });
+        if output!=old_output{edit.output=Some(output);}
+        if !output.supports_image(format){
+            ui.colored_label(egui::Color32::YELLOW,"This output profile and still format are incompatible. Choose a matching combination before export.");
+        }
+        ui.small("Applies to Export Current Frame; each Render Queue Output Module can override the project defaults.");
+        ui.separator();
+        ui.heading("Display");
+        icons::property_row(ui,"Presentation",|ui|{ui.label("SDR sRGB · OS-managed monitor");});
+        ui.small("Per-composition preview proof, exposure, tone mapping and gamut compression are in Composition Properties. They do not select project working primaries.");
+        match project_color_edit(&document,edit){
+            Ok(Some(next))=>self.replace_project(next),
+            Ok(None)=>{},
+            Err(error)=>self.status=error.to_string(),
+        }
     }
 
     fn plugin_manager_contents(&mut self, ui: &mut egui::Ui) {
@@ -3259,6 +3977,7 @@ impl Studio {
                 let supported = aetherflow_headless::plugin_api::supports_external_image_worker(&plugin)
                     || aetherflow_headless::plugin_api::supports_external_analysis_job(&plugin)
                     || aetherflow_headless::plugin_api::supports_external_gpu_image_effect(&plugin);
+                let builtin=self.ux.bundled_effect_plugin_ids.contains(&id);
                 let mut enabled = self.ux.prefs.enabled_effect_plugins.contains(&id);
                 egui::Frame::group(ui.style())
                     .inner_margin(egui::Margin::symmetric(10, 7))
@@ -3270,7 +3989,7 @@ impl Studio {
                                 ui.weak(format!("v{}", plugin.manifest.version));
                             });
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if ui.add_enabled(supported, egui::Checkbox::new(&mut enabled, "Load"))
+                                if builtin { ui.label("Built-in").on_hover_text("Verified stock effect, always available"); } else if ui.add_enabled(supported && !self.ux.bundled_effect_plugin_conflicts.contains(&id), egui::Checkbox::new(&mut enabled, "Load"))
                                     .on_hover_text(if supported { "Load at startup" } else { "Unsupported effect package" })
                                     .changed()
                                 {
@@ -3317,7 +4036,23 @@ impl Studio {
     }
 }
 
+/// The production GPU renderer intentionally refuses missing/untrusted
+/// packages, including legacy effect IDs. Use the same classification before
+/// authorship rather than relying on a stale list of adjustment-only effects.
+pub(super) fn effect_picker_label(kind: &str, name: &str) -> String {
+    if unavailable_adjustment_package(kind) {
+        format!("{name} · Load in Plugin Manager…")
+    } else {
+        name.to_owned()
+    }
+}
 fn unavailable_adjustment_package(kind: &str) -> bool {
+    use aetherflow_headless::{gpu_effects,plugin_api};
+    if gpu_effects::is_gpu_effect(kind) {
+        let package = plugin_api::external_replacement_for_legacy_effect(kind).unwrap_or(kind);
+        return !plugin_api::external_effect_is_enabled(package);
+    }
+    // Historical external-only non-GPU packages retain the existing guard.
     matches!(
         kind,
         "studio.aetherflow.levels"

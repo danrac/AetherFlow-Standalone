@@ -93,7 +93,7 @@ pub fn inverse(m: Matrix) -> Result<Matrix> {
     }
     Ok(std::array::from_fn(|i| a[i / 4][i % 4 + 4]))
 }
-fn local(object: &ObjectTransform) -> Matrix {
+pub(crate) fn local(object: &ObjectTransform) -> Matrix {
     let mut linear = IDENTITY;
     // Match the scene renderer's X/Y/Z rotation order.
     for (axis, (a, b)) in [(1, 2), (2, 0), (0, 1)].into_iter().enumerate() {
@@ -128,7 +128,14 @@ pub fn link(doc: &Document, id: &str) -> Option<Link> {
         .and_then(|v| serde_json::from_value(v.clone()).ok())
 }
 pub fn correction(doc: &Document, layer: &Layer, time: Time) -> Result<Matrix> {
-    correction_inner(doc, layer, time, 0)
+    let prior=correction_without_spatial(doc,layer,time)?;
+    if !crate::mograph_spatial_publication::member(doc,&layer.id){return Ok(prior)}
+    Ok(multiply(crate::mograph_spatial_publication::correction(doc,&layer.id,time)?,prior))
+}
+/// Instance source evaluation owns its own explicitly connected group;
+/// do not apply a separate direct-member publication twice.
+pub(crate) fn correction_without_spatial(doc:&Document,layer:&Layer,time:Time)->Result<Matrix>{
+    correction_inner(doc,layer,time,0)
 }
 fn correction_inner(doc: &Document, layer: &Layer, time: Time, depth: usize) -> Result<Matrix> {
     if depth >= 32 {

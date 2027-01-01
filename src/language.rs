@@ -779,7 +779,7 @@ impl Job {
             }
         }
         let (worker, models) = location_for(operation)?;
-        let mut job = Self::spawn_locked(&worker, &[models], request, &[])?;
+        let mut job = Self::spawn_locked(&worker, &[models], request, &[],1048576)?;
         // Only caption jobs borrow the installed caption runtime. Generic
         // generation workers use the same transport but own separate models.
         ACTIVE_JOBS.fetch_add(1, Ordering::AcqRel);
@@ -794,7 +794,7 @@ impl Job {
         let _guard = runtime_operation_lock()
             .try_read()
             .map_err(|_| "Caption runtime is busy".to_string())?;
-        Self::spawn_locked(worker, arguments, request, &[])
+        Self::spawn_locked(worker, arguments, request, &[],1048576)
     }
 
     /// Spawn an enrolled worker with a small explicit set of environment
@@ -809,14 +809,26 @@ impl Job {
         let _guard = runtime_operation_lock()
             .try_read()
             .map_err(|_| "Caption runtime is busy".to_string())?;
-        Self::spawn_locked(worker, arguments, request, environment)
+        Self::spawn_locked(worker, arguments, request, environment,1048576)
     }
 
+    pub(crate) fn spawn_visual_analysis_with_env(
+        worker:&std::path::Path,arguments:&[PathBuf],request:&Value,
+        environment:&[(&str,Option<std::ffi::OsString>)],
+    )->Result<Self,String> {
+        if arguments.get(2).and_then(|p|p.file_name()).and_then(|s|s.to_str())!=Some("vision_review.py")
+            || (request["visionMode"]!="analysis-v1" && request["visionMode"]!=crate::reference_analysis::MODE) {
+            return Err("Enrolled visual analysis worker required".into());
+        }
+        let _guard=runtime_operation_lock().try_read().map_err(|_|"Caption runtime is busy".to_string())?;
+        Self::spawn_locked(worker,arguments,request,environment,4*1048576)
+    }
     fn spawn_locked(
         worker: &std::path::Path,
         arguments: &[PathBuf],
         request: &Value,
         environment: &[(&str, Option<std::ffi::OsString>)],
+        input_limit:usize,
     ) -> Result<Self, String> {
         let mut command = Command::new(worker);
         command
@@ -840,7 +852,7 @@ impl Job {
         let result = (|| {
             let mut input = child.stdin.take().ok_or("Missing worker input")?;
             let data = serde_json::to_vec(request).map_err(|e| e.to_string())?;
-            if data.len() > 1048576 {
+            if data.len() > input_limit {
                 return Err("Language request too large".into());
             }
             input

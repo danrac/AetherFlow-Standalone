@@ -29,12 +29,17 @@ struct Params { width: u32, height: u32, address: u32, count: u32 };
 @group(0) @binding(2) var<storage, read_write> heights: array<f32>;
 @group(0) @binding(3) var<uniform> params: Params;
 
-fn addressed(value: i32, size: i32) -> i32 {
-    if params.address == 1u { return clamp(value, 0, size - 1); }
+fn axis_address(axis: u32) -> u32 {
+    if params.address < 8u { return params.address; }
+    let packed = params.address - 8u;
+    return select(packed % 8u, packed / 8u, axis == 1u);
+}
+fn addressed(value: i32, size: i32, mode: u32) -> i32 {
+    if mode == 1u { return clamp(value, 0, size - 1); }
     var period = size;
-    if params.address == 3u { period = size * 2; }
+    if mode == 3u { period = size * 2; }
     let wrapped = ((value % period) + period) % period;
-    if params.address == 3u && wrapped >= size { return period - 1 - wrapped; }
+    if mode == 3u && wrapped >= size { return period - 1 - wrapped; }
     return wrapped;
 }
 
@@ -49,9 +54,11 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         for (var x = 0u; x < 2u; x += 1u) {
             let ix = query.x + i32(x);
             let wx = select(1.0 - query.fx, query.fx, x == 1u);
+            let mx=axis_address(0u);let my=axis_address(1u);
+            if (mx==4u && (ix<0 || ix>=i32(params.width))) || (my==4u && (iy<0 || iy>=i32(params.height))) {continue;}
             let pixel = textureLoad(source, vec2<i32>(
-                addressed(ix, i32(params.width)),
-                addressed(iy, i32(params.height))), 0);
+                addressed(ix, i32(params.width), mx),
+                addressed(iy, i32(params.height), my)), 0);
             alpha += pixel.a * wx * wy;
         }
     }
@@ -204,23 +211,18 @@ pub(crate) fn sample_height_vertices(
     let width = texture.width();
     let height = texture.height();
     let mut query_bytes = Vec::with_capacity(uvs.len() * 16);
-    let phase = |value: f64| match mapping.address {
-        crate::mesh_texture::Address::Clamp => value.clamp(0.0, 1.0),
-        crate::mesh_texture::Address::Repeat => value.rem_euclid(1.0),
-        crate::mesh_texture::Address::Mirror => value.rem_euclid(2.0),
-    };
     for uv in uvs {
         if !uv.iter().all(|value| value.is_finite()) {
             return Err(fail("INVALID_VALUE", "nonfinite displacement UV"));
         }
-        let transformed = [
-            uv[0] * mapping.scale[0] + mapping.offset[0],
-            uv[1] * mapping.scale[1] + mapping.offset[1],
-        ];
+        let transformed = mapping.transform(*uv);
         if !transformed.iter().all(|value| value.is_finite()) {
             return Err(fail("INVALID_VALUE", "nonfinite mapped displacement UV"));
         }
-        let uv = [phase(transformed[0]), phase(transformed[1])];
+        let mut uv = mapping.phase(transformed);
+        for axis in 0..2 {
+            if mapping.edge(axis)==crate::mesh_texture::Address::Transparent && !(0. ..=1.).contains(&uv[axis]) {uv[axis]=if uv[axis]<0. {-1.}else{2.};}
+        }
         let x = uv[0] * f64::from(width) - 0.5;
         let y = (1.0 - uv[1]) * f64::from(height) - 0.5;
         if !x.is_finite() || !y.is_finite() {
@@ -272,11 +274,7 @@ pub(crate) fn sample_height_vertices(
         usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
         mapped_at_creation: false,
     });
-    let address = match mapping.address {
-        crate::mesh_texture::Address::Clamp => 1,
-        crate::mesh_texture::Address::Repeat => 2,
-        crate::mesh_texture::Address::Mirror => 3,
-    };
+    let address = mapping.code() as u32;
     let params = [width, height, address, uvs.len() as u32];
     let uniform = context
         .device
@@ -442,6 +440,71 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
 }
 "#;
 
+const OPTICAL_SHADER: &str = r#"
+struct InputInfo { width: u32, height: u32, enabled: u32, pad: u32 };
+struct Params {
+  width: u32,
+  height: u32,
+  pad0: vec2<u32>,
+  fallback: vec4<f32>,
+  inputs: array<InputInfo, 4>,
+}
+@group(0) @binding(0) var roughness_map: texture_2d<f32>;
+@group(0) @binding(1) var metallic_map: texture_2d<f32>;
+@group(0) @binding(2) var occlusion_map: texture_2d<f32>;
+@group(0) @binding(3) var height_map: texture_2d<f32>;
+@group(0) @binding(4) var destination: texture_storage_2d<rgba32float, write>;
+@group(0) @binding(5) var<uniform> params: Params;
+
+fn clamp_index(value: i32, limit: u32) -> i32 {
+  return clamp(value, 0, i32(limit) - 1);
+}
+
+fn sample_map(source: texture_2d<f32>, info: InputInfo, uv: vec2<f32>) -> f32 {
+  if info.enabled == 0u { return 0.0; }
+  let x = uv.x * f32(info.width) - 0.5;
+  let y = (1.0 - uv.y) * f32(info.height) - 0.5;
+  let ix = i32(floor(x));
+  let iy = i32(floor(y));
+  let fx = x - f32(ix);
+  let fy = y - f32(iy);
+  let x0 = clamp_index(ix, info.width);
+  let x1 = clamp_index(ix + 1, info.width);
+  let y0 = clamp_index(iy, info.height);
+  let y1 = clamp_index(iy + 1, info.height);
+  let p00 = textureLoad(source, vec2<i32>(x0, y0), 0);
+  let p10 = textureLoad(source, vec2<i32>(x1, y0), 0);
+  let p01 = textureLoad(source, vec2<i32>(x0, y1), 0);
+  let p11 = textureLoad(source, vec2<i32>(x1, y1), 0);
+  let component = min(info.pad, 2u);
+  let top = p00[component] * (1.0 - fx) * (1.0 - fy) + p10[component] * fx * (1.0 - fy);
+  let bottom = p01[component] * (1.0 - fx) * fy + p11[component] * fx * fy;
+  let alpha_top = p00.a * (1.0 - fx) * (1.0 - fy) + p10.a * fx * (1.0 - fy);
+  let alpha_bottom = p01.a * (1.0 - fx) * fy + p11.a * fx * fy;
+  let alpha = alpha_top + alpha_bottom;
+  if alpha > 1.0e-8 {
+    return clamp((top + bottom) / alpha, 0.0, 1.0);
+  }
+  return 0.0;
+}
+
+@compute @workgroup_size(8, 8, 1)
+fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
+  if gid.x >= params.width || gid.y >= params.height { return; }
+  let uv = vec2<f32>(
+    (f32(gid.x) + 0.5) / f32(params.width),
+    1.0 - (f32(gid.y) + 0.5) / f32(params.height)
+  );
+  let values = vec4<f32>(
+    select(params.fallback.x, sample_map(roughness_map, params.inputs[0], uv), params.inputs[0].enabled != 0u),
+    select(params.fallback.y, sample_map(metallic_map, params.inputs[1], uv), params.inputs[1].enabled != 0u),
+    select(params.fallback.z, sample_map(occlusion_map, params.inputs[2], uv), params.inputs[2].enabled != 0u),
+    select(params.fallback.w, sample_map(height_map, params.inputs[3], uv), params.inputs[3].enabled != 0u)
+  );
+  textureStore(destination, vec2<i32>(gid.xy), values);
+}
+"#;
+
 struct Pipelines {
     context: Arc<GpuContext>,
     layout: wgpu::BindGroupLayout,
@@ -449,13 +512,16 @@ struct Pipelines {
 }
 
 static PIPELINES: OnceLock<Mutex<Option<Arc<Pipelines>>>> = OnceLock::new();
+// Preserve exact legacy numeric-map shader and compiled pipeline; new RGB
+// optical packing is independently lazy and never changes old channel math.
+static OPTICAL_PIPELINES: OnceLock<Mutex<Option<Arc<Pipelines>>>> = OnceLock::new();
 
 fn fail(code: &'static str, message: impl std::fmt::Display) -> crate::Error {
     error(code, "gpu-material-maps", &message.to_string())
 }
 
-fn pipeline(context: Arc<GpuContext>) -> Result<Arc<Pipelines>> {
-    let cache = PIPELINES.get_or_init(Default::default);
+fn pipeline(context: Arc<GpuContext>,optical:bool) -> Result<Arc<Pipelines>> {
+    let cache = (if optical{&OPTICAL_PIPELINES}else{&PIPELINES}).get_or_init(Default::default);
     let mut guard = cache
         .lock()
         .map_err(|_| fail("GPU_MATERIAL_MAP_ERROR", "pipeline cache lock poisoned"))?;
@@ -527,7 +593,7 @@ fn pipeline(context: Arc<GpuContext>) -> Result<Arc<Pipelines>> {
         .device
         .create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("GPU material-map merge shader"),
-            source: wgpu::ShaderSource::Wgsl(SHADER.into()),
+            source: wgpu::ShaderSource::Wgsl((if optical{OPTICAL_SHADER}else{SHADER}).into()),
         });
     let compute = context
         .device
@@ -555,12 +621,134 @@ fn pipeline(context: Arc<GpuContext>) -> Result<Arc<Pipelines>> {
 /// Merge Roughness, Metallic, Occlusion, and Height maps into numeric RGBA.
 /// Inputs are sampled with clamp-to-edge bilinear filtering and the same
 /// transparent-sample unpremultiplication as `mesh_texture::Texture`.
+/// Exact bounded numeric merge reuse for certified closed still relief.
+    // Weak source identities cannot be recycled while a key exists; a
+    // replacement/redecode or map edit creates a different resource.
+struct ClosedMergeEntry {
+    inputs:[Option<std::sync::Weak<GpuMeshTexture>>;4],
+    fallback:[u32;4],mips:bool,value:Arc<GpuMeshTexture>,bytes:usize,
+}
+static CLOSED_MERGES:OnceLock<Mutex<std::collections::VecDeque<ClosedMergeEntry>>>=OnceLock::new();
+/// Optional cross-draw closed numeric cache must also yield idle texture
+/// ownership under real transient admission pressure. Never drop entries
+/// still referenced by the current scene and never release queue quota here.
+pub(crate) fn evict_idle_closed_merge_cache_for_context(context:&Arc<crate::gpu_context::GpuContext>)->bool{
+    let Some(cache)=CLOSED_MERGES.get()else{return false;};
+    let Ok(mut entries)=cache.try_lock()else{return false;};
+    let mut evicted=Vec::new();let mut i=0;
+    while i<entries.len(){let e=&entries[i];
+        if e.value.device_identity()==Arc::as_ptr(context)as usize&&Arc::strong_count(&e.value)==1{evicted.push(entries.remove(i).unwrap());}else{i+=1;}
+    }
+    if evicted.is_empty(){return false;}
+    drop(entries);
+    crate::profile_capture::count("3D idle closed merged map pressure eviction entries",evicted.len()as u64);
+    crate::profile_capture::count("3D idle closed merged map pressure eviction bytes",evicted.iter().map(|e|e.bytes as u64).sum());
+    drop(evicted);true
+}
+pub(crate) fn merge_closed_cached(
+    inputs:[Option<Arc<GpuMeshTexture>>;4],fallback:[f32;4],mips:bool,cancelled:&dyn Fn()->bool
+)->Result<Arc<GpuMeshTexture>>{
+    if cancelled(){return Err(fail("CANCELLED","closed material map cancelled"))}
+    const MAX_BYTES:usize=32*1024*1024;
+    let keys=inputs.each_ref().map(|v|v.as_ref().map(Arc::downgrade));
+    let bits=fallback.map(f32::to_bits);
+    let cache=CLOSED_MERGES.get_or_init(Default::default);
+    if let Ok(mut c)=cache.lock(){
+        c.retain(|e|e.inputs.iter().flatten().all(|w|w.strong_count()>0));
+        if let Some(i)=c.iter().position(|e|e.fallback==bits&&e.mips==mips&&e.inputs.iter().zip(&keys).all(|(a,b)|match(a,b){
+            (Some(a),Some(b))=>std::sync::Weak::ptr_eq(a,b),(None,None)=>true,_=>false
+        })){
+            let e=c.remove(i).unwrap();let v=e.value.clone();c.push_back(e);
+            crate::profile_capture::count("3D closed height numeric map cache hit",1);
+            return Ok(v);
+        }
+    }
+    crate::profile_capture::count("3D closed height numeric map cache miss",1);
+    let value=merge(inputs,fallback,mips,cancelled)?;
+    let bytes=value.atlas_texel_count().saturating_mul(16);
+    if bytes<=MAX_BYTES&&!cancelled(){
+        if let Ok(mut c)=cache.lock(){
+            while !c.is_empty()&&(c.len()>=8||c.iter().map(|e|e.bytes).sum::<usize>().saturating_add(bytes)>MAX_BYTES){c.pop_front();}
+            c.push_back(ClosedMergeEntry{inputs:keys,fallback:bits,mips,value:value.clone(),bytes});
+            crate::profile_capture::count("3D closed height merged cache retained bytes",c.iter().map(|e|e.bytes).sum::<usize>() as u64);
+        }
+    }
+    Ok(value)
+}
+
+/// Draw-pass-local exact reuse of already evaluated numeric inputs. Weak
+/// pointer identities never recycle while this request exists; the full
+/// tuple and fallback bits distinguish genuine different maps/settings.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+enum SceneMergeRoute { Numeric, ClosedNumeric, Optical }
+#[derive(Default)]
+pub(crate) struct SceneMergeCache{
+    entries:std::collections::VecDeque<(SceneMergeRoute,ClosedMergeEntry)>,
+    bytes:usize,
+}
+impl SceneMergeCache{
+    pub(crate) fn merge(&mut self,inputs:[Option<Arc<GpuMeshTexture>>;4],fallback:[f32;4],mips:bool,closed:bool,cancelled:&dyn Fn()->bool)->Result<Arc<GpuMeshTexture>>{
+        self.merge_route(inputs,fallback,mips,if closed{SceneMergeRoute::ClosedNumeric}else{SceneMergeRoute::Numeric},cancelled)
+    }
+    pub(crate) fn merge_optical(&mut self,tint:Option<Arc<GpuMeshTexture>>,strength:Option<Arc<GpuMeshTexture>>,mips:bool,cancelled:&dyn Fn()->bool)->Result<Arc<GpuMeshTexture>>{
+        // A color/tint and a raw/strength source with the same path are
+        // different interpretations/resources. Preserve the exact existing
+        // optical predicate before any cached value can be returned.
+        if tint.as_ref().is_some_and(|t|t.interpretation()!=Interpretation::Color)||strength.as_ref().is_some_and(|t|t.interpretation()!=Interpretation::NumericData){return Err(fail("INVALID_VALUE","Subsurface tint requires color and strength requires numeric input"));}
+        self.merge_route([tint.clone(),tint.clone(),tint,strength],[1.;4],mips,SceneMergeRoute::Optical,cancelled)
+    }
+    fn merge_route(&mut self,inputs:[Option<Arc<GpuMeshTexture>>;4],fallback:[f32;4],mips:bool,route:SceneMergeRoute,cancelled:&dyn Fn()->bool)->Result<Arc<GpuMeshTexture>>{
+        if cancelled(){return Err(fail("CANCELLED","scene material map cancelled"))}
+        let keys=inputs.each_ref().map(|v|v.as_ref().map(Arc::downgrade));
+        let bits=fallback.map(f32::to_bits);
+        if let Some(i)=self.entries.iter().position(|(cached_route,e)|*cached_route==route&&e.fallback==bits&&e.mips==mips&&e.inputs.iter().zip(&keys).all(|(a,b)|match(a,b){
+            (Some(a),Some(b))=>std::sync::Weak::ptr_eq(a,b),(None,None)=>true,_=>false
+        })){
+            let e=self.entries.remove(i).unwrap();let v=e.1.value.clone();self.entries.push_back(e);
+            crate::profile_capture::count(if route==SceneMergeRoute::Optical{"3D draw exact merged optical map reuse"}else{"3D draw exact merged numeric map reuse"},1);
+            return Ok(v)
+        }
+        // The closed path is the same numeric merge with its existing
+        // additional cache. Preserve that route on a miss.
+        let value=match route{
+            SceneMergeRoute::ClosedNumeric=>merge_closed_cached(inputs,fallback,mips,cancelled)?,
+            SceneMergeRoute::Numeric=>merge(inputs,fallback,mips,cancelled)?,
+            SceneMergeRoute::Optical=>merge_subsurface(inputs[0].clone(),inputs[3].clone(),mips,cancelled)?,
+        };
+        let bytes=value.atlas_texel_count().saturating_mul(16);
+        const MAX_BYTES:usize=128*1024*1024;
+        if bytes<=MAX_BYTES&&!cancelled()&&!crate::gpu_scene::staged_atlas_active(){
+            while self.entries.len()>=32||self.bytes.saturating_add(bytes)>MAX_BYTES{
+                if let Some(e)=self.entries.pop_front(){self.bytes-=e.1.bytes;}else{break;}
+            }
+            self.entries.push_back((route,ClosedMergeEntry{inputs:keys,fallback:bits,mips,value:value.clone(),bytes}));
+            self.bytes+=bytes;
+        }
+        Ok(value)
+    }
+}
+
 pub fn merge(
     inputs: [Option<Arc<GpuMeshTexture>>; 4],
     fallback: [f32; 4],
     with_mips: bool,
     cancelled: &dyn Fn() -> bool,
-) -> Result<Arc<GpuMeshTexture>> {
+ ) -> Result<Arc<GpuMeshTexture>> {
+    merge_channels(inputs,fallback,[0;4],false,with_mips,cancelled)
+}
+/// Separate optical map pack, never modifies the existing data atlas semantics.
+/// RGB are linear scatter-albedo multipliers; A is a grayscale weight multiplier.
+pub(crate) fn merge_subsurface(
+    tint:Option<Arc<GpuMeshTexture>>,strength:Option<Arc<GpuMeshTexture>>,
+    with_mips:bool,cancelled:&dyn Fn()->bool,
+)->Result<Arc<GpuMeshTexture>>{
+    if tint.as_ref().is_some_and(|t|t.interpretation()!=Interpretation::Color)||strength.as_ref().is_some_and(|t|t.interpretation()!=Interpretation::NumericData){return Err(fail("INVALID_VALUE","Subsurface tint requires color and strength requires numeric input"));}
+    merge_channels([tint.clone(),tint.clone(),tint,strength],[1.;4],[0,1,2,0],true,with_mips,cancelled)
+}
+fn merge_channels(
+    inputs:[Option<Arc<GpuMeshTexture>>;4],fallback:[f32;4],components:[u32;4],allow_color:bool,
+    with_mips:bool,cancelled:&dyn Fn()->bool,
+)->Result<Arc<GpuMeshTexture>>{
     if fallback.iter().any(|value| !value.is_finite()) {
         return Err(fail(
             "INVALID_VALUE",
@@ -571,7 +759,7 @@ pub fn merge(
     if active.is_empty() {
         return Err(fail("INVALID_VALUE", "at least one data map is required"));
     }
-    if active
+    if !allow_color && active
         .iter()
         .any(|texture| texture.interpretation() != Interpretation::NumericData)
     {
@@ -616,7 +804,7 @@ pub fn merge(
     if cancelled() {
         return Err(fail("CANCELLED", "material-map merge was cancelled"));
     }
-    let pipelines = pipeline(context.clone())?;
+    let pipelines = pipeline(context.clone(),allow_color)?;
     let reservation = gpu_mesh_textures::reserve_generated_texture(
         &context,
         width,
@@ -653,7 +841,7 @@ pub fn merge(
     let mut infos = [[0u32; 4]; 4];
     for (index, input) in inputs.iter().enumerate() {
         if let Some(input) = input {
-            infos[index] = [input.width(), input.height(), 1, 0];
+            infos[index] = [input.width(), input.height(), 1, components[index]];
         }
         uniform_bytes.extend(infos[index].into_iter().flat_map(u32::to_le_bytes));
     }
@@ -743,6 +931,11 @@ pub fn merge(
     }
     let submission = context.queue.submit([encoder.finish()]);
     output.track_transient_submission(&submission);
+    if crate::gpu_scene::staged_atlas_active()&&inputs.iter().flatten().all(|t|t.stable_atlas_identity().is_some()){
+        let identities=inputs.each_ref().map(|t|t.as_ref().and_then(|t|t.stable_atlas_identity()));
+        let key=serde_json::to_vec(&(identities,fallback.map(f32::to_bits),components,allow_color,with_mips)).expect("bounded native merge identity");
+        output.note_stable_atlas_identity("native-f32-channel-merge",&key);
+    }
     Ok(Arc::new(output))
 }
 
@@ -804,38 +997,33 @@ mod tests {
         uv: [f64; 2],
         mapping: &crate::mesh_texture::Mapping,
     ) -> f32 {
-        let phase = |value: f64| match mapping.address {
-            crate::mesh_texture::Address::Clamp => value.clamp(0.0, 1.0),
-            crate::mesh_texture::Address::Repeat => value.rem_euclid(1.0),
-            crate::mesh_texture::Address::Mirror => value.rem_euclid(2.0),
-        };
-        let uv = [
-            phase(uv[0] * mapping.scale[0] + mapping.offset[0]),
-            phase(uv[1] * mapping.scale[1] + mapping.offset[1]),
-        ];
+        if !mapping.covered(uv) {return 0.;}
+        let uv = mapping.phase(mapping.transform(uv));
         let x = uv[0] * width as f64 - 0.5;
         let y = (1.0 - uv[1]) * height as f64 - 0.5;
         let ix = x.floor() as i64;
         let iy = y.floor() as i64;
         let fx = (x - ix as f64) as f32;
         let fy = (y - iy as f64) as f32;
-        let index = |value: i64, size: usize| match mapping.address {
-            crate::mesh_texture::Address::Clamp => value.clamp(0, size as i64 - 1) as usize,
-            crate::mesh_texture::Address::Repeat => value.rem_euclid(size as i64) as usize,
+        let index = |value: i64, size: usize, axis: usize| match mapping.edge(axis) {
+            crate::mesh_texture::Address::Clamp => Some(value.clamp(0, size as i64 - 1) as usize),
+            crate::mesh_texture::Address::Repeat => Some(value.rem_euclid(size as i64) as usize),
+            crate::mesh_texture::Address::Transparent => (0..size as i64).contains(&value).then_some(value as usize),
             crate::mesh_texture::Address::Mirror => {
                 let period = size as i64 * 2;
                 let value = value.rem_euclid(period);
-                if value < size as i64 {
+                Some(if value < size as i64 {
                     value as usize
                 } else {
                     (period - 1 - value) as usize
-                }
+                })
             }
         };
         let mut alpha = 0.0f32;
         for (j, wy) in [(iy, 1.0 - fy), (iy + 1, fy)] {
             for (i, wx) in [(ix, 1.0 - fx), (ix + 1, fx)] {
-                alpha += pixels[index(j, height) * width + index(i, width)][3] * wx * wy;
+                let (Some(y),Some(x))=(index(j,height,1),index(i,width,0)) else{continue;};
+                alpha += pixels[y * width + x][3] * wx * wy;
             }
         }
         alpha
@@ -916,9 +1104,12 @@ mod tests {
             crate::mesh_texture::Address::Mirror,
         ] {
             let mapping = crate::mesh_texture::Mapping {
+            projection: Default::default(),
                 address,
+                axis_address: Some([address,crate::mesh_texture::Address::Repeat]),
                 scale: [1.7, -0.8],
                 offset: [0.23, 0.31],
+                rotation_degrees: 37.,
             };
             let actual = sample_height_vertices(&source, &mapping, &uvs, &|| false).unwrap();
             assert_eq!(take_height_query_sample_count(), uvs.len() as u64);

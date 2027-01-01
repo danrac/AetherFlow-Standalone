@@ -58,6 +58,7 @@ The source tree includes sample projects; start with [the effects and camera sou
 | Current local changes and test evidence | [Implementation handoff](docs/NEXT-VERSION-HANDOFF.md) |
 | 0.21.0 alpha source snapshot notes | [0.21.0 notes](docs/releases/v0.21.0.md) |
 | Script protocol | [Protocol](PROTOCOL.md) |
+| Native agent architecture, implementation plan and current milestone | Source audit (internal report not distributed) · Progress (internal report not distributed) |
 | Schema contract and historical additions | [Contract](CONTRACT.md) |
 | Dependency inventory | [Dependencies](DEPENDENCIES.md) |
 | Contribution process | [Contributing](CONTRIBUTING.md) |

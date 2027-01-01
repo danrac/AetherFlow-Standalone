@@ -16,6 +16,15 @@ PINS = {
     'models/wan2.1-vace-1.3b-pilot/vae/split_files/vae/wan_2.1_vae.safetensors': '2fc39d31359a4b0a64f55876d8ff7fa8d780956ae2cb13463b0223e15148976b',
 }
 SHAPES = {(128, 128): 65, (416, 240): 65, (640, 368): 49, (832, 480): 33}
+def frame_limit(width, height):
+    if (type(width) is not int or type(height) is not int
+            or not 128 <= width <= 832 or not 128 <= height <= 832
+            or width % 16 or height % 16 or width * height > 832 * 480):
+        return None
+    pixels = width * height
+    return 65 if pixels <= 416 * 240 else 49 if pixels <= 640 * 368 else 33
+
+
 STEPS = 30
 TIMEOUT_SECONDS = 89 * 60
 NEGATIVE = 'abstract, blurry, distorted, oversaturated, neon colors, cartoon, painting, text, watermark, flicker, camera movement'
@@ -33,8 +42,9 @@ def validate_request(request):
     if not isinstance(prompt, str) or not prompt.strip() or len(prompt.encode()) > 4096:
         raise ValueError('Enter a WAN prompt (up to 4096 UTF-8 bytes)')
     width, height = request.get('width'), request.get('height')
-    if type(width) is not int or type(height) is not int or (width, height) not in SHAPES:
-        raise ValueError('Choose 416×240, 640×368 or 832×480; legacy 128×128 remains readable')
+    maximum_frames = frame_limit(width, height)
+    if maximum_frames is None:
+        raise ValueError('WAN dimensions must be 128–832 pixels per side, multiples of 16, at most 399,360 pixels')
     seed = request.get('seed')
     if type(seed) is not int or not 0 <= seed <= 4294967295:
         raise ValueError('Invalid WAN seed')
@@ -42,7 +52,7 @@ def validate_request(request):
     if not isinstance(video, dict) or set(video) != {'frames', 'fps'}:
         raise ValueError('Missing WAN clip settings')
     frames, fps = video['frames'], video['fps']
-    if type(frames) is not int or frames < 9 or frames > SHAPES[(width, height)] or (frames - 1) % 4:
+    if type(frames) is not int or frames < 9 or frames > maximum_frames or (frames - 1) % 4:
         raise ValueError('Choose a supported video length for this resolution')
     if type(fps) is not int or fps not in (12, 24):
         raise ValueError('Choose 12 or 24 fps')

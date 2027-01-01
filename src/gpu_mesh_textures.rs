@@ -34,9 +34,18 @@ pub struct GpuMeshTexture {
     mip_count: u32,
     interpretation: Interpretation,
     transient: Option<Mutex<gpu_context::TransientReservation>>,
+    // Only certified immutable producer inputs may set this content witness.
+    stable_atlas_identity: OnceLock<[u8;32]>,
 }
 
 impl GpuMeshTexture {
+    pub(crate) fn stable_atlas_identity(&self)->Option<[u8;32]>{self.stable_atlas_identity.get().copied()}
+    pub(crate) fn note_stable_atlas_identity(&self,domain:&str,key:&[u8]){
+        // Exact producer key, dimensions, interpretation and mip policy; no
+        // view mapping or per-draw strength belongs to immutable storage.
+        let bytes=serde_json::to_vec(&("afs-stage-atlas-v1",domain,key,self.width,self.height,self.mip_count,self.interpretation as u8)).expect("bounded immutable atlas key");
+        let _=self.stable_atlas_identity.set(crate::particle_bake::sha256(&bytes));
+    }
     pub fn width(&self) -> u32 {
         self.width
     }
@@ -107,6 +116,12 @@ impl GpuMeshTexture {
         destination: &wgpu::Buffer,
         destination_word_offset: usize,
     ) -> Result<()> {
+        self.encode_atlas_copy_pages_at_word_offset(encoder,destination,None,destination_word_offset)
+    }
+    pub(crate) fn encode_atlas_copy_paged(&self,encoder:&mut wgpu::CommandEncoder,head:&wgpu::Buffer,tail:&wgpu::Buffer,offset:usize)->Result<()>{
+        self.encode_atlas_copy_pages_at_word_offset(encoder,head,Some(tail),offset.checked_mul(4).ok_or_else(||fail("paged atlas word offset overflow"))?)
+    }
+    fn encode_atlas_copy_pages_at_word_offset(&self,encoder:&mut wgpu::CommandEncoder,destination:&wgpu::Buffer,tail:Option<&wgpu::Buffer>,destination_word_offset:usize)->Result<()> {
         let word_count = self.atlas_texel_count().checked_mul(4).ok_or_else(|| {
             error(
                 "LIMIT_EXCEEDED",
@@ -130,8 +145,10 @@ impl GpuMeshTexture {
                 "byte offset overflow",
             )
         })?;
-        if end_byte > destination.size()
-            || destination.size() > self.context.device.limits().max_storage_buffer_binding_size
+        let limit=self.context.device.limits().max_storage_buffer_binding_size.min(self.context.device.limits().max_buffer_size);
+        if end_byte > destination.size().checked_add(tail.map_or(0,|b|b.size())).unwrap_or(0)
+            || destination.size()>limit || tail.is_some_and(|b|b.size()>limit)
+            || tail.is_some_and(|b|destination.size()%16!=0||b.size()%16!=0)
         {
             return Err(error(
                 "LIMIT_EXCEEDED",
@@ -143,6 +160,15 @@ impl GpuMeshTexture {
         let runtime = runtime_guard
             .as_mut()
             .ok_or_else(|| fail("pipeline unavailable"))?;
+        // Separate exact copy shader/pipeline only when a real second page exists.
+        // The original single-page shader and layout stay byte-for-byte.
+        if tail.is_some()&&runtime.paged_copy.is_none(){
+            let scope=self.context.device.push_error_scope(wgpu::ErrorFilter::Validation);
+            let module=self.context.device.create_shader_module(wgpu::ShaderModuleDescriptor{label:Some("Exact two-page native atlas copy"),source:wgpu::ShaderSource::Wgsl(PAGED_ATLAS_COPY_WGSL.into())});
+            let pipeline=self.context.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor{label:Some("Exact two-page native atlas copy"),layout:None,module:&module,entry_point:Some("main"),compilation_options:Default::default(),cache:None});
+            if let Some(e)=pollster::block_on(scope.pop()){return Err(fail(e));}
+            runtime.paged_copy=Some(pipeline);
+        }
         let mut source_width = self.width;
         let mut source_height = self.height;
         let mut base_word = u32::try_from(destination_word_offset)
@@ -171,32 +197,20 @@ impl GpuMeshTexture {
                             .collect::<Vec<_>>(),
                         usage: wgpu::BufferUsages::UNIFORM,
                     });
-            let bind_group = self
-                .context
-                .device
-                .create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("Mesh texture atlas copy bindings"),
-                    layout: &runtime.copy_layout,
-                    entries: &[
-                        wgpu::BindGroupEntry {
-                            binding: 0,
-                            resource: wgpu::BindingResource::TextureView(&view),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 1,
-                            resource: destination.as_entire_binding(),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 2,
-                            resource: uniform.as_entire_binding(),
-                        },
-                    ],
-                });
+            let pipeline=if tail.is_some(){runtime.paged_copy.as_ref().unwrap()}else{&runtime.copy_pipeline};
+            let layout=if tail.is_some(){pipeline.get_bind_group_layout(0)}else{runtime.copy_layout.clone()};
+            let mut entries=vec![
+                wgpu::BindGroupEntry{binding:0,resource:wgpu::BindingResource::TextureView(&view)},
+                wgpu::BindGroupEntry{binding:1,resource:destination.as_entire_binding()},
+                wgpu::BindGroupEntry{binding:2,resource:uniform.as_entire_binding()},
+            ];
+            if let Some(tail)=tail{entries.push(wgpu::BindGroupEntry{binding:3,resource:tail.as_entire_binding()});}
+            let bind_group=self.context.device.create_bind_group(&wgpu::BindGroupDescriptor{label:Some("Mesh texture atlas copy bindings"),layout:&layout,entries:&entries});
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("Pack mesh texture mip into scene atlas"),
                 timestamp_writes: None,
             });
-            pass.set_pipeline(&runtime.copy_pipeline);
+            pass.set_pipeline(pipeline);
             pass.set_bind_group(0, &bind_group, &[]);
             pass.dispatch_workgroups(source_width.div_ceil(8), source_height.div_ceil(8), 1);
             let level_words = source_width
@@ -234,8 +248,61 @@ impl GpuMeshTexture {
         }))
     }
 
+    /// Exact all-opaque predicate for rendered color inputs. The image remains
+    /// resident; only a 4-byte failure flag crosses back to the host.
+    pub(crate) fn opaque_alpha(&self,cancelled:&dyn Fn()->bool)->Result<bool>{
+        struct Pipeline{device:usize,layout:wgpu::BindGroupLayout,pipeline:wgpu::ComputePipeline}
+        static PIPELINE:OnceLock<Mutex<Option<Arc<Pipeline>>>>=OnceLock::new();
+        const SHADER:&str=r#"
+@group(0) @binding(0) var source:texture_2d<f32>;
+@group(0) @binding(1) var<storage,read_write> invalid:atomic<u32>;
+var<workgroup> group_invalid:atomic<u32>;
+@compute @workgroup_size(8,8)
+fn main(@builtin(global_invocation_id) p:vec3<u32>, @builtin(local_invocation_index) i:u32){
+    if i==0u {atomicStore(&group_invalid,0u);}
+    workgroupBarrier();
+    if all(p.xy < textureDimensions(source)) {
+        if textureLoad(source,vec2<i32>(p.xy),0).a != 1.0 {atomicOr(&group_invalid,1u);}
+    }
+    workgroupBarrier();
+    if i==0u && atomicLoad(&group_invalid)!=0u {atomicOr(&invalid,1u);}
+}
+"#;
+        let context=&self.context;
+        if cancelled(){return Err(error("CANCELLED","opaque-alpha","Opacity proof cancelled"));}
+        context.ensure_healthy().map_err(fail)?;
+        let pipeline={let mut cache=PIPELINE.get_or_init(Default::default).lock().map_err(fail)?;
+            if let Some(p)=cache.as_ref().filter(|p|p.device==self.device_identity()){p.clone()}else{
+                let _lock=context.pipeline_lock.lock().map_err(fail)?;
+                let scope=context.device.push_error_scope(wgpu::ErrorFilter::Validation);
+                let layout=context.device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor{label:Some("Opacity proof layout"),entries:&[
+                    wgpu::BindGroupLayoutEntry{binding:0,visibility:wgpu::ShaderStages::COMPUTE,ty:wgpu::BindingType::Texture{sample_type:wgpu::TextureSampleType::Float{filterable:false},view_dimension:wgpu::TextureViewDimension::D2,multisampled:false},count:None},
+                    wgpu::BindGroupLayoutEntry{binding:1,visibility:wgpu::ShaderStages::COMPUTE,ty:wgpu::BindingType::Buffer{ty:wgpu::BufferBindingType::Storage{read_only:false},has_dynamic_offset:false,min_binding_size:wgpu::BufferSize::new(4)},count:None},
+                ]});
+                let pl=context.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor{label:Some("Opacity proof pipeline layout"),bind_group_layouts:&[Some(&layout)],immediate_size:0});
+                let module=context.device.create_shader_module(wgpu::ShaderModuleDescriptor{label:Some("Exact opacity proof"),source:wgpu::ShaderSource::Wgsl(SHADER.into())});
+                let pipeline=context.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor{label:Some("Exact opacity proof"),layout:Some(&pl),module:&module,entry_point:Some("main"),compilation_options:Default::default(),cache:None});
+                if let Some(e)=pollster::block_on(scope.pop()){return Err(fail(e));}
+                let p=Arc::new(Pipeline{device:self.device_identity(),layout,pipeline});*cache=Some(p.clone());p
+            }
+        };
+        let flag=context.device.create_buffer_init(&wgpu::util::BufferInitDescriptor{label:Some("Opacity proof output"),contents:&[0u8;4],usage:wgpu::BufferUsages::STORAGE|wgpu::BufferUsages::COPY_SRC});
+        let staging=context.device.create_buffer(&wgpu::BufferDescriptor{label:Some("Opacity proof readback"),size:4,usage:wgpu::BufferUsages::MAP_READ|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
+        let view=self.texture.create_view(&wgpu::TextureViewDescriptor{mip_level_count:Some(1),..Default::default()});
+        let bind=context.device.create_bind_group(&wgpu::BindGroupDescriptor{label:Some("Opacity proof input"),layout:&pipeline.layout,entries:&[wgpu::BindGroupEntry{binding:0,resource:wgpu::BindingResource::TextureView(&view)},wgpu::BindGroupEntry{binding:1,resource:flag.as_entire_binding()}]});
+        let mut encoder=context.device.create_command_encoder(&Default::default());{
+            let mut pass=encoder.begin_compute_pass(&wgpu::ComputePassDescriptor{label:Some("Opacity proof"),timestamp_writes:None});pass.set_pipeline(&pipeline.pipeline);pass.set_bind_group(0,&bind,&[]);pass.dispatch_workgroups(self.width.div_ceil(8),self.height.div_ceil(8),1);
+        }
+        encoder.copy_buffer_to_buffer(&flag,0,&staging,0,4);let submit=context.queue.submit([encoder.finish()]);self.track_transient_submission(&submit);
+        let (tx,rx)=std::sync::mpsc::channel();staging.slice(..).map_async(wgpu::MapMode::Read,move|r|{let _=tx.send(r);});
+        context.device.poll(wgpu::PollType::Wait{submission_index:Some(submit),timeout:Some(std::time::Duration::from_secs(30))}).map_err(fail)?;
+        rx.recv_timeout(std::time::Duration::from_secs(2)).map_err(fail)?.map_err(fail)?;
+        let data=staging.slice(..).get_mapped_range().map_err(fail)?;let opaque=data[..4]==[0u8;4];drop(data);staging.unmap();
+        if cancelled(){return Err(error("CANCELLED","opaque-alpha","Opacity proof cancelled"));}Ok(opaque)
+    }
+
     /// Explicit test/debug boundary. Production scene sampling stays device-resident.
-    #[cfg(test)]
+    #[cfg(any(test,afs_atlas_qualification))]
     pub(crate) fn readback_level(&self, level: u32) -> Result<Vec<[f32; 4]>> {
         if level >= self.mip_count {
             return Err(error(
@@ -313,10 +380,11 @@ impl GpuMeshTexture {
     }
 }
 
-const SOURCE_WGSL: &str = r#"
+const SOURCE_WGSL: &str = concat!(include_str!("source_color.wgsl"), r#"
 struct Params {
     source: vec4<u32>, // width, height, channels, bits per sample
     flags: vec4<u32>,  // sRGB, interpretation (0 color / 1 data), pad, pad
+    profile: ProfileParams,
 }
 
 fn normalized_u8(value: u32) -> f32 {
@@ -388,7 +456,11 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
             b = 0.0;
         }
     }
-    if (params.flags.y == 0u && params.flags.x != 0u) {
+    if (params.flags.y == 0u && (params.flags.x & 2u) != 0u) {
+        let rgb = profile_to_working(vec3<f32>(r,g,b), params.profile);
+        if !profile_finite(rgb) { atomicOr(&validation, 1u); textureStore(output_image,vec2<i32>(gid.xy),vec4<f32>(0.0)); return; }
+        r=rgb.x; g=rgb.y; b=rgb.z;
+    } else if (params.flags.y == 0u && (params.flags.x & 1u) != 0u) {
         r = linearize(r);
         g = linearize(g);
         b = linearize(b);
@@ -402,7 +474,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     textureStore(output_image, vec2<i32>(gid.xy), vec4<f32>(r, g, b, a));
 }
-"#;
+"#);
 
 const MIP_WGSL: &str = r#"
 struct Params {
@@ -433,6 +505,28 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
 }
 "#;
 
+const PAGED_ATLAS_COPY_WGSL:&str=r#"
+struct Params { dimensions:vec4<u32>, }
+@group(0) @binding(0) var source_image:texture_2d<f32>;
+@group(0) @binding(1) var<storage,read_write> atlas_words:array<u32>;
+@group(0) @binding(2) var<uniform> params:Params;
+@group(0) @binding(3) var<storage,read_write> atlas_tail:array<u32>;
+@compute @workgroup_size(8,8,1)
+fn main(@builtin(global_invocation_id) gid:vec3<u32>){
+    if gid.x>=params.dimensions.x||gid.y>=params.dimensions.y{return;}
+    let word=params.dimensions.z+(gid.y*params.dimensions.x+gid.x)*4u;
+    let boundary=arrayLength(&atlas_words);
+    let rgba=bitcast<vec4<u32>>(textureLoad(source_image,vec2<i32>(gid.xy),0));
+    // The host checks this total range before dispatch. Each page contains
+    // whole vec4 entries, so a pixel can never straddle pages.
+    if word<boundary{
+        atlas_words[word]=rgba.r;atlas_words[word+1u]=rgba.g;atlas_words[word+2u]=rgba.b;atlas_words[word+3u]=rgba.a;
+    }else{
+        let at=word-boundary;
+        atlas_tail[at]=rgba.r;atlas_tail[at+1u]=rgba.g;atlas_tail[at+2u]=rgba.b;atlas_tail[at+3u]=rgba.a;
+    }
+}"#;
+
 const ATLAS_COPY_WGSL: &str = r#"
 struct Params {
     dimensions: vec4<u32>, // width, height, base texel, pad
@@ -460,6 +554,7 @@ struct Runtime {
     mip_pipeline: wgpu::ComputePipeline,
     mip_layout: wgpu::BindGroupLayout,
     copy_pipeline: wgpu::ComputePipeline,
+    paged_copy:Option<wgpu::ComputePipeline>,
     copy_layout: wgpu::BindGroupLayout,
 }
 
@@ -574,7 +669,7 @@ fn runtime(context: Arc<GpuContext>) -> Result<std::sync::MutexGuard<'static, Op
                 ty: wgpu::BindingType::Buffer {
                     ty: wgpu::BufferBindingType::Uniform,
                     has_dynamic_offset: false,
-                    min_binding_size: wgpu::BufferSize::new(32),
+                    min_binding_size: wgpu::BufferSize::new(176),
                 },
                 count: None,
             },
@@ -682,6 +777,7 @@ fn runtime(context: Arc<GpuContext>) -> Result<std::sync::MutexGuard<'static, Op
             mip_pipeline,
             mip_layout,
             copy_pipeline,
+            paged_copy:None,
             copy_layout,
         });
     }
@@ -880,6 +976,7 @@ pub(crate) fn wrap_generated_texture_reserved_levels(
         mip_count,
         interpretation,
         transient: reservation.map(Mutex::new),
+        stable_atlas_identity: OnceLock::new(),
     })
 }
 
@@ -965,6 +1062,102 @@ pub(crate) fn copy_frame_to_mesh_texture(
     Ok(Arc::new(wrapped))
 }
 
+// Ordinary decoded sources retain the existing separate cache policy.
+// A pressure stage adopts all extant untracked physical resources into
+// the actual shared reservation ledger before allocating its new atlas.
+// Weak raw-texture identity, not wrapper/cache ownership, is authoritative.
+struct OldDecodedResource {
+    device:usize,
+    texture:std::sync::Weak<wgpu::Texture>,
+    bytes:u64,
+    upload_scratch_bytes:u64,
+    upload_complete:Arc<std::sync::atomic::AtomicBool>,
+}
+type OldDecodedResources=Vec<OldDecodedResource>;
+static OLD_DECODED:OnceLock<Mutex<OldDecodedResources>>=OnceLock::new();
+static DECODE_TRANSITION:Mutex<()>=Mutex::new(());
+#[cfg(any(test,afs_decoded_adoption_qualification))]
+type OldUploadPause=(std::sync::mpsc::SyncSender<()>,std::sync::mpsc::Receiver<()>);
+#[cfg(any(test,afs_decoded_adoption_qualification))]
+static OLD_UPLOAD_PAUSE:Mutex<Option<OldUploadPause>>=Mutex::new(None);
+#[cfg(any(test,afs_decoded_adoption_qualification))]
+fn pause_registered_old_upload_for_test(){
+    if let Some((ready,resume))=OLD_UPLOAD_PAUSE.lock().unwrap().take(){
+        ready.send(()).unwrap();resume.recv_timeout(std::time::Duration::from_secs(10)).unwrap();
+    }
+}
+
+// Declare this before temporary GPU resources; its Drop is last. Mark
+// complete only after a real upload fence and all local handles unwind.
+struct OldDecodeUploadLife {
+    complete:Arc<std::sync::atomic::AtomicBool>,
+    drained:bool,
+}
+impl Drop for OldDecodeUploadLife{
+    fn drop(&mut self){if self.drained{self.complete.store(true,Ordering::Release);}}
+}
+// Hold precise raw identities for the entire staged residency. Release
+// only through the normal shared queue-completion budget callback.
+pub(crate) struct PressureDecodedAdoption {
+    _textures:Vec<Arc<wgpu::Texture>>,
+    _reservation:Option<gpu_context::TransientReservation>,
+}
+pub(crate) fn prepare_pressure_stage_static_sources(context:&Arc<GpuContext>)->Result<PressureDecodedAdoption>{
+    let transition=DECODE_TRANSITION.lock().map_err(fail)?;
+    let device=Arc::as_ptr(context)as usize;
+    if let Some(cache)=CACHE.get(){
+        let mut entries=cache.lock().map_err(fail)?;
+        // Retire only unused cache references. External readers remain
+        // alive and are genuinely charged, never forced out of existence.
+        let mut removed=Vec::new();let mut i=0;
+        while i<entries.len(){
+            if entries[i].1.device_identity()==device&&Arc::strong_count(&entries[i].1)==1{removed.push(entries.remove(i));}else{i+=1;}
+        }
+        if !removed.is_empty(){CACHE_GENERATION.fetch_add(1,Ordering::SeqCst);}
+        drop(entries);drop(removed);
+    }
+    let mut registry=OLD_DECODED.get_or_init(Default::default).lock().map_err(fail)?;
+    registry.retain(|r|r.texture.strong_count()>0);
+    let mut identities=std::collections::BTreeSet::new();
+    let mut textures=Vec::new();let mut texture_bytes=0u64;let mut scratch_bytes=0u64;
+    for record in registry.iter().filter(|r|r.device==device){
+        let Some(texture)=record.texture.upgrade()else{continue};
+        if !identities.insert(Arc::as_ptr(&texture)as usize){continue}
+        texture_bytes=texture_bytes.checked_add(record.bytes).ok_or_else(||fail("old decoded texture byte sum overflow"))?;
+        // Conversion may be between allocation and queue submit. Its
+        // scratch must be charged until a real fence AND handle retirement.
+        if !record.upload_complete.load(Ordering::Acquire){
+            scratch_bytes=scratch_bytes.checked_add(record.upload_scratch_bytes).ok_or_else(||fail("old decoded upload scratch byte sum overflow"))?;
+        }
+        textures.push(texture);
+    }
+    let total=texture_bytes.checked_add(scratch_bytes).ok_or_else(||fail("old decoded adoption byte sum overflow"))?;
+    drop(registry);
+    // STAGING_ACTIVE remains true. The transition lock has snapshotted
+    // every old allocation; any later allocation is natively reserved.
+    drop(transition);
+    let reservation=if total>0{
+        let mut r=context.reserve_transient(total,"pressure adopted prior decoded sources")?;
+        r.track_existing_queue_work();
+        Some(r)
+    }else{None};
+    crate::profile_capture::count("3D staged adopted prior decoded texture bytes",texture_bytes);
+    crate::profile_capture::count("3D staged adopted prior decoded upload scratch bytes",scratch_bytes);
+    Ok(PressureDecodedAdoption{_textures:textures,_reservation:reservation})
+}
+pub(crate) fn evict_idle_pressure_decoded_cache(context:&Arc<GpuContext>)->bool{
+    if !crate::gpu_scene::staged_atlas_active(){return false;}
+    let Some(cache)=CACHE.get()else{return false;};
+    let Ok(mut entries)=cache.try_lock()else{return false;};let mut removed=Vec::new();let mut i=0;
+    while i<entries.len(){
+        let t=&entries[i].1;
+        if t.device_identity()==Arc::as_ptr(context)as usize&&t.transient.is_some()&&Arc::strong_count(t)==1{removed.push(entries.remove(i));}else{i+=1;}
+    }
+    if removed.is_empty(){return false;}
+    CACHE_GENERATION.fetch_add(1,Ordering::SeqCst);drop(entries);
+    crate::profile_capture::count("3D staged decoded pressure cache reclaimed bytes",removed.iter().map(|e|e.2).sum());
+    drop(removed);true
+}
 pub fn upload_decoded(
     decoded: &DecodedRaster,
     interpretation: Interpretation,
@@ -1045,6 +1238,12 @@ pub fn upload_decoded(
             "aligned source exceeds GPU storage limit",
         ));
     }
+    let transition=DECODE_TRANSITION.lock().map_err(fail)?;
+    let tracked=crate::gpu_scene::staged_atlas_active();
+    let mut retained=if tracked{Some(context.reserve_transient(texture_bytes,"pressure staged decoded source texture")?)}else{None};
+    let scratch_bytes=(padded as u64).checked_add(512).and_then(|n|n.checked_add(u64::from(mip_count)*32)).ok_or_else(||fail("pressure decode scratch overflow"))?;
+    let mut temporary=if tracked{Some(context.reserve_transient(scratch_bytes,"pressure staged decoded source upload scratch")?)}else{None};
+    let mut old_upload=(!tracked).then(||OldDecodeUploadLife{complete:Arc::new(std::sync::atomic::AtomicBool::new(false)),drained:false});
     let mut source_bytes = decoded.bytes.to_vec();
     source_bytes.resize(padded, 0);
     let mut runtime_guard = runtime(context.clone())?;
@@ -1075,6 +1274,16 @@ pub fn upload_decoded(
             | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
     }));
+    if let Some(upload)=old_upload.as_ref(){
+        let mut registry=OLD_DECODED.get_or_init(Default::default).lock().map_err(fail)?;
+        registry.retain(|r|r.texture.strong_count()>0);
+        registry.push(OldDecodedResource{device:Arc::as_ptr(&context)as usize,texture:Arc::downgrade(&texture),bytes:texture_bytes,upload_scratch_bytes:scratch_bytes,upload_complete:upload.complete.clone()});
+    }
+    // Registration and actual reserve complete; stage preflight cannot miss
+    // a prior live old allocation even if its upload fence is still pending.
+    drop(transition);
+    #[cfg(any(test,afs_decoded_adoption_qualification))]
+    if !tracked{pause_registered_old_upload_for_test();}
     let first_view = texture.create_view(&wgpu::TextureViewDescriptor {
         label: Some("GPU mesh texture base mip"),
         format: Some(wgpu::TextureFormat::Rgba32Float),
@@ -1091,7 +1300,7 @@ pub fn upload_decoded(
         decoded.height,
         decoded.channels,
         decoded.sample_bits,
-        decoded.transfer_srgb as u32,
+        decoded.transfer_srgb as u32 | ((decoded.source_color.is_some() && interpretation == Interpretation::Color) as u32) << 1,
         (interpretation == Interpretation::NumericData) as u32,
         (decoded.channel_order == ChannelOrder::Bgra) as u32,
         match decoded.alpha_mode {
@@ -1100,14 +1309,13 @@ pub fn upload_decoded(
             AlphaMode::Opaque => 2,
         },
     ];
+    let mut profile_bytes = params.into_iter().flat_map(u32::to_le_bytes).collect::<Vec<_>>();
+    profile_bytes.extend(crate::source_color::uniform_bytes(decoded.source_color));
     let params = context
         .device
         .create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("Mesh source interpretation metadata"),
-            contents: &params
-                .into_iter()
-                .flat_map(u32::to_le_bytes)
-                .collect::<Vec<_>>(),
+            contents: &profile_bytes,
             usage: wgpu::BufferUsages::UNIFORM,
         });
     let validation = context
@@ -1240,6 +1448,8 @@ pub fn upload_decoded(
     }
     encoder.copy_buffer_to_buffer(&validation, 0, &validation_readback, 0, 4);
     let submission = context.queue.submit([encoder.finish()]);
+    if let Some(r)=retained.as_mut(){r.track_submission(&submission);}
+    if let Some(r)=temporary.as_mut(){r.track_submission(&submission);}
     let (tx, rx) = std::sync::mpsc::channel();
     validation_readback
         .slice(..)
@@ -1253,6 +1463,7 @@ pub fn upload_decoded(
             timeout: Some(std::time::Duration::from_secs(30)),
         })
         .map_err(|e| fail(format!("mesh texture conversion did not finish: {e}")))?;
+    if let Some(upload)=old_upload.as_mut(){upload.drained=true;}
     rx.recv_timeout(std::time::Duration::from_secs(2))
         .map_err(fail)?
         .map_err(fail)?;
@@ -1272,15 +1483,23 @@ pub fn upload_decoded(
         ));
     }
     let _ = texture_bytes;
-    Ok(GpuMeshTexture {
+    let result=GpuMeshTexture {
         context,
         texture,
         width: decoded.width,
         height: decoded.height,
         mip_count,
         interpretation,
-        transient: None,
-    })
+        transient: retained.map(Mutex::new),
+        stable_atlas_identity: OnceLock::new(),
+    };
+    if tracked{
+        // Hash the exact decoder bytes, including the native source color
+        // interpretation metadata. Never infer equality from a path alone.
+        let key=serde_json::to_vec(&(crate::particle_bake::sha256(&decoded.bytes),decoded.channels,decoded.sample_bits,decoded.transfer_srgb,decoded.source_transfer,decoded.source_primaries,decoded.channel_order as u8,decoded.alpha_mode as u8,decoded.source_color.map(|p|p.key()))).expect("decoded immutable atlas metadata");
+        result.note_stable_atlas_identity("decoded-packed-exact",&key);
+    }
+    Ok(result)
 }
 
 pub fn upload_decoded_cached(
@@ -1301,7 +1520,7 @@ pub fn upload_decoded_cached(
     let cache_generation = CACHE_GENERATION.load(Ordering::SeqCst);
     let device_identity = Arc::as_ptr(&context) as usize;
     let key = format!(
-        "{cache_key}:{}x{}:channels={}:bits={}:srgb={}:order={}:alpha={}:interpretation={}:mips={}:device={device_identity:x}",
+        "{cache_key}:{}x{}:channels={}:bits={}:srgb={}:order={}:alpha={}:interpretation={}:mips={}:profile={}:device={device_identity:x}",
         decoded.width,
         decoded.height,
         decoded.channels,
@@ -1310,7 +1529,8 @@ pub fn upload_decoded_cached(
         decoded.channel_order as u8,
         decoded.alpha_mode as u8,
         interpretation as u8,
-        with_mips as u8
+        with_mips as u8,
+        if interpretation == Interpretation::Color {decoded.source_color.map(|p|p.key()).unwrap_or_default()} else {String::new()}
     );
     let cache = CACHE.get_or_init(|| Mutex::new(Vec::new()));
     {
@@ -1344,6 +1564,7 @@ pub fn upload_decoded_cached(
 }
 
 pub fn purge() {
+    crate::mesh_texture::purge_recipe_cache();
     CACHE_GENERATION.fetch_add(1, Ordering::SeqCst);
     if let Some(cache) = CACHE.get() {
         if let Ok(mut cache) = cache.lock() {
@@ -1649,4 +1870,36 @@ mod tests {
                 .all(|(key, _, _)| !key.starts_with("mesh-invalid-float:"))
         }));
     }
+}
+
+#[cfg(any(test,afs_decoded_adoption_qualification))]
+#[cfg_attr(test,test)]
+#[cfg_attr(test,ignore="exclusive native Metal old decoder allocation-before-submit race")]
+pub fn actual_native_pressure_adopts_old_decoder_scratch_before_its_submission(){
+    let gpu=gpu_context::shared().unwrap();purge();
+    gpu.device.poll(wgpu::PollType::Wait{submission_index:None,timeout:Some(std::time::Duration::from_secs(5))}).unwrap();
+    // Warm existing native scene GPU infrastructure, no stage remains active.
+    drop(crate::gpu_scene::StagedAtlas::begin(16).unwrap());
+    gpu.device.poll(wgpu::PollType::Wait{submission_index:None,timeout:Some(std::time::Duration::from_secs(5))}).unwrap();
+    let decoded=DecodedRaster::from_dynamic_image(&image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(64,64,image::Rgba([11,22,33,255]))),true).unwrap();
+    let mip=full_mip_count(decoded.width,decoded.height);
+    let texture_bytes=(0..mip).map(|l|u64::from((decoded.width>>l).max(1))*u64::from((decoded.height>>l).max(1))*16).sum::<u64>();
+    let scratch=((decoded.bytes.len()as u64+3)&!3)+512+u64::from(mip)*32;
+    let(ready_tx,ready_rx)=std::sync::mpsc::sync_channel(1);let(resume_tx,resume_rx)=std::sync::mpsc::sync_channel(1);
+    *OLD_UPLOAD_PAUSE.lock().unwrap()=Some((ready_tx,resume_rx));
+    let worker=std::thread::spawn(move||upload_decoded(&decoded,Interpretation::Color,true).unwrap());
+    ready_rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+    // Actual source texture and source scratch allocated; no old submission
+    // exists yet. The stage must account both rather than rely on a queue
+    // poll that cannot see this future old submission.
+    let stage=crate::gpu_scene::StagedAtlas::begin(16).unwrap();
+    let current=||gpu.transient_usage_by_label().unwrap().get("pressure adopted prior decoded sources").map_or(0,|r|r.current_bytes);
+    assert_eq!(current(),texture_bytes+scratch);
+    resume_tx.send(()).unwrap();let texture=worker.join().unwrap();
+    assert_eq!(texture.atlas_texel_count()as u64*16,texture_bytes);
+    assert_eq!(current(),texture_bytes+scratch,"scope keeps conservative complete prior reservation until stage exits");
+    drop(texture);drop(stage);
+    gpu.device.poll(wgpu::PollType::Wait{submission_index:None,timeout:Some(std::time::Duration::from_secs(5))}).unwrap();
+    assert_eq!(current(),0);
+    eprintln!("actual old decoder allocation-before-submit race: texture {texture_bytes}, scratch {scratch}, full stage adoption retired after real submit");
 }

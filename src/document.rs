@@ -14,7 +14,7 @@ pub const MAX_GPU_CANVAS_DIMENSION: u32 = 8_192;
 pub const MAX_LAYERS: usize = 256;
 pub const MAX_KEYS: usize = 16_384;
 pub const MAX_INTEGER: i64 = 9_007_199_254_740_991;
-pub const BLEND_MODES: [&str; 9] = [
+pub const BLEND_MODES: [&str; 14] = [
     "normal",
     "multiply",
     "screen",
@@ -24,15 +24,75 @@ pub const BLEND_MODES: [&str; 9] = [
     "difference",
     "darken",
     "lighten",
+    "soft-light",
+    "hard-light",
+    "color-dodge",
+    "color-burn",
+    "exclusion",
 ];
+pub const EXPANDED_BLEND_FEATURE: &str = "expanded-blend-modes.v1";
+pub fn expanded_blend_mode(mode: &str) -> bool {
+    matches!(mode, "soft-light" | "hard-light" | "color-dodge" | "color-burn" | "exclusion")
+}
 pub const MATTE_MODES: [&str; 4] = ["alpha", "alpha-inverted", "luma", "luma-inverted"];
-pub const FEATURES: [&str; 110] = [
+pub const FEATURES: [&str; 287] = [
+    crate::caustic_scope::FEATURE,
+    crate::material_instance_variation::FEATURE,
+    crate::node_graph::EXPANDED_GRAPH_FEATURE,
+    crate::mesh_modifiers::CUT_LIP_POST_FEATURE,
+    crate::surface_bump::FEATURE,
+    crate::surface_bump::RESIDUAL_FEATURE,
+    crate::surface_bump::TRIPLANAR_FEATURE,
+    crate::water_surface::FEATURE,
+    crate::guide_layer::FEATURE,
+    crate::volume_graph::FEATURE,
+    "cube-face-materials.v1",
+    crate::face_materials::PROFILE_FEATURE,
+    "geometry-set-material.v1",
+    crate::geometry_material::SHARED_INSTANCE_FEATURE,
+    crate::geometry_material::FLOW_FEATURE,
+    crate::geometry_material::INSTANCE_TRIPLANAR_FEATURE,
+    crate::geometry_material::INSTANCE_RELIEF_FEATURE,
+    crate::mesh_modifiers::FEATURE,
+    crate::fractal_deform::FEATURE,
+    crate::fractal_deform::HIGH_DETAIL_FEATURE,
+    crate::texture_displace::FEATURE,
+    crate::mesh_modifiers::BEVEL_FEATURE,
+    crate::mesh_modifiers::BEVEL_CUSTOM_FEATURE,
+    crate::scene_render_settings::CAMERA_DOF_FEATURE,
+    crate::scene_render_settings::HARDWARE_DOF_FEATURE,
+    crate::scene_render_settings::ENGINE_FEATURE,
+    crate::project_color::FEATURE,
+    crate::assumed_input::FEATURE,
+    crate::video_input_color::FEATURE,
+    crate::curve3d::FEATURE,
+    crate::stone_modifiers::CURVED_PROFILE_FEATURE,
+    crate::boolean_geometry::FEATURE,
+    crate::boolean_geometry::RECTILINEAR_FEATURE,
+    crate::boolean_geometry::MANIFOLD_FEATURE,
+    crate::curve3d::PROFILE_FEATURE,
+    crate::profile_solid::FILL_FEATURE,
+    crate::mograph3d::FEATURE,
+    "color-finishing.v1",
+    "sdr-tone-mapping.v1",
+    "hdr-movie-delivery.v1",
+    "sdr-gamut-compression.v1",
+    "source-color.v1",
     "camera-solving.v1",
     "generation-nodes.v1",
+    "agent-nodes.v1",
     "material-data-maps.v1",
+    "local-cavity-visibility.v1",
+    crate::lighting::TRIPLANAR_CAVITY_FEATURE,
+    "text-region-maps.v1",
     "normal-maps.v1",
     "material-node.v1",
+    "shader-image-references.v2",
+    "material-channel-graph.v1",
+    "triplanar-graph.v1",
     "texture-maps.v1",
+    crate::texture_maps::RELIEF_FEATURE,
+    crate::workflows::FRACTAL_MATERIAL_FEATURE,
     "roto-brush.v1",
     "roto-effect.v1",
     "working-precision.v1",
@@ -40,16 +100,72 @@ pub const FEATURES: [&str; 110] = [
     "fill-light.v1",
     "light-controller.v1",
     "scene-lights.v1",
+    "spotlight.v1",
+    crate::light_linking::FEATURE,
+    crate::scene_lights::BARN_DOORS_FEATURE,
+    "area-light.v1",
+    crate::scene_lights::AREA_SHAPES_FEATURE,
+    "subsurface.v1",
+    "mapped-subsurface.v1",
+    "subsurface-image-maps.v1",
+    "closed-native-subsurface.v1",
+    "rough-entry.v1",
+    "ambient-light.v1",
     "environment-lighting.v1",
     "environment-reflections.v1",
     "scalar-expressions.v1",
+    "animation-nodes.v1",
+    crate::motion_math::FEATURE,
     "layer-solo.v1",
     "scale-link.v1",
     "effect-expressions.v1",
     "layer-modifiers.v1",
+    crate::mograph::FEATURE,
+    crate::mograph::SOURCE_ANIMATION_FEATURE,
+    crate::mograph::INSTANCE_CHAIN_FEATURE,
+    crate::mograph::UNIFIED_INSTANCE_FEATURE,
+    crate::mograph_collections::FEATURE,
+    crate::mograph_collections::MAPPED_FEATURE,
+    crate::mograph_collection_geometry::FEATURE,
+    crate::mograph_collections::EXPANDED_FEATURE,
+    crate::mograph_collection_transform::FEATURE,
+    crate::mograph_spatial_publication::FEATURE,
+    crate::mograph_instance_2d::FEATURE,
+    crate::mograph::MATRIX_3D_FEATURE,
+    crate::mograph::FIELD_LAYER_FEATURE,
+    crate::mograph_density::FEATURE,
+    crate::mograph_graph_density::FEATURE,
+    crate::mograph::SURFACE_PLACEMENT_FEATURE,
+    crate::mograph::RADIAL_INSTANCE_FEATURE,
+    crate::modifiers::INSTANCE_TRANSFORM_FEATURE,
+    crate::mograph_workflow::FEATURE,
+    crate::render_3d_image::FEATURE,
+    crate::mograph_geometry::FEATURE,
+    crate::mograph_instance_source::FEATURE,
+    crate::mograph_instance_source::TARGET_FEATURE,
+    crate::mograph_instance_source::PRIMITIVE_TARGET_FEATURE,
+    crate::modeling_nodes::LIVE_CUBE_BEVEL_FEATURE,
+    crate::quad_model::ORDERED_BEVEL_FEATURE,
+    crate::quad_model::STACKED_SEGMENTED_BEVEL_FEATURE,
+    crate::quad_model::CONVEX_SEGMENTED_BEVEL_FEATURE,
+    crate::quad_model::LOCAL_CONCAVE_CHAMFER_FEATURE,
+    crate::quad_model::LOCAL_DIHEDRAL_BEVEL_FEATURE,
+    crate::quad_model::INTERACTIVE_EXTRUDE_FEATURE,
+    crate::quad_model::CAP_FLARE_FEATURE,
+    crate::quad_model::INTERACTIVE_INSET_FEATURE,
+    crate::live_geometry_output::FEATURE,
+    crate::modeling_nodes::LIVE_CUBE_TERMINAL_DEFORM_FEATURE,
+    crate::modeling_nodes::LIVE_CUBE_FACE_EDITS_FEATURE,
+    crate::modeling_nodes::FACE_OVERRIDE_FEATURE,
     "layer-modifiers-3d.v1",
     "native-primitives.v1",
+    crate::primitives::PLANAR_DECAL_FEATURE,
+    crate::geometry::FEATURE,
+    crate::remesh_geometry::FEATURE,
+    crate::deformation::FEATURE,
     "primitive-source-properties.v1",
+    crate::primitive_workflow::FEATURE,
+    crate::curve_profile_workflow::FEATURE,
     "null-items.v1",
     "particle-bake.v1",
     "particle-sprites.v1",
@@ -59,6 +175,7 @@ pub const FEATURES: [&str; 110] = [
     "particle-appearance.v1",
     "particle-pixel-emitter.v1",
     "node-graph.v1",
+    "workflow-node-mute.v1",
     "difference-matte-node.v1",
     "gradient-wipe-node.v1",
     "displacement-map-node.v1",
@@ -81,15 +198,52 @@ pub const FEATURES: [&str; 110] = [
     "effect-identities.v1",
     "workflows.v1",
     "point-tracking.v1",
+    crate::stabilization::FEATURE,
+    crate::mask_tracking::FEATURE,
     "spatial-coordinates.v1",
     "separate-dimensions.v1",
     "motion-blur.v1",
     "adjustment-layers.v1",
+    "masked-adjustment-layers.v1",
     "camera-layers.v1",
     "multiple-cameras.v1",
     "text-extrusion.v1",
     "text-bevel.v1",
+    "text-bevel-smooth.v1",
+    "text-bevel-adaptive.v1",
+    crate::text3d::TRANSITION_FEATURE,
+    "planar-normal-displacement.v1",
+    "object-field-material.v1",
+    "triplanar-material.v1",
+    crate::lighting::SCALAR_TRIPLANAR_HEIGHT_FEATURE,
+    "triplanar-height.v1",
+    "triplanar-normal.v1",
+    crate::closed_displacement::FEATURE,
+    crate::closed_displacement::BEVEL_FEATURE,
+    crate::closed_displacement::STONE_CAP_FEATURE,
+    crate::profile_solid::METRIC_UV_FEATURE,
+    crate::profile_solid::FINE_RELIEF_FEATURE,
+    crate::profile_solid::ROUNDED_BEVEL_FEATURE,
+    crate::profile_solid::ROUNDED_CAP_FEATURE,
+    crate::profile_solid::EDGE_RELIEF_FEATURE,
+    crate::stone_modifiers::FEATURE,
+    crate::stone_modifiers::SEGMENTED_BEVEL_FEATURE,
+    crate::stone_modifiers::CUSTOM_BEVEL_PROFILE_FEATURE,
+    crate::stone_modifiers::DECORATIVE_BEVEL_PROFILE_FEATURE,
+    crate::profile_collection::FEATURE,
+    crate::stone_modifiers::FISSURE_FEATURE,
+    crate::stone_modifiers::PLANAR_FISSURE_FEATURE,
+    crate::stone_modifiers::FACET_FEATURE,
+    crate::stone_modifiers::SHOULDER_FEATURE,
+    crate::stone_modifiers::MULTI_SHOULDER_FEATURE,
+    crate::cell_terraces::FEATURE,
+    crate::modeling_nodes::SOURCE_GRAPH_FEATURE,
+    crate::modeling_nodes::OBJECT_LAYER_GEOMETRY_FEATURE,
     "text-materials.v1",
+    "project-materials.v1",
+    crate::text3d::materials::MAPPED_DIFFUSE_FEATURE,
+    "imported-mesh-defaults.v1",
+    crate::glb_import::ASSEMBLY_FEATURE,
     "soft-shadows.v1",
     "pbr-materials.v1",
     "emission-color.v1",
@@ -98,20 +252,38 @@ pub const FEATURES: [&str; 110] = [
     "transparent-shadows.v1",
     "colored-transparent-shadows.v1",
     "scene-quality.v1",
+    "render-engine-properties.v1",
+    "mapped-secondary-materials.v1",
+    "directional-diffuse-transport.v1",
+    "diffuse-gi-denoise.v1",
+    "diffuse-path-samples.v1",
     "scene-antialias.v1",
+    "bounded-scene-dispatch.v1",
+    "wavefront-diffuse-gi.v1",
+    "wavefront-banded-residency.v1",
+    "local-opaque-shadow-acceleration.v1",
     "smooth-primitives.v1",
     "mesh-normals.v1",
     "mesh-textures.v1",
     "primitive-textures.v1",
     "texture-mapping.v1",
+    "texture-uv-rotation.v1",
+    "texture-axis-address.v1",
     "texture-mips.v1",
     "image-effects.v1",
     "weighted-tangents.v1",
+    "per-key-interpolation.v1",
+    crate::spatial_path::FEATURE,
+    "value-overshoot.v1",
     "bezier-paths.v1",
     "live-text.v1",
+    crate::text::GAP_FEATURE,
+    crate::text::BASELINE_FEATURE,
+    crate::text::SYNTHESIS_FEATURE,
     "layer-parenting.v1",
     "project-folders.v2",
     "blend-mattes.v1",
+    EXPANDED_BLEND_FEATURE,
     "composition.v1",
     "solid.v1",
     "linear-tracks.v1",
@@ -127,16 +299,30 @@ pub const FEATURES: [&str; 110] = [
     "object-transform-3d.v1",
     "animated-3d.v1",
     "shape-masks.v1",
+    crate::mask_animation::FEATURE_FEATHER_AXES,
+    "shape-edge-feather.v1",
     "project-shapes.v1",
     "path-strokes.v1",
+    crate::shape_contents::FEATURE,
+    crate::shape_contents::ANIMATION_FEATURE,
+    crate::shape_contents::INSTANCE_FEATURE,
     "scene-3d.v1",
     "shadow-catchers.v1",
+    "geometry-holdout.v1",
     "scene-3d-translation-parenting.v1",
     "scene-3d-affine-parenting.v1",
     "particle-over-life.v1",
     "workflow-timeline.v1",
+    "workflow-native-primitive-timeline.v1",
+    "workflow-light-collection.v1",
     "mask-identities.v1",
     "animated-masks.v1",
+    crate::mask_animation::FEATURE_OCCLUSION,
+    crate::footage_time::FEATURE,
+    crate::footage_time::FRAME_MIX_FEATURE,
+    crate::text_animation::FEATURE,
+    crate::text_animation::MASK_FEATURE,
+    crate::text_animation::EXPRESSION_FEATURE,
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -239,6 +425,8 @@ pub struct Composition {
         skip_serializing_if = "is_one_scene_sample"
     )]
     pub scene_samples: u32,
+    #[serde(default, skip_serializing_if = "crate::scene_render_settings::Settings::is_default")]
+    pub render_engine: crate::scene_render_settings::Settings,
     #[serde(default)]
     pub motion_blur: MotionBlur,
     pub id: String,
@@ -314,6 +502,8 @@ pub struct Effect {
     pub particle_appearance: Option<ParticleAppearanceV1>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub particle_over_life: Option<ParticleOverLifeV1>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(rename="rainInputs")] pub rain_inputs: BTreeMap<String,String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub params: BTreeMap<String, f64>,
     pub kind: String,
@@ -633,6 +823,8 @@ pub fn path_track_bounds(property: &str) -> Option<(f64, f64)> {
     }
 }
 pub fn property_value(property: &str, value: &Value) -> Result<()> {
+    if property==crate::text_animation::PROPERTY{return crate::text_animation::valid_string(value);}
+    if property==crate::footage_time::PROPERTY{return crate::footage_time::valid_value(value);}
     if let Some((_, leaf)) = crate::mask_animation::address(property) {
         if leaf == "path" {
             let values = value.as_array().ok_or_else(|| {
@@ -656,7 +848,7 @@ pub fn property_value(property: &str, value: &Value) -> Result<()> {
             let v = value.as_f64().unwrap_or(f64::NAN);
             let bounds = match leaf {
                 "opacity" => (0.0, 1.0),
-                "feather" => (0.0, 500.0),
+                "feather" | "featherY" => (0.0, 500.0),
                 "expansion" => (-500.0, 500.0),
                 _ => unreachable!(),
             };
@@ -668,6 +860,9 @@ pub fn property_value(property: &str, value: &Value) -> Result<()> {
             )?;
         }
         return Ok(());
+    }
+    if let Some(bounds)=crate::scene_render_settings::camera_dof_bounds(property){
+        return require(value.as_f64().is_some_and(|v|bounds.contains(&v)),"INVALID_VALUE",property,"Camera optics outside supported native range");
     }
     if let Some(i) = crate::scene_lights::property(property) {
         let v = value.as_f64().unwrap_or(f64::NAN);
@@ -740,6 +935,15 @@ pub fn property_value(property: &str, value: &Value) -> Result<()> {
         "opacity" => {
             opacity(value)?;
         }
+        "edgeFeather" => {
+            let v = value.as_f64().unwrap_or(f64::NAN);
+            require(
+                v.is_finite() && (0.0..=SHAPE_EDGE_FEATHER_MAX).contains(&v),
+                "INVALID_VALUE",
+                property,
+                "shape edge feather must be 0..500 composition pixels",
+            )?;
+        }
         _ => return Err(error("UNSUPPORTED_PROPERTY", property, "unknown property")),
     }
     Ok(())
@@ -748,6 +952,8 @@ pub fn property_value(property: &str, value: &Value) -> Result<()> {
 #[serde(deny_unknown_fields)]
 pub struct Camera {
     pub zoom: f64,
+    #[serde(default,skip_serializing_if="Option::is_none",rename="depthOfField")]
+    pub depth_of_field:Option<crate::scene_render_settings::CameraDepthOfField>,
     /// Calibrated off-axis principal-point shift, in composition pixels.
     /// Zero retains the centered projection used by older project files.
     #[serde(default, skip_serializing_if = "camera_offset_is_zero")]
@@ -761,6 +967,8 @@ fn camera_offset_is_zero(v: &[f64; 2]) -> bool {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Layer {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub guide_layer: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub solo: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub scale_unlinked: bool,
@@ -770,8 +978,12 @@ pub struct Layer {
     pub light: Option<crate::scene_lights::Source>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub extrusion: Option<crate::text3d::Extrusion>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub material: Option<String>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub expressions: std::collections::BTreeMap<String, crate::expressions::Expression>,
+    #[serde(default,skip_serializing_if="Vec::is_empty")]
+    pub animation_nodes: Vec<crate::animation_nodes::Motion>,
     #[serde(skip)]
     pub render_time: Option<Time>,
     #[serde(default)]
@@ -786,6 +998,8 @@ pub struct Layer {
     pub matte: Option<TrackMatte>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shape: Option<Shape>,
+    #[serde(default, skip_serializing_if = "zero_edge_feather")]
+    pub edge_feather: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path_style: Option<PathStyleV1>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -830,6 +1044,9 @@ pub struct PathGeometryV1 {
     /// Cubic anchors are stored as triples of anchor, incoming handle,
     /// outgoing handle. Open contours omit the final-to-first segment.
     pub points: Vec<[f64; 2]>,
+    /// Shared ordered geometry operators of a dedicated Shape project item.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub geometry_modifiers: Vec<crate::shape_contents::Modifier>,
 }
 impl PathGeometryV1 {
     /// Convert the authored anchor/incoming/outgoing triples into cubic segments.
@@ -879,6 +1096,10 @@ pub struct PathStrokeV1 {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct PathStyleV1 {
     pub version: u32,
+    /// Layer-owned geometry override; None inherits the shared source stack.
+    /// Some(empty) explicitly bypasses source geometry operators, not source points.
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub instance_geometry_modifiers: Option<Vec<crate::shape_contents::Modifier>>,
     pub fill_enabled: bool,
     pub stroke: PathStrokeV1,
     pub trim_start: f64,
@@ -893,6 +1114,7 @@ impl PathStyleV1 {
     pub fn new_path_default(closed: bool) -> Self {
         Self {
             version: 1,
+            instance_geometry_modifiers: None,
             fill_enabled: closed,
             stroke: PathStrokeV1 {
                 enabled: !closed,
@@ -928,8 +1150,25 @@ pub struct Mask {
     pub opacity: f64,
     #[serde(default)]
     pub feather: f64,
+    /// Absent means linked X/Y, preserving the legacy scalar property.
+    #[serde(default, rename = "featherY", skip_serializing_if = "Option::is_none")]
+    pub feather_y: Option<f64>,
     #[serde(default)]
     pub expansion: f64,
+}
+impl Mask {
+    /// Stored in the version-gated mask-mode string so the previous ordinary
+    /// mode survives a reversible role toggle and old masks remain byte-identical.
+    pub fn is_occlusion(&self)->bool {self.mode.starts_with("occlusion:")}
+    pub fn ordinary_mode(&self)->&str {self.mode.strip_prefix("occlusion:").unwrap_or(&self.mode)}
+    pub fn set_occlusion(&mut self,on:bool){
+        if on&&!self.is_occlusion(){self.mode=format!("occlusion:{}",self.mode);}
+        else if !on&&self.is_occlusion(){self.mode=self.ordinary_mode().to_owned();}
+    }
+    pub fn render_mode(&self)->&str {if self.is_occlusion(){"occlusion"}else{self.ordinary_mode()}}
+    pub fn feather_axes(&self)->[f64;2] {
+        [self.feather,self.feather_y.unwrap_or(self.feather)]
+    }
 }
 fn mask_default_mode() -> String {
     "intersect".into()
@@ -937,6 +1176,29 @@ fn mask_default_mode() -> String {
 fn mask_default_opacity() -> f64 {
     1.
 }
+fn zero_edge_feather(value: &f64) -> bool {
+    *value == 0.0
+}
+
+pub const SHAPE_EDGE_FEATHER_MAX: f64 = 500.0;
+
+pub fn can_feather_shape_edge(document: &Document, layer: &Layer) -> bool {
+    layer.kind == "solid"
+        && layer.shape.is_some()
+        && !layer.scene_3d
+        && layer.camera.is_none()
+        && layer.light.is_none()
+        && layer.source.as_ref().is_none_or(|source| {
+            document.assets.iter().any(|asset| {
+                asset.id == *source
+                    && asset.kind == "solid"
+                    && asset.primitive.is_none()
+                    && asset.path_geometry.is_none()
+                    && asset.path.is_none()
+            })
+        })
+}
+
 fn validate_shape(shape: &Shape) -> Result<()> {
     require(
         ["rectangle", "ellipse", "polygon", "bezier"].contains(&shape.kind.as_str())
@@ -969,7 +1231,8 @@ fn validate_path_geometry(path: &PathGeometryV1) -> Result<()> {
         "pathGeometry.version",
         "only path geometry version 1 is supported",
     )?;
-    validate_shape(&shape)
+    validate_shape(&shape)?;
+    crate::shape_contents::validate_geometry(path)
 }
 fn validate_path_style(style: &PathStyleV1) -> Result<()> {
     let stroke = &style.stroke;
@@ -1054,16 +1317,103 @@ pub struct Key {
 pub struct TemporalTangents {
     pub incoming: [f64; 2],
     pub outgoing: [f64; 2],
+    /// An absent side inherits the legacy track interpolation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub incoming_mode: Option<TemporalMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outgoing_mode: Option<TemporalMode>,
+    /// Optional independent geometric Position handle offsets in layer/parent
+    /// coordinates, never normalized temporal time/value weights.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spatial: Option<SpatialTangents>,
 }
+#[derive(Debug,Clone,Copy,Default,PartialEq,Serialize,Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SpatialTangents {
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub incoming: Option<[f64;2]>,
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub outgoing: Option<[f64;2]>,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TemporalMode { Linear, Bezier, Hold }
+impl TemporalTangents {
+    pub fn has_side_modes(self) -> bool {
+        self.incoming_mode.is_some() || self.outgoing_mode.is_some()
+    }
+}
+impl Track {
+    pub fn has_side_modes(&self) -> bool {
+        self.keys.iter().any(|k| k.tangents.is_some_and(TemporalTangents::has_side_modes))
+    }
+}
+
 impl Default for TemporalTangents {
     fn default() -> Self {
         Self {
             incoming: [1. / 3., 0.],
             outgoing: [1. / 3., 0.],
+            incoming_mode: None,
+            outgoing_mode: None,
+            spatial: None,
         }
     }
 }
 
+
+/// Only scalar translation and rotation curves permit signed value influence.
+pub const VALUE_OVERSHOOT_FEATURE: &str = "value-overshoot.v1";
+pub fn permits_value_overshoot(property: &str) -> bool {
+    matches!(property, "positionX" | "positionY" | "rotation" |
+        "objectPositionX" | "objectPositionY" | "objectPositionZ" |
+        "objectRotationX" | "objectRotationY" | "objectRotationZ")
+}
+impl Track {
+    pub fn has_value_overshoot(&self) -> bool {
+        self.keys.iter().any(|k| k.tangents.is_some_and(|h|
+            !(0.0..=1.0).contains(&h.incoming[1]) || !(0.0..=1.0).contains(&h.outgoing[1])))
+    }
+}
+fn validate_value_tangents(track: &Track, features: &[String]) -> Result<()> {
+    let overshoot = track.has_value_overshoot();
+    let enabled = overshoot && permits_value_overshoot(&track.property)
+        && features.iter().any(|f| f == VALUE_OVERSHOOT_FEATURE);
+    require(!overshoot || enabled, "INVALID_TANGENT", &track.property,
+        "signed value weights require a supported scalar transform and value-overshoot.v1")?;
+    let value_bounds = if enabled { -2.0..=3.0 } else { 0.0..=1.0 };
+    for k in &track.keys {
+        if let Some(h) = k.tangents {
+            require([h.incoming[0], h.outgoing[0]].into_iter().all(|v| v.is_finite() && (0.0..=1.0).contains(&v))
+                && [h.incoming[1], h.outgoing[1]].into_iter().all(|v| v.is_finite() && value_bounds.contains(&v)),
+                "INVALID_TANGENT", &track.property, "time weights must be [0,1]; value weights must be within the property range")?;
+        }
+    }
+    // Convex hull of Bezier controls must remain inside valid property bounds.
+    // This validates authored handles too, not just those currently active.
+    if enabled {
+        for pair in track.keys.windows(2) {
+            let a = pair[0].value.as_f64().ok_or_else(|| error("INVALID_VALUE",&track.property,"expected scalar transform"))?;
+            let b = pair[1].value.as_f64().ok_or_else(|| error("INVALID_VALUE",&track.property,"expected scalar transform"))?;
+            for control in [a+(b-a)*pair[0].tangents.unwrap_or_default().outgoing[1],
+                b+(a-b)*pair[1].tangents.unwrap_or_default().incoming[1]] {
+                property_value(&track.property, &Value::from(control))?;
+            }
+        }
+    }
+    Ok(())
+}
+
+pub fn validate_key_side_modes(track: &Track, features: &[String]) -> Result<()> {
+    require(
+        !track.has_side_modes() || features.iter().any(|f| f == "per-key-interpolation.v1"),
+        "MISSING_FEATURE", &track.property, "per-key modes require per-key-interpolation.v1",
+    )?;
+    require(
+        track.keys.iter().all(|k| k.tangents.is_none_or(|h| h.incoming_mode != Some(TemporalMode::Hold))),
+        "INVALID_TANGENT", &track.property, "Hold applies to the outgoing side only",
+    )
+}
 fn require(ok: bool, code: &str, path: &str, message: &str) -> Result<()> {
     if ok {
         Ok(())
@@ -1243,9 +1593,14 @@ impl Document {
         Ok(d)
     }
     pub fn validate(&self) -> Result<()> {
+        crate::guide_layer::validate(self)?;
+        crate::curve3d::validate(self)?;
         crate::modifiers::validate(self)?;
         for layer in self.compositions.iter().flat_map(|c| &c.layers) {
             crate::expressions::validate(layer)?;
+            crate::animation_nodes::validate(layer)?;
+            require(layer.animation_nodes.is_empty()||self.required_features.iter().any(|f|f=="animation-nodes.v1"),"MISSING_FEATURE",&layer.id,"Animation nodes require animation-nodes.v1")?;
+            require(!layer.animation_nodes.iter().any(|m|m.kind.math())||self.required_features.iter().any(|f|f==crate::motion_math::FEATURE),"MISSING_FEATURE",&layer.id,"Motion Math requires motion-math.v1")?;
             require(
                 !layer.solo || self.required_features.iter().any(|f| f == "layer-solo.v1"),
                 "MISSING_FEATURE",
@@ -1271,14 +1626,24 @@ impl Document {
             )?;
         }
         crate::precision::validate(self)?;
+        crate::source_color::validate(self)?;
+        crate::color_finishing::validate(self)?;
+        crate::project_color::validate(self)?;
+        crate::assumed_input::validate(self)?;
+        crate::video_input_color::validate(self)?;
+        crate::material_instance_variation::validate(self)?;
         crate::lighting::validate(self)?;
         crate::text3d::materials::validate(self)?;
+        crate::face_materials::validate(self)?;
+        crate::glb_import::validate(self)?;
         crate::parenting::validate(self)?;
         crate::parenting3d::validate(self)?;
         crate::node_graph::validate(self)?;
         crate::workflows::validate(self)?;
         crate::markers::validate(self)?;
         crate::tracking::validate(self)?;
+        crate::stabilization::validate(self)?;
+        crate::mask_tracking::validate(self)?;
         crate::camera_solve::validate(self)?;
         crate::camera_solve::validate_shadow_catchers(self)?;
         crate::roto::validate(self)?;
@@ -1314,6 +1679,12 @@ impl Document {
                         && text.size <= 512.
                         && text.spacing.is_finite()
                         && text.spacing.abs() <= 100.
+                        && text.valid_leading()
+                            && text.valid_gaps()
+                            && text.valid_baselines()
+                            && (text.baseline_offsets.is_empty() || self.required_features.iter().any(|f| f == crate::text::BASELINE_FEATURE))
+                            && (text.gap_adjustments.is_empty() || self.required_features.iter().any(|f| f == crate::text::GAP_FEATURE))
+                            && (text.synthesis.is_default() || self.required_features.iter().any(|f| f == crate::text::SYNTHESIS_FEATURE))
                         && text.stroke_width.is_finite()
                         && (0.0..=100.).contains(&text.stroke_width)
                         && text.content.len() <= 16384
@@ -1356,6 +1727,7 @@ impl Document {
             "extensions",
             "extension keys must be namespaced",
         )?;
+        crate::caustic_scope::validate_authored(self)?;
         let mut ids = HashSet::new();
         id(&mut ids, &self.document_id, "documentId")?;
         if !self.assets.is_empty() {
@@ -1371,7 +1743,7 @@ impl Document {
         for item in &self.assets {
             if let Some(path) = &item.path_geometry {
                 require(
-                    item.kind == "solid"
+                    matches!(item.kind.as_str(), "solid" | "shape")
                         && item.shape.is_none()
                         && self
                             .required_features
@@ -1379,9 +1751,30 @@ impl Document {
                             .any(|f| f == "path-strokes.v1"),
                     "MISSING_FEATURE",
                     &item.id,
-                    "path geometry requires a solid item, no legacy shape, and path-strokes.v1",
+                    "path geometry requires a native solid/Shape item, no legacy shape, and path-strokes.v1",
                 )?;
+                require(
+                    path.geometry_modifiers.is_empty() || item.kind == "shape",
+                    "INVALID_VALUE",
+                    &item.id,
+                    "geometry modifiers require a dedicated Shape item",
+                )?;
+                require(path.geometry_modifiers.iter().all(|m|m.tracks.is_empty())||self.required_features.iter().any(|f|f==crate::shape_contents::ANIMATION_FEATURE),
+                    "MISSING_FEATURE",&item.id,"Geometry animation requires shape-contents-animation.v1")?;
                 validate_path_geometry(path)?;
+            }
+            if item.kind == "shape" {
+                require(
+                    item.path_geometry.is_some()
+                        && item.shape.is_none()
+                        && item.path.is_none()
+                        && item.primitive.is_none()
+                        && item.duration.is_none()
+                        && self.required_features.iter().any(|f| f == crate::shape_contents::FEATURE),
+                    "INVALID_GEOMETRY",
+                    &item.id,
+                    "Shape item requires shape-contents.v1 and native cubic geometry",
+                )?;
             }
             if let Some(shape) = &item.shape {
                 require(
@@ -1399,7 +1792,7 @@ impl Document {
             id(&mut ids, &item.id, "item.id")?;
             require(
                 [
-                    "solid", "null", "image", "video", "audio", "vector", "mesh", "text",
+                    "solid", "null", "image", "video", "audio", "vector", "mesh", "text", "shape",
                 ]
                 .contains(&item.kind.as_str()),
                 "UNSUPPORTED_FEATURE",
@@ -1417,6 +1810,54 @@ impl Document {
             }
             if let Some(p) = &item.primitive {
                 p.validate()?;
+                if let Some(g)=&p.geometry{
+                    require(self.required_features.iter().any(|f|f==crate::geometry::FEATURE),"MISSING_FEATURE",&item.id,"Live Geometry requires procedural-geometry.v1")?;
+                    require(!matches!(g,crate::geometry::Geometry::WaterSurface(_))||self.required_features.iter().any(|f|f==crate::water_surface::FEATURE),"MISSING_FEATURE",&item.id,"Native open Water Surface requires native-water-surface.v1")?;
+                    require(!matches!(g,crate::geometry::Geometry::ProfileCollection(_))||self.required_features.iter().any(|f|f==crate::profile_collection::FEATURE),"MISSING_FEATURE",&item.id,"Profile collection requires profile-collection.v1")?;
+                    require(!crate::geometry::uses_curved_stone(self,g)||self.required_features.iter().any(|f|f==crate::stone_modifiers::CURVED_PROFILE_FEATURE),"MISSING_FEATURE",&item.id,"Curved Stone Profile requires stone-curved-profile.v1; reapply its native geometry source")?;
+                    require(!crate::geometry::uses_boolean(g)||self.required_features.iter().any(|f|f==crate::boolean_geometry::FEATURE),"MISSING_FEATURE",&item.id,"Boolean requires native-convex-boolean.v1")?;
+                    require(!crate::mesh_modifiers::uses_cut_lip_post(g)||self.required_features.iter().any(|f|f==crate::mesh_modifiers::CUT_LIP_POST_FEATURE),"MISSING_FEATURE",&item.id,"Protected cut-lip post-stack feature required")?;
+                    require(!crate::geometry::uses_rectilinear_boolean(g)||self.required_features.iter().any(|f|f==crate::boolean_geometry::RECTILINEAR_FEATURE),"MISSING_FEATURE",&item.id,"Rectilinear Boolean requires native-rectilinear-boolean.v1")?;
+                    require(!crate::geometry::uses_manifold_boolean(g)||self.required_features.iter().any(|f|f==crate::boolean_geometry::MANIFOLD_FEATURE),"MISSING_FEATURE",&item.id,"Manifold Boolean requires native-manifold-boolean.v1")?;
+                    require(!crate::mesh_modifiers::uses_mesh_custom_bevel(g)||self.required_features.iter().any(|f|f==crate::mesh_modifiers::BEVEL_CUSTOM_FEATURE),"MISSING_FEATURE",&item.id,"Mesh local custom Profile bevel requires mesh-local-edge-bevel-profile.v1")?;
+                    require(!crate::mesh_modifiers::uses_fractal(g)||self.required_features.iter().any(|f|f==crate::fractal_deform::FEATURE),"MISSING_FEATURE",&item.id,"Fractal Deform requires native-fractal-deform.v1")?;
+                    require(!crate::mesh_modifiers::uses_fractal_high_detail(g)||self.required_features.iter().any(|f|f==crate::fractal_deform::HIGH_DETAIL_FEATURE),"MISSING_FEATURE",&item.id,"High Detail Fractal Deform requires native-fractal-deform-high-detail.v1")?;
+                    require(!crate::mesh_modifiers::uses_texture_displace(g)||self.required_features.iter().any(|f|f==crate::texture_displace::FEATURE),"MISSING_FEATURE",&item.id,"Texture Displace requires native-still-texture-displace.v1")?;
+                    require(!crate::mesh_modifiers::uses_mesh_bevel(g)||self.required_features.iter().any(|f|f==crate::mesh_modifiers::BEVEL_FEATURE),"MISSING_FEATURE",&item.id,"Mesh local bevel requires mesh-local-edge-bevel.v1")?;
+                    require(!crate::geometry::uses_mesh_modifiers(g)||self.required_features.iter().any(|f|f==crate::mesh_modifiers::FEATURE),"MISSING_FEATURE",&item.id,"Ordered mesh Chip requires mesh-fracture-stack.v1")?;
+                    require(!matches!(g,crate::geometry::Geometry::Remesh(_))||self.required_features.iter().any(|f|f==crate::remesh_geometry::FEATURE),"MISSING_FEATURE",&item.id,"Remesh requires geometry-remesh.v1")?;
+                    let mut inner=g;while let Some(next)=match inner{crate::geometry::Geometry::Remesh(r)=>Some(r.source.as_ref()),crate::geometry::Geometry::MeshModifiers(r)=>Some(r.source.as_ref()),_=>None}{inner=next;}
+                    require(!crate::geometry::uses_curve_profile(self,inner)||self.required_features.iter().any(|f|f==crate::curve3d::PROFILE_FEATURE),"MISSING_FEATURE",&item.id,"Live Curve3D profile requires curve3d-live-profile.v1")?;
+                    require(!crate::geometry::uses_fill_profile(inner)||self.required_features.iter().any(|f|f==crate::profile_solid::FILL_FEATURE),"MISSING_FEATURE",&item.id,"Fill Profile requires native-profile-fill.v1")?;
+                    require(!matches!(inner,crate::geometry::Geometry::CellTerraces(_))||self.required_features.iter().any(|f|f==crate::cell_terraces::FEATURE),"MISSING_FEATURE",&item.id,"Cell terraces require cell-terrace-geometry.v1")?;
+                    require(!matches!(inner,crate::geometry::Geometry::Deform(_))||self.required_features.iter().any(|f|f==crate::deformation::FEATURE),"MISSING_FEATURE",&item.id,"Twist/Bend requires geometry-twist-bend.v1")?;
+                    require(!crate::modeling_nodes::uses_cap_transforms(inner)||self.required_features.iter().any(|f|f==crate::quad_model::INTERACTIVE_EXTRUDE_FEATURE),"MISSING_FEATURE",&item.id,"Independent cap transforms require native-cube-cap-transforms.v1")?;
+                    require(!crate::modeling_nodes::uses_cap_flare(inner)||self.required_features.iter().any(|f|f==crate::quad_model::CAP_FLARE_FEATURE),"MISSING_FEATURE",&item.id,"Expanded native caps require native-cube-cap-flare.v1")?;
+                    require(!crate::modeling_nodes::uses_cap_insets(inner)||self.required_features.iter().any(|f|f==crate::quad_model::INTERACTIVE_INSET_FEATURE),"MISSING_FEATURE",&item.id,"Independent cap insets require native-cube-cap-insets.v1")?;
+                    require(!crate::modeling_nodes::uses_ordered_bevel(inner)||self.required_features.iter().any(|f|f==crate::quad_model::ORDERED_BEVEL_FEATURE),"MISSING_FEATURE",&item.id,"Ordered cube bevel requires ordered-cube-bevel.v1")?;
+                    require(!crate::modeling_nodes::uses_local_dihedral_bevel(self,g)||self.required_features.iter().any(|f|f==crate::quad_model::LOCAL_DIHEDRAL_BEVEL_FEATURE),"MISSING_FEATURE",&item.id,"Local signed-dihedral bevel requires ordered-local-dihedral-bevel.v1")?;
+                    require(!crate::modeling_nodes::uses_local_concave_chamfer(g)||self.required_features.iter().any(|f|f==crate::quad_model::LOCAL_CONCAVE_CHAMFER_FEATURE),"MISSING_FEATURE",&item.id,"Local concave chamfer requires ordered-local-concave-chamfer.v1")?;
+                    require(!crate::modeling_nodes::uses_convex_segmented_bevel(g)||self.required_features.iter().any(|f|f==crate::quad_model::CONVEX_SEGMENTED_BEVEL_FEATURE),"MISSING_FEATURE",&item.id,"Convex transformed segmented bevel requires ordered-convex-segmented-bevel.v1")?;
+                    require(!crate::modeling_nodes::uses_stacked_segmented_bevel(g)||self.required_features.iter().any(|f|f==crate::quad_model::STACKED_SEGMENTED_BEVEL_FEATURE),"MISSING_FEATURE",&item.id,"Ordered segmented bevel requires ordered-segmented-cube-bevel.v1")?;
+                    require(self.required_features.iter().any(|f|f==crate::stone_modifiers::DECORATIVE_BEVEL_PROFILE_FEATURE)||!crate::geometry::uses_decorative_bevel_profile(self,g),"MISSING_FEATURE",&item.id,"Decorative monotone bevel requires decorative-monotone-bevel-profile.v1")?;
+                    require(!crate::geometry::uses_custom_bevel_profile(g)||self.required_features.iter().any(|f|f==crate::stone_modifiers::CUSTOM_BEVEL_PROFILE_FEATURE),"MISSING_FEATURE",&item.id,"Custom Edge Bevel Profile requires cube-edge-bevel-profile.v1")?;
+                    require(!matches!(inner,crate::geometry::Geometry::StoneModifiers(s) if s.has_segmented_bevel())||self.required_features.iter().any(|f|f==crate::stone_modifiers::SEGMENTED_BEVEL_FEATURE),"MISSING_FEATURE",&item.id,"Segmented Edge Bevel requires segmented-cube-edge-bevel.v1")?;
+                    require(!(matches!(inner,crate::geometry::Geometry::StoneModifiers(_))||matches!(inner,crate::geometry::Geometry::ProfileCollection(c) if matches!(c.operation,crate::profile_collection::Operation::Stone{..})))||self.required_features.iter().any(|f|f==crate::stone_modifiers::FEATURE),"MISSING_FEATURE",&item.id,"Stone modifiers require stone-geometry-modifiers.v1")?;
+                    require(!matches!(inner,crate::geometry::Geometry::StoneModifiers(s) if s.has_facet())||self.required_features.iter().any(|f|f==crate::stone_modifiers::FACET_FEATURE),"MISSING_FEATURE",&item.id,"Directional Facet requires stone-directional-facet.v1")?;
+                    require(!matches!(inner,crate::geometry::Geometry::StoneModifiers(s) if s.has_shoulder())||self.required_features.iter().any(|f|f==crate::stone_modifiers::SHOULDER_FEATURE),"MISSING_FEATURE",&item.id,"Fracture Shoulder requires stone-fracture-shoulder.v1")?;
+                    require(!matches!(inner,crate::geometry::Geometry::StoneModifiers(s) if s.has_multiple_shoulders())||self.required_features.iter().any(|f|f==crate::stone_modifiers::MULTI_SHOULDER_FEATURE),"MISSING_FEATURE",&item.id,"Multiple Fracture Shoulders require stone-multi-fracture-shoulder.v1")?;
+                    require(!matches!(inner,crate::geometry::Geometry::StoneModifiers(s) if s.has_planar_fissure())||self.required_features.iter().any(|f|f==crate::stone_modifiers::PLANAR_FISSURE_FEATURE),"MISSING_FEATURE",&item.id,"Planar Fissure requires stone-planar-fissure.v1")?;
+                    require(!matches!(inner,crate::geometry::Geometry::StoneModifiers(s) if s.has_fissure())||self.required_features.iter().any(|f|f==crate::stone_modifiers::FISSURE_FEATURE),"MISSING_FEATURE",&item.id,"Fissure requires stone-fissure-groove.v1")?;
+                    if let crate::geometry::Geometry::Solid(s)=inner{
+                        require(!s.metric_uvs||self.required_features.iter().any(|f|f==crate::profile_solid::METRIC_UV_FEATURE),"MISSING_FEATURE",&item.id,"Metric Bevel UV requires feature marker")?;
+                        let fine_marker=if matches!(s.form,crate::profile_solid::Form::RoundedBevel{..}){crate::profile_solid::ROUNDED_CAP_FEATURE}else{crate::profile_solid::FINE_RELIEF_FEATURE};
+                        require(!s.edge_relief||self.required_features.iter().any(|f|f==crate::profile_solid::EDGE_RELIEF_FEATURE),"MISSING_FEATURE",&item.id,"Edge-local cap relief requires feature marker")?;
+                        require(!s.fine_relief||self.required_features.iter().any(|f|f==fine_marker),"MISSING_FEATURE",&item.id,"Fine Bevel relief requires feature marker")?;
+                        require(!matches!(s.form,crate::profile_solid::Form::RoundedBevel{..})||self.required_features.iter().any(|f|f==crate::profile_solid::ROUNDED_BEVEL_FEATURE),"MISSING_FEATURE",&item.id,"Rounded Bevel requires feature marker")?;
+                    }
+                    crate::geometry::evaluate(self,g,Time::new(0,1)?)?;
+                }
+                require(!crate::primitives::is_plane(item)||self.required_features.iter().any(|f|f==crate::primitives::PLANAR_DECAL_FEATURE),"MISSING_FEATURE",&item.id,"Open native Plane requires planar-decal-mesh.v1")?;
                 require(
                     p.source.is_none()
                         || self
@@ -1439,7 +1880,7 @@ impl Document {
                     "Native mesh requires native-primitives.v1 and no file path",
                 )?;
             }
-            if item.kind != "solid" && item.kind != "null" && item.primitive.is_none() {
+            if !matches!(item.kind.as_str(), "solid" | "null" | "shape") && item.primitive.is_none() {
                 require(
                     self.required_features
                         .iter()
@@ -1521,6 +1962,32 @@ impl Document {
                     "dimensions must be positive and total pixels <= 2073600 unless gpu-large-canvas.v1 is required"
                 },
             )?;
+            require(c.render_engine.engine.is_default() || self.required_features.iter().any(|f|f==crate::scene_render_settings::ENGINE_FEATURE),
+                "MISSING_FEATURE","renderEngine.engine","Fast Raster requires composition-render-engine.v1")?;
+            require(!c.render_engine.preview.bounded_scene_dispatch&&!c.render_engine.final_render.bounded_scene_dispatch || self.required_features.iter().any(|f|f==crate::scene_render_settings::BOUNDED_SCENE_DISPATCH_FEATURE),
+                "MISSING_FEATURE","renderEngine.boundedSceneDispatch","Bounded scene dispatch requires bounded-scene-dispatch.v1")?;
+            require(!c.render_engine.preview.wavefront_diffuse_gi&&!c.render_engine.final_render.wavefront_diffuse_gi || self.required_features.iter().any(|f|f==crate::scene_render_settings::WAVEFRONT_DIFFUSE_GI_FEATURE),
+                "MISSING_FEATURE","renderEngine.wavefrontDiffuseGi","Wavefront diffuse GI requires wavefront-diffuse-gi.v1")?;
+            require(!c.render_engine.preview.wavefront_banded_residency&&!c.render_engine.final_render.wavefront_banded_residency || self.required_features.iter().any(|f|f==crate::scene_render_settings::WAVEFRONT_BANDED_RESIDENCY_FEATURE),
+                "MISSING_FEATURE","renderEngine.wavefrontBandedResidency","Banded wavefront residency requires wavefront-banded-residency.v1")?;
+            require(!c.render_engine.preview.local_opaque_shadow_acceleration&&!c.render_engine.final_render.local_opaque_shadow_acceleration || self.required_features.iter().any(|f|f==crate::scene_render_settings::LOCAL_OPAQUE_SHADOW_FEATURE),
+                "MISSING_FEATURE","renderEngine.localOpaqueShadowAcceleration","Local opaque shadow acceleration requires local-opaque-shadow-acceleration.v1")?;
+            require(c.render_engine.preview.diffuse_path_samples==0&&c.render_engine.final_render.diffuse_path_samples==0 || self.required_features.iter().any(|f|f==crate::scene_render_settings::DIFFUSE_PATH_SAMPLES_FEATURE),
+                "MISSING_FEATURE","renderEngine.diffusePathSamples","Independent diffuse path samples require diffuse-path-samples.v1")?;
+            require(!c.render_engine.preview.diffuse_gi_denoise&&!c.render_engine.final_render.diffuse_gi_denoise || self.required_features.iter().any(|f|f==crate::scene_render_settings::DIFFUSE_GI_DENOISE_FEATURE),
+                "MISSING_FEATURE","renderEngine.diffuseGiDenoise","Diffuse GI denoise requires diffuse-gi-denoise.v1")?;
+            require([c.render_engine.preview,c.render_engine.final_render].iter().all(|p|!(p.diffuse_gi_denoise&&p.diffuse_bounce&&p.reflection_denoise&&p.scene_reflections)),
+                "INVALID_VALUE","renderEngine.diffuseGiDenoise","Experimental GI and reflection denoisers cannot share one active rendering pass")?;
+            require(!c.render_engine.preview.directional_diffuse_transport&&!c.render_engine.final_render.directional_diffuse_transport || self.required_features.iter().any(|f|f==crate::scene_render_settings::DIRECTIONAL_DIFFUSE_FEATURE),
+                "MISSING_FEATURE","renderEngine.directionalDiffuseTransport","Directional diffuse transport requires directional-diffuse-transport.v1")?;
+            require(!c.render_engine.preview.mapped_secondary&&!c.render_engine.final_render.mapped_secondary || self.required_features.iter().any(|f|f==crate::scene_render_settings::MAPPED_SECONDARY_FEATURE),
+                "MISSING_FEATURE","renderEngine.mappedSecondary","Explicit mapped secondary requires mapped-secondary-materials.v1")?;
+            require(c.render_engine.valid(), "INVALID_VALUE","renderEngine","Render pass ranges or SDR exposure ±10 EV invalid")?;
+            require(c.render_engine.tone_mapping.is_default() || self.required_features.iter().any(|f|f==crate::color_finishing::TONE_FEATURE),
+                "MISSING_FEATURE","renderEngine.toneMapping","Explicit SDR tone mapping requires sdr-tone-mapping.v1")?;
+            require(!c.render_engine.tone_mapping.gamut_compression||self.required_features.iter().any(|f|f==crate::color_finishing::GAMUT_FEATURE),"MISSING_FEATURE","renderEngine.toneMapping","Explicit SDR gamut compression requires sdr-gamut-compression.v1")?;
+            require(c.render_engine.is_default() || self.required_features.iter().any(|f| f == "render-engine-properties.v1"),
+                "INVALID_VALUE", "renderEngine", "Non-default render passes require render-engine-properties.v1")?;
             require(
                 [1, 4, 16, 64].contains(&c.scene_samples)
                     && (c.scene_samples < 16
@@ -1580,6 +2047,11 @@ impl Document {
                     &l.id,
                     "spatial coordinates require spatial-coordinates.v1",
                 )?;
+                if expanded_blend_mode(&l.blend) {
+                    require(!l.scene_3d, "UNSUPPORTED_FEATURE", &l.id, "Expanded blend modes apply to 2D visual layers")?;
+                    require(self.required_features.iter().any(|f| f == EXPANDED_BLEND_FEATURE),
+                        "MISSING_FEATURE", &l.id, "Expanded blend modes require expanded-blend-modes.v1")?;
+                }
                 if l.blend != "normal" || l.matte.is_some() {
                     require(
                         self.required_features
@@ -1656,9 +2128,14 @@ impl Document {
                         "Adjustment layers require adjustment-layers.v1",
                     )?;
                     require(l.source.is_none() && l.shape.is_none() && !l.scene_3d
-                        && l.masks.is_empty() && l.matte.is_none() && l.blend == "normal",
+                        && l.matte.is_none() && l.blend == "normal",
                         "UNSUPPORTED_FEATURE", &l.id,
-                        "Adjustment layers affect the entire backdrop and require Normal, 2D, no source, masks or matte")?;
+                        "Adjustment layers require Normal, 2D, no source, shape or track matte")?;
+                    require(
+                        l.masks.is_empty() || self.required_features.iter().any(|f| f == "masked-adjustment-layers.v1"),
+                        "MISSING_FEATURE", &l.id,
+                        "Adjustment masks require masked-adjustment-layers.v1",
+                    )?;
                 }
                 if l.kind == "null" {
                     require(
@@ -1724,6 +2201,21 @@ impl Document {
                 if let Some(shape) = &l.shape {
                     validate_shape(shape)?;
                 }
+                property_value("edgeFeather", &serde_json::json!(l.edge_feather))?;
+                if l.edge_feather > 0.0 {
+                    require(
+                        can_feather_shape_edge(self, l),
+                        "INVALID_VALUE",
+                        &l.id,
+                        "edge feather requires native 2D solid-backed shape geometry",
+                    )?;
+                    require(
+                        self.required_features.iter().any(|f| f == "shape-edge-feather.v1"),
+                        "MISSING_FEATURE",
+                        &l.id,
+                        "edge feather requires shape-edge-feather.v1",
+                    )?;
+                }
                 let path_source = l.source.as_ref().and_then(|source| {
                     self.assets
                         .iter()
@@ -1735,6 +2227,14 @@ impl Document {
                     &l.id,
                     "path geometry sources require pathStyle, and pathStyle requires a path geometry source",
                 )?;
+                if path_source.is_some_and(|item| item.kind == "shape") {
+                    require(
+                        !l.scene_3d && l.shape.is_none() && l.kind == "solid",
+                        "UNSUPPORTED_FEATURE",
+                        &l.id,
+                        "Dedicated Shape items currently support 2D native vector layers",
+                    )?;
+                }
                 if path_source.is_some() {
                     require(
                         self.required_features
@@ -1747,6 +2247,16 @@ impl Document {
                 }
                 if let Some(style) = &l.path_style {
                     validate_path_style(style)?;
+                    if let Some(stack)=&style.instance_geometry_modifiers {
+                        let Some(geometry)=path_source.filter(|i|i.kind=="shape").and_then(|i|i.path_geometry.as_ref()) else{
+                            return Err(error("INVALID_GEOMETRY",&l.id,"Instance geometry modifiers require a dedicated Shape source"));
+                        };
+                        require(self.required_features.iter().any(|f|f==crate::shape_contents::INSTANCE_FEATURE),
+                            "MISSING_FEATURE",&l.id,"Instance Shape modifiers require shape-instance-modifiers.v1")?;
+                        require(stack.iter().all(|m|m.tracks.is_empty())||self.required_features.iter().any(|f|f==crate::shape_contents::ANIMATION_FEATURE),
+                            "MISSING_FEATURE",&l.id,"Geometry animation requires shape-contents-animation.v1")?;
+                        crate::shape_contents::validate_instance_stack(geometry,stack)?;
+                    }
                 }
                 require(
                     l.masks.len() <= 32,
@@ -1756,6 +2266,12 @@ impl Document {
                 )?;
                 let mut mask_ids = HashSet::new();
                 for mask in &l.masks {
+                    if mask.is_occlusion(){
+                        require(!l.scene_3d&&l.kind=="solid","UNSUPPORTED_FEATURE",&l.id,"Occlusion masks are scoped to a 2D visual layer")?;
+                        require(self.required_features.iter().any(|f|f==crate::mask_animation::FEATURE_OCCLUSION),
+                            "MISSING_FEATURE",&l.id,"Occlusion masks require occlusion-masks.v1")?;
+                    }
+                    require(mask.feather_y.is_none() || self.required_features.iter().any(|f|f==crate::mask_animation::FEATURE_FEATHER_AXES), "MISSING_FEATURE", &l.id, "Independent feather axes require mask-feather-axes.v1")?;
                     validate_shape(&mask.shape)?;
                     require(
                         [
@@ -1766,11 +2282,12 @@ impl Document {
                             "lighten",
                             "darken",
                         ]
-                        .contains(&mask.mode.as_str())
+                        .contains(&mask.ordinary_mode())
                             && mask.opacity.is_finite()
                             && (0.0..=1.0).contains(&mask.opacity)
                             && mask.feather.is_finite()
                             && (0.0..=500.0).contains(&mask.feather)
+                            && mask.feather_y.is_none_or(|v|v.is_finite()&&(0.0..=500.0).contains(&v))
                             && mask.expansion.is_finite()
                             && (-500.0..=500.0).contains(&mask.expansion),
                         "INVALID_VALUE",
@@ -1843,6 +2360,10 @@ impl Document {
                     "At most eight lights per composition",
                 )?;
                 if let Some(camera) = &l.camera {
+                    require(camera.depth_of_field.is_none_or(|v|v.method.is_default()||self.required_features.iter().any(|f|f==crate::scene_render_settings::HARDWARE_DOF_FEATURE)),
+                        "MISSING_FEATURE",&l.id,"Hardware Depth Blur requires hardware-depth-dof.v1")?;
+                    require(camera.depth_of_field.is_none_or(|v|v.valid()&&self.required_features.iter().any(|f|f==crate::scene_render_settings::CAMERA_DOF_FEATURE)),
+                        "INVALID_VALUE",&l.id,"Camera depth of field requires camera-depth-of-field.v1 and bounded aperture/focus distance")?;
                     require(
                         l.scene_3d
                             && l.source.is_none()
@@ -1978,6 +2499,11 @@ impl Document {
                 )?;
                 let mut effect_ids = HashSet::new();
                 for effect in &l.effects {
+                    for track in effect.animation.values() {
+                        validate_key_side_modes(track, &self.required_features)?;
+                        require(!crate::spatial_path::has_spatial(track),"INVALID_TANGENT",&track.property,"Spatial handles are not effect parameter tangents")?;
+                    }
+                    crate::rain_glass::validate_inputs(&c.layers,&l.id,effect)?;
                     require(
                         effect.expressions.is_empty()
                             || self
@@ -2300,12 +2826,22 @@ impl Document {
                         &l.id,
                         "image effects require image-effects.v1",
                     )?;
+                    require(!crate::volume::uses_new_controls(effect)||self.required_features.iter().any(|f|f==crate::volume_graph::FEATURE),"MISSING_FEATURE",&l.id,"Procedural fog or native volume depth requires workflow-volume-field.v1")?;
                     require(
                         crate::effects::valid(effect),
                         "INVALID_VALUE",
                         &l.id,
                         "invalid effect type or amount",
                     )?;
+                }
+                if crate::text_animation::dynamic(l)&&!l.masks.is_empty(){
+                    require(self.required_features.iter().any(|f|f==crate::text_animation::MASK_FEATURE),"MISSING_FEATURE",&l.id,"Animated text masks require animated-text-masks.v1")?;
+                }
+                if l.expressions.contains_key(crate::text_animation::PROPERTY) {
+                    require(crate::text_animation::eligible(self,l), "UNSUPPORTED_FEATURE", &l.id,
+                        "Source Text expressions require native editable 2D text")?;
+                    require(self.required_features.iter().any(|f|f==crate::text_animation::EXPRESSION_FEATURE),
+                        "MISSING_FEATURE",&l.id,"Source Text expressions require source-text-expressions.v1")?;
                 }
                 let mut properties = HashSet::new();
                 for t in &l.tracks {
@@ -2326,17 +2862,41 @@ impl Document {
                         &l.id,
                         "3D tracks require animated-3d.v1",
                     )?;
+                    validate_key_side_modes(t, &self.required_features)?;
+                    crate::spatial_path::validate(t,&self.required_features)?;
+                    if crate::spatial_path::has_spatial(t) {
+                        require(!l.scene_3d&&l.object_transform.is_none()&&l.camera.is_none()&&l.light.is_none()&&
+                            !l.tracks.iter().any(|tr|matches!(tr.property.as_str(),"positionX"|"positionY")),
+                            "INVALID_TRACK",&l.id,"Spatial Position paths require combined 2D Position dimensions")?;
+                    }
                     let mask_track = crate::mask_animation::address(&t.property).is_some();
+                    let text_track=t.property==crate::text_animation::PROPERTY;
+                    let time_track=t.property==crate::footage_time::PROPERTY;
+                    if time_track{crate::footage_time::validate_track(self,l,t)?;}
+                    if text_track {
+                        require(crate::text_animation::eligible(self,l),"UNSUPPORTED_FEATURE",&l.id,
+                            "Source Text keys require native editable 2D text")?;
+                        require(self.required_features.iter().any(|f|f==crate::text_animation::FEATURE),
+                            "MISSING_FEATURE",&l.id,"Source Text keys require source-text-keys.v1")?;
+                        require(t.interpolation=="hold" && t.keys.iter().all(|k|k.tangents.is_none()),
+                            "INVALID_TRACK",&l.id,"Source Text is a discrete Hold track; strings cannot have temporal tangents")?;
+                    }
+
+                    if matches!(crate::mask_animation::address(&t.property),Some((_, "featherY"))) {
+                        require(self.required_features.iter().any(|f|f==crate::mask_animation::FEATURE_FEATHER_AXES), "MISSING_FEATURE", &l.id, "Animated Y feather requires mask-feather-axes.v1")?;
+                    }
                     require(
                         (PROPERTIES.contains(&t.property.as_str())
                             || (crate::scene_lights::property(&t.property).is_some()
                                 && l.light.is_some())
+                            || (crate::scene_render_settings::camera_dof_bounds(&t.property).is_some()
+                                && l.camera.as_ref().is_some_and(|c|c.depth_of_field.is_some()))
                             || crate::channels::axis(&t.property).is_some()
                             || (object_property(&t.property).is_some()
                                 && l.object_transform.is_some())
                             || (path_track_bounds(&t.property).is_some()
                                 && l.path_style.is_some())
-                            || mask_track)
+                            || mask_track || text_track || time_track)
                             && ["linear", "smooth", "hold", "weighted"]
                                 .contains(&t.interpolation.as_str()),
                         "UNSUPPORTED_FEATURE",
@@ -2390,20 +2950,9 @@ impl Document {
                         &l.id,
                         "weighted tangents require weighted-tangents.v1",
                     )?;
+                    validate_value_tangents(t, &self.required_features)?;
                     let mut previous: Option<Time> = None;
                     for k in &t.keys {
-                        if let Some(handles) = k.tangents {
-                            require(
-                                handles
-                                    .incoming
-                                    .into_iter()
-                                    .chain(handles.outgoing)
-                                    .all(|v| v.is_finite() && (0.0..=1.0).contains(&v)),
-                                "INVALID_TANGENT",
-                                &l.id,
-                                "tangent time and value weights must be finite in [0,1]",
-                            )?;
-                        }
                         let time = k.time.validated()?;
                         require(
                             if l.timing.is_some() {
@@ -2424,11 +2973,14 @@ impl Document {
                             )?;
                         }
                         previous = Some(time);
+                        require(t.property != "edgeFeather", "UNSUPPORTED_PROPERTY",
+                            &t.property, "shape edge feather is a static layer property")?;
                         property_value(&t.property, &k.value)?;
                     }
                 }
             }
         }
+        crate::footage_time::validate_frame_mix(self)?;
         crate::particle_bake::validate_document(self)?;
         self.validate_composition_graph()?;
         let bytes = serde_json::to_vec(self)
@@ -2445,5 +2997,75 @@ impl Document {
         let bytes = serde_json::to_vec(self)
             .map_err(|e| error("INVALID_DOCUMENT", "document", &e.to_string()))?;
         Ok(bytes)
+    }
+}
+
+#[cfg(test)]
+mod value_graph_scalar_tests {
+    use super::*;
+    fn fixture()->Document {
+        let mut d=crate::editor::blank();
+        let c=d.composition_mut(); c.width=256; c.height=128;
+        let l=&mut c.layers[0];l.size=[12.,12.];l.position=[10.,20.];
+        l.opacity=1.;l.color_linear=[1.,0.,0.,1.];
+        l.tracks=vec![Track{property:"position".into(),interpolation:"weighted".into(),keys:vec![
+            Key{time:Time::new(0,1).unwrap(),value:serde_json::json!([10.,20.]),tangents:None},
+            Key{time:Time::new(1,1).unwrap(),value:serde_json::json!([50.,40.]),tangents:None},
+        ]}];
+        crate::editor::feature(&mut d,"weighted-tangents.v1");
+        crate::editor::feature(&mut d,"eased-tracks.v1");
+        d.validate().unwrap();d
+    }
+    fn split_fixture()->Document{
+        let mut d=fixture();crate::channels::split(&mut d.composition_mut().layers[0],"position").unwrap();
+        crate::editor::feature(&mut d,"separate-dimensions.v1");
+        crate::editor::feature(&mut d,"transform-2d.v1");
+        d.validate().unwrap();d
+    }
+    #[test]
+    fn value_graph_split_preserves_legacy_and_signed_curve_is_independent(){
+        let base=fixture();let mut d=split_fixture();
+        let samples=|d:&Document| (0..=20).map(|n|crate::evaluate::layer_values(&d.composition().layers[0],Time::new(n,20).unwrap()).unwrap()).collect::<Vec<_>>();
+        assert_eq!(samples(&base),samples(&d));
+        let prior=samples(&d);
+        // At u=.5, controls 2 and 1 (normalized progress) yield 1.25.
+        let x=d.composition_mut().layers[0].tracks.iter_mut().find(|t|t.property=="positionX").unwrap();
+        x.keys[0].tangents=Some(TemporalTangents{outgoing:[1./3.,2.],..Default::default()});
+        assert!(d.validate().is_err(),"requires explicit feature");
+        crate::editor::feature(&mut d,VALUE_OVERSHOOT_FEATURE);
+        d.validate().unwrap();
+        let next=samples(&d);
+        assert!((next[10].0[0]-60.).abs()<1e-10);
+        assert!(prior.iter().zip(&next).all(|(a,b)|a.0[1]==b.0[1]));
+        assert_eq!(Document::parse(&d.serialize().unwrap()).unwrap(),d);
+        let mut bad=d.clone();
+        let x=bad.composition_mut().layers[0].tracks.iter_mut().find(|t|t.property=="positionX").unwrap();
+        x.property="opacity".into();x.keys[0].value=serde_json::json!(0.1);x.keys[1].value=serde_json::json!(0.9);
+        assert!(bad.validate().is_err(),"opacity cannot overshoot");
+        let mut bad=d.clone();
+        let x=bad.composition_mut().layers[0].tracks.iter_mut().find(|t|t.property=="positionX").unwrap();
+        x.keys[1].value=serde_json::json!(9e8);
+        assert!(bad.validate().is_err(),"out-of-range control hull refused");
+    }
+    #[test]
+    #[ignore="native GPU Value Graph overshoot fixture"]
+    fn native_value_graph_overshoot_moves_visible_geometry_with_exact_split_parity(){
+        let base=fixture();let mut d=split_fixture();
+        let t=Time::new(1,2).unwrap();
+        let gpu=|d:&Document|crate::render::at_time_gpu_cancelable(d,t,&||false).unwrap().readback_image().unwrap();
+        assert_eq!(gpu(&base).pixels,gpu(&d).pixels);
+        let x=d.composition_mut().layers[0].tracks.iter_mut().find(|t|t.property=="positionX").unwrap();
+        x.keys[0].tangents=Some(TemporalTangents{outgoing:[1./3.,2.],..Default::default()});
+        crate::editor::feature(&mut d,VALUE_OVERSHOOT_FEATURE);
+        d.validate().unwrap();
+        let centroid=|im:&crate::render::Image|{
+            let points:Vec<_>=im.pixels.iter().enumerate().filter(|(_,p)|p[3]>0.5&&p[0]>0.5&&p[1]<0.1).map(|(i,_)|((i as u32%im.width) as f64,(i as u32/im.width) as f64)).collect();
+            assert!(!points.is_empty());
+            let n=points.len() as f64;
+            (points.iter().map(|p|p.0).sum::<f64>()/n,points.iter().map(|p|p.1).sum::<f64>()/n)
+        };
+        let before=centroid(&gpu(&base));let after=centroid(&gpu(&d));
+        assert!((after.0-before.0-30.).abs()<=1.);assert_eq!(after.1,before.1);
+        assert_eq!(gpu(&d).pixels,gpu(&Document::parse(&d.serialize().unwrap()).unwrap()).pixels);
     }
 }

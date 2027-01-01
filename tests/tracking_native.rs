@@ -284,3 +284,94 @@ fn decoded_plate_tracking_bake_corrections_and_keyed_export() {
     )
     .unwrap();
 }
+
+#[test]
+#[ignore="requires actual generated tracking plate.mov, native GPU and decoder helper"]
+fn gpu_stabilization_removes_source_jitter_with_uncropped_edges(){
+    use aetherflow_headless::{stabilization,document::Time};
+    let path=std::env::var_os("AF_STABILIZATION_PLATE").map(std::path::PathBuf::from)
+        .unwrap_or_else(||Path::new(env!("CARGO_MANIFEST_DIR")).join("out/tracking-keyer-demo/plate.mov"));
+    assert!(path.is_file(),"generate the existing deterministic tracking plate fixture first");
+    let mut doc=editor::blank();
+    doc.composition_mut().width=192;doc.composition_mut().height=128;
+    let l=&mut doc.composition_mut().layers[0];l.name="Tracked plate".into();l.position=[0.,0.];l.size=[192.,128.];l.transform=Default::default();l.tracks.clear();l.source=Some("stabilize-plate".into());
+    let id=l.id.clone();
+    doc.assets.push(ProjectItem{primitive:None,path_geometry:None,id:"stabilize-plate".into(),name:"Synthetic moving plate".into(),kind:"video".into(),size:[192.,128.],path:Some(path.display().to_string()),duration:Some(1.),shape:None,color_linear:[1.;4]});
+    for feature in ["project-items.v1","media-sources.v1","transform-2d.v1"]{editor::feature(&mut doc,feature);}
+    doc.validate().unwrap();
+    let mut t=tracking::new(&doc,&id,0,0).unwrap();
+    t.first=0;t.last=23;t.reference=0;
+    t.points[0].center=[64.,64.];t.points[0].feature_radius=9.;t.points[0].search_radius=30.;
+    let t=tracking::analyze(&doc,&t,0,23,&AtomicBool::new(false),|_|{}).unwrap();
+    tracking::store(&mut doc,std::slice::from_ref(&t)).unwrap();
+    let stabilized=stabilization::apply(&doc,&t.id,stabilization::Options::default()).unwrap();
+    let read=|d:&Document,f|render::at_time_gpu_cancelable(d,Time::new(f,24).unwrap(),&||false).unwrap().readback_image().unwrap();
+    let centroid=|frame:&render::Image|{
+        let (mut x,mut y,mut n)=(0.,0.,0.);
+        for (i,p) in frame.pixels.iter().enumerate(){if p[0]>0.08&&p[0]>1.5*p[1]&&p[3]>0.9{
+            x+=(i%192)as f64+0.5;y+=(i/192)as f64+0.5;n+=1.;
+        }}
+        assert!(n>500.);[x/n,y/n]
+    };
+    let reference=read(&doc,0);let original=read(&doc,23);
+    let stable_ref=read(&stabilized,0);let stable_final=read(&stabilized,23);
+    let a=centroid(&reference);let b=centroid(&original);let c=centroid(&stable_final);
+    let before=(a[0]-b[0]).hypot(a[1]-b[1]);let after=(a[0]-c[0]).hypot(a[1]-c[1]);
+    eprintln!("actual GPU moving-plate centroid before {before:.3}px, stabilized residual {after:.3}px");
+    assert!(before>10.&&after<1.5);
+    assert_eq!(reference.pixels,stable_ref.pixels);
+    assert!(original.pixels.last().unwrap()[3]>0.9);
+    assert!(stable_final.pixels.last().unwrap()[3]<0.1,"exposed edge must not be silently filled or enlarged");
+    let reopened=Document::parse(&stabilized.serialize().unwrap()).unwrap();
+    assert_eq!(read(&reopened,23).pixels,stable_final.pixels);
+    if let Some(path)=std::env::var_os("AF_STABILIZATION_FIXTURE"){std::fs::write(path,stabilized.serialize().unwrap()).unwrap();}
+}
+
+#[test]
+#[ignore="requires generated moving plate.mov, native GPU tracking and decoder"]
+fn gpu_tracked_mask_path_follows_measured_source(){
+    use aetherflow_headless::{document::{Mask,Shape,Time},mask_tracking,mask_animation,evaluate};
+    let path=std::env::var_os("AF_STABILIZATION_PLATE").map(std::path::PathBuf::from)
+        .unwrap_or_else(||Path::new(env!("CARGO_MANIFEST_DIR")).join("out/tracking-keyer-demo/plate.mov"));
+    assert!(path.is_file(),"generate existing moving plate fixture");
+    let mut doc=editor::blank();doc.composition_mut().width=192;doc.composition_mut().height=128;
+    let l=&mut doc.composition_mut().layers[0];l.name="Tracked source".into();l.position=[0.,0.];l.size=[192.,128.];l.transform=Default::default();l.tracks.clear();l.source=Some("mask-track-source".into());
+    let id=l.id.clone();
+    doc.assets.push(ProjectItem{primitive:None,path_geometry:None,id:"mask-track-source".into(),name:"Moving source".into(),kind:"video".into(),size:[192.,128.],path:Some(path.display().to_string()),duration:Some(1.),shape:None,color_linear:[1.;4]});
+    let mut target=editor::blank().composition().layers[0].clone();
+    target.id="editable-tracked-mask".into();target.name="Editable tracked coverage".into();target.position=[0.,0.];target.size=[192.,128.];target.transform=Default::default();target.tracks.clear();target.color_linear=[1.,1.,1.,1.];
+    target.masks=vec![Mask{id:Some("follow-feature".into()),name:Some("Follow feature".into()),shape:Shape{kind:"bezier".into(),points:[[50.,50.],[78.,50.],[78.,78.],[50.,78.]].into_iter().flat_map(|p|[p;3]).collect()},
+        inverted:false,enabled:true,mode:"add".into(),opacity:1.,feather:0.,feather_y:None,expansion:0.}];
+    let tid=target.id.clone();doc.composition_mut().layer_order.push(tid.clone());doc.composition_mut().layers.push(target);
+    for feature in ["project-items.v1","media-sources.v1","shape-masks.v1","bezier-paths.v1",mask_animation::FEATURE_IDENTITIES]{editor::feature(&mut doc,feature);}
+    doc.validate().unwrap();
+    let mut t=tracking::new(&doc,&id,0,0).unwrap();t.first=0;t.last=23;t.reference=0;
+    t.points[0].center=[64.,64.];t.points[0].feature_radius=9.;t.points[0].search_radius=30.;
+    let t=tracking::analyze(&doc,&t,0,23,&AtomicBool::new(false),|_|{}).unwrap();
+    tracking::store(&mut doc,std::slice::from_ref(&t)).unwrap();
+    // Isolate the actual native GPU alpha of the tracked mask target, without
+    // changing measured footage identity or transform.
+    doc.composition_mut().layers[0].visible=false;
+    let tracked=mask_tracking::apply(&doc,&t.id,&tid,"follow-feature",mask_tracking::Options::default(),false).unwrap();
+    let read=|d:&Document,f|render::at_time_gpu_cancelable(d,Time::new(f,24).unwrap(),&||false).unwrap().readback_image().unwrap();
+    let centroid=|frame:&render::Image|{
+        let(mut x,mut y,mut n)=(0.,0.,0.);
+        for(i,p)in frame.pixels.iter().enumerate(){let a=f64::from(p[3]);x+=((i%192)as f64+0.5)*a;y+=((i/192)as f64+0.5)*a;n+=a;}
+        assert!(n>500.);[x/n,y/n]
+    };
+    let before=read(&doc,23);let start=read(&tracked,0);let end=read(&tracked,23);
+    let a=centroid(&start);let b=centroid(&end);let fixed=centroid(&before);
+    let s0=t.points[0].samples.iter().find(|s|s.frame==0).unwrap();
+    let s1=t.points[0].samples.iter().find(|s|s.frame==23).unwrap();
+    let delta=[s1.center[0]+s1.offset[0]-s0.center[0]-s0.offset[0],s1.center[1]+s1.offset[1]-s0.center[1]-s0.offset[1]];
+    let error=(b[0]-a[0]-delta[0]).hypot(b[1]-a[1]-delta[1]);
+    eprintln!("actual tracked native mask centroid delta {:?}, measured {:?}, residual {error:.3}px",[b[0]-a[0],b[1]-a[1]],delta);
+    assert!(error<1.0&&(fixed[0]-a[0]).hypot(fixed[1]-a[1])<0.001);
+    let target=tracked.composition().layers.iter().find(|l|l.id==tid).unwrap();
+    let tr=target.tracks.iter().find(|tr|tr.property==mask_animation::property("follow-feature","path")).unwrap();
+    assert_eq!(tr.keys.len(),25); // 24 actual observations plus boundary guard
+    assert_ne!(evaluate::sample(tr,Time::new(0,1).unwrap()).unwrap(),evaluate::sample(tr,Time::new(23,24).unwrap()).unwrap());
+    let reopened=Document::parse(&tracked.serialize().unwrap()).unwrap();
+    assert_eq!(read(&reopened,23).pixels,end.pixels);
+    if let Some(path)=std::env::var_os("AF_MASK_TRACKING_FIXTURE"){std::fs::write(path,tracked.serialize().unwrap()).unwrap();}
+}

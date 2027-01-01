@@ -54,6 +54,9 @@ fn shadow_disc_is_deterministic_fractional_and_bounded() {
     ];
     for kind in [Kind::Point, Kind::Directional] {
         let light = Resolved {
+        area: None,
+        barn_doors:None,
+            emission: [0., 0., -1.],
             vector: [0., 0., 10.],
             source: Source {
                 kind,
@@ -132,6 +135,9 @@ fn rendering_settings_commit_atomically_persist_and_undo() {
 fn soft_shadow_origin_bias_rejects_surface_acne() {
     let surface = [[[-100., -100., 0.], [100., -100., 0.], [0., 100., 0.]]];
     let light = Resolved {
+        area: None,
+        barn_doors:None,
+        emission: [0., 0., -1.],
         vector: [20., 0., 1.],
         source: Source {
             kind: Kind::Point,

@@ -1,5 +1,6 @@
 //! Conservative contour inset: refuse collisions instead of changing glyph topology.
-use super::{fail, triangle, Bevel, MeshGeometry, Point, Result};
+use super::{fail, triangle, Bevel, BevelReport,MeshGeometry, Point, Result};
+mod adaptive;
 fn inside(contours: &[Vec<Point>], evenodd: bool, p: Point) -> bool {
     let mut winding = 0;
     for c in contours {
@@ -55,8 +56,10 @@ pub(super) fn build(
     caps: &mut MeshGeometry,
     sides: &mut MeshGeometry,
     bevels: &mut MeshGeometry,
+    bevel_normals: &mut Vec<[[f64;3];3]>,
+    bevel_report:&mut Option<BevelReport>,
 ) -> Result<()> {
-    let contours: Vec<Vec<Point>> = contours
+    let mut contours: Vec<Vec<Point>> = contours
         .iter()
         .map(|c| {
             let mut c = c.clone();
@@ -69,6 +72,19 @@ pub(super) fn build(
         .collect();
     let mut inset = vec![];
     let mut orientations = vec![];
+    if bevel.adaptive {
+        let (source,inner,facing,report)=if bevel.regularized_transition(){
+            match adaptive::solve(&contours,evenodd,bevel,true){
+                Ok((s,i,f,mut r))=>{r.transition_outcome=Some(super::TransitionOutcome::Regularized);(s,i,f,r)},
+                // A complex/narrow outline must still meet the exact old
+                // adaptive certification. If both modes fail, refuse; no
+                // altered silhouette, cap bypass or fabricated geometry.
+                Err(_)=>{let(s,i,f,mut r)=adaptive::solve(&contours,evenodd,bevel,false)?;r.transition_outcome=Some(super::TransitionOutcome::LegacyFallback);(s,i,f,r)}
+            }
+        }else{adaptive::solve(&contours,evenodd,bevel,false)?};
+        contours=source;inset=inner;orientations=facing;
+        if let Some(total)=bevel_report.as_mut(){total.merge(report);}else{*bevel_report=Some(report);}
+    } else {
     for c in &contours {
         if c.len() < 3 {
             return Err(fail(
@@ -172,7 +188,8 @@ pub(super) fn build(
             }
         }
     }
-    super::tessellate(&inset, evenodd, depth, caps, &mut (vec![], vec![]))?;
+    } // strict uniform inset path remains byte-for-byte unchanged
+    if bevel.adaptive {for group in adaptive::cap_groups(&inset,&orientations)?{super::tessellate(&group,evenodd,depth,caps,&mut (vec![],vec![]))?;}}else{super::tessellate(&inset, evenodd, depth, caps, &mut (vec![], vec![]))?;}
     for (ci, c) in contours.iter().enumerate() {
         for (i, _) in c.iter().enumerate() {
             let j = (i + 1) % c.len();
@@ -211,14 +228,45 @@ pub(super) fn build(
                 for step in 0..bevel.segments {
                     let t = step as f64 / bevel.segments as f64;
                     let u = (step + 1) as f64 / bevel.segments as f64;
-                    strip(
-                        bevels,
-                        point(i, t, back),
-                        point(j, t, back),
-                        point(j, u, back),
-                        point(i, u, back),
-                        left ^ back,
-                    )?;
+                    if !bevel.smooth {
+                        strip(bevels,point(i,t,back),point(j,t,back),point(j,u,back),point(i,u,back),left^back)?;
+                    }else{
+                        // Inset edges are parallel to the original outline edge.
+                        // Normal is perpendicular to the analytic cubic profile
+                        // tangent, with a crease retained between contour edges.
+                        let edge=sub(c[j],c[i]);let len=edge[0].hypot(edge[1]);
+                        let outward=if left {[edge[1]/len,-edge[0]/len]}else{[-edge[1]/len,edge[0]/len]};
+                        let normal=|t:f64,s:f64|{
+                            let v=1.-t;
+                            let mut d:[f64;2]=std::array::from_fn(|k|3.*v*v*bevel.controls[0][k]+6.*v*t*(bevel.controls[1][k]-bevel.controls[0][k])+3.*t*t*(1.-bevel.controls[1][k]));
+                            if d[0]+d[1]<1.0e-12 {
+                                let lo=bevel.sample((t-1.0e-5).max(0.));
+                                let hi=bevel.sample((t+1.0e-5).min(1.));
+                                d=std::array::from_fn(|k|hi[k]-lo[k]);
+                            }
+                            let n=if bevel.adaptive {
+                                // True local surface partials: nonparallel inset
+                                // and outer edge lengths and directions vary.
+                                let q=bevel.sample(t);
+                                let ie=sub(inset[ci][j],inset[ci][i]);
+                                let ds=[ie[0]*(1.-q[1])+edge[0]*q[1],ie[1]*(1.-q[1])+edge[1]*q[1],0.];
+                                let va=sub(c[i],inset[ci][i]);let vb=sub(c[j],inset[ci][j]);
+                                let dt=[(va[0]*(1.-s)+vb[0]*s)*d[1],(va[1]*(1.-s)+vb[1]*s)*d[1],bevel.depth*d[0]*if back{1.}else{-1.}];
+                                let sign=if left^back{-1.}else{1.};
+                                [sign*(ds[1]*dt[2]-ds[2]*dt[1]),sign*(ds[2]*dt[0]-ds[0]*dt[2]),sign*(ds[0]*dt[1]-ds[1]*dt[0])]
+                            }else{[outward[0]*bevel.depth*d[0],outward[1]*bevel.depth*d[0],bevel.width*d[1]*if back{-1.}else{1.}]};
+                            let len=n.iter().map(|v|v*v).sum::<f64>().sqrt().max(1.0e-20);
+                            n.map(|v|v/len)
+                        };
+                        let a=point(i,t,back);let b=point(j,t,back);let c1=point(j,u,back);let d=point(i,u,back);
+                        let nt0=normal(t,0.);let nt1=if bevel.adaptive{normal(t,1.)}else{nt0};let nu0=normal(u,0.);let nu1=if bevel.adaptive{normal(u,1.)}else{nu0};
+                        for (mut face,mut normals) in [([a,b,c1],[nt0,nt1,nu1]),([a,c1,d],[nt0,nu1,nu0])] {
+                            if left^back {face.swap(1,2);normals.swap(1,2);}
+                            let n=bevels.1.len();
+                            triangle(bevels,face)?;
+                            if bevels.1.len()!=n {bevel_normals.push(normals);}
+                        }
+                    }
                 }
             }
             strip(

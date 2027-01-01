@@ -63,6 +63,30 @@ struct Params { width:u32, height:u32, depth:u32, mode:u32 }
 @group(0) @binding(1) var destination:texture_storage_2d<rgba32float,write>;
 @group(0) @binding(2) var<uniform> params:Params;
 @group(0) @binding(3) var backdrop:texture_2d<f32>;
+
+fn expanded_blend(s0:f32,d0:f32,mode:u32)->f32 {
+  let s=clamp(s0,0.0,1.0); let d=clamp(d0,0.0,1.0);
+  switch mode {
+    case 6500u: {
+      if s<=0.5 { return d-(1.0-2.0*s)*d*(1.0-d); }
+      var curve=sqrt(d);
+      if d<=0.25 { curve=((16.0*d-12.0)*d+4.0)*d; }
+      return d+(2.0*s-1.0)*(curve-d);
+    }
+    case 6501u: { return select(2.0*s*d,1.0-2.0*(1.0-s)*(1.0-d),s>0.5); }
+    case 6502u: {
+      if d<=0.0 { return 0.0; }
+      if s>=1.0 { return 1.0; }
+      return min(1.0,d/(1.0-s));
+    }
+    case 6503u: {
+      if d>=1.0 { return 1.0; }
+      if s<=0.0 { return 0.0; }
+      return 1.0-min(1.0,(1.0-d)/s);
+    }
+    default: { return s+d-2.0*s*d; }
+  }
+}
 fn composite_pixel(dst:vec4<f32>, src:vec4<f32>)->vec4<f32> {
   let a=src.a; let b=dst.a;
   if params.mode==0u { return src+dst*(1.0-a); }
@@ -80,6 +104,11 @@ fn composite_pixel(dst:vec4<f32>, src:vec4<f32>)->vec4<f32> {
       case 6u: { mixed=abs(d-s); }
       case 7u: { mixed=min(s,d); }
       case 8u: { mixed=max(s,d); }
+      case 6500u: { mixed=expanded_blend(s,d,6500u); }
+      case 6501u: { mixed=expanded_blend(s,d,6501u); }
+      case 6502u: { mixed=expanded_blend(s,d,6502u); }
+      case 6503u: { mixed=expanded_blend(s,d,6503u); }
+      case 6504u: { mixed=expanded_blend(s,d,6504u); }
       default: {}
     }
     result[i]=src[i]*(1.0-b)+dst[i]*(1.0-a)+a*b*mixed;
@@ -187,6 +216,30 @@ fn quantize(value: vec4<f32>) -> vec4<f32> {
   return result;
 }
 
+
+fn expanded_blend(s0:f32,d0:f32,mode:u32)->f32 {
+  let s=clamp(s0,0.0,1.0); let d=clamp(d0,0.0,1.0);
+  switch mode {
+    case 6500u: {
+      if s<=0.5 { return d-(1.0-2.0*s)*d*(1.0-d); }
+      var curve=sqrt(d);
+      if d<=0.25 { curve=((16.0*d-12.0)*d+4.0)*d; }
+      return d+(2.0*s-1.0)*(curve-d);
+    }
+    case 6501u: { return select(2.0*s*d,1.0-2.0*(1.0-s)*(1.0-d),s>0.5); }
+    case 6502u: {
+      if d<=0.0 { return 0.0; }
+      if s>=1.0 { return 1.0; }
+      return min(1.0,d/(1.0-s));
+    }
+    case 6503u: {
+      if d>=1.0 { return 1.0; }
+      if s<=0.0 { return 0.0; }
+      return 1.0-min(1.0,(1.0-d)/s);
+    }
+    default: { return s+d-2.0*s*d; }
+  }
+}
 fn composite_pixel(dst: vec4<f32>, src: vec4<f32>) -> vec4<f32> {
   let a = src.a;
   let b = dst.a;
@@ -205,6 +258,11 @@ fn composite_pixel(dst: vec4<f32>, src: vec4<f32>) -> vec4<f32> {
       case 6u: { mixed = abs(d - s); }
       case 7u: { mixed = min(s, d); }
       case 8u: { mixed = max(s, d); }
+      case 6500u: { mixed=expanded_blend(s,d,6500u); }
+      case 6501u: { mixed=expanded_blend(s,d,6501u); }
+      case 6502u: { mixed=expanded_blend(s,d,6502u); }
+      case 6503u: { mixed=expanded_blend(s,d,6503u); }
+      case 6504u: { mixed=expanded_blend(s,d,6504u); }
       default: {}
     }
     result[channel] = src[channel] * (1.0 - b) + dst[channel] * (1.0 - a) + a * b * mixed;
@@ -293,6 +351,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
 static PIPELINE: OnceLock<Mutex<Option<Arc<wgpu::ComputePipeline>>>> = OnceLock::new();
 static SOLID_COLOR_PIPELINE: OnceLock<Mutex<Option<Arc<wgpu::ComputePipeline>>>> = OnceLock::new();
 static SOURCE_LAYER_PIPELINE: OnceLock<Mutex<Option<Arc<wgpu::ComputePipeline>>>> = OnceLock::new();
+static REGION_SOURCE_BLEND_PIPELINE: OnceLock<Mutex<Option<Arc<wgpu::ComputePipeline>>>> = OnceLock::new();
 static SOURCE_BLEND_PIPELINE: OnceLock<Mutex<Option<Arc<wgpu::ComputePipeline>>>> = OnceLock::new();
 static ROTO_MATTE_PIPELINE: OnceLock<Mutex<Option<Arc<wgpu::ComputePipeline>>>> = OnceLock::new();
 
@@ -865,8 +924,15 @@ fn source_layer_pipeline(context: &GpuContext) -> Result<Arc<wgpu::ComputePipeli
     Ok(pipeline)
 }
 
-fn source_blend_pipeline(context: &GpuContext) -> Result<Arc<wgpu::ComputePipeline>> {
-    let cache = SOURCE_BLEND_PIPELINE.get_or_init(Default::default);
+// Separate region-only variant retains byte-identical default shader and ABI.
+// Original integer comp pixel is added before conversion to float; do not
+// offset the affine matrix (different f32 rounding at sample boundaries).
+fn region_affine_source_shader()->String{
+    SOURCE_BLEND_WGSL.replace("vec2<f32>(gid.xy) + vec2<f32>(0.5)",
+        "vec2<f32>(gid.xy + params.source.zw) + vec2<f32>(0.5)")
+}
+fn source_blend_pipeline(context: &GpuContext,region:bool) -> Result<Arc<wgpu::ComputePipeline>> {
+    let cache = if region { &REGION_SOURCE_BLEND_PIPELINE } else { &SOURCE_BLEND_PIPELINE }.get_or_init(Default::default);
     let mut cache = cache
         .lock()
         .map_err(|_| fail("source-blend pipeline cache lock poisoned"))?;
@@ -923,7 +989,7 @@ fn source_blend_pipeline(context: &GpuContext) -> Result<Arc<wgpu::ComputePipeli
         .device
         .create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("GPU affine source plus blend"),
-            source: wgpu::ShaderSource::Wgsl(SOURCE_BLEND_WGSL.into()),
+            source: wgpu::ShaderSource::Wgsl(if region { region_affine_source_shader().into() } else { SOURCE_BLEND_WGSL.into() }),
         });
     let pipeline = Arc::new(context.device.create_compute_pipeline(
         &wgpu::ComputePipelineDescriptor {
@@ -1951,6 +2017,15 @@ impl GpuCanvas {
         mode: &str,
         cancelled: &dyn Fn() -> bool,
     ) -> Result<()> {
+        self.blend_affine_frame_at(image,inverse,local_size,opacity,mode,None,cancelled)
+    }
+    pub(crate) fn blend_affine_frame_at(
+        &mut self,image:&GpuFrame,inverse:[f64;6],local_size:[f64;2],opacity:f64,mode:&str,
+        region:Option<crate::region_render::RegionRect>,cancelled:&dyn Fn()->bool
+    )->Result<()>{
+        if region.is_some_and(|r|r.extent()!=[self.width,self.height]){
+            return Err(fail("affine region output extent mismatch"));
+        }
         let image_context = image.context();
         if !Arc::ptr_eq(&self.context, &image_context)
             || !image.role().is_color()
@@ -1975,7 +2050,7 @@ impl GpuCanvas {
             ));
         }
         let mode = blend_mode(mode)?;
-        let pipeline = source_blend_pipeline(&self.context)?;
+        let pipeline = source_blend_pipeline(&self.context,region.is_some())?;
         let is_current = self.layers.is_multiple_of(2);
         let (backdrop, output) = if is_current {
             (&self.current, &self.alternate)
@@ -1990,8 +2065,8 @@ impl GpuCanvas {
             mode,
             image.width(),
             image.height(),
-            0,
-            0,
+            region.map_or(0,|r|r.pixels()[0]),
+            region.map_or(0,|r|r.pixels()[1]),
         ] {
             uniform.extend_from_slice(&value.to_le_bytes());
         }
@@ -2071,6 +2146,7 @@ impl GpuCanvas {
         let submission = self.context.queue.submit([encoder.finish()]);
         reservation.track_submission(&submission);
         record_source_layer_extent(self.width, self.height);
+        if region.is_some(){crate::profile_capture::count("Region affine 2D overlay workgroups",u64::from(self.width.div_ceil(8))*u64::from(self.height.div_ceil(8)));}
         self.layers += 1;
         Ok(())
     }
@@ -2127,6 +2203,11 @@ fn blend_mode(mode: &str) -> Result<u32> {
         "difference" => Ok(6),
         "darken" => Ok(7),
         "lighten" => Ok(8),
+        "soft-light" => Ok(6500),
+        "hard-light" => Ok(6501),
+        "color-dodge" => Ok(6502),
+        "color-burn" => Ok(6503),
+        "exclusion" => Ok(6504),
         _ => Err(error(
             "INVALID_VALUE",
             "gpu-compositor.blend",
@@ -2245,6 +2326,67 @@ mod tests {
         .unwrap_or_else(|failure| {
             panic!("affine-source-blend WGSL validation failed: {failure:#?}")
         });
+    }
+
+    // Independently hand-calculated expected premultiplied overlap and alpha.
+    // First pixel uses ordinary partial alpha; second exercises HDR/negative
+    // nonoverlap preservation; remaining pixels test transparent endpoints.
+    fn expanded_blend_oracles() -> Vec<(&'static str, [[f32;4];2])> {
+        vec![
+            ("soft-light", [[0.3,0.40625,0.2,0.7],[1.2,0.1,0.1,0.7]]),
+            ("hard-light", [[0.35,0.35,0.4,0.7],[1.2,0.05,0.1,0.7]]),
+            ("color-dodge",[[0.425,0.475,0.2,0.7],[1.2,0.15,0.1,0.7]]),
+            ("color-burn", [[0.225,0.275,0.2,0.7],[1.2,0.05,0.1,0.7]]),
+            ("exclusion", [[0.35,0.4,0.4,0.7],[1.0,0.15,0.2,0.7]]),
+        ]
+    }
+
+    #[test]
+    fn expanded_blend_cpu_reference_known_vectors() {
+        let backdrop=[[0.125,0.375,0.,0.5],[1.,0.25,0.,0.5]];
+        let source=[[0.3,0.1,0.4,0.4],[0.8,-0.2,0.2,0.4]];
+        for (mode,expected) in expanded_blend_oracles() {
+            for i in 0..2 {
+                let mut actual=backdrop[i];
+                crate::render::blend_pixel(&mut actual,source[i],mode);
+                for c in 0..4 { assert!((actual[c]-expected[i][c]).abs()<2e-6,"{mode} {actual:?} {expected:?}"); }
+            }
+            let mut empty=[0.;4];
+            crate::render::blend_pixel(&mut empty,source[0],mode);
+            assert_eq!(empty,source[0]);
+            let mut transparent=backdrop[0];
+            crate::render::blend_pixel(&mut transparent,[0.;4],mode);
+            assert_eq!(transparent,backdrop[0]);
+        }
+    }
+
+    #[test]
+    #[ignore = "requires native GPU; all three blend shader paths"]
+    fn native_expanded_blends_match_independent_hdr_alpha_oracles() {
+        let time=Time::new(0,1).unwrap();
+        let image=|pixels| Image { role: ImageRole::Color,width:4,height:1,time,pixels };
+        let backdrop=image(vec![[0.125,0.375,0.,0.5],[1.,0.25,0.,0.5],[0.;4],[0.125,0.375,0.,0.5]]);
+        let source=image(vec![[0.3,0.1,0.4,0.4],[0.8,-0.2,0.2,0.4],[0.3,0.1,0.4,0.4],[0.;4]]);
+        let bg=GpuFrame::upload_image(&backdrop,32,true).unwrap();
+        let fg=GpuFrame::upload_image(&source,32,true).unwrap();
+        for (mode,expected) in expanded_blend_oracles() {
+            let expected=[expected[0],expected[1],source.pixels[2],backdrop.pixels[3]];
+            let validate=|frame:GpuFrame| {
+                let actual=frame.readback_image().unwrap();
+                for (i,p) in actual.pixels.iter().enumerate() {
+                    for c in 0..4 { assert!((p[c]-expected[i][c]).abs()<2e-5,"{mode} pixel {i}: {p:?} vs {:?}",expected[i]); }
+                }
+            };
+            validate(crate::gpu_graph_ops::composite(&bg,&fg,mode,32,true,&||false).unwrap());
+            let mut canvas=GpuCanvas::new(4,1,time,32,true).unwrap();
+            canvas.blend_frame(&bg,"normal",&||false).unwrap();
+            canvas.blend_frame(&fg,mode,&||false).unwrap();
+            validate(canvas.finish().unwrap());
+            let mut canvas=GpuCanvas::new(4,1,time,32,true).unwrap();
+            canvas.blend_frame(&bg,"normal",&||false).unwrap();
+            canvas.blend_affine_frame(&fg,[1.,0.,0.,1.,0.,0.],[4.,1.],1.,mode,&||false).unwrap();
+            validate(canvas.finish().unwrap());
+        }
     }
 
     #[test]

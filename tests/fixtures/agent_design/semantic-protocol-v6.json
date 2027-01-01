@@ -1,0 +1,38 @@
+{
+  "format": "aetherflow.semantic-regression-protocol",
+  "version": 6,
+  "fixture": "heldout.json",
+  "fixtureSha256": "a35a3fe5de0c9d67f7b6296054993ce446859d50981374f83c8f86922b4b093d",
+  "labelReview": "heldout-review-v1.json",
+  "labelsChanged": false,
+  "package": "design-brief-interpreter@1.4.0",
+  "packageSha256": "97b45aca3cd96eb56156937ab0a6cd869678c533e464266f8f149af072a994b6",
+  "historicalReceiptSha256": "0b89496f4bdafeb0aeea1f7835741fb8a0d8063ea349fdbca1db962377b4f780",
+  "historicalSourceInventory": "b82690d8cc6565b520c985abeaac0b77f67a3cd04f17e59e6ad136a231c29cdf",
+  "historicalExact": 19,
+  "newRuns": 40,
+  "primary": "exact four-field agreement; paired case changes against preferred 1.3 historical results",
+  "secondary": [
+    "intent/operation/clarification fields",
+    "per-family agreement",
+    "gains and regressions",
+    "preflagged 25/30 sensitivity",
+    "Rust-valid completion",
+    "read-only invariants"
+  ],
+  "strictRequired": 40,
+  "promotion": false,
+  "limitations": [
+    "Previously observed agent-authored regression set; human review pending",
+    "Historical comparison, not simultaneous randomized baseline",
+    "Versioned resource-clarity instructions only; no runtime, schema, decoder, label, tool or permission changes",
+    "One run per brief, five intent families, only two clarification positives"
+  ],
+  "noTuningDuringRun": true,
+  "defaultFormatter": "nodes::prompt",
+  "experimentalFormatter": "nodes::isolated_brief_prompt",
+  "reason": "Change only versioned package clarification decision guidance; retain preferred wrapper/formatter, native contract, model, scene and original labels",
+  "rawBrief": false,
+  "isolatedInput": false,
+  "historicalPackage": "design-brief-interpreter@1.3.0"
+}

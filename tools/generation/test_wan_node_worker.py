@@ -23,10 +23,25 @@ class WanContract(unittest.TestCase):
             request['video']['frames'] = maximum + 4
             with self.assertRaises(ValueError):
                 validate_request(request)
-        for field, value in [('prompt', ''), ('prompt', 'é'*2049), ('seed', True), ('seed', -1), ('width', 512), ('video', dict(frames=32, fps=12)), ('video', dict(frames=9, fps=0))]:
+        for field, value in [('prompt', ''), ('prompt', 'é'*2049), ('seed', True), ('seed', -1), ('width', 513), ('video', dict(frames=32, fps=12)), ('video', dict(frames=9, fps=0))]:
             request = copy.deepcopy(self.request)
             request[field] = value
             with self.subTest(field=field, value=value), self.assertRaises(ValueError):
+                validate_request(request)
+
+    def test_custom_dimensions_preserve_tiered_clip_limits(self):
+        for width, height, cap in [(128, 128, 65), (512, 192, 65), (512, 448, 49), (480, 832, 33), (800, 496, 33)]:
+            request = copy.deepcopy(self.request)
+            request.update(width=width, height=height)
+            request['video']['frames'] = cap
+            validate_request(request)
+            request['video']['frames'] = cap + 4
+            with self.assertRaises(ValueError):
+                validate_request(request)
+        for width, height in [(112, 512), (848, 128), (832, 496), (512, 497), (True, 128), (512.0, 128), (2**40, 128)]:
+            request = copy.deepcopy(self.request)
+            request.update(width=width, height=height)
+            with self.subTest(width=width, height=height), self.assertRaises(ValueError):
                 validate_request(request)
 
     def test_prompt_is_inert_in_text_program(self):

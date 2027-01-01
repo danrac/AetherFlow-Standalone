@@ -1,0 +1,5 @@
+# Independent native Inset Faces
+
+The existing Inset Faces amount and optional Face Selection override keep their legacy behavior. Independent inset controls explicitly enable per-root-face amount values (0.001–0.9 fraction); unedited enabled faces use the common amount. Disconnect restores the authored built-in faces, and inactive face amounts remain stored. The native operation uses the existing connected cap ring construction, preserving the root cap, its plane and lineage. No arbitrary imported-face indexing or expansion is implied.
+
+The Geometry Node Viewer offers one in-plane Inset handle for the selected enabled root cap. Pointer motion travels toward/from the actual projected cap center. A commit updates only that active face and its same live native output once on release, with Undo; the paced native draft renders actual mesh changes while held, and normal-quality preview settles afterward. No extrusion, scale or roll handles are shown for Inset. Source and topology are evaluated in the same certified native inspection route as independent extrusion caps. Existing square/cap and invalid geometry refusal remain authoritative.

@@ -1,4 +1,4 @@
-"""Run one local, revision-independent line-art review job on FrameFusion_C."""
+"""Run one local, revision-independent line-art review job on the configured local model library."""
 import argparse
 import fcntl
 import hashlib
@@ -17,8 +17,7 @@ import tempfile
 import time
 import uuid
 
-LEGACY_VOLUME = Path("/Volumes/FrameFusion_C")
-LEGACY_ROOT = LEGACY_VOLUME / "AetherFlow-Local-AI"
+LEGACY_ROOT = (Path(os.environ.get("LOCALAPPDATA", str(Path.home() / "AppData" / "Local"))) / "AetherFlow" / "Models" if os.name == "nt" else Path.home() / "Library" / "Application Support" / "AetherFlow" / "Models" if sys.platform == "darwin" else Path(os.environ.get("XDG_CONFIG_HOME", str(Path.home() / ".config"))) / "AetherFlow" / "Models")
 ROOT_ENV = "AETHERFLOW_MODEL_LIBRARY_ROOT"
 
 
@@ -72,9 +71,8 @@ def read_file(path, limit=FILE_LIMIT):
 
 
 def require_store():
-    if CONFIGURED_ROOT is None:
-        if LEGACY_VOLUME.resolve() != LEGACY_VOLUME or not os.path.ismount(LEGACY_VOLUME):
-            raise ValueError("Mount FrameFusion_C before running the pilot")
+    if not ROOT.is_dir():
+        raise ValueError("Select an existing model library in Runtime Manager or set AETHERFLOW_MODEL_LIBRARY_ROOT")
     root_device = ROOT.stat().st_dev
     for path in (ROOT, ROOT / "models", ROOT / "cache", ROOT / "pilots" / "sugi-nawa"):
         if path.resolve(strict=True) != path or path.stat().st_dev != root_device:

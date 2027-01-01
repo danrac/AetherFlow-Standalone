@@ -89,6 +89,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     depth: 2.,
                     segments: 8,
                     controls: [[0., 0.55228475], [0.44771525, 1.]],
+                    ..Default::default()
                 }),
                 materials: names.map(|n| Some(n.to_lowercase())),
                 ..Default::default()

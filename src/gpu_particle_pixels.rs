@@ -1110,6 +1110,7 @@ pub(crate) fn eligible_raster(
         (8, Arc::from(raster.rgba.as_slice()))
     };
     let source = DecodedRaster {
+        source_color: None,
         width: raster.width,
         height: raster.height,
         channels: 4,

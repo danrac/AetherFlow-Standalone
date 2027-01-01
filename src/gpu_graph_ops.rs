@@ -44,6 +44,30 @@ struct Params { width:u32, height:u32, depth:u32, mode:u32, amount:f32, softness
 @group(0) @binding(2) var<uniform> params:Params;
 @group(0) @binding(3) var backdrop:texture_2d<f32>;
 
+
+fn expanded_blend(s0:f32,d0:f32,mode:u32)->f32 {
+  let s=clamp(s0,0.0,1.0); let d=clamp(d0,0.0,1.0);
+  switch mode {
+    case 6500u: {
+      if s<=0.5 { return d-(1.0-2.0*s)*d*(1.0-d); }
+      var curve=sqrt(d);
+      if d<=0.25 { curve=((16.0*d-12.0)*d+4.0)*d; }
+      return d+(2.0*s-1.0)*(curve-d);
+    }
+    case 6501u: { return select(2.0*s*d,1.0-2.0*(1.0-s)*(1.0-d),s>0.5); }
+    case 6502u: {
+      if d<=0.0 { return 0.0; }
+      if s>=1.0 { return 1.0; }
+      return min(1.0,d/(1.0-s));
+    }
+    case 6503u: {
+      if d>=1.0 { return 1.0; }
+      if s<=0.0 { return 0.0; }
+      return 1.0-min(1.0,(1.0-d)/s);
+    }
+    default: { return s+d-2.0*s*d; }
+  }
+}
 fn composite_pixel(dst:vec4<f32>, src:vec4<f32>, mode:u32)->vec4<f32> {
   let a=src.a; let b=dst.a;
   if mode==0u { return src+dst*(1.0-a); }
@@ -61,6 +85,11 @@ fn composite_pixel(dst:vec4<f32>, src:vec4<f32>, mode:u32)->vec4<f32> {
       case 6u: { mixed=abs(d-s); }
       case 7u: { mixed=min(s,d); }
       case 8u: { mixed=max(s,d); }
+      case 6500u: { mixed=expanded_blend(s,d,6500u); }
+      case 6501u: { mixed=expanded_blend(s,d,6501u); }
+      case 6502u: { mixed=expanded_blend(s,d,6502u); }
+      case 6503u: { mixed=expanded_blend(s,d,6503u); }
+      case 6504u: { mixed=expanded_blend(s,d,6504u); }
       default: {}
     }
     result[i]=src[i]*(1.0-b)+dst[i]*(1.0-a)+a*b*mixed;
@@ -567,6 +596,11 @@ fn main(@builtin(global_invocation_id) gid:vec3<u32>){
     return;
   }
   let first=textureLoad(source,p,0);
+  if params.mode>=6500u && params.mode<=6504u {
+    let second=textureLoad(backdrop,p,0);
+    textureStore(destination,p,quantize_pixel(composite_pixel(second,first,params.mode)));
+    return;
+  }
   if params.mode>=6042u {
     textureStore(destination,p,quantize_pixel(color_link_pixel(first)));
     return;
@@ -632,14 +666,53 @@ fn main(@builtin(global_invocation_id) gid:vec3<u32>){
 }
 "#;
 
+// Separate kernel and layout: ordinary binary graph operations retain their
+// original shader source, binding ABI and pipeline for exact compatibility.
+const MASKED_ADJUSTMENT_WGSL: &str = r#"
+struct Params { width:u32, height:u32, depth:u32, mode:u32, amount:f32, softness:f32 }
+@group(0) @binding(0) var adjusted:texture_2d<f32>;
+@group(0) @binding(1) var destination:texture_storage_2d<rgba32float,write>;
+@group(0) @binding(2) var<uniform> params:Params;
+@group(0) @binding(3) var original:texture_2d<f32>;
+@group(0) @binding(4) var coverage:texture_2d<f32>;
+fn quantize_pixel(value:vec4<f32>)->vec4<f32> {
+  if params.depth==32u { return value; }
+  let levels=select(65535.0,255.0,params.depth==8u);
+  let old_alpha=clamp(value.a,0.0,1.0);
+  let alpha=floor(old_alpha*levels+0.5)/levels;
+  var result=vec4<f32>(0.0,0.0,0.0,alpha);
+  for(var i=0u;i<3u;i=i+1u){
+    var straight=0.0;
+    if old_alpha>0.0 { straight=value[i]/old_alpha; }
+    result[i]=floor(clamp(straight,0.0,1.0)*levels+0.5)/levels*alpha;
+  }
+  return result;
+}
+@compute @workgroup_size(8,8,1)
+fn main(@builtin(global_invocation_id) id:vec3<u32>) {
+  if id.x>=params.width || id.y>=params.height { return; }
+  let p=vec2<i32>(id.xy);
+  let a=textureLoad(original,p,0);
+  let w=clamp(textureLoad(coverage,p,0).a*params.amount,0.0,1.0);
+  if w==0.0 { textureStore(destination,p,a); return; }
+  let b=textureLoad(adjusted,p,0);
+  if w==1.0 { textureStore(destination,p,b); return; }
+  // Linear interpolation of every premultiplied channel, including alpha.
+  textureStore(destination,p,quantize_pixel(mix(a,b,w)));
+}
+"#;
+
 static PIPELINE: OnceLock<Mutex<Option<Arc<wgpu::ComputePipeline>>>> = OnceLock::new();
+static MASKED_ADJUSTMENT_PIPELINE: OnceLock<Mutex<Option<Arc<wgpu::ComputePipeline>>>> = OnceLock::new();
+
 
 fn fail(code: &'static str, message: impl std::fmt::Display) -> crate::Error {
     error(code, "gpu-graph-ops", &message.to_string())
 }
 
-fn pipeline(context: &GpuContext) -> Result<Arc<wgpu::ComputePipeline>> {
-    let cache = PIPELINE.get_or_init(Default::default);
+fn pipeline(context: &GpuContext, masked_adjustment: bool) -> Result<Arc<wgpu::ComputePipeline>> {
+    let cache = (if masked_adjustment { &MASKED_ADJUSTMENT_PIPELINE } else { &PIPELINE })
+        .get_or_init(Default::default);
     let mut cache = cache
         .lock()
         .map_err(|_| fail("GPU_GRAPH_ERROR", "pipeline cache lock poisoned"))?;
@@ -666,11 +739,7 @@ fn pipeline(context: &GpuContext) -> Result<Arc<wgpu::ComputePipeline>> {
         },
         count: None,
     };
-    let layout = context
-        .device
-        .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("resident graph operations ABI"),
-            entries: &[
+    let mut entries = vec![
                 texture(0),
                 wgpu::BindGroupLayoutEntry {
                     binding: 1,
@@ -693,8 +762,12 @@ fn pipeline(context: &GpuContext) -> Result<Arc<wgpu::ComputePipeline>> {
                     count: None,
                 },
                 texture(3),
-            ],
-        });
+    ];
+    if masked_adjustment { entries.push(texture(4)); }
+    let layout = context.device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("resident graph operations ABI"),
+        entries: &entries,
+    });
     let pipeline_layout = context
         .device
         .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -706,7 +779,7 @@ fn pipeline(context: &GpuContext) -> Result<Arc<wgpu::ComputePipeline>> {
         .device
         .create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("resident graph operations"),
-            source: wgpu::ShaderSource::Wgsl(GRAPH_OPS_WGSL.into()),
+            source: wgpu::ShaderSource::Wgsl((if masked_adjustment { MASKED_ADJUSTMENT_WGSL } else { GRAPH_OPS_WGSL }).into()),
         });
     let created = context
         .device
@@ -745,6 +818,11 @@ pub fn composite(
         "difference" => 6,
         "darken" => 7,
         "lighten" => 8,
+        "soft-light" => 6500,
+        "hard-light" => 6501,
+        "color-dodge" => 6502,
+        "color-burn" => 6503,
+        "exclusion" => 6504,
         _ => return Err(fail("INVALID_VALUE", "unsupported composite mode")),
     };
     dispatch(
@@ -1200,6 +1278,25 @@ pub(crate) fn mix_adjustment(
     )
 }
 
+pub(crate) fn mix_masked_adjustment(
+    original: &GpuFrame,
+    adjusted: &GpuFrame,
+    coverage: &GpuFrame,
+    opacity: f32,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<GpuFrame> {
+    let extent = [original.width(), original.height()];
+    if extent != [adjusted.width(), adjusted.height()]
+        || extent != [coverage.width(), coverage.height()]
+        || !opacity.is_finite() || !(0.0..=1.0).contains(&opacity) {
+        return Err(fail("INVALID_IMAGE", "masked adjustment extents or opacity are invalid"));
+    }
+    dispatch_at_extent_with_coverage(
+        adjusted, original, (13, opacity, 0.), (original.depth(), original.hdr()),
+        extent, cancelled, original.time(), Some(coverage),
+    )
+}
+
 fn dispatch(
     foreground: &GpuFrame,
     secondary: &GpuFrame,
@@ -1230,11 +1327,25 @@ fn dispatch(
 fn dispatch_at_extent(
     foreground: &GpuFrame,
     secondary: &GpuFrame,
+    settings: (u32, f32, f32),
+    precision: (u8, bool),
+    extent: [u32; 2],
+    cancelled: &dyn Fn() -> bool,
+    time: crate::document::Time,
+) -> Result<GpuFrame> {
+    dispatch_at_extent_with_coverage(foreground, secondary, settings, precision, extent, cancelled, time, None)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn dispatch_at_extent_with_coverage(
+    foreground: &GpuFrame,
+    secondary: &GpuFrame,
     (mode, amount, softness): (u32, f32, f32),
     (depth, hdr): (u8, bool),
     [width, height]: [u32; 2],
     cancelled: &dyn Fn() -> bool,
     time: crate::document::Time,
+    coverage: Option<&GpuFrame>,
 ) -> Result<GpuFrame> {
     if !foreground.role().is_color() || !secondary.role().is_color() {
         return Err(fail(
@@ -1264,7 +1375,12 @@ fn dispatch_at_extent(
     if cancelled() {
         return Err(fail("RENDER_SUPERSEDED", "render canceled"));
     }
-    let pipeline = pipeline(&context)?;
+    if coverage.is_some_and(|mask| !mask.role().is_color()
+        || !Arc::ptr_eq(&context, &mask.context())
+        || [mask.width(), mask.height()] != [width,height]) {
+        return Err(fail("INVALID_IMAGE", "masked adjustment coverage frame mismatch"));
+    }
+    let pipeline = pipeline(&context, coverage.is_some())?;
     let output = Arc::new(create_frame_texture(
         &context,
         width,
@@ -1292,12 +1408,8 @@ fn dispatch_at_extent(
     let foreground_view = foreground.texture().create_view(&Default::default());
     let secondary_view = secondary.texture().create_view(&Default::default());
     let output_view = output.create_view(&Default::default());
-    let bind_group = context
-        .device
-        .create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("resident graph operation"),
-            layout: &pipeline.get_bind_group_layout(0),
-            entries: &[
+    let coverage_view = coverage.map(|mask| mask.texture().create_view(&Default::default()));
+    let mut entries = vec![
                 wgpu::BindGroupEntry {
                     binding: 0,
                     resource: wgpu::BindingResource::TextureView(&foreground_view),
@@ -1314,14 +1426,21 @@ fn dispatch_at_extent(
                     binding: 3,
                     resource: wgpu::BindingResource::TextureView(&secondary_view),
                 },
-            ],
-        });
+    ];
+    if let Some(view) = coverage_view.as_ref() {
+        entries.push(wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(view) });
+    }
+    let bind_group = context.device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("resident graph operation"),
+        layout: &pipeline.get_bind_group_layout(0),
+        entries: &entries,
+    });
     let mut encoder = context
         .device
         .create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("resident graph operation"),
         });
-    let timestamp_token = context.compute_pass_timestamp_writes(&format!("graph-op/{mode}"));
+    let timestamp_token = context.compute_pass_timestamp_writes(&if coverage.is_some() { "graph-op/masked-adjustment".to_owned() } else { format!("graph-op/{mode}") });
     let timestamp_writes = timestamp_token.as_ref().map(|token| token.descriptor());
     {
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
@@ -1364,6 +1483,15 @@ mod tests {
     use crate::{document::Time, render::Image};
 
     #[test]
+    fn masked_adjustment_shader_passes_naga_validation() {
+        let module = wgpu::naga::front::wgsl::parse_str(MASKED_ADJUSTMENT_WGSL).unwrap();
+        wgpu::naga::valid::Validator::new(
+            wgpu::naga::valid::ValidationFlags::all(),
+            wgpu::naga::valid::Capabilities::all(),
+        ).validate(&module).unwrap();
+    }
+
+    #[test]
     fn resident_graph_shader_passes_naga_validation() {
         let module = wgpu::naga::front::wgsl::parse_str(GRAPH_OPS_WGSL)
             .unwrap_or_else(|failure| panic!("WGSL parse failed: {failure}"));
@@ -1373,6 +1501,24 @@ mod tests {
         )
         .validate(&module)
         .unwrap_or_else(|failure| panic!("WGSL validation failed: {failure}"));
+    }
+
+    #[test]
+    #[ignore = "requires a native GPU; invoked by GPU validation"]
+    fn masked_adjustment_preserves_premultiplied_rgba_and_exact_endpoints() {
+        let time = Time::new(0,1).unwrap();
+        let image = |pixels| Image { role: ImageRole::Color, width:3, height:1, time,pixels };
+        let a = image(vec![[0.1,0.2,0.3,0.5];3]);
+        let b = image(vec![[0.6,0.1,0.,0.8];3]);
+        let m = image(vec![[0.;4],[0.5;4],[1.;4]]);
+        let gpu = |img| GpuFrame::upload_image(img,32,true).unwrap();
+        let actual = mix_masked_adjustment(&gpu(&a),&gpu(&b),&gpu(&m),1.,&||false)
+            .unwrap().readback_image().unwrap();
+        assert_eq!(actual.pixels[0],a.pixels[0]);
+        assert_eq!(actual.pixels[2],b.pixels[2]);
+        for (index,expected) in [0.35,0.15,0.15,0.65].into_iter().enumerate() {
+            assert!((actual.pixels[1][index]-expected).abs()<1e-6);
+        }
     }
 
     #[test]

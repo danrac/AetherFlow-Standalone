@@ -1,7 +1,7 @@
 # Cross-platform source audit and roadmap
 
 Audit: 2026-12-11. Application: `danrac/AetherFlow-Standalone`, canonical checkout
-`/Volumes/FrameFusion_C/AetherFlow-Standalone`, existing branch
+`<local path omitted>`, existing branch
 `agent/core/afs-001-headless`, base HEAD `8cd4b1075312603d8d9025c3009989eadde15e96`.
 This audit includes pre-existing uncommitted native-agent/generation/UI work;
 HEAD alone is not a source inventory. See [progress](CROSS-PLATFORM-PROGRESS.md)

@@ -1,0 +1,19 @@
+{
+  "format": "aetherflow.reference3d-look-ledger",
+  "version": 1,
+  "status": "staged",
+  "task": "Original current creative brief, not a retrieved style preset",
+  "scope": {"approvedByHost": false, "approvalReceipt": null, "protected": []},
+  "target": {"compositionId": null, "sessionId": null, "revision": null, "previewId": null, "width": null, "height": null, "frame": null},
+  "references": [],
+  "criteria": [
+    {"id": "geometry", "target": "Describe specific observed required native morphology", "status": "pending", "evidenceIds": []},
+    {"id": "appearance", "target": "Describe specific observed material balance and light relationship", "status": "pending", "evidenceIds": []}
+  ],
+  "decisions": [],
+  "assets": [],
+  "nativeEvidence": [],
+  "approval": {"state": "pending", "receipt": null, "criterionIds": []},
+  "nextSmallestTest": "Inspect actual reference and composition; select one small native hero-frame comparison",
+  "limitations": ["Example is not an actual native inspection or proof."]
+}

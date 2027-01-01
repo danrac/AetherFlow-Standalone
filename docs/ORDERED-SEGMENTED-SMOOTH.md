@@ -1,0 +1,4 @@
+# Optional native Smooth after ordered segmented bevel
+The exact previously certified clipped polygon rings are split into all-quads using the established shared edge midpoint and face center stencil. The zero-smoothing split itself is validated as one welded outward native shell before Catmull–Clark refinement. Root, extruded/inset side, and bevel lineage and UV charts survive. Smooth may appear once after 2–5 segments, terminal; no other post-bevel operation is added. Transformed tapered/rolled and concave/nonorthogonal geometries still explicitly refuse.
+ 
+The original terminal segmented geometry is byte-identical in its evaluated vertex/triangle/UV/normal/lineage witness. This extension composes with built-in circular or real live custom 2D/3D profile source. CPU and actual native Metal proof complete; integrated native UI pointer gate remains.

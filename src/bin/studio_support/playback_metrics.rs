@@ -28,6 +28,7 @@ pub(super) enum ViewerRoute {
 pub(super) enum TextureSource {
     TimelineCacheCpu,
     TimelineCacheGpu,
+    TimelineAdaptiveCacheGpu,
     TimelineFreshGpu,
     NodeCacheGpu,
     NodeFreshGpu,
@@ -517,6 +518,7 @@ fn source_name(source: TextureSource) -> &'static str {
     match source {
         TextureSource::TimelineCacheCpu => "timeline_cache_cpu",
         TextureSource::TimelineCacheGpu => "timeline_cache_gpu",
+        TextureSource::TimelineAdaptiveCacheGpu => "timeline_adaptive_cache_gpu",
         TextureSource::TimelineFreshGpu => "timeline_fresh_gpu",
         TextureSource::NodeCacheGpu => "node_cache_gpu",
         TextureSource::NodeFreshGpu => "node_fresh_gpu",

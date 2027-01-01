@@ -1,6 +1,60 @@
 use super::*;
 use aetherflow_headless::{camera_broker, camera_solve, media, tracking};
 
+// Bound the search even when thousands of tracks are visible. This is a
+// screen-space selection aid, not a claim that a 3D plane has been solved.
+fn hovered_camera_triangle(
+    markers: &[(u64, egui::Pos2)],
+    cursor: egui::Pos2,
+) -> Option<[(u64, egui::Pos2); 3]> {
+    let mut nearby: Vec<_> = markers
+        .iter()
+        .copied()
+        .filter(|(_, p)| p.distance_sq(cursor) <= 96.0_f32.powi(2))
+        .collect();
+    nearby.sort_unstable_by(|(a_id, a), (b_id, b)| {
+        a.distance_sq(cursor)
+            .total_cmp(&b.distance_sq(cursor))
+            .then_with(|| a_id.cmp(b_id))
+    });
+    nearby.truncate(8);
+    let cross = |a: egui::Pos2, b: egui::Pos2, p: egui::Pos2| {
+        (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x)
+    };
+    for i in 0..nearby.len() {
+        for j in i + 1..nearby.len() {
+            for k in j + 1..nearby.len() {
+                let triangle = [nearby[i], nearby[j], nearby[k]];
+                let [(_, a), (_, b), (_, c)] = triangle;
+                if cross(a, b, c).abs() < 72.0 {
+                    continue;
+                }
+                let sides = [cross(a, b, cursor), cross(b, c, cursor), cross(c, a, cursor)];
+                if sides.iter().all(|side| *side >= 0.0)
+                    || sides.iter().all(|side| *side <= 0.0)
+                {
+                    return Some(triangle);
+                }
+            }
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+#[test]
+fn camera_hover_target_rejects_degenerate_and_outside_triangles() {
+    let points = [
+        (1, egui::pos2(0.0, 0.0)),
+        (2, egui::pos2(40.0, 0.0)),
+        (3, egui::pos2(0.0, 40.0)),
+    ];
+    assert!(hovered_camera_triangle(&points, egui::pos2(10.0, 10.0)).is_some());
+    assert!(hovered_camera_triangle(&points, egui::pos2(30.0, 30.0)).is_none());
+    let line = [points[0], points[1], (3, egui::pos2(20.0, 0.0))];
+    assert!(hovered_camera_triangle(&line, egui::pos2(10.0, 0.0)).is_none());
+}
+
 const CAMERA_SOLVER_PLUGIN_ID: &str = "com.aetherflow.builtin.camera-tracker";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -385,6 +439,16 @@ struct PreviewTicket {
     analysis_size: [u32; 2],
 }
 impl PreviewTicket {
+    fn same_view(&self, other: &Self) -> bool {
+        self.session == other.session
+            && self.revision == other.revision
+            && self.tracker == other.tracker
+            && self.source == other.source
+            && self.source_fingerprint == other.source_fingerprint
+            && self.full_size == other.full_size
+            && self.analysis_size == other.analysis_size
+    }
+
     fn same_request(&self, other: &Self) -> bool {
         self.session == other.session
             && self.revision == other.revision
@@ -431,6 +495,93 @@ struct Job {
     progress: Arc<AtomicI64>,
     rx: mpsc::Receiver<Result<Outcome, String>>,
 }
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+enum StabilizationAction{Apply(aetherflow_headless::stabilization::Options),Remove}
+fn stabilization_controls(ui:&mut egui::Ui,state:&mut State,doc:&Document,t:&tracking::Tracker,busy:bool)->Option<StabilizationAction>{
+    use aetherflow_headless::stabilization::{self,Options};
+    if state.stabilize_tracker.as_deref()!=Some(t.id.as_str()) {
+        let options=stabilization::read(doc).into_iter().find(|owner|owner.composition==t.composition&&owner.tracker==t.id)
+            .map(|owner|owner.options).unwrap_or_default();
+        state.stabilize_no_position=!options.position;state.stabilize_rotation=options.rotation;state.stabilize_scale=options.scale;
+        state.stabilize_tracker=Some(t.id.clone());
+    }
+    ui.strong("Stabilize tracked source");
+    ui.label("Inverse measured movement · original layer keys preserved");
+    let mut position=!state.stabilize_no_position;
+    ui.checkbox(&mut position,"Position");
+    state.stabilize_no_position=!position;
+    let two=t.points.len()==2;
+    if !two{state.stabilize_rotation=false;state.stabilize_scale=false;}
+    let rotate=ui.add_enabled(two,egui::Checkbox::new(&mut state.stabilize_rotation,"Rotation")).on_hover_text("Requires two measured points");
+    let scale=ui.add_enabled(two,egui::Checkbox::new(&mut state.stabilize_scale,"Uniform scale")).on_hover_text("Requires two measured points");
+    #[cfg(test)]
+    ui.data_mut(|d|{d.insert_temp(egui::Id::new("stabilize-test-rotation"),rotate.rect);d.insert_temp(egui::Id::new("stabilize-test-scale"),scale.rect);});
+    #[cfg(not(test))]
+    let _=(rotate,scale);
+    ui.small("Reference and Range above define the correction. Every selected frame requires valid measurements. Outside the range, the next frame returns to original motion.");
+    ui.colored_label(Color32::from_rgb(237,162,105),"Uncropped: stabilization may expose transparent edges.");
+    let applied=stabilization::is_applied(doc,&t.id);
+    let can_apply=!busy&&(position||state.stabilize_rotation||state.stabilize_scale)&&t.last>t.first;
+    let apply=ui.add_enabled(can_apply,egui::Button::new(if applied{"Reapply Stabilization"}else{"Apply Stabilization"}));
+    #[cfg(test)]
+    ui.data_mut(|d|d.insert_temp(egui::Id::new("stabilize-test-apply"),apply.rect));
+    if apply.clicked(){return Some(StabilizationAction::Apply(Options{position,rotation:state.stabilize_rotation,scale:state.stabilize_scale}));}
+    if applied&&ui.add_enabled(!busy,egui::Button::new("Remove Stabilization")).clicked(){return Some(StabilizationAction::Remove);}
+    None
+}
+#[derive(Clone,Debug,PartialEq,Eq)]
+enum MaskTrackingAction{Apply{layer:String,mask:String,options:aetherflow_headless::mask_tracking::Options,replace:bool},Restore{layer:String,mask:String}}
+fn mask_tracking_controls(ui:&mut egui::Ui,state:&mut State,doc:&Document,t:&tracking::Tracker,busy:bool,selected_layer:&str,selected_mask:Option<&str>)->Option<MaskTrackingAction>{
+    use aetherflow_headless::{mask_animation,mask_tracking::{self,Options}};
+    let choices=doc.composition().layers.iter().filter(|l|!l.scene_3d&&l.object_transform.is_none()&&l.camera.is_none()&&l.light.is_none())
+        .flat_map(|l|l.masks.iter().enumerate().filter_map(move |(i,m)|{
+            if m.shape.kind!="bezier"{return None;}
+            Some((l.id.clone(),m.id.clone()?,format!("{} · {}",l.name,mask_animation::display_name(m,i))))
+        })).collect::<Vec<_>>();
+    if state.mask_track_target.as_ref().is_none_or(|(l,m)|!choices.iter().any(|(cl,cm,_)|cl==l&&cm==m)){
+        let owned=mask_tracking::read(doc).into_iter().find(|owner|owner.composition==t.composition&&owner.tracker==t.id);
+        state.mask_track_target=choices.iter().find(|(l,m,_)|l==selected_layer&&selected_mask==Some(m.as_str()))
+            .or_else(||owned.as_ref().and_then(|o|choices.iter().find(|(l,m,_)|l==&o.target_layer&&m==&o.mask)))
+            .or_else(||choices.iter().find(|(l,_,_)|l==selected_layer))
+            .or_else(||choices.iter().find(|(l,_,_)|l==&t.layer)).map(|(l,m,_)|(l.clone(),m.clone()));
+    }
+    ui.strong("Track Mask · editable Path");
+    ui.label("Measured attachment translation; optional two-point similarity");
+    let chosen=state.mask_track_target.as_ref().and_then(|(l,m)|choices.iter().find(|(cl,cm,_)|cl==l&&cm==m)).map(|(_,_,label)|label.as_str()).unwrap_or("Choose a Bezier mask…");
+    egui::ComboBox::from_id_salt("tracked-mask-target").selected_text(chosen).show_ui(ui,|ui|{
+        for (l,m,label) in &choices{ui.selectable_value(&mut state.mask_track_target,Some((l.clone(),m.clone())),label);}
+    });
+    if choices.is_empty(){ui.small("Add a native mask and convert it to an editable Bezier path before tracking.");}
+    if let Some((layer,mask))=&state.mask_track_target{
+        let key=(t.id.clone(),layer.clone(),mask.clone());
+        if state.mask_track_settings.as_ref()!=Some(&key){
+            let options=mask_tracking::read(doc).into_iter().find(|o|o.composition==t.composition&&o.tracker==t.id&&o.target_layer==*layer&&o.mask==*mask).map(|o|o.options).unwrap_or_default();
+            state.mask_track_rotation=options.rotation;state.mask_track_scale=options.scale;state.mask_track_replace=false;
+            state.mask_track_settings=Some(key);
+        }
+    }
+    let two=t.points.len()==2;
+    if !two {state.mask_track_rotation=false;state.mask_track_scale=false;}
+    let rotation=ui.add_enabled(two,egui::Checkbox::new(&mut state.mask_track_rotation,"Rotation")).on_hover_text("Requires two measured points");
+    let scale=ui.add_enabled(two,egui::Checkbox::new(&mut state.mask_track_scale,"Uniform scale")).on_hover_text("Requires two measured points");
+    #[cfg(test)]
+    ui.data_mut(|d|{d.insert_temp(egui::Id::new("mask-track-test-rotation"),rotation.rect);d.insert_temp(egui::Id::new("mask-track-test-scale"),scale.rect);});
+    #[cfg(not(test))]
+    let _=(rotation,scale);
+    ui.checkbox(&mut state.mask_track_replace,"Replace existing Path animation");
+    ui.small("Replacement applies to the complete Path track. Other mask controls and masks stay unchanged. Missing/invalid observations stop the operation.");
+    let owned=state.mask_track_target.as_ref().is_some_and(|(l,m)|mask_tracking::is_owned(doc,l,m));
+    let apply=ui.add_enabled(!busy&&state.mask_track_target.is_some()&&t.last>t.first,
+        egui::Button::new(if owned{"Reapply to Mask"}else{"Apply to Mask"}));
+    #[cfg(test)]
+    ui.data_mut(|d|d.insert_temp(egui::Id::new("mask-track-test-apply"),apply.rect));
+    if apply.clicked(){if let Some((layer,mask))=state.mask_track_target.clone(){return Some(MaskTrackingAction::Apply{layer,mask,
+        options:Options{rotation:state.mask_track_rotation,scale:state.mask_track_scale},replace:state.mask_track_replace});}}
+    if owned&&ui.add_enabled(!busy,egui::Button::new("Restore pre-tracking Path")).clicked(){
+        if let Some((layer,mask))=state.mask_track_target.clone(){return Some(MaskTrackingAction::Restore{layer,mask});}
+    }
+    None
+}
 #[derive(Default)]
 pub struct State {
     pub open: bool,
@@ -440,6 +591,7 @@ pub struct State {
     job: Option<Job>,
     texture: Option<egui::TextureId>,
     preview_key: String,
+    latest_preview: Option<(String, std::time::Instant)>,
     displayed: Option<PreviewTicket>,
     displayed_identity: Option<media::FrameIdentity>,
     draft: Option<(u64, u64, i64, tracking::Tracker)>,
@@ -449,6 +601,17 @@ pub struct State {
     rotation: bool,
     scale: bool,
     replace: bool,
+    stabilize_mode: bool,
+    mask_track_mode: bool,
+    mask_track_target: Option<(String,String)>,
+    mask_track_settings: Option<(String,String,String)>,
+    mask_track_rotation: bool,
+    mask_track_scale: bool,
+    mask_track_replace: bool,
+    stabilize_tracker: Option<String>,
+    stabilize_no_position: bool,
+    stabilize_rotation: bool,
+    stabilize_scale: bool,
     camera_start: i64,
     camera_end: i64,
     camera_step: u32,
@@ -463,6 +626,7 @@ pub struct State {
     camera_origin_reference: bool,
     camera_origin_frame: i64,
     reveal_camera_solver: bool,
+    camera_tab: bool,
     camera_feature: Option<u64>,
     camera_additional_features: Vec<u64>,
     camera_feature_solve: Option<String>,
@@ -483,21 +647,22 @@ impl State {
             job.cancel.store(true, Ordering::Release);
         }
         self.preview_key.clear();
+        self.latest_preview = None;
         self.clear_preview_display();
     }
 
     fn invalidate_preview_for(&mut self, requested: &PreviewTicket) -> bool {
-        let same_display = self
-            .displayed
-            .as_ref()
-            .is_some_and(|displayed| displayed.same_request(requested));
-        let same_pending = self.preview_key == requested.key();
-        let changed = (!self.preview_key.is_empty() && !same_pending)
-            || (self.displayed.is_some() && !same_display);
-        if changed {
+        let different_view = self.displayed.as_ref().is_some_and(|p| !p.same_view(requested))
+            || self.job.as_ref().and_then(|j| j.preview_ticket.as_ref())
+                .is_some_and(|p| !p.same_view(requested));
+        if different_view {
             self.clear_preview_state();
+            return true;
         }
-        changed
+        if self.preview_key != requested.key() {
+            self.preview_key.clear();
+        }
+        false
     }
 }
 impl Studio {
@@ -618,6 +783,27 @@ impl Studio {
             .painter()
             .with_clip_rect(image_rect.intersect(ui.clip_rect()));
         let markers = self.camera_feature_markers(doc, canvas_origin, preview_scale, image_rect);
+        if self.alpha.tool == alpha::Tool::Select {
+            if let Some(cursor) = ui.ctx().pointer_hover_pos().filter(|p| {
+                image_rect.contains(*p)
+                    && ui.clip_rect().contains(*p)
+                    && ui.ctx().layer_id_at(*p) == Some(ui.layer_id())
+                    && !ui.ctx().input(|i| i.modifiers.shift || i.pointer.any_down())
+            }) {
+                if !markers.iter().any(|(_, point)| point.distance(cursor) <= 9.0) {
+                    if let Some(target) = hovered_camera_triangle(&markers, cursor) {
+                        let points = target.map(|(_, point)| point);
+                        let center = egui::pos2(
+                            points.iter().map(|p| p.x).sum::<f32>() / 3.0,
+                            points.iter().map(|p| p.y).sum::<f32>() / 3.0,
+                        );
+                        let stroke = egui::Stroke::new(1.5, egui::Color32::LIGHT_BLUE);
+                        painter.add(egui::Shape::closed_line(points.to_vec(), stroke));
+                        painter.circle_stroke(center, 8.0, stroke);
+                    }
+                }
+            }
+        }
         let selected_positions: Vec<_> = markers
             .iter()
             .filter_map(|(id, point)| {
@@ -666,12 +852,20 @@ impl Studio {
         position: egui::Pos2,
         extend: bool,
     ) -> bool {
-        let Some((id, _)) = self
-            .camera_feature_markers(doc, rect.min, scale, rect)
-            .into_iter()
+        let markers = self.camera_feature_markers(doc, rect.min, scale, rect);
+        let point = markers
+            .iter()
             .filter(|(_, point)| point.distance(position) <= 9.)
-            .min_by(|(_, a), (_, b)| a.distance_sq(position).total_cmp(&b.distance_sq(position)))
-        else {
+            .min_by(|(_, a), (_, b)| a.distance_sq(position).total_cmp(&b.distance_sq(position)));
+        let Some(&(id, _)) = point else {
+            if !extend {
+                if let Some([a, b, c]) = hovered_camera_triangle(&markers, position) {
+                    self.tracking.camera_feature = Some(a.0);
+                    self.tracking.camera_additional_features = vec![b.0, c.0];
+                    self.playing = false;
+                    return true;
+                }
+            }
             return false;
         };
         if !extend {
@@ -695,7 +889,7 @@ impl Studio {
         true
     }
 
-    fn camera_attachment_buttons(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+    pub(super) fn camera_attachment_buttons(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let Some((revision, solve)) = self.tracking.camera_result.clone() else {
             return;
         };
@@ -716,7 +910,7 @@ impl Studio {
                                 .any(|sample| sample.frame == self.frame))
                 })
             });
-        ui.small("Click a track point in the viewer. Shift-click to select up to three points on the same surface.");
+        ui.small("Click a point or hover and click inside a target triangle. Shift-click adjusts the selection. Right-click a point or target for placement.");
         let camera_created = solve.camera_layer.as_ref().is_some_and(|id| {
             self.session
                 .snapshot()
@@ -923,9 +1117,8 @@ impl Studio {
         let snap = self.session.snapshot();
         let stale = job.session != snap.session_id
             || job.revision != snap.revision
-            || job.preview_ticket.as_ref().is_some_and(|ticket| {
-                ticket.frame != self.frame || ticket.tracker != self.tracking.active
-            });
+            || job.preview_ticket.as_ref().is_some_and(|ticket| ticket.tracker != self.tracking.active);
+        let superseded = job.preview_ticket.as_ref().is_some_and(|ticket| ticket.frame != self.frame);
         let cancelled = job.cancel.load(Ordering::Acquire);
         let preview_job = job.preview_ticket.is_some();
         if stale {
@@ -939,6 +1132,11 @@ impl Studio {
                         self.clear_tracking_preview_display();
                     }
                     self.status = "Stale tracking result discarded".into();
+                    return;
+                }
+                if superseded {
+                    // Finish at most one in-flight decode, then use only the latest playhead request.
+                    ctx.request_repaint();
                     return;
                 }
                 match result {
@@ -1123,6 +1321,10 @@ impl Studio {
         self.ux.prefs.hidden_panels.remove("Item viewer");
         self.tracking.viewing = true;
     }
+    pub(super) fn active_tracking_navigation(&mut self) -> Option<&mut view_navigation::Navigation> {
+        self.tracking.viewing.then_some(&mut self.tracking.navigation)
+    }
+
     pub(super) fn tracking_item_view(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) -> bool {
         let doc = self.session.snapshot().document;
         let valid = self.tracking.viewing
@@ -1144,43 +1346,92 @@ impl Studio {
                 self.clear_tracking_display();
             }
         });
-        egui::Panel::bottom(ui.id().with("tracking-time"))
-            .exact_size(28.)
-            .show(ui, |ui| {
-                let last = editor::timeline_frames(&doc).unwrap_or(1) - 1;
-                if alpha::scrub_strip(
-                    ui,
-                    &mut self.frame,
-                    last,
-                    doc.composition().fps.seconds(),
-                    project_properties::timecode(&doc),
-                ) {
+        self.end_roto_viewer_transport();
+        self.mark_roto_viewer_playback_target(ui);
+        if let Some(layer) = doc.composition().layers.iter().find(|layer| {
+            self.alpha.item_layer.as_ref().is_some_and(|(_, id)| id == &layer.id)
+        }) {
+            if let (Some(bounds), Some(source)) = (
+                alpha::ViewerTransportRange::for_layer(doc.composition(), layer),
+                layer.source.as_deref(),
+            ) {
+                self.alpha.item_frame = self.frame;
+                self.viewer_transport(ui, source, bounds, doc.composition().fps,
+                    project_properties::timecode(&doc), true, self.playing, true, false, true, &[]);
+                if self.alpha.item_frame != self.frame {
+                    self.frame = self.alpha.item_frame;
                     self.playing = false;
                     self.tracking.drag = None;
                     self.tracking.draft = None;
                     self.request_render(ctx);
                 }
-            });
+            }
+        }
         self.tracking_contents(ui, ctx, true);
         true
     }
     pub(super) fn tracking_panel(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        self.tracking_contents(ui, ctx, false);
+        if self.tracking.reveal_camera_solver {
+            self.tracking.camera_tab = true;
+        }
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut self.tracking.camera_tab, false, "2D Motion");
+            if ui.selectable_value(&mut self.tracking.camera_tab, true, "3D Camera").clicked() {
+                self.tracking.reveal_camera_solver = true;
+            }
+        });
+        ui.separator();
+        if self.tracking.camera_tab {
+            self.camera_solve_panel(ui, ctx, self.tracking.job.is_some());
+        } else {
+            self.tracking_contents(ui, ctx, false);
+        }
+    }
+    pub(super) fn reveal_camera_tracker_controls(&mut self) {
+        self.tracking.camera_tab = true;
+        self.tracking.reveal_camera_solver = true;
     }
     fn tracking_contents(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, viewer: bool) {
         let snap = self.session.snapshot();
         let all = tracking::read(&snap.document);
         let busy = self.tracking.job.is_some();
         if !viewer {
-            ui.horizontal(|ui| {
-                if ui
-                    .add_enabled(
-                        !busy,
-                        egui::Button::new("New tracker from selected footage"),
-                    )
-                    .clicked()
-                {
-                    let layer = self.selected.clone();
+            let comp = snap.document.composition();
+            let sources: Vec<_> = comp.layers.iter().filter(|layer| {
+                !layer.scene_3d && layer.object_transform.is_none() && layer.camera.is_none()
+                    && layer.source.as_ref().is_some_and(|id| snap.document.assets.iter().any(|asset| {
+                        &asset.id == id && matches!(asset.kind.as_str(), "video" | "image")
+                    }))
+            }).collect();
+            let current = sources.iter().find(|layer| layer.id == self.selected).copied();
+            let mut chosen = current.or_else(|| (sources.len() == 1).then(|| sources[0]));
+            ui.strong("Track Motion");
+            if sources.is_empty() {
+                ui.label("Add video or image footage to the active composition to track motion.");
+            } else {
+                egui::ComboBox::from_id_salt("tracker-source")
+                    .selected_text(chosen.map_or("Choose footage…", |layer| layer.name.as_str()))
+                    .show_ui(ui, |ui| {
+                        for &layer in &sources {
+                            if ui.selectable_label(chosen.is_some_and(|l| l.id == layer.id), &layer.name).clicked() {
+                                chosen = Some(layer);
+                                self.select_layer(&layer.id);
+                            }
+                        }
+                    });
+            }
+            let existing = chosen.and_then(|source| all.iter().find(|tracker| {
+                tracker.composition == comp.id && tracker.layer == source.id
+            }));
+            if ui.add_enabled(!busy && chosen.is_some(), egui::Button::new(
+                if existing.is_some() { "Open Track in Layer Viewer" } else { "Track Motion" }
+            )).clicked() {
+                if let Some(tracker) = existing {
+                    self.tracking.active = tracker.id.clone();
+                    self.tracking.draft = None;
+                    self.open_tracking_source(&tracker.layer);
+                } else if let Some(source) = chosen {
+                    let layer = source.id.clone();
                     let frame = self.frame;
                     let rev = snap.revision;
                     self.tracking_job(ctx, move |d, _, _| {
@@ -1189,30 +1440,23 @@ impl Studio {
                             .map_err(|e| e.to_string())
                     });
                 }
+            }
+            let current_trackers: Vec<_> = all.iter()
+                .filter(|t| t.composition == comp.id)
+                .collect();
+            if !current_trackers.is_empty() {
                 egui::ComboBox::from_id_salt("tracker")
-                    .selected_text(
-                        all.iter()
-                            .find(|t| t.id == self.tracking.active)
-                            .map_or("Select tracker", |t| t.name.as_str()),
-                    )
+                    .selected_text(current_trackers.iter().find(|t| t.id == self.tracking.active)
+                        .map_or("Saved tracks…", |t| t.name.as_str()))
                     .show_ui(ui, |ui| {
-                        for t in all
-                            .iter()
-                            .filter(|t| t.composition == snap.document.composition().id)
-                        {
-                            if ui
-                                .selectable_value(&mut self.tracking.active, t.id.clone(), &t.name)
-                                .changed()
-                            {
+                        for t in current_trackers {
+                            if ui.selectable_value(&mut self.tracking.active, t.id.clone(), &t.name).changed() {
                                 self.tracking.draft = None;
                                 self.clear_tracking_display();
                             }
                         }
                     });
-            });
-        }
-        if !viewer {
-            self.camera_solve_panel(ui, ctx, busy);
+            }
         }
         if let Some(job) = &self.tracking.job {
             ui.horizontal(|ui| {
@@ -1232,7 +1476,7 @@ impl Studio {
             if !self.tracking.preview_key.is_empty() || self.tracking.displayed.is_some() {
                 self.clear_tracking_display();
             }
-            ui.label("Select a 2D footage layer, then create a tracker. Analysis reads its source before effects.");
+            ui.small("Track Motion opens the Layer Viewer. Position the feature, search and attach guides there, then analyze and apply the tracked motion.");
             return;
         };
         let requested_time =
@@ -1260,7 +1504,23 @@ impl Studio {
         if self.tracking.invalidate_preview_for(&ticket) {
             self.clear_tracking_display();
         }
-        let preview_request = viewer && !busy && self.tracking.preview_key != key;
+        let mut preview_request = false;
+        if viewer && self.tracking.preview_key != key {
+            let now = std::time::Instant::now();
+            let first = self.tracking.displayed.is_none() && !busy && self.tracking.latest_preview.is_none();
+            self.tracking.latest_preview.get_or_insert_with(|| (key.clone(), now));
+            if self.tracking.latest_preview.as_ref().is_some_and(|(requested, _)| requested != &key) {
+                self.tracking.latest_preview = Some((key.clone(), now));
+            }
+            let since = self.tracking.latest_preview.as_ref().unwrap().1;
+            let debounce = Duration::from_millis(55);
+            if !busy && (first || now.saturating_duration_since(since) >= debounce) {
+                preview_request = true;
+            } else if !busy {
+                ctx.request_repaint_after(debounce.saturating_sub(now.saturating_duration_since(since)));
+            }
+        }
+
         if !self
             .tracking
             .draft
@@ -1288,9 +1548,12 @@ impl Studio {
         let mut correct = false;
         let mut analyze = None;
         let mut bake = false;
+        let mut stabilize = None;
+        let mut remove_stabilization = false;
+        let mut mask_track_action = None;
         let mut delete = false;
         if !viewer {
-            if ui.button("Open in Item Viewer").clicked() {
+            if ui.button("Open in Layer Viewer").clicked() {
                 self.open_tracking_source(&original.layer);
             }
             let mut settings = |ui: &mut egui::Ui| {
@@ -1314,22 +1577,44 @@ impl Studio {
             if ui.button("Apply settings / correction at playhead").clicked(){correct=true;}
             ui.small("Move the yellow attachment separately from the cyan feature. Correction offsets preserve attachment placement when re-seeding.");
             ui.horizontal(|ui|{for(label,direction,step)in [("◀◀",-1,false),("◀",-1,true),("▶",1,true),("▶▶",1,false)]{if ui.add_enabled(!busy,egui::Button::new(label)).on_hover_text(if step{"Analyze one frame"}else{"Analyze to range boundary"}).clicked(){analyze=Some((direction,step));}}});
-            ui.separator();ui.label("Bake target");egui::ComboBox::from_id_salt("tracking-target").selected_text(if self.tracking.target.is_empty(){"New tracking null"}else{&self.tracking.target}).show_ui(ui,|ui|{ui.selectable_value(&mut self.tracking.target,String::new(),"New tracking null");for l in &snap.document.composition().layers{if l.id!=t.layer&&l.object_transform.is_none()&&l.camera.is_none(){ui.selectable_value(&mut self.tracking.target,l.id.clone(),&l.name);}}});
+            ui.separator();
+            ui.horizontal(|ui|{
+                if ui.selectable_label(!self.tracking.stabilize_mode&&!self.tracking.mask_track_mode,"Track Motion").clicked(){
+                    self.tracking.stabilize_mode=false;self.tracking.mask_track_mode=false;
+                }
+                if ui.selectable_label(self.tracking.stabilize_mode,"Stabilize Motion").clicked(){
+                    self.tracking.stabilize_mode=true;self.tracking.mask_track_mode=false;
+                }
+                if ui.selectable_label(self.tracking.mask_track_mode,"Track Mask").clicked(){
+                    self.tracking.stabilize_mode=false;self.tracking.mask_track_mode=true;
+                    self.tracking.mask_track_target=None;
+                }
+            });
+            if self.tracking.mask_track_mode {
+                mask_track_action=mask_tracking_controls(ui,&mut self.tracking,&snap.document,&t,busy,
+                    &self.selected,self.pen.mask_target_id.as_deref());
+            }else if self.tracking.stabilize_mode {
+                let action=stabilization_controls(ui,&mut self.tracking,&snap.document,&t,busy);
+                match action {Some(StabilizationAction::Apply(options))=>stabilize=Some(options),
+                    Some(StabilizationAction::Remove)=>remove_stabilization=true,None=>{}}
+            }else{
+                ui.label("Edit Target");egui::ComboBox::from_id_salt("tracking-target").selected_text(if self.tracking.target.is_empty(){"New tracking null"}else{&self.tracking.target}).show_ui(ui,|ui|{ui.selectable_value(&mut self.tracking.target,String::new(),"New tracking null");for l in &snap.document.composition().layers{if l.id!=t.layer&&l.object_transform.is_none()&&l.camera.is_none(){ui.selectable_value(&mut self.tracking.target,l.id.clone(),&l.name);}}});
             if t.points.len()==2 {ui.checkbox(&mut self.tracking.rotation,"Rotation");ui.checkbox(&mut self.tracking.scale,"Uniform scale");}
-            ui.checkbox(&mut self.tracking.replace,"Replace existing animation");if ui.add_enabled(!busy,egui::Button::new("Bake selected range")).clicked(){bake=true;}
-            if ui.button("Delete tracker").clicked(){delete=true;}
+            ui.checkbox(&mut self.tracking.replace,"Replace existing animation");if ui.add_enabled(!busy,egui::Button::new("Apply")).clicked(){bake=true;}
+            }
+            if ui.add_enabled(!aetherflow_headless::stabilization::is_applied(&snap.document,&t.id),egui::Button::new("Delete tracker"))
+                .on_hover_text("Remove applied stabilization before deleting its tracker").clicked(){delete=true;}
         });
             };
             settings(ui);
         }
         if viewer {
-            let (viewport, _) = ui.allocate_exact_size(
-                ui.available_size().max(Vec2::splat(1.)),
-                egui::Sense::hover(),
-            );
-            self.tracking
+            let outer = ui.available_rect_before_wrap().intersect(ui.clip_rect());
+            let viewport = super::rulers::content(outer, self.authoring.guides.rulers);
+            ui.allocate_rect(outer, egui::Sense::hover());
+            let navigating=self.tracking
                 .navigation
-                .interact(ui, viewport, alpha::Tool::Select);
+                .interact_for(ui, viewport, alpha::Tool::Select,"tracking",view_navigation::HandTap::Item);
             let size = egui::vec2(t.full_size[0] as f32, t.full_size[1] as f32);
             let fit = (viewport.width() / size.x)
                 .min(viewport.height() / size.y)
@@ -1339,11 +1624,14 @@ impl Studio {
                 viewport.center() + self.tracking.navigation.pan,
                 size * zoom,
             );
+            self.paint_rulers(ui, outer, viewport, rect.min, zoom);
+            super::transport::viewer_thirds(ui, viewport, rect, self.pen.thirds, self.ux.prefs.guide_appearance.thirds_stroke());
             let painter = ui
                 .painter()
                 .with_clip_rect(viewport.intersect(ui.clip_rect()));
             painter.rect_filled(viewport, 0., Color32::from_rgb(17, 20, 25));
             if let Some(texture) = &self.tracking.texture {
+                view_navigation::paint_backdrop(&painter,rect,view_navigation::backdrop(self.viewer_checker,view_navigation::source_background(self.session.document(),None)));
                 painter.image(
                     *texture,
                     rect,
@@ -1351,6 +1639,23 @@ impl Studio {
                     Color32::WHITE,
                 );
             }
+            let exact_frame = self.tracking.displayed.as_ref().is_some_and(|old| old.same_request(&ticket));
+            if !exact_frame {
+                painter.text(
+                    viewport.left_top() + egui::vec2(10., 10.),
+                    egui::Align2::LEFT_TOP,
+                    if self.tracking.texture.is_some() {
+                        "Loading frame… showing previous frame"
+                    } else if self.tracking.preview_key == key && !busy {
+                        "No current frame · see status, or scrub to retry"
+                    } else {
+                        "Loading tracking frame…"
+                    },
+                    egui::FontId::proportional(13.),
+                    Color32::WHITE,
+                );
+            }
+            if exact_frame {
             let map = |p: [f64; 2]| rect.min + egui::vec2(p[0] as f32, p[1] as f32) * zoom;
             for p in &t.points {
                 let mut previous: Option<&tracking::Sample> = None;
@@ -1432,7 +1737,7 @@ impl Studio {
                     });
                     let response = ui
                         .interact(
-                            if fresh { hit } else { Rect::NOTHING },
+                            if fresh && !navigating { hit } else { Rect::NOTHING },
                             ui.id().with(("tracking-handle", i, kind)),
                             egui::Sense::drag(),
                         )
@@ -1450,7 +1755,7 @@ impl Studio {
                             Color32::LIGHT_BLUE
                         },
                     );
-                    if response.drag_started() {
+                    if !navigating && response.drag_started() {
                         self.tracking.point = i;
                         self.tracking.drag = Some((
                             i,
@@ -1459,7 +1764,7 @@ impl Studio {
                             p.clone(),
                         ));
                     }
-                    if response.dragged() {
+                    if !navigating && response.dragged() {
                         if let Some((index, k, origin, base)) = &self.tracking.drag {
                             if *index == i && k == kind {
                                 let delta =
@@ -1504,13 +1809,13 @@ impl Studio {
                             }
                         }
                     }
-                    if response.drag_stopped() {
+                    if !navigating && response.drag_stopped() {
                         self.tracking.drag = None;
                         correct = true;
                     }
                 }
             }
-            if self.tracking.displayed.as_ref().is_some_and(|ticket| {
+            if !navigating && self.tracking.displayed.as_ref().is_some_and(|ticket| {
                 ticket.session == snap.session_id
                     && ticket.revision == snap.revision
                     && ticket.frame == self.frame
@@ -1537,6 +1842,7 @@ impl Studio {
                         p.offset[axis] -= value;
                     }
                 }
+            }
             }
         }
         if correct {
@@ -1581,6 +1887,59 @@ impl Studio {
                 .map(Outcome::Analysis)
                 .map_err(|e| e.to_string())
             });
+        } else if let Some(action)=mask_track_action {
+            if !self.mask_edit_guard("apply tracking to"){return;}
+            let mut doc=self.session.snapshot().document;
+            let (target_layer,target_mask,result)=match action{
+                MaskTrackingAction::Apply{layer,mask,options,replace}=>{
+                    let result=(||->aetherflow_headless::Result<Document>{
+                        let mut list=tracking::read(&doc);
+                        let saved=list.iter_mut().find(|old|old.id==t.id).ok_or_else(||aetherflow_headless::error("TRACKING_ERROR","Mask tracking","Tracker missing"))?;
+                        *saved=t.clone();
+                        tracking::store(&mut doc,&list)?;
+                        aetherflow_headless::mask_tracking::apply(&doc,&t.id,&layer,&mask,options,replace)
+                    })();
+                    (layer,mask,result)
+                },
+                MaskTrackingAction::Restore{layer,mask}=>{
+                    let result=aetherflow_headless::mask_tracking::restore(&doc,&layer,&mask);
+                    (layer,mask,result)
+                }
+            };
+            match result{
+                Ok(next)=>{
+                    self.replace_project(next);
+                    self.tracking.mask_track_replace=false;self.tracking.draft=None;self.tracking.viewing=false;self.alpha.item_view=false;
+                    self.select_layer(&target_layer);self.expanded_layers.insert(target_layer.clone());self.ux.prefs.hidden_panels.remove("Timeline");
+                    self.pen.target=None;self.pen.mask_target_id=None;
+                    if let Some(layer)=self.layer(){
+                        if let Some(index)=layer.masks.iter().position(|m|m.id.as_deref()==Some(target_mask.as_str())){
+                            self.edit_pen_path(&layer,Some(index));
+                        }
+                    }
+                    self.status="Mask Path updated · editable vertices and keyframes, other mask controls preserved".into();
+                    return;
+                }
+                Err(e)=>self.status=e.to_string(),
+            }
+        } else if let Some(options)=stabilize {
+            let result=(||->aetherflow_headless::Result<Document>{
+                let mut doc=self.session.snapshot().document;
+                let mut all=tracking::read(&doc);
+                let current=all.iter_mut().find(|old|old.id==t.id).ok_or_else(||aetherflow_headless::error("TRACKING_ERROR","Stabilization","Tracker missing"))?;
+                *current=t.clone();
+                tracking::store(&mut doc,&all)?;
+                aetherflow_headless::stabilization::apply(&doc,&t.id,options)
+            })();
+            match result {
+                Ok(doc)=>{self.replace_project(doc);self.tracking.draft=None;self.tracking.viewing=false;self.alpha.item_view=false;self.status="Motion stabilized with editable null keys · edges may be exposed".into();return;}
+                Err(e)=>self.status=e.to_string(),
+            }
+        } else if remove_stabilization {
+            match aetherflow_headless::stabilization::remove(&self.session.snapshot().document,&t.id){
+                Ok(doc)=>{self.replace_project(doc);self.tracking.draft=None;self.status="Stabilization removed; original source transform animation preserved".into();return;},
+                Err(e)=>self.status=e.to_string(),
+            }
         } else if bake {
             self.save_tracker(t.clone());
             let target =
@@ -1767,11 +2126,31 @@ impl Studio {
             - 1)
             / self.tracking.camera_step.max(1) as i64
             + 1) as usize;
-        egui::CollapsingHeader::new("3D Camera Solver")
+        egui::CollapsingHeader::new("Track Camera").default_open(true)
             .id_salt("openmvg-camera-solve")
             .open(std::mem::take(&mut self.tracking.reveal_camera_solver).then_some(true))
             .show(ui, |ui| {
                 ui.small("3D Camera Tracker · analyze the selected footage layer, review quality, then create a camera. Offline OpenMVG sequential SfM; scene scale is arbitrary until calibrated.");
+                if !can_solve_source {
+                    ui.label("Select a footage layer to track its camera.");
+                }
+                if let Some(source) = doc.composition().layers.iter()
+                    .find(|layer| layer.id == selected)
+                    .and_then(|layer| layer.source.as_ref())
+                    .filter(|_| can_solve_source)
+                {
+                    if ui.button("Open Source Viewer").clicked() {
+                        self.project_selection = source.clone();
+                        self.open_source_view();
+                        self.ux.prefs.hidden_panels.remove("Composition");
+                        self.ux.prefs.hidden_panels.remove("Item viewer");
+                    }
+                }
+                if !runtime_available {
+                    ui.weak("Camera tracking runtime unavailable.");
+                }
+                egui::CollapsingHeader::new("Advanced settings").id_salt("camera-advanced")
+                    .show(ui, |ui| {
                 if sandbox_required {
                     if sandbox_runtime_available {
                         ui.small("Using the verified app-bundled Camera sandbox runtime.");
@@ -1830,6 +2209,7 @@ impl Studio {
                         .on_hover_text("A frame also needs points in at least 5 of 9 image regions; 90% of samples must pass.");
                 });
                 ui.small("Choose two frames with clear shared detail and a wide baseline. Solves use a pinhole lens model; calibrated focal length and principal-point offset are preserved. Lens distortion correction is not included.");
+                    });
                 let pending = self.tracking.camera_result.as_ref().is_some_and(|(revision, _)| *revision != self.session.revision());
                 if pending { self.tracking.camera_result = None; }
                 if let Some((revision, solve)) = self.tracking.camera_result.clone() {
@@ -1997,7 +2377,7 @@ impl Studio {
                     });
                     self.camera_attachment_buttons(ui, ctx);
                     ui.horizontal(|ui| {
-                        if ui.add_enabled(!camera_exists, egui::Button::new("Create Camera")).clicked() {
+                        if ui.add_enabled(!camera_exists, egui::Button::new("Apply")).clicked() {
                             let result = self.calibrated_camera_solve(&solve);
                             let apply_result = result.and_then(|result| {
                                 let command = aetherflow_headless::session::Command::CameraSolveApply { result };
@@ -2020,7 +2400,7 @@ impl Studio {
                     busy,
                     can_solve_source,
                     runtime_available && (!sandbox_required || sample_count <= camera_broker::MAX_FRAMES),
-                ), egui::Button::new("Analyze Selected Layer")).clicked() {
+                ), egui::Button::new("Track Camera")).clicked() {
                     // Keep the action itself fail-closed as well as disabling
                     // its button, so alternate UI invocations never extract
                     // frames before discovering that strict mode is unsupported.
@@ -2204,6 +2584,70 @@ mod camera_gpu_artifact_capability_tests {
 mod tests {
     use super::*;
 
+    #[test]
+    fn native_stabilize_motion_controls_gate_two_point_channels(){
+        use aetherflow_headless::stabilization::Options;
+        let doc=editor::blank();
+        let point=tracking::Point{id:"point-1".into(),name:"First".into(),center:[32.,32.],offset:[0.;2],
+            feature_radius:5.,search_radius:20.,anchors:vec![],samples:vec![]};
+        let mut tracker=tracking::Tracker{version:1,id:"tracker-stabilize-ui".into(),name:"Track".into(),composition:doc.composition().id.clone(),
+            layer:doc.composition().layers[0].id.clone(),source:"fixture".into(),source_fingerprint:"fixture".into(),
+            source_revision:0,source_timing:None,composition_fps:doc.composition().fps,reference:0,first:0,last:12,
+            full_size:[64,64],analysis_size:[64,64],backend:"zncc-pyramid-v1".into(),min_correlation:0.8,min_margin:0.025,
+            points:vec![point.clone()],analyzed_ranges:vec![],binding:None};
+        let ctx=egui::Context::default();let mut state=State::default();
+        let result=std::cell::Cell::new(None);
+        let draw=|state:&mut State,tracker:&tracking::Tracker,events:Vec<egui::Event>|{
+            let mut out=ctx.run_ui(egui::RawInput{screen_rect:Some(Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(600.,440.))),events,..Default::default()},|ui|{
+                result.set(stabilization_controls(ui,state,&doc,tracker,false));
+            });out.textures_delta.clear();
+        };
+        let click=|state:&mut State,tracker:&tracking::Tracker,id:&str|{
+            let p=ctx.data(|d|d.get_temp::<Rect>(egui::Id::new(id))).unwrap().center();
+            for pressed in [true,false]{draw(state,tracker,vec![egui::Event::PointerMoved(p),egui::Event::PointerButton{pos:p,button:egui::PointerButton::Primary,pressed,modifiers:egui::Modifiers::NONE}]);}
+        };
+        draw(&mut state,&tracker,vec![]);
+        click(&mut state,&tracker,"stabilize-test-rotation");click(&mut state,&tracker,"stabilize-test-scale");
+        click(&mut state,&tracker,"stabilize-test-apply");
+        assert_eq!(result.get(),Some(StabilizationAction::Apply(Options::default())));
+        let mut point2=point;point2.id="point-2".into();tracker.points.push(point2);
+        draw(&mut state,&tracker,vec![]);
+        click(&mut state,&tracker,"stabilize-test-rotation");click(&mut state,&tracker,"stabilize-test-scale");
+        click(&mut state,&tracker,"stabilize-test-apply");
+        assert_eq!(result.get(),Some(StabilizationAction::Apply(Options{position:true,rotation:true,scale:true})));
+    }
+
+    #[test]
+    fn native_track_mask_controls_choose_selected_path_and_gate_similarity(){
+        use aetherflow_headless::{mask_tracking::Options,document::{Mask,Shape}};
+        let mut doc=editor::blank();let layer=&mut doc.composition_mut().layers[0];let target=layer.id.clone();
+        layer.masks=vec![Mask{id:Some("chosen-mask".into()),name:Some("Chosen Bezier".into()),shape:Shape{kind:"bezier".into(),
+            points:[[8.,8.],[24.,8.],[24.,24.],[8.,24.]].into_iter().flat_map(|p|[p;3]).collect()},inverted:false,enabled:true,mode:"add".into(),opacity:1.,feather:0.,feather_y:None,expansion:0.}];
+        let point=tracking::Point{id:"point-1".into(),name:"First".into(),center:[12.,12.],offset:[0.;2],feature_radius:5.,search_radius:20.,anchors:vec![],samples:vec![]};
+        let mut tracker=tracking::Tracker{version:1,id:"mask-track-ui".into(),name:"Track Mask".into(),composition:doc.composition().id.clone(),layer:target.clone(),source:"fixture".into(),source_fingerprint:"fixture".into(),source_revision:0,source_timing:None,
+            composition_fps:doc.composition().fps,reference:0,first:0,last:12,full_size:[64,64],analysis_size:[64,64],backend:"zncc-pyramid-v1".into(),min_correlation:0.8,min_margin:0.025,
+            points:vec![point.clone()],analyzed_ranges:vec![],binding:None};
+        let mut state=State::default();let ctx=egui::Context::default();let result=std::cell::RefCell::new(None);
+        let draw=|state:&mut State,tracker:&tracking::Tracker,events:Vec<egui::Event>|{
+            let mut out=ctx.run_ui(egui::RawInput{screen_rect:Some(Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(600.,440.))),events,..Default::default()},|ui|{
+                *result.borrow_mut()=mask_tracking_controls(ui,state,&doc,tracker,false,&target,Some("chosen-mask"));
+            });out.textures_delta.clear();
+        };
+        let click=|state:&mut State,tracker:&tracking::Tracker,id:&str|{
+            let p=ctx.data(|d|d.get_temp::<Rect>(egui::Id::new(id))).unwrap().center();
+            for pressed in [true,false]{draw(state,tracker,vec![egui::Event::PointerMoved(p),egui::Event::PointerButton{pos:p,button:egui::PointerButton::Primary,pressed,modifiers:egui::Modifiers::NONE}]);}
+        };
+        draw(&mut state,&tracker,vec![]);
+        click(&mut state,&tracker,"mask-track-test-rotation");click(&mut state,&tracker,"mask-track-test-scale");
+        click(&mut state,&tracker,"mask-track-test-apply");
+        assert_eq!(*result.borrow(),Some(MaskTrackingAction::Apply{layer:target.clone(),mask:"chosen-mask".into(),options:Options::default(),replace:false}));
+        let mut second=point;second.id="point-2".into();tracker.points.push(second);
+        draw(&mut state,&tracker,vec![]);
+        click(&mut state,&tracker,"mask-track-test-rotation");click(&mut state,&tracker,"mask-track-test-scale");
+        click(&mut state,&tracker,"mask-track-test-apply");
+        assert_eq!(*result.borrow(),Some(MaskTrackingAction::Apply{layer:target.clone(),mask:"chosen-mask".into(),options:Options{rotation:true,scale:true},replace:false}));
+    }
+
     fn preview_ticket() -> PreviewTicket {
         PreviewTicket {
             session: 1,
@@ -2235,11 +2679,6 @@ mod tests {
         changed_ticket!(tracker, "tracker-b".into());
         changed_ticket!(source, "source-b".into());
         changed_ticket!(source_fingerprint, "fingerprint-b".into());
-        changed_ticket!(frame, 4);
-        changed_ticket!(
-            requested,
-            aetherflow_headless::document::Time::new(4, 24).unwrap()
-        );
         changed_ticket!(full_size, [1280, 720]);
         changed_ticket!(analysis_size, [640, 360]);
 
@@ -2691,7 +3130,7 @@ mod tests {
     }
 
     #[test]
-    fn changed_frame_cannot_reuse_old_display_after_replacement_fails() {
+    fn changed_frame_holds_old_texture_but_cannot_treat_it_as_current() {
         let old = preview_ticket();
         let mut new = old.clone();
         new.frame += 1;
@@ -2705,12 +3144,10 @@ mod tests {
         };
 
         assert!(state.job.is_none(), "the displayed frame outlives its job");
-        assert!(state.invalidate_preview_for(&new));
-        assert!(state.displayed.is_none());
-        assert!(state.texture.is_none());
+        assert!(!state.invalidate_preview_for(&new));
+        assert!(state.texture.is_some());
+        assert!(!state.displayed.as_ref().unwrap().same_request(&new));
         assert!(state.preview_key.is_empty());
-        // A failed replacement has no image to paint or pick, and a later
-        // repaint is allowed to make a fresh attempt for the new frame.
         assert_ne!(state.preview_key, new.key());
     }
 
@@ -3103,6 +3540,7 @@ mod tests {
         };
         draw(&mut s, vec![]);
         let viewport = s.tracking.navigation.viewport.unwrap().0;
+        assert!(viewport.max.y < 595., "transport must reserve visible canvas space");
         let start = viewport.center() + egui::vec2(15., -15.);
         let end = start + egui::vec2(24., 16.);
         let button = |pos, pressed| egui::Event::PointerButton {

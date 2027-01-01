@@ -1048,7 +1048,7 @@ fn shared_number_space_opens_editor_and_focused_scrub_stays_numeric() {
         &mut values,
         vec![egui::Event::PointerMoved(start + egui::vec2(20.0, 0.0))],
     );
-    assert_eq!(values[0], 1.0, "scrubbing remains a live numeric gesture");
+    assert!((values[0]-0.35).abs()<1e-9, "20px scrubbing remains live without saturating the normalized range");
     assert!(!ctx.memory(|memory| memory.has_focus(first.id.with("edit"))));
 }
 
@@ -1768,34 +1768,21 @@ fn motion_switch_targets_only_clicked_layer_and_arms_preview() {
     s.ux.selected = ids.iter().cloned().collect();
     let ctx = egui::Context::default();
     let draw = |s: &mut Studio, events| {
-        let mut out = ctx.run_ui(
-            egui::RawInput {
-                events,
-                ..Default::default()
-            },
-            |root| {
-                egui::CentralPanel::default().show(root, |ui| {
-                    let d = s.session.snapshot().document;
-                    let l = d
-                        .composition()
-                        .layers
-                        .iter()
-                        .find(|l| l.id == ids[0])
-                        .unwrap();
-                    s.timeline_toggle_cells(ui, l, 60.);
-                });
-            },
-        );
+        let mut out=ctx.run_ui(egui::RawInput{
+            screen_rect:Some(Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1200.,850.))),
+            events,..Default::default()
+        },|root|{
+            let d=s.session.snapshot().document;
+            egui::CentralPanel::default().show(root,|ui|s.timeline_panel(ui,&ctx,&d));
+        });
         out.textures_delta.clear();
     };
-    draw(&mut s, vec![]);
-    draw(&mut s, vec![]);
-    let p = egui::pos2(20., 18.);
-    draw(
-        &mut s,
-        vec![egui::Event::PointerMoved(p), button(p, true, false)],
-    );
-    draw(&mut s, vec![button(p, false, false)]);
+    draw(&mut s,vec![]);draw(&mut s,vec![]);
+    let p=ctx.data(|data|data.get_temp::<Vec<super::timeline_columns::VisibilityRow>>(egui::Id::new("timeline-visible-paint-rows")))
+        .unwrap().into_iter().find(|r|r.id==ids[0]&&r.column==super::timeline_columns::PaintColumn::MotionBlur)
+        .expect("actual Timeline motion blur cell").rect.center();
+    draw(&mut s,vec![egui::Event::PointerMoved(p),button(p,true,false)]);
+    draw(&mut s,vec![button(p,false,false)]);
     let d = s.session.snapshot().document;
     assert!(d.composition().motion_blur.enabled);
     assert!(
@@ -1917,6 +1904,9 @@ fn views(s: &mut Studio, ctx: &egui::Context, events: Vec<egui::Event>) {
             ..Default::default()
         },
         |root| {
+            // Production runs the Space hand input router before canvas
+            // authoring. Preserve that ordering in this direct panel harness.
+            let _=super::view_navigation::route_space_hand(ctx,s.ux.prefs.space_hand,false);
             egui::CentralPanel::default().show(root, |ui| {
                 let d = s.session.snapshot().document;
                 s.four_views(ui, ctx, &d);
@@ -2551,9 +2541,13 @@ fn composition_menu_frame(
     labels
 }
 fn click_composition_label(s: &mut Studio, ctx: &egui::Context, label: &str) {
-    let pos = *composition_text_positions(s, ctx, vec![])
-        .get(label)
-        .unwrap_or_else(|| panic!("missing composition UI label: {label}"));
+    let labels=composition_text_positions(s,ctx,vec![]);
+    let pos=if label=="Fit graph"{
+        // The old text button is intentionally replaced by the standard
+        // native Frame All icon. Exercise the actual icon response.
+        ctx.data(|d|d.get_temp::<egui::Rect>(egui::Id::new("composition-native-frame-all-test")))
+            .expect("visible composition Frame All icon").center()
+    }else{*labels.get(label).unwrap_or_else(||panic!("missing composition UI label: {label}"))};
     composition_text_positions(
         s,
         ctx,
@@ -3287,6 +3281,7 @@ fn add_node_menu_keeps_output_singleton_and_disables_nonimage_object_inputs() {
             layer.source = None;
             layer.camera = Some(Camera {
                 zoom: 1000.,
+                depth_of_field:None,
                 projection_offset: [0., 0.],
             });
             layer.scene_3d = true;
@@ -4599,7 +4594,10 @@ fn native_primitive_menu_commands_select_real_scene_instances() {
     let mut s = studio();
     let before = s.session.snapshot();
     let ctx = egui::Context::default();
-    for command in ["new_cube", "new_sphere", "new_cylinder"] {
+    let (submenu,entries)=LAYER_CREATION_SUBMENUS[0];
+    assert_eq!(submenu,"Primitives");
+    assert_eq!(entries,&[("new_cube","New 3D Cube"),("new_sphere","New 3D Sphere"),("new_cylinder","New 3D Cylinder"),("new_plane","New 3D Plane"),("new_curve3d","New 3D Curve"),("new_curve3d_circle","New 3D Circle Curve")]);
+    for &(command,_) in entries {
         s.dispatch(command, &ctx);
         let doc = s.session.snapshot().document;
         let layer = doc
@@ -4614,12 +4612,35 @@ fn native_primitive_menu_commands_select_real_scene_instances() {
             .iter()
             .find(|a| Some(&a.id) == layer.source.as_ref())
             .unwrap();
-        assert!(source.primitive.is_some() && source.path.is_none());
+        if command.starts_with("new_curve3d") {assert_eq!(source.kind,"null");assert!(source.primitive.is_none()&&source.path.is_none());let preset=if command=="new_curve3d_circle"{aetherflow_headless::curve3d::CurvePreset::Circle}else{aetherflow_headless::curve3d::CurvePreset::OpenBezier};assert_eq!(aetherflow_headless::curve3d::get(&doc,layer).unwrap(),preset.curve());}
+        else{assert!(source.primitive.is_some() && source.path.is_none());if command=="new_plane"{assert!(aetherflow_headless::primitives::is_plane(source));let mesh=aetherflow_headless::primitives::source_geometry(source).unwrap();assert_eq!((mesh.0.len(),mesh.1.len()),(4,2));}}
     }
-    for _ in 0..3 {
+    for _ in 0..entries.len() {
         s.history(false);
     }
     assert_eq!(s.session.snapshot().document, before.document);
+}
+
+#[test]
+fn native_layer_lighting_submenu_commands_create_real_lights_and_undo(){
+    use aetherflow_headless::scene_lights::Kind;
+    let mut s=studio();
+    let before=s.session.snapshot();
+    let ctx=egui::Context::default();
+    let (submenu,entries)=LAYER_CREATION_SUBMENUS[1];
+    assert_eq!(submenu,"Lighting");
+    assert_eq!(entries,&[("new_directional_light","New Directional Light"),("new_point_light","New Point Light"),("new_spotlight","New Spotlight"),("new_area_light","New Area Light"),("new_ambient_light","New Ambient Light")]);
+    assert_eq!(LAYER_CREATION_SUBMENUS.len(),2);
+    for (&(command,_),kind) in entries.iter().zip([Kind::Directional,Kind::Point,Kind::Spot,Kind::Area,Kind::Ambient]){
+        s.dispatch(command,&ctx);
+        let layer=s.layer().unwrap();
+        assert!(layer.scene_3d&&layer.camera.is_none());
+        assert_eq!(layer.light.as_ref().unwrap().kind,kind);
+        assert!(layer.source.is_none(),"native lights must not be replacement image/mesh assets");
+    }
+    assert_eq!(s.session.revision(),before.revision+entries.len() as u64);
+    for _ in entries {s.history(false);}
+    assert_eq!(s.session.snapshot().document,before.document);
 }
 
 fn draw_curve_controls(
@@ -5073,4 +5094,1234 @@ fn particle_over_life_reset_uses_neutral_values_for_size_and_opacity() {
         .clone()
         .unwrap();
     assert_eq!(opacity, vec![[0.0, 1.0], [1.0, 1.0]]);
+}
+
+#[test]
+fn atmosphere_controls_use_native_effect_inspector() {
+    for (kind, label) in [("particles3d","Particle starting points"),("density3d","Buoyancy")] {
+        let mut s = fixture_effect_kinds(&[kind]);
+        let ctx = egui::Context::default();
+        let labels=draw_particle_parameters(&mut s,&ctx,vec![]);
+        assert!(labels.contains_key(label),"{kind} {labels:?}");
+        if kind=="particles3d"{
+            let click=|s:&mut Studio, pos|{
+                draw_particle_parameters(s,&ctx,vec![egui::Event::PointerMoved(pos),button(pos,true,false)]);
+                draw_particle_parameters(s,&ctx,vec![button(pos,false,false)]);
+            };
+            click(&mut s,labels[label]);
+            let menu=draw_particle_parameters(&mut s,&ctx,vec![]);
+            click(&mut s,menu["rain"]);
+            let layer=s.session.document().composition().layers.iter().find(|l|l.id==s.selected).unwrap();
+            assert_eq!(layer.effects[0].params["shutter"],19.);
+        }
+    }
+}
+
+#[test]
+fn atmosphere_double_click_focuses_existing_effect_without_edit() {
+    for (kind,label) in [("exposure","Exposure"),("particles3d","Particles 3D"),("density3d","Density 3D · Preview")] {
+        let mut s=fixture_effect_kinds(&["invert",kind]);
+        s.ux.effects_open=false;
+        s.ux.prefs.hidden_panels.insert("Effects".into());
+        s.ux.prefs.collapsed_panels.insert("Effects".into());
+        let ctx=egui::Context::default();
+        let before=s.session.snapshot();
+        let labels=draw_effects(&mut s,&ctx,vec![]);
+        let at=labels[label];
+        click_effect_control(&mut s,&ctx,at,false);
+        assert!(!s.ux.effects_open);
+        click_effect_control(&mut s,&ctx,at,false);
+        let labels=draw_effects(&mut s,&ctx,vec![]);
+        assert!(s.ux.effects_open && !s.ux.prefs.hidden_panels.contains("Effects"));
+        assert!(!s.ux.prefs.collapsed_panels.contains("Effects"));
+        assert!(labels.contains_key(label) && !labels.contains_key("Invert"),"{labels:?}");
+        assert!(s.session.current(&before));
+        assert_eq!(s.layer().unwrap().effects.len(),2);
+    }
+}
+
+#[test]
+#[ignore="requires a disposable Shared-Mist fixture"]
+fn linked_volume_opens_edits_and_navigates_to_source(){
+    let mut s=studio();
+    let ctx=egui::Context::default();
+    let path=std::path::PathBuf::from(std::env::var_os("AF_FIELD_PROJECT").unwrap());
+    s.perform(Action::Open(path),&ctx);
+    assert_eq!(s.session.document().composition().id,"title","{}",s.status);
+    s.select_layer("Foreground");
+    let before=s.session.snapshot();
+    let labels=draw_effects_with_height(&mut s,&ctx,vec![],1250.);
+    let at=labels["Volume Instance"];
+    click_effect_control(&mut s,&ctx,at,false);
+    click_effect_control(&mut s,&ctx,at,false);
+    let labels=draw_effects_with_height(&mut s,&ctx,vec![],1250.);
+    assert!(s.ux.effects_open && labels.contains_key("Density multiplier"));
+    let rect=ctx.data(|d|d.get_temp::<Rect>(egui::Id::new(("plume-slider","density_gain")))).unwrap();
+    let p=rect.left_center()+egui::vec2(rect.width()*0.65,0.);
+    draw_effects_with_height(&mut s,&ctx,vec![egui::Event::PointerMoved(p),button(p,true,false)],1250.);
+    draw_effects_with_height(&mut s,&ctx,vec![button(p,false,false)],1250.);
+    assert_ne!(before.document.compositions[0],s.session.document().compositions[0]);
+    assert_eq!(before.document.compositions[1..],s.session.document().compositions[1..]);
+    s.session.undo(s.session.revision()).unwrap();
+    assert_eq!(&before.document,s.session.document());
+    s.activate_comp("field");
+    assert_eq!(s.session.document().composition().layers[0].effects[0].kind,"density3d");
+    s.activate_comp("alternate");
+    assert_eq!(s.session.document().composition().id,"alternate");
+}
+
+#[test]
+#[ignore="Disposable glass review still and editable title"]
+fn review_glass_ui() {
+ use aetherflow_headless::{storage,session::Session};
+ let dir=std::path::PathBuf::from(std::env::var_os("GLASS_SCREEN_TEST").unwrap());
+ for file in ["Still-Dry.afp","Title-Dry.afp"] {
+ let mut s=studio();
+ let d=storage::open(&dir.join(file)).unwrap();
+ let id=d.composition().layers[0].id.clone();
+ s.session=Session::new(d).unwrap();s.select_layer(&id);s.sync_fields();
+ let before=s.session.snapshot();
+ s.apply_effect_to_selection("rain_glass");
+ assert_eq!(s.session.document().composition().layers[0].effects.len(),1,"{}",s.status);
+ s.session.undo(s.session.revision()).unwrap();assert_eq!(s.session.document(),&before.document);
+ s.session.redo(s.session.revision()).unwrap();
+ let ctx=egui::Context::default();
+ let draw=|s:&mut Studio,events|draw_effects_with_height(s,&ctx,events,2400.);
+ let click=|s:&mut Studio,p:egui::Pos2|{
+ draw(s,vec![egui::Event::PointerMoved(p),button(p,true,false)]);
+ draw(s,vec![button(p,false,false)]);
+ draw(s,vec![])
+ };
+ let mut labels=draw(&mut s,vec![]);
+ for (label,option,key,id) in [("Refracted source","cyan reflection","reflection","cyan"),("cyan reflection","amber reflection","reflection","amber"),("Full bounds","Inset glass","mask","pane-mask")]{
+ let at=*labels.get(label).unwrap_or_else(||panic!("Missing {label}: {:?}",labels.keys()));
+ let menu=click(&mut s,at);
+ let at=*menu.get(option).unwrap_or_else(||panic!("Missing {option}: {:?}",menu.keys()));
+ labels=click(&mut s,at);
+ assert_eq!(s.session.document().composition().layers[0].effects[0].rain_inputs[key],id);
+ }
+ for key in ["radius_max","density","trail","refraction","highlight","glass_blur","persistence","coalescence","shape_variation","bead_aspect","lens_power","film_width","width_variation","flow_coupling"]{
+ let snap=s.session.snapshot();
+ let rect=ctx.data(|d|d.get_temp::<Rect>(egui::Id::new(("plume-slider",key)))).unwrap_or_else(||panic!("Missing {key}"));
+ let pt=rect.left_center()+egui::vec2(rect.width()*0.63,0.);
+ click(&mut s,pt);
+ let v=|doc:&aetherflow_headless::document::Document|doc.composition().layers[0].effects[0].params[key];
+ assert_ne!(v(s.session.document()),v(&snap.document),"{key}");
+ s.session.undo(s.session.revision()).unwrap();assert_eq!(s.session.document(),&snap.document);
+ }
+ let path=dir.join(format!("checked-{file}"));storage::SaveTarget::new(path.clone()).unwrap().save(s.session.document(),storage::Fault::None).unwrap();
+ let reopened=storage::open(&path).unwrap();assert_eq!(s.session.document(),&reopened);
+ s.transport_action(2,72);assert!(s.playing);s.transport_action(2,72);assert!(!s.playing);
+ println!("{file}: apply, undo/redo, both reflection choices, alpha input, fourteen slider edits and undos, save/reopen, play/pause ok");
+ }
+}
+
+#[test]
+#[ignore="Disposable vignette review still and editable title"]
+fn review_vignette_ui() {
+ use aetherflow_headless::{storage,session::Session};
+ let dir=std::path::PathBuf::from(std::env::var_os("VIGNETTE_SCREEN_TEST").unwrap());
+ let id=aetherflow_headless::effects::VIGNETTE_ID;
+ aetherflow_headless::plugin_api::configure_external_effects_from_user_preferences().unwrap();
+ assert!(aetherflow_headless::plugin_api::external_effect_is_enabled(id));
+ for file in ["Still-Dry.afp","Title-Dry.afp"] {
+ let mut s=studio();
+ let d=storage::open(&dir.join(file)).unwrap();
+ let id=d.composition().layers[0].id.clone();
+ s.session=Session::new(d).unwrap();s.select_layer(&id);s.sync_fields();
+ let before=s.session.snapshot();
+ s.apply_effect_to_selection(aetherflow_headless::effects::VIGNETTE_ID);
+ assert_eq!(s.session.document().composition().layers[0].effects.len(),1,"{}",s.status);
+ s.session.undo(s.session.revision()).unwrap();assert_eq!(s.session.document(),&before.document);
+ s.session.redo(s.session.revision()).unwrap();
+ let ctx=egui::Context::default();
+ let draw=|s:&mut Studio,events|draw_effects_with_height(s,&ctx,events,2400.);
+ let click=|s:&mut Studio,p:egui::Pos2|{
+ draw(s,vec![egui::Event::PointerMoved(p),button(p,true,false)]);
+ draw(s,vec![button(p,false,false)]);
+ draw(s,vec![])
+ };
+ draw(&mut s,vec![]);
+ for key in ["intensity","angle_of_view","pin_highlights","centerx","centery","radius_pct","aspect","shape","feather","tilt"]{
+ let snap=s.session.snapshot();
+ let rect=ctx.data(|d|d.get_temp::<Rect>(egui::Id::new(("plume-slider",key)))).unwrap_or_else(||panic!("Missing {key}"));
+ let pt=rect.left_center()+egui::vec2(rect.width()*0.63,0.);
+ click(&mut s,pt);
+ let v=|doc:&aetherflow_headless::document::Document|doc.composition().layers[0].effects[0].params[key];
+ assert_ne!(v(s.session.document()),v(&snap.document),"{key}");
+ s.session.undo(s.session.revision()).unwrap();assert_eq!(s.session.document(),&snap.document);
+ }
+ let path=dir.join(format!("applied-{file}"));storage::SaveTarget::new(path.clone()).unwrap().save(s.session.document(),storage::Fault::None).unwrap();
+ let reopened=storage::open(&path).unwrap();assert_eq!(s.session.document(),&reopened);
+ s.transport_action(2,72);assert!(s.playing);s.transport_action(2,72);assert!(!s.playing);
+ println!("{file}: apply, undo/redo, ten slider edits and undos, save/reopen, play/pause ok");
+ }
+}
+
+#[test]
+fn effect_clipboard_modifiers_and_layer_fallback(){
+    let mut s=fixture_effects();
+    let ctx=egui::Context::default();
+    let draw=|s:&mut Studio,ev|draw_effects_with_height(s,&ctx,ev,2000.);
+    let click=|s:&mut Studio,index:usize,command,shift|{
+        draw(s,vec![]);
+        let p=ctx.data(|d|d.get_temp::<egui::Pos2>(egui::Id::new(("stack-header",index,false)))).unwrap();
+        let press=|pressed|egui::Event::PointerButton{pos:p,pressed,button:egui::PointerButton::Primary,modifiers:egui::Modifiers{command,shift,..Default::default()}};
+        draw(s,vec![egui::Event::PointerMoved(p),press(true)]);
+        draw(s,vec![press(false)]);
+    };
+    click(&mut s,2,false,false);
+    click(&mut s,0,true,false);
+    assert_eq!(s.authoring.effect_selection,[0,2].into_iter().collect());
+    s.ux.hover_panel="Composition".into();
+    s.copy_authoring_selection();
+    assert_eq!(s.authoring.effect_clipboard.as_ref().unwrap().iter().map(|e|e.kind.as_str()).collect::<Vec<_>>(),["exposure","grayscale"]);
+    click(&mut s,2,true,false);
+    assert_eq!(s.authoring.effect_selection,[0].into_iter().collect());
+    click(&mut s,0,false,true);
+    assert_eq!(s.authoring.effect_selection,[0,1,2].into_iter().collect());
+    s.select_with_modifiers(&s.selected.clone(),Default::default());
+    s.ux.hover_panel="Effects".into();
+    s.copy_authoring_selection();
+    assert!(s.ux.clipboard.is_some() && s.authoring.effect_clipboard.is_none());
+}
+
+#[test]
+fn effect_clipboard_solid_dialog_and_project_tree(){
+    let mut s=studio();
+    let ctx=egui::Context::default();
+    let draw=|s:&mut Studio,events|{
+        let mut out=ctx.run_ui(egui::RawInput{events,screen_rect:Some(Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(840.,900.))),..Default::default()},|root|{
+            egui::CentralPanel::default().show(root,|ui|s.project_contents(ui,&s.session.snapshot().document));
+            s.solid_dialog(&ctx);
+        });
+        out.textures_delta.clear();
+        out.shapes.into_iter().filter_map(|shape|if let egui::Shape::Text(t)=shape.shape{Some((t.galley.text().to_owned(),t.pos+egui::vec2(5.,6.)))}else{None}).collect::<std::collections::BTreeMap<_,_>>()
+    };
+    for _ in 0..2{
+        let before=s.session.snapshot().document;
+        s.dispatch("add",&ctx);
+        let name=s.solid_draft.as_ref().unwrap().name.clone();
+        for _ in 0..3{draw(&mut s,vec![]);}
+        let p=draw(&mut s,vec![])["OK"];
+        draw(&mut s,vec![egui::Event::PointerMoved(p),button(p,true,false)]);
+        draw(&mut s,vec![button(p,false,false)]);
+        assert!(s.solid_draft.is_none(),"{}",s.status);
+        let id=s.layer().unwrap().source.unwrap();
+        let after=s.session.snapshot().document;
+        let f=aetherflow_headless::project_folders::project_folders(&after).unwrap();
+        eprintln!("{name} {id} memberships {:?} {:?}",f.memberships,s.status);
+        assert_eq!(f.folders.len(),1);
+        assert_eq!(f.folders[0].name,"Assets");
+        assert_eq!(f.memberships.get(&id),Some(&f.folders[0].id));
+        let labels=draw(&mut s,vec![]);
+        eprintln!("rows {:?}",labels.keys());
+        assert!(labels[&name].x>labels["Assets"].x);
+        s.history(false);assert_eq!(s.session.document(),&before);
+        s.history(true);assert_eq!(s.session.document(),&after);
+        s.ux.closed_folders.insert(f.folders[0].id.clone());
+        assert!(!draw(&mut s,vec![]).contains_key(&name));
+    }
+}
+#[test]
+#[ignore]
+fn clip_review()->Result<(),Box<dyn std::error::Error>>{
+use aetherflow_headless::{
+    capabilities::dispatch::*,
+    document::{Document, Time, Track, Key},
+    editor, effects, render,
+    session::Session,
+    storage,
+};
+use std::{fs, sync::atomic::AtomicBool};
+type R<T> = Result<T, Box<dyn std::error::Error>>;
+fn frame(d: &Document, index: i64, divisor: u32) -> R<render::Image> {
+    let flag = AtomicBool::new(false);
+    let s = Session::new(d.clone())?;
+    let ids = d
+        .compositions
+        .iter()
+        .map(|c| c.id.clone())
+        .collect::<Vec<_>>();
+    let g = Grant::read_only(&s, &ids)?;
+    Ok(preview_current(&s, &g, &ids[0], index, divisor, &flag)?
+        .render(&flag)?
+        .readback_image()?)
+}
+    let root=std::path::PathBuf::from(std::env::var("CLIP_SCREEN_TEST")?);
+    aetherflow_headless::plugin_api::configure_external_effects_from_user_preferences()?;
+    assert!(aetherflow_headless::plugin_api::external_effect_is_enabled(effects::VIGNETTE_ID));
+    let mut s=studio();
+    let mut doc=storage::open(&root.join("Moving Center.afp"))?;
+    let src=&mut doc.composition_mut().layers[0];
+    let mut target=src.clone();
+    target.effects.clear();target.id="destination".into();target.name="Destination".into();
+    src.name="Copy from here".into();src.visible=false;
+    doc.composition_mut().layer_order.push(target.id.clone());
+    doc.composition_mut().layers.push(target);
+    s.session=Session::new(doc)?;s.select_layer("title-card");s.sync_fields();
+    s.apply_effect_to_selection("rain_glass");
+    let mut doc=s.session.snapshot().document;
+    let src=&mut doc.composition_mut().layers[0];assert_eq!(src.effects.len(),2,"{}",s.status);
+    let rain=&mut src.effects[1];
+    rain.rain_inputs.insert("mask".into(),"pane-mask".into());
+    rain.rain_inputs.insert("reflection".into(),"amber".into());
+    rain.animation.insert("refraction".into(),Track{property:"refraction".into(),interpolation:"linear".into(),keys:[18.,61.,28.].into_iter().enumerate().map(|(i,v)|Key{time:Time::new(i as i64*35,24).unwrap(),value:serde_json::json!(v),tangents:None}).collect()});
+    let mut disabled=effects::default_effect("invert");disabled.enabled=false;src.effects.push(disabled);
+    editor::ensure_effect_ids(src);
+    editor::feature(&mut doc,"color-effects.v1");editor::feature(&mut doc,"image-effects.v1");editor::feature(&mut doc,"effect-identities.v1");
+    s.session=Session::new(doc.clone())?;s.select_layer("title-card");s.sync_fields();
+    let save=|d:&Document,file:&str|->R<()>{
+        let p=root.join(file);storage::SaveTarget::new(p.clone())?.save(d,storage::Fault::None)?;assert_eq!(storage::open(&p)?,*d);Ok(())
+    };
+    save(&doc,"Before.afp")?;
+    let ctx=egui::Context::default();
+    s.authoring.inline_effect_focus=true;
+    s.authoring.effect_selection=[2,1,0].into_iter().collect();
+    s.dispatch("copy",&ctx);
+    assert!(s.authoring.effect_clipboard.is_some(),"{}",s.status);
+    s.select_layer("amber");s.dispatch("paste",&ctx);
+    assert_eq!(s.session.document(),&doc);assert!(s.status.contains("cannot be a destination"),"{}",s.status);
+    s.select_layer("destination");
+    let origin=s.authoring.effect_origin.as_ref().unwrap().clone();
+    s.authoring.effect_origin.as_mut().unwrap().1="another".into();
+    s.dispatch("paste",&ctx);assert_eq!(s.session.document(),&doc);assert!(s.status.contains("same composition"));
+    s.authoring.effect_origin=Some(origin);
+    let h=s.session.history().current;
+    s.dispatch("paste",&ctx);
+    assert_eq!(s.session.history().current,h+1,"{}",s.status);
+    let pasted=s.session.snapshot().document;
+    let source=&pasted.composition().layers[0].effects;
+    let destination=&pasted.composition().layers.last().unwrap().effects;
+    assert_eq!(source.len(),destination.len());
+    for (a,b) in source.iter().zip(destination){
+        assert!(b.id.is_some()&&a.id!=b.id);let mut copy=b.clone();copy.id=a.id.clone();assert_eq!(a,&copy);
+        eprintln!("{} enabled={} tracks={} inputs={:?} {:?} -> {:?}",b.kind,b.enabled,b.animation.len(),b.rain_inputs,a.id,b.id);
+    }
+    s.history(false);assert_eq!(s.session.document(),&doc);
+    s.history(true);assert_eq!(s.session.document(),&pasted);
+    let mut edited=pasted.clone();
+    edited.composition_mut().layers.last_mut().unwrap().effects[1].animation.get_mut("refraction").unwrap().keys[1].value=serde_json::json!(32.);
+    s.replace_project(edited);
+    assert_eq!(&s.session.document().composition().layers[0].effects,source);
+    s.history(false);assert_eq!(s.session.document(),&pasted);
+    save(&pasted,"Pasted.afp")?;
+    let back=storage::open(&root.join("Pasted.afp"))?;
+    let mut reference=doc.clone();reference.composition_mut().layers[0].visible=true;reference.composition_mut().layers.last_mut().unwrap().visible=false;
+    for i in [0,35,70]{
+        let a=frame(&doc,i,1)?;let b=frame(&back,i,1)?;let c=frame(&reference,i,1)?;
+        let n=a.pixels.iter().zip(&b.pixels).filter(|(x,y)|x!=y).count();
+        eprintln!("frame {i} changed {n}/{} vs dry, identical to source {}",b.pixels.len(),b.pixels==c.pixels);
+        assert!(n>100);assert!(b.pixels==c.pixels);
+        for (prefix,im) in [("Before",a),("Pasted",b)]{fs::write(format!("review/{prefix}-{i}.png"),render::png_bytes(&im)?)?;}
+    }
+    let ctx=egui::Context::default();
+    s.dispatch("add",&ctx);
+    let draft=s.solid_draft.take().unwrap();
+    s.insert_plane_layer("solid",&draft.name,draft.size,draft.color.map(f64::from))?;
+    s.dispatch("adjustment",&ctx);
+    save(s.session.document(),"Generated.afp")?;
+    Ok(())
+}
+
+#[test]
+fn artist_project_footer_stays_bottom_and_does_not_repeat_selected_metadata() {
+    let mut s = studio();
+    let ctx = egui::Context::default();
+    s.project_selection = s.session.document().composition().id.clone();
+    let doc = s.session.snapshot().document;
+    let duplicate = format!("{} × {} · {:.2} fps", doc.composition().width, doc.composition().height, doc.composition().fps.seconds());
+    for size in [egui::vec2(220., 300.), egui::vec2(440., 720.), egui::vec2(220., 560.), egui::vec2(440., 280.)] {
+        let mut output = ctx.run_ui(egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, size)), ..Default::default() }, |root| {
+            egui::CentralPanel::default().show(root, |ui| s.project_contents(ui, &doc));
+        });
+        let (panel, footer, used) = ctx.data(|d| d.get_temp::<(Rect,Rect,Rect)>(egui::Id::new("project-footer-test"))).unwrap();
+        assert!((panel.bottom() - footer.bottom()).abs() < 0.1);
+        assert!(used.bottom() <= footer.bottom()+0.2 && footer.bottom()-used.bottom() < 3.0, "footer content {used:?}, footer {footer:?}");
+        let labels = output.shapes.iter().filter_map(|shape| if let egui::Shape::Text(t) = &shape.shape { Some((t.galley.text().to_owned(),t.pos)) } else { None }).collect::<Vec<_>>();
+        assert!(labels.iter().any(|(l,p)| l.contains("bit linear RGB") && p.y >= footer.top() && p.y <= footer.bottom()), "{size:?} {labels:?}");
+        assert!(!labels.iter().any(|(l,_)| l=="Delete" || l==&duplicate));
+        assert!(labels.iter().any(|(l,_)| l.starts_with("Composition ·")));
+        output.textures_delta.clear();
+    }
+}
+
+#[test]
+fn artist_effect_clipboard_has_no_inline_paste_button_and_menu_paste_still_undoes() {
+    let mut s=fixture_effects();
+    let ctx=egui::Context::default();
+    let source=s.selected.clone();
+    s.authoring.effect_selection=[0,2].into_iter().collect();
+    s.ux.hover_panel="Effects".into();
+    s.dispatch("copy", &ctx);
+    assert_eq!(s.authoring.effect_clipboard.as_ref().unwrap().len(),2);
+    let target=s.session.document().composition().layers.iter().find(|l|l.id!=source).unwrap().id.clone();
+    s.select_layer(&target);
+    let before=s.session.snapshot().document;
+    let labels=draw_effects(&mut s,&ctx,vec![]);
+    assert!(!labels.contains_key("Paste Effect") && !labels.contains_key("Paste Effects"));
+    s.ux.hover_panel="Effects".into();
+    s.dispatch("paste",&ctx);
+    let layer=s.layer().unwrap();
+    assert_eq!(layer.effects.iter().map(|e|e.kind.as_str()).collect::<Vec<_>>(),["exposure","grayscale"]);
+    assert!(layer.effects.iter().all(|e| e.id.is_some()));
+    s.history(false);
+    assert_eq!(before,s.session.snapshot().document);
+}
+
+#[test]
+fn artist_cache_section_uses_shared_collapsible_header() {
+    let mut s=fixture_effect_kinds(&["rain_glass"]);
+    let ctx=egui::Context::default();
+    let draw=|s:&mut Studio,events|draw_effects_with_height(s,&ctx,events,1500.);
+    let labels=draw(&mut s,vec![]);
+    assert!(labels.contains_key("Cache"));
+    assert!(!labels.contains_key("Atmosphere cache"));
+    let get=||ctx.data(|d|d.get_temp::<(egui::Pos2,bool)>(egui::Id::new(("plume-header","Cache",false)))).unwrap();
+    let (p,open)=get(); assert!(!open);
+    let before=s.session.snapshot().document;
+    let click=|pressed|egui::Event::PointerButton{pos:p,pressed,button:egui::PointerButton::Primary,modifiers:Default::default()};
+    draw(&mut s,vec![egui::Event::PointerMoved(p),click(true)]);
+    draw(&mut s,vec![click(false)]);
+    let labels=draw(&mut s,vec![]);
+    assert!(get().1);
+    assert!(labels.contains_key("Frames") || labels.keys().any(|l|l.contains("AETHERFLOW_ATMOS_CACHE")));
+    assert_eq!(before,s.session.snapshot().document);
+}
+
+#[test]
+fn spotlight_inspector_edits_cone_and_feather_then_undo_and_reopen() {
+    let mut s = studio();
+    let ctx = egui::Context::default();
+    s.dispatch("new_spotlight", &ctx);
+    let before = s.session.snapshot();
+    let draw = |s: &mut Studio, events| {
+        let _ = ctx.run_ui(egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(520.,1000.))),
+            events, ..Default::default()
+        }, |root| {
+            egui::CentralPanel::default().show(root, |ui| s.object_controls(ui));
+        });
+    };
+    draw(&mut s,vec![]);
+    for (index,text) in [(2,"84"),(3,"35")] {
+        draw(&mut s,vec![]);
+        let p = number_responses(&ctx)[index].rect.center();
+        draw(&mut s,vec![egui::Event::PointerMoved(p),button(p,true,false)]);
+        draw(&mut s,vec![button(p,false,false)]);
+        draw(&mut s,vec![]);
+        draw(&mut s,vec![egui::Event::Text(text.into())]);
+        draw(&mut s,vec![number_key(egui::Key::Enter)]);
+    }
+    let light = s.layer().unwrap().light.unwrap();
+    assert_eq!([light.cone_angle,light.cone_feather],[84.,35.]);
+    let edited = s.session.snapshot();
+    assert_eq!(edited.revision, before.revision+2);
+    let reopened = aetherflow_headless::storage::parse_project(&edited.document.serialize().unwrap()).unwrap();
+    assert_eq!(reopened,edited.document);
+    s.history(false);
+    s.history(false);
+    assert_eq!(s.session.snapshot().document,before.document);
+}
+
+#[test]
+fn area_inspector_edits_width_and_height_then_undo_and_reopen() {
+    let mut s = studio();
+    let ctx = egui::Context::default();
+    s.dispatch("new_area_light", &ctx);
+    let before = s.session.snapshot();
+    let selected=s.selected.clone();s.select_layer(&selected);
+    properties_layout::set_section_open_for_test(&ctx,&s.properties_scope(),properties_layout::Section::Transform,true);
+    let time=Time::new(0,1).unwrap();
+    let draw = |s: &mut Studio, events| {
+        let _ = ctx.run_ui(egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(520.,1000.))),
+            events, ..Default::default()
+        }, |root| {
+            egui::CentralPanel::default().show(root, |ui| s.inspector_ui(ui));
+        });
+    };
+    draw(&mut s,vec![]);
+    for (index,text) in [(1,"84"),(2,"35")] {
+        draw(&mut s,vec![]);
+        let p = number_responses(&ctx)[index].rect.center();
+        draw(&mut s,vec![egui::Event::PointerMoved(p),button(p,true,false)]);
+        draw(&mut s,vec![button(p,false,false)]);
+        draw(&mut s,vec![]);
+        draw(&mut s,vec![egui::Event::Text(text.into())]);
+        draw(&mut s,vec![number_key(egui::Key::Enter)]);
+    }
+    let light = s.layer().unwrap().light.unwrap();
+    assert_eq!([light.area_width,light.area_height],[84.,35.]);
+    let resolved=aetherflow_headless::scene_lights::resolved(s.session.document(),time).unwrap();
+    let area=resolved[0].area.unwrap();
+    let length=|v:[f64;3]|v.iter().map(|x|x*x).sum::<f64>().sqrt();
+    assert!((length(area.u)-84.).abs()<1e-9 && (length(area.v)-35.).abs()<1e-9);
+    assert_eq!(s.layer().unwrap().size,before.document.composition().layers.iter().find(|l|l.id==s.selected).unwrap().size,
+        "native dimensions are not legacy inline placeholder size");
+    let edited = s.session.snapshot();
+    assert_eq!(edited.revision, before.revision+2);
+    let reopened = aetherflow_headless::storage::parse_project(&edited.document.serialize().unwrap()).unwrap();
+    assert_eq!(reopened,edited.document);
+    s.history(false);
+    s.history(false);
+    assert_eq!(s.session.snapshot().document,before.document);
+}
+
+
+#[test]
+fn area_shape_inspector_native_popup_edits_disk_and_diameter_in_one_undo_each(){
+    use aetherflow_headless::scene_lights::AreaShape;
+    let mut s=studio();let ctx=egui::Context::default();s.dispatch("new_area_light",&ctx);let selected=s.selected.clone();s.select_layer(&selected);
+    let before=s.session.snapshot();properties_layout::set_section_open_for_test(&ctx,&s.properties_scope(),properties_layout::Section::Transform,true);
+    let clock=std::cell::Cell::new(0.);
+    let draw=|s:&mut Studio,events|{
+        clock.set(clock.get()+0.04);
+        let _=ctx.run_ui(egui::RawInput{screen_rect:Some(Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(600.,1000.))),time:Some(clock.get()),events,..Default::default()},
+            |root|{egui::CentralPanel::default().show(root,|ui|s.inspector_ui(ui));});
+    };
+    let position=|name:&str|ctx.data(|d|d.get_temp::<Rect>(egui::Id::new(name))).unwrap().center();
+    let click=|s:&mut Studio,p|{draw(s,vec![egui::Event::PointerMoved(p),button(p,true,false)]);draw(s,vec![button(p,false,false)]);};
+    draw(&mut s,vec![]);draw(&mut s,vec![]);
+    click(&mut s,position("test-area-shape-combo"));draw(&mut s,vec![]);click(&mut s,position("test-area-disk"));draw(&mut s,vec![]);
+    assert_eq!(s.layer().unwrap().light.unwrap().area_shape,AreaShape::Disk);
+    assert_eq!(s.session.revision(),before.revision+1);
+    let p=number_responses(&ctx)[1].rect.center();click(&mut s,p);draw(&mut s,vec![]);
+    draw(&mut s,vec![egui::Event::Text("84".into())]);draw(&mut s,vec![number_key(egui::Key::Enter)]);
+    let light=s.layer().unwrap().light.unwrap();
+    assert_eq!(light.area_width,84.);assert_eq!(light.effective_area_height(),84.);
+    assert_eq!(s.session.revision(),before.revision+2);
+    s.history(false);s.history(false);assert_eq!(s.session.document(),&before.document);
+}
+
+mod review26_modeling {
+    use super::*;
+    use aetherflow_headless::{
+        self as af,
+        geometry::{self, Geometry},
+        profile_solid::Form,
+        quad_model::{Face, Operation, Step},
+    };
+
+    #[derive(Clone, Copy)]
+    enum Panel {
+        Library,
+        Inspector,
+    }
+    struct Pointer {
+        ctx: egui::Context,
+        panel: Panel,
+    }
+    impl Pointer {
+        fn new(panel: Panel) -> Self {
+            let ctx = egui::Context::default();
+            ctx.all_styles_mut(|style| style.animation_time = 0.);
+            Self { ctx, panel }
+        }
+        fn draw(&self, s: &mut Studio, events: Vec<egui::Event>) -> Vec<(String, egui::Pos2)> {
+            let size = match self.panel {
+                Panel::Library => egui::vec2(1360., 960.),
+                Panel::Inspector => egui::vec2(560., 1000.),
+            };
+            let mut output = self.ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, size)),
+                    events,
+                    ..Default::default()
+                },
+                |root| match self.panel {
+                    Panel::Library => s.node_editor(root),
+                    Panel::Inspector => {
+                        egui::CentralPanel::default().show(root, |ui| {
+                            assert!(s.project_comp_properties(ui));
+                        });
+                    }
+                },
+            );
+            output.textures_delta.clear();
+            output
+                .shapes
+                .iter()
+                .filter_map(|sh| match &sh.shape {
+                    egui::Shape::Text(t) => {
+                        Some((t.galley.text().to_owned(), t.pos + t.galley.size() * 0.5))
+                    }
+                    _ => None,
+                })
+                .collect()
+        }
+        fn click(&self, s: &mut Studio, p: egui::Pos2) {
+            self.draw(s, vec![egui::Event::PointerMoved(p)]);
+            self.draw(s, vec![button(p, true, false)]);
+            self.draw(s, vec![button(p, false, false)]);
+        }
+        fn label(&self, s: &mut Studio, name: &str) {
+            self.draw(s, vec![]);
+            let labels = self.draw(s, vec![]);
+            let p = labels
+                .iter()
+                .rev()
+                .find(|(v, _)| v == name)
+                .unwrap_or_else(|| panic!("missing {name} in {labels:?}"))
+                .1;
+            self.click(s, p);
+        }
+        fn number(&self, s: &mut Studio, index: usize, value: &str) {
+            self.draw(s, vec![]);
+            self.draw(s, vec![]);
+            let p = number_responses(&self.ctx)[index].rect.center();
+            self.click(s, p);
+            self.draw(s, vec![]);
+            self.draw(s, vec![egui::Event::Text(value.into())]);
+            self.draw(s, vec![number_key(egui::Key::Enter)]);
+        }
+    }
+
+    #[test]
+    fn modeling_library_pointer_add_select_and_undo() {
+        for kind in [
+            "curve_guide",
+            "sweep_profile",
+            "revolve_profile",
+            "bevel_profile",
+            "rounded_bevel_profile",
+            "rounded_edge_cap_bevel_profile",
+            "profile_extrude",
+            "inset_face",
+            "extrude_face",
+            "smooth_subdivision",
+            "fracture_chip",
+            "edge_bevel",
+            "surface_deform",
+            "fractal_deform",
+            "texture_displace",
+            "fissure_groove",
+            "directional_facet",
+            "fracture_shoulder",
+        ] {
+            let mut s = studio();
+            let ui = Pointer::new(Panel::Library);
+            ui.draw(&mut s, vec![]);
+            // The unified node library now deliberately nests Modeling
+            // under the real 3D domain rather than a separate top-level tab.
+            ui.label(&mut s, "3D");
+            match kind{
+                "smooth_subdivision"=>{},
+                "curve_guide"=>ui.label(&mut s,"Objects & Profiles"),
+                "surface_deform"|"fractal_deform"|"texture_displace"=>ui.label(&mut s,"Deformations"),
+                "fracture_chip"|"fissure_groove"|"directional_facet"|"fracture_shoulder"=>{ui.label(&mut s,"Deformations");ui.label(&mut s,"Surface Details");},
+                _=>ui.label(&mut s,"Operations"),
+            }
+            ui.draw(&mut s, vec![]);
+            ui.draw(&mut s, vec![]);
+            let actual_hit = || ui.ctx.data(|d| {
+                d.get_temp::<(Rect, Rect)>(egui::Id::new((
+                    "workflow-library-entry-hit-test", kind,
+                )))
+            }).unwrap_or_else(|| panic!("missing {kind}"));
+            let (mut raw, mut hit) = actual_hit();
+            // Real Library ScrollArea: scroll each hidden native card into
+            // view, and let smooth wheel motion settle before using its hit.
+            // A partial/moving rect must not select an adjacent card.
+            let fully_visible = |r: Rect, h: Rect| h.is_positive()
+                && (h.width() - r.width()).abs() < 0.5
+                && (h.height() - r.height()).abs() < 0.5;
+            for _ in 0..8 {
+                if fully_visible(raw, hit) {
+                    ui.draw(&mut s, vec![]);
+                    ui.draw(&mut s, vec![]);
+                    let (r,h)=actual_hit();
+                    if r==raw && fully_visible(r,h) { raw=r;hit=h;break; }
+                    raw=r;hit=h;
+                }
+                let hover=egui::pos2(raw.center().x, 460.);
+                let delta=(460.-raw.center().y).clamp(-360.,360.);
+                ui.draw(&mut s, vec![
+                    egui::Event::PointerMoved(hover),
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::vec2(0., delta),
+                        modifiers: Default::default(),
+                        phase: egui::TouchPhase::Move,
+                    },
+                ]);
+                for _ in 0..18 {ui.draw(&mut s, vec![]);}
+                (raw,hit)=actual_hit();
+            }
+            assert!(fully_visible(raw,hit), "native Library row {kind} remains clipped after actual scroll: {raw:?}, {hit:?}");
+            let before = s.session.snapshot().document;
+            let mut p=raw.center();
+            let mut settled_hit=false;
+            for _ in 0..12 {
+                ui.draw(&mut s, vec![egui::Event::PointerMoved(p)]);
+                let (r,h)=actual_hit();
+                if fully_visible(r,h) && h.shrink(2.).contains(p) {
+                    ui.draw(&mut s, vec![]);
+                    let (r,h)=actual_hit();
+                    if fully_visible(r,h) && h.shrink(2.).contains(p) {
+                        settled_hit=true;
+                        break;
+                    }
+                }
+                p=r.center();
+            }
+            assert!(settled_hit,"native row {kind} not physically under pointer after hover: {:?}",actual_hit());
+            let target = egui::pos2(485., 255.);
+            ui.draw(&mut s, vec![egui::Event::PointerMoved(p)]);
+            ui.draw(&mut s, vec![button(p, true, false)]);
+            ui.draw(&mut s, vec![egui::Event::PointerMoved(target)]);
+            ui.draw(&mut s, vec![]);
+            ui.draw(&mut s, vec![button(target, false, false)]);
+            let added = s.session.snapshot().document;
+            let book = af::workflows::read(&added).unwrap();
+            let n = book.workflows[0]
+                .nodes
+                .iter()
+                .find(|n| n.kind == kind)
+                .unwrap_or_else(|| panic!("missing {kind} after drop: {}", s.status));
+            assert_eq!(s.authoring.nodes.workflows.selected.as_ref(), Some(&n.id));
+            assert!(n.modeling.is_some());
+            assert_eq!(n.modeling, af::modeling_nodes::defaults(kind));
+            if kind=="curve_guide" {
+                let item=n.item.as_ref().expect("Modeling curve is bound on creation");
+                let curve=added.composition().layers.iter().find(|l|l.source.as_ref()==Some(item)).unwrap();
+                assert_eq!(af::curve3d::get(&added,curve).unwrap(),af::curve3d::Curve::default());
+                assert_eq!(s.selected,curve.id);
+                assert!(af::mograph3d::guide(&added,added.composition(),&curve.id).is_some());
+                assert_eq!(added.composition().layers.len(),before.composition().layers.len()+1);
+                assert!(af::workflows::source_has_port(n,"Curve3D"));
+                assert_eq!(af::document::Document::parse(&added.serialize().unwrap()).unwrap(),added);
+            }else{assert_eq!(added.composition(), before.composition());}
+            if matches!(kind,"inset_face"|"extrude_face") {
+                assert_eq!(af::workflows::inputs(n),vec!["Geometry","Face Selection"]);
+                assert_eq!(n.inputs,vec![None,None],"new optional selection defaults to embedded face controls");
+                ui.label(&mut s, "Front");
+                let edited = af::workflows::read(s.session.document()).unwrap();
+                let node = edited.workflows[0]
+                    .nodes
+                    .iter()
+                    .find(|v| v.id == n.id)
+                    .unwrap();
+                assert!(
+                    matches!(&node.modeling, Some(af::modeling_nodes::Settings::InsetFace{faces:Some(faces),..}|af::modeling_nodes::Settings::ExtrudeFace{faces:Some(faces),..}) if faces.contains(&Face::Top)&&faces.contains(&Face::Front))
+                );
+                s.history(false);
+                assert_eq!(s.session.document(), &added);
+            }
+            if kind=="fissure_groove"{
+                ui.label(&mut s,"Planar cap (interior fissure)");
+                let planar=s.session.document().clone();let book=af::workflows::read(&planar).unwrap();
+                assert!(book.workflows[0].nodes.iter().any(|v|v.id==n.id&&matches!(&v.modeling,Some(af::modeling_nodes::Settings::StoneModifier{step}) if step.planar_fissure())));
+                assert!(planar.required_features.iter().any(|f|f==af::stone_modifiers::PLANAR_FISSURE_FEATURE));
+                assert_eq!(Document::parse(&planar.serialize().unwrap()).unwrap(),planar);
+                s.history(false);assert_eq!(s.session.document(),&added);
+                ui.label(&mut s,"Add branch");let edited=af::workflows::read(s.session.document()).unwrap();let node=edited.workflows[0].nodes.iter().find(|v|v.id==n.id).unwrap();
+                assert!(matches!(&node.modeling,Some(af::modeling_nodes::Settings::StoneModifier{step:af::stone_modifiers::Step::FissureGroove{paths,..}}) if paths.len()==2));
+                s.history(false);assert_eq!(s.session.document(),&added);
+            }
+            if let Some(label)=match kind{"fracture_chip"=>Some("Bypass Fracture / Chip"),"edge_bevel"=>Some("Bypass Edge Bevel"),"surface_deform"=>Some("Bypass Surface Deform"),"fissure_groove"=>Some("Bypass Fissure / Groove"),"fracture_shoulder"=>Some("Bypass Fracture Shoulder"),_=>None}{
+                if kind=="edge_bevel"{ui.label(&mut s,"Options");}
+                ui.label(&mut s,label);let edited=af::workflows::read(s.session.document()).unwrap();let node=edited.workflows[0].nodes.iter().find(|v|v.id==n.id).unwrap();
+                use af::stone_modifiers::Step as S;assert!(matches!(&node.modeling,Some(af::modeling_nodes::Settings::StoneModifier{step:S::FractureChip{bypass:true,..}|S::EdgeBevel{bypass:true,..}|S::SurfaceDeform{bypass:true,..}|S::FissureGroove{bypass:true,..}|S::FractureShoulder{bypass:true,..}})));
+                s.history(false);assert_eq!(s.session.document(),&added);
+            }
+            s.history(false);
+            assert_eq!(s.session.document(), &before, "{kind}");
+        }
+    }
+
+    #[test]
+    fn attached_stone_graph_native_project_button_and_live_node_bypass(){
+        use af::stone_modifiers::{Source,Stack,Step};
+        let (d,shape,_)=af::shape_contents::create_item_layer_at(&af::editor::blank(),false,[0.,0.],[220.,150.]).unwrap();
+        // Use a real certified source contour, not a mock graph.
+        let (mut d,layer)=geometry::add_recipe(&d,Geometry::StoneModifiers(Stack{source:Source::Profile{shape,depth:65.},steps:vec![Step::chip(),Step::bevel()]})).unwrap();
+        // Studio's normal open/replace lifecycle materializes inline sources.
+        af::editor::materialize_sources(&mut d).unwrap();
+        let asset=source(&d,&layer);
+        let mut s=studio();s.session=Session::new(d.clone()).unwrap();s.ensure_selection();s.sync_fields();s.select_project_items(&asset,Default::default());
+        let inspector=Pointer::new(Panel::Inspector);
+        inspector.label(&mut s,"Create / Open Geometry Graph");
+        let attached=s.session.document().clone();let id=af::modeling_nodes::source_workflow(&attached,&asset).unwrap();
+        assert_eq!(s.authoring.nodes.workflows.active,id);
+        assert!(s.authoring.nodes.open);
+        assert_eq!(attached.compositions,d.compositions);assert_eq!(attached.assets,d.assets);
+        let graph=af::workflows::read(&attached).unwrap().workflows.into_iter().find(|w|w.id==id).unwrap();
+        assert_eq!(graph.nodes.len(),5);
+        let bevel=graph.nodes.iter().find(|n|n.kind=="edge_bevel").unwrap().id.clone();
+        s.authoring.nodes.workflows.selected=Some(bevel);
+        let ui=Pointer::new(Panel::Library);
+        ui.label(&mut s,"Options");ui.label(&mut s,"Bypass Edge Bevel");
+        let edited=s.session.document().clone();
+        assert!(matches!(recipe(&edited,&asset),Geometry::StoneModifiers(stack) if matches!(&stack.steps[1],Step::EdgeBevel{bypass:true,..})));
+        assert_eq!(edited.compositions,attached.compositions);
+        s.history(false);assert_eq!(s.session.document(),&attached);
+        s.history(true);assert_eq!(s.session.document(),&edited);
+        inspector.label(&mut s,"Open Geometry Graph");assert_eq!(s.session.document(),&edited);
+        assert_eq!(s.authoring.nodes.workflows.active,id);
+    }
+
+    #[test]
+    fn native_fractal_deform_amount_seed_pointer_live_geometry_and_undo(){
+        use af::modeling_nodes::{self as m,Settings};
+        let(mut d,l)=af::starter::default_cube().unwrap();
+        let comp=d.composition().id.clone();let mut w=af::workflows::new_workflow("native-fractal-pointer","Native Fractal Deform");
+        let mut base=af::workflows::new_node(&w,"object_layer");af::workflows::bind(&d,&mut base,&comp).unwrap();af::workflows::bind_object_layer(&d,&mut base,Some(&l)).unwrap();let source_id=base.id.clone();w.nodes.push(base);
+        let mut n=af::workflows::new_node(&w,"fractal_deform");let op=n.id.clone();n.modeling=Some(Settings::FractalDeform{settings:af::fractal_deform::Settings{amount:1.2,frequency:1.5,..Default::default()}});n.inputs[0]=Some(af::workflows::Link{node:source_id,port:"Geometry".into()});w.nodes.push(n);
+        let mut out=af::workflows::new_node(&w,"geometry_output");let sink=out.id.clone();out.inputs[0]=Some(af::workflows::Link{node:op.clone(),port:"Geometry".into()});w.nodes.push(out);
+        af::workflows::store(&mut d,&af::workflows::Book{version:1,workflows:vec![w.clone()]}).unwrap();
+        let d=m::apply_object_layer_geometry(&d,&w.id,&sink).unwrap();let asset=source(&d,&l);
+        let mut s=studio();s.session=Session::new(d.clone()).unwrap();s.ensure_selection();s.sync_fields();s.open_linked_workflow(&w.id,Some(&op)).unwrap();
+        let ui=Pointer::new(Panel::Library);let labels=ui.draw(&mut s,vec![]);let opened=s.session.document().clone();
+        assert!(labels.iter().any(|(l,_)|l=="Amount (px)"));assert!(labels.iter().any(|(l,_)|l=="Seed"));assert!(labels.iter().any(|(l,_)|l=="Octaves"));
+        let e0=geometry::evaluate(&d,&recipe(&d,&asset),Time::new(0,1).unwrap()).unwrap();ui.number(&mut s,0,"2");
+        let edited=s.session.document().clone();let settings=|d:&Document|{let b=af::workflows::read(d).unwrap();let n=b.workflows[0].nodes.iter().find(|n|n.id==op).unwrap();let Some(Settings::FractalDeform{settings})=&n.modeling else{panic!()};settings.clone()};
+        assert_eq!(settings(&edited).amount,2.);assert_eq!(source(&edited,&l),asset);let e1=geometry::evaluate(&edited,&recipe(&edited,&asset),Time::new(0,1).unwrap()).unwrap();assert_ne!(e0.mesh.0,e1.mesh.0);assert_eq!(e0.mesh.1,e1.mesh.1);
+        ui.number(&mut s,1,"99");let changed=s.session.document().clone();assert_eq!(settings(&changed).seed,99);assert_eq!(source(&changed,&l),asset);assert_eq!(Document::parse(&changed.serialize().unwrap()).unwrap(),changed);
+        ui.label(&mut s,"High Detail");let dense=s.session.document().clone();assert!(settings(&dense).high_detail);
+        assert!(dense.required_features.iter().any(|f|f==af::fractal_deform::HIGH_DETAIL_FEATURE));
+        ui.number(&mut s,6,"4");let high=s.session.document().clone();assert_eq!(settings(&high).subdivisions,4);assert_eq!(source(&high,&l),asset);
+        assert_eq!(geometry::evaluate(&high,&recipe(&high,&asset),Time::new(0,1).unwrap()).unwrap().mesh.1.len(),3072);
+        assert_eq!(Document::parse(&high.serialize().unwrap()).unwrap(),high);
+        s.history(false);assert_eq!(s.session.document(),&dense);s.history(false);assert_eq!(s.session.document(),&changed);
+        s.history(false);assert_eq!(s.session.document(),&edited);s.history(false);assert_eq!(s.session.document(),&opened);
+    }
+
+    #[test]
+    fn native_still_texture_displace_pointer_amount_live_owner_undo_and_reopen(){
+        use af::modeling_nodes::{self as m,Settings};
+        let(mut d,l)=af::starter::default_cube().unwrap();let raw=source(&d,&l);let comp=d.composition().id.clone();
+        let path=std::env::temp_dir().join(format!("native-texture-displace-pointer-{}.png",std::process::id()));
+        let im=af::render::Image{role:af::render::ImageRole::Color,width:32,height:32,time:Time::new(0,1).unwrap(),pixels:(0..1024).map(|i|{let v=(i%32)as f32/31.;[v,v,v,1.]}).collect()};
+        std::fs::write(&path,af::export::image_bytes(&im,af::export::ImageFormat::Png8,None).unwrap()).unwrap();
+        af::editor::feature(&mut d,"project-items.v1");af::editor::feature(&mut d,"media-sources.v1");
+        d.assets.push(af::document::ProjectItem{id:"texture-displace-pointer-image".into(),name:"Height fixture".into(),kind:"image".into(),size:[32.;2],color_linear:[1.;4],path:Some(path.to_str().unwrap().into()),duration:None,path_geometry:None,shape:None,primitive:None});
+        let mut w=af::workflows::new_workflow("native-texture-displace-pointer","Native Texture Displace");
+        let mut base=af::workflows::new_node(&w,"object_layer");af::workflows::bind(&d,&mut base,&comp).unwrap();af::workflows::bind_object_layer(&d,&mut base,Some(&l)).unwrap();let source_id=base.id.clone();w.nodes.push(base);
+        let mut image=af::workflows::new_node(&w,"project_source");af::workflows::bind(&d,&mut image,"texture-displace-pointer-image").unwrap();let image_id=image.id.clone();w.nodes.push(image);
+        let mut n=af::workflows::new_node(&w,"texture_displace");let op=n.id.clone();n.modeling=Some(Settings::TextureDisplace{settings:af::texture_displace::Settings{amount:1.0,..Default::default()}});w.nodes.push(n);
+        let out=af::workflows::new_node(&w,"geometry_output");let sink=out.id.clone();w.nodes.push(out);
+        for(to,i,from,port)in[(&op,0,&source_id,"Geometry"),(&op,1,&image_id,"Layer"),(&sink,0,&op,"Geometry")]{af::workflows::connect_in_document(&d,&mut w,to,i,Some(af::workflows::Link{node:from.clone(),port:port.into()})).unwrap();}
+        af::workflows::store(&mut d,&af::workflows::Book{version:1,workflows:vec![w.clone()]}).unwrap();let d=m::apply_object_layer_geometry(&d,&w.id,&sink).unwrap();let asset=source(&d,&l);assert_ne!(raw,asset);
+        let mut s=studio();s.session=Session::new(d.clone()).unwrap();s.ensure_selection();s.sync_fields();s.open_linked_workflow(&w.id,Some(&op)).unwrap();
+        let ui=Pointer::new(Panel::Library);let labels=ui.draw(&mut s,vec![]);let before=s.session.document().clone();assert!(labels.iter().any(|(l,_)|l=="Amount (px)"));assert!(labels.iter().any(|(l,_)|l=="Midlevel"));assert!(labels.iter().any(|(l,_)|l=="Subdivisions"));
+        let a=geometry::evaluate(&before,&recipe(&before,&asset),Time::new(0,1).unwrap()).unwrap();ui.number(&mut s,0,"2");
+        let after=s.session.document().clone();assert_eq!(source(&after,&l),asset);let b=geometry::evaluate(&after,&recipe(&after,&asset),Time::new(0,1).unwrap()).unwrap();assert_ne!(a.mesh.0,b.mesh.0);assert_eq!(a.mesh.1,b.mesh.1);assert_eq!(Document::parse(&after.serialize().unwrap()).unwrap(),after);
+        s.history(false);assert_eq!(s.session.document(),&before);let _=std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn native_edge_bevel_amount_resolution_pointer_live_geometry_and_undo(){
+        use af::stone_modifiers::{Source,Stack,Step};
+        let(d,raw)=af::starter::default_cube().unwrap();
+        let base=source(&d,&raw);
+        let(mut d,layer)=geometry::add_recipe(&d,Geometry::StoneModifiers(Stack{source:Source::Cube{source:base},steps:vec![Step::EdgeBevel{id:"bevel".into(),width:8.,segments:1,profile:None,bypass:false}]})).unwrap();
+        af::editor::materialize_sources(&mut d).unwrap();let asset=source(&d,&layer);
+        let mut s=studio();s.session=Session::new(d.clone()).unwrap();s.ensure_selection();s.sync_fields();s.select_project_items(&asset,Default::default());
+        let inspector=Pointer::new(Panel::Inspector);inspector.label(&mut s,"Create / Open Geometry Graph");
+        let attached=s.session.document().clone();let id=af::modeling_nodes::source_workflow(&attached,&asset).unwrap();
+        let graph=af::workflows::read(&attached).unwrap().workflows.into_iter().find(|w|w.id==id).unwrap();
+        let bevel=graph.nodes.iter().find(|n|n.kind=="edge_bevel").unwrap().id.clone();s.authoring.nodes.workflows.selected=Some(bevel);
+        let ui=Pointer::new(Panel::Library);let labels=ui.draw(&mut s,vec![]);
+        assert!(labels.iter().any(|(l,_)|l=="Amount"));assert!(labels.iter().any(|(l,_)|l=="Resolution"));
+        ui.number(&mut s,1,"5");
+        let rounded=s.session.document().clone();
+        assert!(matches!(recipe(&rounded,&asset),Geometry::StoneModifiers(stack) if matches!(&stack.steps[0],Step::EdgeBevel{width,segments:5,..} if *width==8.)));
+        assert!(rounded.required_features.iter().any(|f|f==af::stone_modifiers::SEGMENTED_BEVEL_FEATURE));
+        ui.number(&mut s,0,"12");
+        let changed=s.session.document().clone();assert!(matches!(recipe(&changed,&asset),Geometry::StoneModifiers(stack) if matches!(&stack.steps[0],Step::EdgeBevel{width,segments:5,..} if *width==12.)));
+        assert_eq!(changed.compositions,attached.compositions);
+        let g=geometry::evaluate(&changed,&recipe(&changed,&asset),Time::new(0,1).unwrap()).unwrap();assert_eq!(g.mesh.1.len(),332);
+        assert_eq!(af::document::Document::parse(&changed.serialize().unwrap()).unwrap(),changed);
+        s.history(false);assert_eq!(s.session.document(),&rounded);s.history(false);assert_eq!(s.session.document(),&attached);
+        s.history(true);s.history(true);assert_eq!(s.session.document(),&changed);
+    }
+
+    #[test]
+    fn native_ordered_segmented_bevel_resolution_pointer_same_layer_and_undo(){
+        use af::{workflows as wf,modeling_nodes as m,stone_modifiers::Step};
+        let(mut d,l)=af::starter::default_cube().unwrap();let cid=d.composition().id.clone();
+        let mut w=wf::new_workflow("ordered-pointer","Ordered bevel pointer");
+        let mut source_node=wf::new_node(&w,"object_layer");wf::bind(&d,&mut source_node,&cid).unwrap();wf::bind_object_layer(&d,&mut source_node,Some(&l)).unwrap();let src=source_node.id.clone();w.nodes.push(source_node);
+        let extrude=wf::new_node(&w,"extrude_face");let eid=extrude.id.clone();w.nodes.push(extrude);
+        let mut bevel=wf::new_node(&w,"edge_bevel");let bid=bevel.id.clone();bevel.modeling=Some(m::Settings::StoneModifier{step:Step::EdgeBevel{id:bid.clone(),width:8.,segments:1,profile:None,bypass:false}});w.nodes.push(bevel);
+        let sink=wf::new_node(&w,"geometry_output");let oid=sink.id.clone();w.nodes.push(sink);
+        for (to,from) in [(&eid,&src),(&bid,&eid),(&oid,&bid)]{wf::connect_in_document(&d,&mut w,to,0,Some(wf::Link{node:from.clone(),port:"Geometry".into()})).unwrap();}
+        wf::store(&mut d,&wf::Book{version:1,workflows:vec![w.clone()]}).unwrap();
+        let mut live=m::apply_object_layer_geometry(&d,&w.id,&oid).unwrap();af::editor::feature(&mut live,"composition-instances.v1");let asset=source(&live,&l);
+        let mut s=studio();s.session=Session::new(live.clone()).unwrap();s.ensure_selection();s.sync_fields();
+        let ui=Pointer::new(Panel::Library);ui.draw(&mut s,vec![]);
+        s.authoring.nodes.workflows.active=w.id.clone();ui.draw(&mut s,vec![]);
+        s.authoring.nodes.workflows.selected=Some(bid.clone());let labels=ui.draw(&mut s,vec![]);
+        assert!(labels.iter().any(|(l,_)|l=="Resolution"));
+        let before_edit=s.session.document().clone();
+        ui.number(&mut s,1,"4");let changed=s.session.document().clone();
+        assert!(matches!(recipe(&changed,&asset),Geometry::Cube{steps,..}if matches!(steps[1].op,af::quad_model::Operation::SegmentedBevel{segments:4,..})));
+        assert_eq!(source(&changed,&l),asset);
+        assert_eq!(af::document::Document::parse(&changed.serialize().unwrap()).unwrap(),changed);
+        s.history(false);assert_eq!(s.session.document(),&before_edit);s.history(true);assert_eq!(s.session.document(),&changed);
+    }
+
+    #[test]
+    fn native_ordered_segmented_smooth_resolution_pointer_same_layer_and_undo(){
+        use af::{workflows as wf,modeling_nodes as m,stone_modifiers::Step};
+        let(mut d,l)=af::starter::default_cube().unwrap();let cid=d.composition().id.clone();
+        let mut w=wf::new_workflow("ordered-pointer","Ordered bevel pointer");
+        let mut source_node=wf::new_node(&w,"object_layer");wf::bind(&d,&mut source_node,&cid).unwrap();wf::bind_object_layer(&d,&mut source_node,Some(&l)).unwrap();let src=source_node.id.clone();w.nodes.push(source_node);
+        let extrude=wf::new_node(&w,"extrude_face");let eid=extrude.id.clone();w.nodes.push(extrude);
+        let mut bevel=wf::new_node(&w,"edge_bevel");let bid=bevel.id.clone();bevel.modeling=Some(m::Settings::StoneModifier{step:Step::EdgeBevel{id:bid.clone(),width:8.,segments:1,profile:None,bypass:false}});w.nodes.push(bevel);
+        let smooth=wf::new_node(&w,"smooth_subdivision");let smid=smooth.id.clone();w.nodes.push(smooth);
+        let sink=wf::new_node(&w,"geometry_output");let oid=sink.id.clone();w.nodes.push(sink);
+        for (to,from) in [(&eid,&src),(&bid,&eid),(&smid,&bid),(&oid,&smid)]{wf::connect_in_document(&d,&mut w,to,0,Some(wf::Link{node:from.clone(),port:"Geometry".into()})).unwrap();}
+        wf::store(&mut d,&wf::Book{version:1,workflows:vec![w.clone()]}).unwrap();
+        let mut live=m::apply_object_layer_geometry(&d,&w.id,&oid).unwrap();af::editor::feature(&mut live,"composition-instances.v1");let asset=source(&live,&l);
+        let mut s=studio();s.session=Session::new(live.clone()).unwrap();s.ensure_selection();s.sync_fields();
+        let ui=Pointer::new(Panel::Library);ui.draw(&mut s,vec![]);
+        s.authoring.nodes.workflows.active=w.id.clone();ui.draw(&mut s,vec![]);
+        s.authoring.nodes.workflows.selected=Some(bid.clone());let labels=ui.draw(&mut s,vec![]);
+        assert!(labels.iter().any(|(l,_)|l=="Resolution"));
+        let before_edit=s.session.document().clone();
+        ui.number(&mut s,1,"4");let changed=s.session.document().clone();
+        assert!(matches!(recipe(&changed,&asset),Geometry::Cube{steps,..}if steps.len()==3&&matches!(steps[1].op,af::quad_model::Operation::SegmentedBevel{segments:4,..})));
+        assert_eq!(source(&changed,&l),asset);
+        assert_eq!(af::document::Document::parse(&changed.serialize().unwrap()).unwrap(),changed);
+        s.history(false);assert_eq!(s.session.document(),&before_edit);s.history(true);assert_eq!(s.session.document(),&changed);
+    }
+
+    #[test]
+    fn native_r66_taper_and_local_concave_resolution_pointer_same_layer_and_undo(){
+        use af::{workflows as wf,modeling_nodes as m,stone_modifiers::Step};
+        for concave in [false,true]{
+        use af::quad_model::{Face,CapTransform};
+        let(mut d,l)=af::starter::default_cube().unwrap();let cid=d.composition().id.clone();
+        let mut w=wf::new_workflow("ordered-pointer","Ordered bevel pointer");
+        let mut source_node=wf::new_node(&w,"object_layer");wf::bind(&d,&mut source_node,&cid).unwrap();wf::bind_object_layer(&d,&mut source_node,Some(&l)).unwrap();let src=source_node.id.clone();w.nodes.push(source_node);
+        let mut extrude=wf::new_node(&w,"extrude_face");
+        let caps=if concave{vec![CapTransform::identity(Face::Top,96.73854064941406),CapTransform::identity(Face::Left,113.74275207519531)]}else{vec![CapTransform{face:Face::Top,distance:120.56727695465088,scale:0.6848307251930237,roll:0.}]};
+        extrude.modeling=Some(m::Settings::ExtrudeCaps{amount:48.,faces:Some(caps.iter().map(|c|c.face).collect()),caps});let eid=extrude.id.clone();w.nodes.push(extrude);
+        let mut bevel=wf::new_node(&w,"edge_bevel");let bid=bevel.id.clone();bevel.modeling=Some(m::Settings::StoneModifier{step:Step::EdgeBevel{id:bid.clone(),width:1.5,segments:1,profile:None,bypass:false}});w.nodes.push(bevel);
+        let mut smooth=wf::new_node(&w,"smooth_subdivision");smooth.modeling=Some(m::Settings::SmoothSubdivision{levels:1,smoothing:0.7,crease:0.2});let smid=smooth.id.clone();w.nodes.push(smooth);
+        let sink=wf::new_node(&w,"geometry_output");let oid=sink.id.clone();w.nodes.push(sink);
+        for (to,from) in [(&eid,&src),(&bid,&eid),(&smid,&bid),(&oid,&smid)]{wf::connect_in_document(&d,&mut w,to,0,Some(wf::Link{node:from.clone(),port:"Geometry".into()})).unwrap();}
+        wf::store(&mut d,&wf::Book{version:1,workflows:vec![w.clone()]}).unwrap();
+        let mut live=m::apply_object_layer_geometry(&d,&w.id,&oid).unwrap();af::editor::feature(&mut live,"composition-instances.v1");let asset=source(&live,&l);
+        let mut s=studio();s.session=Session::new(live.clone()).unwrap();s.ensure_selection();s.sync_fields();
+        let ui=Pointer::new(Panel::Library);ui.draw(&mut s,vec![]);
+        s.authoring.nodes.workflows.active=w.id.clone();ui.draw(&mut s,vec![]);
+        s.authoring.nodes.workflows.selected=Some(bid.clone());let labels=ui.draw(&mut s,vec![]);
+        assert!(labels.iter().any(|(l,_)|l=="Resolution"));
+        let before_edit=s.session.document().clone();
+        ui.number(&mut s,1,"4");let changed=s.session.document().clone();
+        assert!(matches!(recipe(&changed,&asset),Geometry::Cube{steps,..}if steps.len()==3&&matches!(steps[1].op,af::quad_model::Operation::SegmentedBevel{segments:4,..})));
+        assert_eq!(source(&changed,&l),asset);
+        assert_eq!(af::document::Document::parse(&changed.serialize().unwrap()).unwrap(),changed);
+        s.history(false);assert_eq!(s.session.document(),&before_edit);s.history(true);assert_eq!(s.session.document(),&changed);
+        }
+    }
+
+    #[test]
+    fn native_r67_transformed_adjacent_and_roll_resolution_pointer_same_layer_and_undo(){
+        use af::{workflows as wf,modeling_nodes as m,stone_modifiers::Step};
+        for roll in [0.,12.]{
+        use af::quad_model::{Face,CapTransform};
+        let(mut d,l)=af::starter::default_cube().unwrap();let cid=d.composition().id.clone();
+        let mut w=wf::new_workflow("ordered-pointer","Ordered bevel pointer");
+        let mut source_node=wf::new_node(&w,"object_layer");wf::bind(&d,&mut source_node,&cid).unwrap();wf::bind_object_layer(&d,&mut source_node,Some(&l)).unwrap();let src=source_node.id.clone();w.nodes.push(source_node);
+        let mut extrude=wf::new_node(&w,"extrude_face");
+        let caps=vec![CapTransform{face:Face::Top,distance:96.73854064941406,scale:0.7090341001749039,roll},CapTransform::identity(Face::Left,113.74275207519531)];
+        extrude.modeling=Some(m::Settings::ExtrudeCaps{amount:48.,faces:Some(caps.iter().map(|c|c.face).collect()),caps});let eid=extrude.id.clone();w.nodes.push(extrude);
+        let mut bevel=wf::new_node(&w,"edge_bevel");let bid=bevel.id.clone();bevel.modeling=Some(m::Settings::StoneModifier{step:Step::EdgeBevel{id:bid.clone(),width:1.5,segments:1,profile:None,bypass:false}});w.nodes.push(bevel);
+        let mut smooth=wf::new_node(&w,"smooth_subdivision");smooth.modeling=Some(m::Settings::SmoothSubdivision{levels:1,smoothing:0.7,crease:0.2});let smid=smooth.id.clone();w.nodes.push(smooth);
+        let sink=wf::new_node(&w,"geometry_output");let oid=sink.id.clone();w.nodes.push(sink);
+        for (to,from) in [(&eid,&src),(&bid,&eid),(&smid,&bid),(&oid,&smid)]{wf::connect_in_document(&d,&mut w,to,0,Some(wf::Link{node:from.clone(),port:"Geometry".into()})).unwrap();}
+        wf::store(&mut d,&wf::Book{version:1,workflows:vec![w.clone()]}).unwrap();
+        let mut live=m::apply_object_layer_geometry(&d,&w.id,&oid).unwrap();af::editor::feature(&mut live,"composition-instances.v1");let asset=source(&live,&l);
+        let mut s=studio();s.session=Session::new(live.clone()).unwrap();s.ensure_selection();s.sync_fields();
+        let ui=Pointer::new(Panel::Library);ui.draw(&mut s,vec![]);
+        s.authoring.nodes.workflows.active=w.id.clone();ui.draw(&mut s,vec![]);
+        s.authoring.nodes.workflows.selected=Some(bid.clone());let labels=ui.draw(&mut s,vec![]);
+        assert!(labels.iter().any(|(l,_)|l=="Resolution"));
+        let before_edit=s.session.document().clone();
+        ui.number(&mut s,1,"4");let changed=s.session.document().clone();
+        assert!(matches!(recipe(&changed,&asset),Geometry::Cube{steps,..}if steps.len()==3&&matches!(steps[1].op,af::quad_model::Operation::SegmentedBevel{segments:4,..})));
+        assert_eq!(source(&changed,&l),asset);
+        assert_eq!(af::document::Document::parse(&changed.serialize().unwrap()).unwrap(),changed);
+        s.history(false);assert_eq!(s.session.document(),&before_edit);s.history(true);assert_eq!(s.session.document(),&changed);
+        }
+    }
+
+    #[test]
+    fn curved_stone_native_graph_pointer_keeps_edited_source_and_order(){
+        use af::stone_modifiers::{Source,Stack,Step};
+        let (mut d,shape,_)=af::shape_contents::create_item_layer_at(&af::editor::blank(),false,[0.,0.],[300.,145.]).unwrap();
+        let p=d.assets.iter_mut().find(|a|a.id==shape).unwrap().path_geometry.as_mut().unwrap();
+        p.points=[[4.,4.],[292.,2.],[298.,138.],[2.,143.]].into_iter().flat_map(|p|[p;3]).collect();
+        p.points[1]=[0.,15.];p.points[2]=[10.,1.];
+        let stack=Stack{source:Source::Profile{shape:shape.clone(),depth:45.},steps:vec![
+            Step::FractureChip{id:"chip".into(),seed:17,count:2,depth:5.,scale:1.,irregularity:0.6,front_only:true,focus:None,bypass:false},
+            Step::EdgeBevel{id:"bevel".into(),width:3.,segments:1,profile:None,bypass:false}
+        ]};
+        let (mut d,layer)=geometry::add_recipe(&d,Geometry::StoneModifiers(stack)).unwrap();
+        af::editor::materialize_sources(&mut d).unwrap();
+        let original=d.assets.iter().find(|a|a.id==shape).unwrap().clone();
+        let asset=source(&d,&layer);
+        let mut s=studio();s.session=Session::new(d.clone()).unwrap();s.ensure_selection();s.sync_fields();s.select_project_items(&asset,Default::default());
+        let inspector=Pointer::new(Panel::Inspector);inspector.label(&mut s,"Create / Open Geometry Graph");
+        let attached=s.session.document().clone();let id=af::modeling_nodes::source_workflow(&attached,&asset).unwrap();
+        let graph=af::workflows::read(&attached).unwrap().workflows.into_iter().find(|w|w.id==id).unwrap();
+        assert_eq!(graph.nodes.len(),5);assert_eq!(graph.nodes[0].item.as_deref(),Some(shape.as_str()));
+        let bevel=graph.nodes.iter().find(|n|n.kind=="edge_bevel").unwrap().id.clone();
+        s.authoring.nodes.workflows.selected=Some(bevel);
+        let ui=Pointer::new(Panel::Library);ui.label(&mut s,"Options");ui.label(&mut s,"Bypass Edge Bevel");
+        let edited=s.session.document().clone();assert_eq!(edited.assets.iter().find(|a|a.id==shape).unwrap(),&original);
+        assert!(matches!(recipe(&edited,&asset),Geometry::StoneModifiers(stack) if matches!(&stack.steps[1],Step::EdgeBevel{bypass:true,..})));
+        assert_eq!(edited.compositions,attached.compositions);
+        s.history(false);assert_eq!(s.session.document(),&attached);s.history(true);assert_eq!(s.session.document(),&edited);
+    }
+
+    fn source(d: &Document, layer: &str) -> String {
+        d.composition()
+            .layers
+            .iter()
+            .find(|l| l.id == layer)
+            .unwrap()
+            .source
+            .clone()
+            .unwrap()
+    }
+    fn recipe<'a>(d: &'a Document, id: &str) -> &'a Geometry {
+        geometry::recipe(d.assets.iter().find(|a| a.id == id).unwrap()).unwrap()
+    }
+    fn inspector(case: &str) -> (Document, Document) {
+        let (d, shape, _) = af::shape_contents::create_item_layer_at(
+            &af::editor::blank(),
+            false,
+            [0., 0.],
+            [80., 48.],
+        )
+        .unwrap();
+        let (d, rail) = af::curve3d::create(&d).unwrap();
+        let guide = source(&d, &rail);
+        let name = d
+            .assets
+            .iter()
+            .find(|a| a.id == guide)
+            .unwrap()
+            .name
+            .clone();
+        let (mut base, cube) = af::primitives::add(&d, "cube").unwrap();
+        for l in &mut base.composition_mut().layers {
+            l.visible = false;
+        }
+        let mut s = studio();
+        s.session = Session::new(base.clone()).unwrap();
+        s.ensure_selection();
+        s.sync_fields();
+        s.select_project_items(&shape, Default::default());
+        let ui = Pointer::new(Panel::Inspector);
+        if case!="cube" {
+            // Project source modeling actions now live in the shared
+            // Properties Modifiers card. Exercise its actual disclosure.
+            ui.draw(&mut s,vec![]);
+            let scope=s.project_item_scope(&shape);
+            let (_,heading,_)=properties_layout::section_geometry(&ui.ctx,&scope,properties_layout::Section::Modifiers).unwrap();
+            ui.click(&mut s,heading.center());
+        }
+        match case {
+            "cube" => s.apply(vec![Command::ModelCube {
+                source: source(&base, &cube),
+                steps: vec![
+                    Step {
+                        id: "inset".into(),
+                        op: Operation::Inset {
+                            faces: vec![Face::Top],
+                            amount: 0.25,
+                        },
+                    },
+                    Step {
+                        id: "extrude".into(),
+                        op: Operation::Extrude {
+                            faces: vec![Face::Top],
+                            amount: 96.,
+                        },
+                    },
+                    Step {
+                        id: "smooth".into(),
+                        op: Operation::Smooth {
+                            levels: 2,
+                            smoothing: 1.,
+                            crease: 0.1,
+                        },
+                    },
+                ],
+            }]),
+            "extrude" => ui.label(&mut s, "Extrude Shape to 3D"),
+            _ => {
+                ui.label(&mut s, "Model profile");
+                match case {
+                    "sweep" => {
+                        ui.label(&mut s, &name);
+                    }
+                    "turn" => ui.label(&mut s, "Revolve around Y"),
+                    "bevel" => ui.label(&mut s, "Bevel profile"),
+                    "round" => ui.label(&mut s, "Rounded bevel profile"),
+                    _ => unreachable!(),
+                }
+            }
+        }
+        let made = s.session.snapshot().document;
+        let id = made
+            .assets
+            .iter()
+            .find(|a| geometry::recipe(a).is_some())
+            .unwrap_or_else(|| panic!("creation failed for {case}: {}", s.status))
+            .id
+            .clone();
+        assert!(made
+            .composition()
+            .layers
+            .iter()
+            .any(|l| l.visible && l.scene_3d && l.source.as_ref() == Some(&id)));
+        s.select_project_items(&id, Default::default());
+        assert_eq!(s.project_selection, id);
+        let ui = Pointer::new(Panel::Inspector);
+        if case == "extrude" {
+            ui.label(&mut s, "Set key");
+            assert!(ui
+                .draw(&mut s, vec![])
+                .iter()
+                .any(|(l, _)| l == "Remove depth key"));
+            s.history(false);
+            assert_eq!(s.session.document(), &made);
+            s.select_project_items(&id, Default::default());
+        }
+        let (index, value) = match case {
+            "sweep" => (1, "0.12"),
+            "turn" => (1, "225"),
+            "bevel" => (1, "9"),
+            "round" => (2, "12"),
+            "extrude" => (0, "110"),
+            "cube" => (4, "0.8"),
+            _ => unreachable!(),
+        };
+        ui.number(&mut s, index, value);
+        let edited = s.session.snapshot().document;
+        let time = Time::new(0, 1).unwrap();
+        let g = recipe(&edited, &id);
+        match g {
+            Geometry::Solid(v) => {
+                assert_eq!(v.shape, shape);
+                match v.form {
+                    Form::Fill=>panic!("Unexpected Fill in existing solid-controls fixture"),
+                    Form::Sweep { scale, .. } => {
+                        assert_eq!(case, "sweep");
+                        assert_eq!(v.guide.as_ref(), Some(&guide));
+                        assert_eq!(scale, 0.12);
+                    }
+                    Form::Revolve { degrees, .. } => {
+                        assert_eq!(case, "turn");
+                        assert_eq!(degrees, 225.);
+                    }
+                    Form::Bevel { width, .. } => {
+                        assert_eq!(case, "bevel");
+                        assert_eq!(width, 9.);
+                    }
+                    Form::RoundedBevel { corner_radius, .. } => {
+                        assert_eq!(case, "round");
+                        assert_eq!(corner_radius,12.);
+                    }
+                }
+            }
+            Geometry::Shape(p) => {
+                assert_eq!(case, "extrude");
+                assert_eq!(p.shape, shape);
+                assert_eq!(p.depth_at(time).unwrap(), 110.);
+            }
+            Geometry::WaterSurface(_)|Geometry::ProfileCollection(_)|Geometry::Boolean(_)|Geometry::Deform(_)|Geometry::StoneModifiers(_)|Geometry::CellTerraces(_)|Geometry::Remesh(_)|Geometry::MeshModifiers(_)=>panic!("unexpected live modifier in legacy fixture"),
+            Geometry::Cube {
+                source: parent,
+                steps,
+            } => {
+                assert_eq!(parent, &source(&base, &cube));
+                assert!(matches!(&steps[2].op,Operation::Smooth{crease,..} if *crease==0.8));
+            }
+        }
+        let old = geometry::evaluate(&made, recipe(&made, &id), time).unwrap();
+        let new = geometry::evaluate(&edited, g, time).unwrap();
+        assert!(old.mesh.0 != new.mesh.0, "unchanged {case}");
+        assert!(!new.mesh.1.is_empty() && new.mesh.1.len() <= 65536);
+        let reopened = af::storage::parse_project(&edited.serialize().unwrap()).unwrap();
+        assert_eq!(reopened, edited);
+        s.history(false);
+        assert_eq!(s.session.document(), &made);
+        s.history(false);
+        assert_eq!(s.session.document(), &base);
+        (made, reopened)
+    }
+    #[test]
+    fn modeling_inspector_pointer_create_edit_key_undo_reopen() {
+        for case in ["extrude", "sweep", "turn", "bevel", "round", "cube"] {
+            inspector(case);
+        }
+    }
+    #[test]
+    #[ignore = "exclusive native GPU slot"]
+    fn modeling_inspector_pointer_native_frames() {
+        let frame = |d: &Document| {
+            af::render::at_time_gpu_cancelable(d, Time::new(0, 1).unwrap(), &|| false)
+                .unwrap()
+                .readback_image()
+                .unwrap()
+        };
+        for case in ["extrude", "sweep", "turn", "bevel", "round", "cube"] {
+            let (a, b) = inspector(case);
+            let old = frame(&a);
+            let new = frame(&b);
+            assert!(
+                new.pixels.iter().filter(|p| p[3] > 0.5).count() > 50,
+                "empty {case}"
+            );
+            assert!(old.pixels != new.pixels, "unchanged frame for {case}");
+            if let Some(dir) = std::env::var_os("AF_GEOMETRY_PROOFS") {
+                std::fs::write(
+                    std::path::PathBuf::from(dir).join(format!("studio-{case}.png")),
+                    af::render::png_bytes(&new).unwrap(),
+                )
+                .unwrap();
+            }
+        }
+    }
+}
+
+#[test]
+fn spotlight_barn_door_inspector_toggle_edit_and_undo(){
+    let mut s=studio();let ctx=egui::Context::default();s.dispatch("new_spotlight",&ctx);
+    let before=s.session.snapshot();
+    let draw=|s:&mut Studio,events|{
+        let mut out=ctx.run_ui(egui::RawInput{screen_rect:Some(Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(560.,1200.))),events,..Default::default()},|root|{
+            egui::CentralPanel::default().show(root,|ui|s.object_controls(ui));
+        });out.textures_delta.clear();out
+    };
+    draw(&mut s,vec![]);let out=draw(&mut s,vec![]);
+    let point=out.shapes.iter().find_map(|shape|if let egui::Shape::Text(t)=&shape.shape{
+        (t.galley.text()=="Barn doors").then_some(t.pos+t.galley.size()*0.5)
+    }else{None}).expect("Barn doors toggle");
+    draw(&mut s,vec![egui::Event::PointerMoved(point),button(point,true,false)]);
+    draw(&mut s,vec![button(point,false,false)]);draw(&mut s,vec![]);
+    assert!(s.layer().unwrap().light.unwrap().barn_doors.enabled);
+    // Same real Number input path as the existing cone/feather test.
+    for (i,text) in [(4,"45"),(5,"60"),(6,"25"),(7,"35"),(8,"7")]{
+        draw(&mut s,vec![]);let p=number_responses(&ctx)[i].rect.center();
+        draw(&mut s,vec![egui::Event::PointerMoved(p),button(p,true,false)]);
+        draw(&mut s,vec![button(p,false,false)]);draw(&mut s,vec![]);
+        draw(&mut s,vec![egui::Event::Text(text.into())]);draw(&mut s,vec![number_key(egui::Key::Enter)]);
+    }
+    let doors=s.layer().unwrap().light.unwrap().barn_doors;
+    assert_eq!(doors,aetherflow_headless::scene_lights::BarnDoors{enabled:true,left:45.,right:60.,top:25.,bottom:35.,feather:7.});
+    let layer=s.layer().unwrap();
+    let props=workspace::timeline_properties(&layer,false);
+    for p in ["lightBarnDoorLeft","lightBarnDoorRight","lightBarnDoorTop","lightBarnDoorBottom","lightBarnDoorFeather"]{assert!(props.contains(&p));}
+    let edited=s.session.snapshot();assert_eq!(aetherflow_headless::storage::parse_project(&edited.document.serialize().unwrap()).unwrap(),edited.document);
+    for _ in 0..6{s.history(false);}
+    assert_eq!(s.session.snapshot().document,before.document);
 }

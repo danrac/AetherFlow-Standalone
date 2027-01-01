@@ -85,7 +85,7 @@ def make_frame_layers(doc, movie, anchor, count, prefix):
 
 def motion(project, shot_id, run_local_worker):
     if not project.is_relative_to(PILOT) or project.resolve(strict=True) != project:
-        raise ValueError("Open a saved FrameFusion_C pilot storyboard")
+        raise ValueError("Open a saved the configured local model library pilot storyboard")
     before = hash_file(project)
     doc = read_project(project)
     board, clip, first, end, panel, source, asset_hash, prompt = read_panel(project, doc, shot_id)

@@ -10,6 +10,7 @@ impl Studio {
         let panels = [
             ("Properties", self.show_inspector),
             ("Font", self.authoring.font_open),
+            ("Shaders", self.shader_open),
             ("Effects", self.ux.effects_open),
         ];
         for side in ["left", "right"] {
@@ -130,6 +131,7 @@ impl Studio {
         match name {
             "Properties" => self.inspector_ui(ui),
             "Font" => self.font_panel(ui),
+            "Shaders" => self.shader_panel(ui),
             "Effects" => self.effects_controls(ui),
             _ => (),
         }

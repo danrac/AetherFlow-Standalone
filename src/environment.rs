@@ -134,6 +134,8 @@ pub fn load(doc: &Document) -> Result<Coefficients> {
     Ok(load_scene(doc)?.0)
 }
 pub fn load_scene(doc: &Document) -> Result<(Coefficients, Option<ReflectionMap>)> {
+    let passes = crate::scene_render_settings::effective(doc);
+    if !passes.environment_diffuse && !passes.environment_reflections { return Ok(([[0.;3];9], None)); }
     let Some(environment) = crate::lighting::light(doc).environment else {
         return Ok(([[0.; 3]; 9], None));
     };
@@ -156,9 +158,9 @@ pub fn load_scene(doc: &Document) -> Result<(Coefficients, Option<ReflectionMap>
     // decoded image. Count the samples here so renderer tests can distinguish
     // GPU environment loading from a hidden CPU reflection/SH preparation.
     #[cfg(test)]
-    CPU_ENVIRONMENT_SAMPLE_WORK.with(|count| {
+    if passes.environment_diffuse { CPU_ENVIRONMENT_SAMPLE_WORK.with(|count| {
         count.set(count.get().saturating_add(64 * 32));
-    });
+    }); }
     let pixel = |x: usize, y: usize| -> [f64; 3] {
         let i = y * w + x;
         if let Some(linear) = &image.linear {
@@ -199,7 +201,7 @@ pub fn load_scene(doc: &Document) -> Result<(Coefficients, Option<ReflectionMap>
         }
         rgb
     };
-    let mut coefficients = project(sample, environment.rotation);
+    let mut coefficients = if passes.environment_diffuse { project(sample, environment.rotation) } else { [[0.;3];9] };
     for value in coefficients.iter_mut().flatten() {
         *value *= environment.intensity;
         if !value.is_finite() || value.abs() > 1e20 {
@@ -210,7 +212,7 @@ pub fn load_scene(doc: &Document) -> Result<(Coefficients, Option<ReflectionMap>
             ));
         }
     }
-    let reflection = if environment.reflections > 0. {
+    let reflection = if passes.environment_reflections && environment.reflections > 0. {
         Some(ReflectionMap::new(
             sample,
             environment.rotation,

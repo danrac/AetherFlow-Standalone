@@ -241,3 +241,85 @@ fn piloting_preserves_existing_camera_pose_roll_and_lens() {
         720.
     );
 }
+
+#[test]
+fn pilot_camera_pivot_depth_preserves_pose_and_selected_lens() {
+    let (doc,object)=primitives::add(&editor::blank(),"cube").unwrap();
+    let (doc,first)=scene3d::add_camera(&doc).unwrap();
+    let (doc,second)=scene3d::create_camera(&doc).unwrap();
+    let mut doc=scene3d::activate_camera(&doc,Some(&second)).unwrap();
+    let c=doc.composition();
+    let center=[c.width as f64*0.5,c.height as f64*0.5,0.];
+    let l=doc.composition_mut().layers.iter_mut().find(|l|l.id==object).unwrap();
+    l.object_transform.as_mut().unwrap().position=center;
+    let l=doc.composition_mut().layers.iter_mut().find(|l|l.id==second).unwrap();
+    l.object_transform.as_mut().unwrap().position=[center[0],center[1],900.];
+    l.object_transform.as_mut().unwrap().rotation=[0.;3];
+    l.camera.as_mut().unwrap().zoom=800.;
+    l.camera.as_mut().unwrap().projection_offset=[13.,-9.];
+    let t=Time::new(0,1).unwrap();
+    let camera=doc.composition().layers.iter().find(|l|l.id==second).unwrap();
+    let mut nav=Navigation::from_camera(&doc,camera,t).unwrap();
+    assert_eq!(nav.distance,900.);
+    assert_eq!(nav.target,center);
+    assert_eq!(nav.pose().position,camera.object_transform.as_ref().unwrap().position);
+    let before=doc.clone();
+    nav.orbit(40.,30.);
+    assert_eq!(nav.distance,900.);assert_eq!(nav.target,center);
+    let view=editor_camera::preview_document(&doc,&nav).unwrap();
+    let active=view.composition().layers.iter().find(|l|l.camera.is_some()&&l.visible).unwrap();
+    assert_eq!(active.id,second);
+    assert_eq!(active.camera.as_ref().unwrap().projection_offset,[13.,-9.]);
+    assert!(!view.composition().layers.iter().find(|l|l.id==first).unwrap().visible);
+    let p=scene3d::project_point(&view,center,t).unwrap().unwrap();
+    assert!((p[0]-center[0]-13.).abs()<1e-8 && (p[1]-center[1]+9.).abs()<1e-8);
+    assert_eq!(doc,before);
+}
+
+#[test]
+fn pilot_orbit_cpu_reference_changes_geometry_view_without_losing_scene() {
+    use aetherflow_headless::lighting;
+    let mut doc=editor::blank();
+    doc.composition_mut().width=640;doc.composition_mut().height=360;
+    let (doc,a)=primitives::add(&doc,"cube").unwrap();
+    let (mut doc,b)=primitives::add(&doc,"sphere").unwrap();
+    for (id,x,color) in [(&a,232.,[0.9,0.06,0.03]),(&b,408.,[0.04,0.35,0.9])]{
+        let l=doc.composition_mut().layers.iter_mut().find(|l|&l.id==id).unwrap();
+        l.object_transform.as_mut().unwrap().position=[x,180.,0.];
+        l.object_transform.as_mut().unwrap().scale=[0.67;3];
+        lighting::set(&mut doc,id,lighting::Surface{color,..Default::default()},lighting::Light::default()).unwrap();
+    }
+    let (mut doc,id)=scene3d::add_camera(&doc).unwrap();
+    let l=doc.composition_mut().layers.iter_mut().find(|l|l.id==id).unwrap();
+    l.object_transform.as_mut().unwrap().position=[320.,180.,960.];
+    let t=Time::new(0,1).unwrap();
+    let camera=doc.composition().layers.iter().find(|l|l.id==id).unwrap();
+    let mut nav=Navigation::from_camera(&doc,camera,t).unwrap();
+    let render_cpu=|doc:&aetherflow_headless::document::Document|{
+        let c=doc.composition();
+        let mut pixels=vec![[0.;4];(c.width*c.height)as usize];
+        let objects=c.layer_order.iter().filter_map(|id|c.layers.iter().find(|l|&l.id==id))
+            .filter(|l|l.scene_3d&&l.camera.is_none()&&aetherflow_headless::evaluate::layer_active(l,t)).collect::<Vec<_>>();
+        scene3d::composite_cpu(doc,&objects,t,&mut pixels,0).unwrap();
+        render::Image{role:render::ImageRole::Color,width:c.width,height:c.height,time:t,pixels}
+    };
+    let before=render_cpu(&doc);
+    let original=doc.clone();
+    nav.orbit(54.,32.);
+    let view=editor_camera::preview_document(&doc,&nav).unwrap();
+    let after=render_cpu(&view);
+    let changed=before.pixels.iter().zip(&after.pixels).filter(|(a,b)|a!=b).count();
+    let coverage=|image:&render::Image|image.pixels.iter().filter(|p|p[3]>0.01).count();
+    eprintln!("CPU reference: orbit changed {changed} pixels, visible coverage {} -> {}",coverage(&before),coverage(&after));
+    assert!(changed>1000&&coverage(&before)>1000&&coverage(&after)>1000);
+    for image in [&before,&after]{
+        assert!((0..image.width).all(|x|image.pixels[x as usize][3]==0. && image.pixels[((image.height-1)*image.width+x)as usize][3]==0.));
+        assert!((0..image.height).all(|y|image.pixels[(y*image.width)as usize][3]==0. && image.pixels[(y*image.width+image.width-1)as usize][3]==0.));
+    }
+    assert_eq!(doc,original);
+    if let Some(dir)=std::env::var_os("AETHERFLOW_ORBIT_CPU_PROOF_DIR"){
+        let dir=std::path::PathBuf::from(dir);std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("Before.png"),render::png_bytes(&before).unwrap()).unwrap();
+        std::fs::write(dir.join("Orbit.png"),render::png_bytes(&after).unwrap()).unwrap();
+    }
+}

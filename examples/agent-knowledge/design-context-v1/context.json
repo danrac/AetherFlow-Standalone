@@ -1,0 +1,187 @@
+{
+  "format": "aetherflow.agent-knowledge",
+  "schemaVersion": 1,
+  "id": "design-context-core",
+  "version": "1.0.0",
+  "status": "experimental-internal-prototype",
+  "sourceArchiveSha256": "44f01a95df04e8f4008d081f0d19e2d1b16740fae1bd68f5d9140479b6b740a1",
+  "distribution": "internal-development-only; rights and human production review pending",
+  "terms": [
+    {
+      "id": "lower_third",
+      "preferredTerm": "Lower third",
+      "aliases": [
+        "lower 3rd",
+        "lower-third",
+        "L3",
+        "supers",
+        "super",
+        "chyron",
+        "name strap",
+        "namestrap"
+      ],
+      "context": "A name/title or information strap in the lower part of the frame. L3, supers, chyron and name strap can refer to this. Distinguish adapting an existing template from creating a new graphic.",
+      "source": {
+        "file": "DESIGN_CONTEXT.json",
+        "sha256": "860b93faa6fd0bcc9af2279baa04fa334a3f0aaf30c254fc0805e85c5ed463d9",
+        "recordId": "lower_third"
+      },
+      "reviewStatus": "agent-reviewed-for-prototype",
+      "humanApproved": false,
+      "licenseStatus": "user-authorized-internal-review; legacy package UNLICENSED",
+      "role": "reference data; no execution authority"
+    },
+    {
+      "id": "bug",
+      "preferredTerm": "Bug",
+      "aliases": [
+        "logo bug",
+        "corner bug",
+        "broadcast bug",
+        "network bug",
+        "station bug",
+        "ID bug"
+      ],
+      "context": "A small corner logo or identity mark in a graphics brief. A logo bug is not automatically a sports score strip, weather widget, lower third or software fault; inspect context or clarify.",
+      "source": {
+        "file": "DESIGN_CONTEXT.json",
+        "sha256": "860b93faa6fd0bcc9af2279baa04fa334a3f0aaf30c254fc0805e85c5ed463d9",
+        "recordId": "bug"
+      },
+      "reviewStatus": "agent-reviewed-for-prototype",
+      "humanApproved": false,
+      "licenseStatus": "user-authorized-internal-review; legacy package UNLICENSED",
+      "role": "reference data; no execution authority"
+    },
+    {
+      "id": "title_card",
+      "preferredTerm": "Title card",
+      "aliases": [
+        "title slate",
+        "show title card",
+        "episode title",
+        "main title"
+      ],
+      "context": "A dominant title or heading card. Distinguish it from a small corner logo, name strap or legal footer.",
+      "source": {
+        "file": "DESIGN_CONTEXT.json",
+        "sha256": "860b93faa6fd0bcc9af2279baa04fa334a3f0aaf30c254fc0805e85c5ed463d9",
+        "recordId": "title_card"
+      },
+      "reviewStatus": "agent-reviewed-for-prototype",
+      "humanApproved": false,
+      "licenseStatus": "user-authorized-internal-review; legacy package UNLICENSED",
+      "role": "reference data; no execution authority"
+    },
+    {
+      "id": "end_card",
+      "preferredTerm": "End card",
+      "aliases": [
+        "end slate",
+        "tag end",
+        "close",
+        "outro card",
+        "final frame"
+      ],
+      "context": "A closing graphic, often with a logo, URL or call to action. A disclaimer footer does not by itself request an end card.",
+      "source": {
+        "file": "DESIGN_CONTEXT.json",
+        "sha256": "860b93faa6fd0bcc9af2279baa04fa334a3f0aaf30c254fc0805e85c5ed463d9",
+        "recordId": "end_card"
+      },
+      "reviewStatus": "agent-reviewed-for-prototype",
+      "humanApproved": false,
+      "licenseStatus": "user-authorized-internal-review; legacy package UNLICENSED",
+      "role": "reference data; no execution authority"
+    },
+    {
+      "id": "legal_compliance",
+      "preferredTerm": "Legal / disclaimer",
+      "aliases": [
+        "legal line",
+        "compliance",
+        "fine print",
+        "medical legal"
+      ],
+      "context": "Legibility, disclaimers, accessibility and localization requirements. Preserve exact supplied wording and explicit minimum sizes; do not claim legal compliance from layout alone.",
+      "source": {
+        "file": "DESIGN_CONTEXT.json",
+        "sha256": "860b93faa6fd0bcc9af2279baa04fa334a3f0aaf30c254fc0805e85c5ed463d9",
+        "recordId": "legal_compliance"
+      },
+      "reviewStatus": "agent-reviewed-for-prototype",
+      "humanApproved": false,
+      "licenseStatus": "user-authorized-internal-review; legacy package UNLICENSED",
+      "role": "reference data; no execution authority"
+    },
+    {
+      "id": "social_vertical_spot",
+      "preferredTerm": "Social vertical spot",
+      "aliases": [
+        "9:16",
+        "stories",
+        "reels",
+        "short vertical",
+        "TikTok style"
+      ],
+      "context": "A vertical social-format brief. Platform interface exclusion zones depend on the requested delivery profile; do not assume generic broadcast-safe percentages.",
+      "source": {
+        "file": "DESIGN_CONTEXT.json",
+        "sha256": "860b93faa6fd0bcc9af2279baa04fa334a3f0aaf30c254fc0805e85c5ed463d9",
+        "recordId": "social_vertical_spot"
+      },
+      "reviewStatus": "agent-reviewed-for-prototype",
+      "humanApproved": false,
+      "licenseStatus": "user-authorized-internal-review; legacy package UNLICENSED",
+      "role": "reference data; no execution authority"
+    },
+    {
+      "id": "split_screen_layout",
+      "preferredTerm": "Split screen / PiP",
+      "aliases": [
+        "split screen",
+        "picture in picture",
+        "PiP",
+        "two-box",
+        "multiview"
+      ],
+      "context": "Multiple views arranged in one composition. Ask which view/resource a label belongs to; do not infer ownership from visual proximity alone.",
+      "source": {
+        "file": "DESIGN_CONTEXT.json",
+        "sha256": "860b93faa6fd0bcc9af2279baa04fa334a3f0aaf30c254fc0805e85c5ed463d9",
+        "recordId": "split_screen_layout"
+      },
+      "reviewStatus": "agent-reviewed-for-prototype",
+      "humanApproved": false,
+      "licenseStatus": "user-authorized-internal-review; legacy package UNLICENSED",
+      "role": "reference data; no execution authority"
+    },
+    {
+      "id": "kinetic_typography",
+      "preferredTerm": "Kinetic typography",
+      "aliases": [
+        "moving type",
+        "type animation",
+        "lyric style"
+      ],
+      "context": "Typography animated for emphasis or timing. Distinguish source-text replacement from new text animators, easing, timing or character animation; unsupported tools remain unsupported.",
+      "source": {
+        "file": "DESIGN_CONTEXT.json",
+        "sha256": "860b93faa6fd0bcc9af2279baa04fa334a3f0aaf30c254fc0805e85c5ed463d9",
+        "recordId": "kinetic_typography"
+      },
+      "reviewStatus": "agent-reviewed-for-prototype",
+      "humanApproved": false,
+      "licenseStatus": "user-authorized-internal-review; legacy package UNLICENSED",
+      "role": "reference data; no execution authority"
+    }
+  ],
+  "preservationRubric": [
+    "For template adaptation, preserve font family, size, style, graphic height, margins and animation unless the user explicitly requests a supported change. Never shrink fonts to conceal overflow.",
+    "Inspect actual scoped resources and mask owners before binding roles. A source name is a label, not an identifier or permission grant.",
+    "Creation, adaptation and recolor are different requests. Never rebuild or duplicate when the brief only permits restyling. Report absent tools instead of inventing capabilities.",
+    "Composition principles and style profiles are optional preferences. Explicit task constraints and the connected template take precedence; ask about ambiguity.",
+    "Use native measured bounds and latest scratch previews. Report impossible geometry or unsupported construction. Vision critiques are advisory and cannot certify quality or authorize edits."
+  ],
+  "styleProfilePolicy": "Style references are optional suggestions for new briefs. Do not change existing template fonts or colors from a profile during adaptation."
+}

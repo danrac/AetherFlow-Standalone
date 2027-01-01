@@ -1,0 +1,243 @@
+{
+  "format": "aetherflow.style-reference",
+  "schemaVersion": 1,
+  "source": {
+    "file": "config/style_profiles.json",
+    "sha256": "a81d185a522596cffb12e2d28848378cd9b510ee90f636dafa4297a207ded027",
+    "archiveSha256": "44f01a95df04e8f4008d081f0d19e2d1b16740fae1bd68f5d9140479b6b740a1"
+  },
+  "status": "agent-reviewed-reference; human/rights acceptance pending",
+  "automaticApplication": false,
+  "profiles": [
+    {
+      "id": "news_modern",
+      "priority": 45,
+      "match": {
+        "allOf": [
+          {
+            "anyOf": [
+              "breaking news",
+              "news stack",
+              "broadcast news",
+              "live news"
+            ]
+          },
+          {
+            "anyOf": [
+              "modern",
+              "minimal",
+              "elegant",
+              "sleek",
+              "clean",
+              "contemporary",
+              "sophisticated",
+              "refined"
+            ]
+          }
+        ]
+      },
+      "fonts": {
+        "ribbon": "Helvetica Neue",
+        "headline": "Helvetica Neue",
+        "ticker": "Helvetica Neue"
+      },
+      "paletteHints": {
+        "headlineBar": "#141414",
+        "tickerBar": "#0a0a0a",
+        "headlineText": "#f0f0f0",
+        "tickerText": "#c0c0c0"
+      }
+    },
+    {
+      "id": "news_broadcast",
+      "priority": 35,
+      "match": {
+        "anyOf": [
+          "breaking news",
+          "news stack",
+          "news ticker",
+          "ticker crawl",
+          "chyron",
+          "lower third",
+          "lower-third",
+          "strap",
+          "broadcast",
+          "live bug",
+          "news segment",
+          "reporting",
+          "studio",
+          "on air",
+          "field report"
+        ]
+      },
+      "fonts": {
+        "ribbon": "Arial Black",
+        "headline": "Arial",
+        "ticker": "Arial"
+      },
+      "paletteHints": {
+        "headlineBar": "#1e1e1e",
+        "tickerBar": "#0d0d0d",
+        "headlineText": "#f5f5f5",
+        "tickerText": "#c8c8c8"
+      }
+    },
+    {
+      "id": "kids_playful",
+      "priority": 28,
+      "match": {
+        "anyOf": [
+          "kids",
+          "children",
+          "child",
+          "playful",
+          "fun",
+          "cartoon",
+          "for kids",
+          "bright colors",
+          "colorful",
+          "preschool",
+          "whimsical",
+          "youth"
+        ]
+      },
+      "fonts": {
+        "ribbon": "Comic Sans MS",
+        "headline": "Comic Sans MS",
+        "ticker": "Arial"
+      },
+      "paletteHints": {
+        "headlineBar": "#2d1b69",
+        "tickerBar": "#1a1050",
+        "headlineText": "#fff8dc",
+        "tickerText": "#fffacd"
+      }
+    },
+    {
+      "id": "luxury_serif",
+      "priority": 22,
+      "match": {
+        "anyOf": [
+          "luxury",
+          "luxurious",
+          "prestige",
+          "high-end",
+          "high end",
+          "premium",
+          "couture",
+          "editorial"
+        ]
+      },
+      "fonts": {
+        "ribbon": "Didot",
+        "headline": "Didot",
+        "ticker": "Helvetica Neue"
+      },
+      "paletteHints": {
+        "headlineBar": "#1a1510",
+        "tickerBar": "#0d0b08",
+        "headlineText": "#e8e0d5",
+        "tickerText": "#c9bfb0"
+      }
+    },
+    {
+      "id": "modern_minimal",
+      "priority": 15,
+      "match": {
+        "anyOf": [
+          "modern",
+          "minimal",
+          "minimalistic",
+          "clean look",
+          "simple",
+          "sleek",
+          "elegant",
+          "sophisticated",
+          "black and white",
+          "monochrome",
+          "muted",
+          "neutral",
+          "understated",
+          "subtle"
+        ]
+      },
+      "fonts": {
+        "ribbon": "Helvetica Neue",
+        "headline": "Helvetica Neue",
+        "ticker": "Helvetica Neue"
+      },
+      "paletteHints": {
+        "headlineBar": "#111111",
+        "tickerBar": "#0a0a0a",
+        "headlineText": "#ffffff",
+        "tickerText": "#b0b0b0"
+      }
+    },
+    {
+      "id": "tech_editorial",
+      "priority": 18,
+      "match": {
+        "anyOf": [
+          "tech",
+          "startup",
+          "saas",
+          "keynote",
+          "product launch",
+          "developer",
+          "engineering",
+          "software",
+          "machine learning"
+        ]
+      },
+      "fonts": {
+        "ribbon": "Helvetica Neue",
+        "headline": "Helvetica Neue",
+        "ticker": "Arial"
+      },
+      "paletteHints": {
+        "headlineBar": "#0f1419",
+        "tickerBar": "#080b0f",
+        "headlineText": "#e7ecf3",
+        "tickerText": "#9aa7b8"
+      }
+    },
+    {
+      "id": "bold_impact",
+      "priority": 12,
+      "match": {
+        "anyOf": [
+          "bold",
+          "impact",
+          "strong",
+          "heavy",
+          "dramatic",
+          "attention-grabbing",
+          "attention grabbing"
+        ]
+      },
+      "fonts": {
+        "ribbon": "Impact",
+        "headline": "Impact",
+        "ticker": "Arial Black"
+      }
+    },
+    {
+      "id": "generic_broadcast",
+      "priority": 0,
+      "match": {
+        "anyOf": []
+      },
+      "fonts": {
+        "ribbon": "Arial Black",
+        "headline": "Arial",
+        "ticker": "Arial"
+      },
+      "paletteHints": {
+        "headlineBar": "#1e1e1e",
+        "tickerBar": "#0d0d0d",
+        "headlineText": "#f5f5f5",
+        "tickerText": "#c8c8c8"
+      }
+    }
+  ]
+}

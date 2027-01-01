@@ -101,7 +101,7 @@ See [model-library management](MODEL-LIBRARY-MANAGEMENT.md) and
 ## Earlier Runtime connections and compact Inspector — 2026-12-07
 
 This is **unpublished local 1.02.33 work**, inspected in
-`/Volumes/FrameFusion_C/AetherFlow-Standalone`. It does not describe a new release
+`<local path omitted>`. It does not describe a new release
 or establish the present remote state; GitHub observations below retain their
 original dates.
 
@@ -798,7 +798,7 @@ the final full run passed, but the cause is unconfirmed. A diagnostic now
 retains the raw `killpg` errno; cleanup policy was not changed. This current
 source snapshot was not staged at validation capture. After validation, a
 version-unchanged local test app was staged at
-`/Users/danracusin/.codex/.chatgpt-projects/g-p-6a32ae88d5c88191a038b91a8fdb634e/afs-001-headless/out/workflow-key-value-2026-10-06/AetherFlow Studio Local Test.app`.
+`<local path omitted> Studio Local Test.app`.
 Its executable SHA-256 is
 `34f621898c43b13b97b3740ed046ea1c9666553ebac01e71e95f7426f1fa97bd`; it has
 25 effect packages, verified Frame/Roto/Camera helpers, and the 441-entry
@@ -903,7 +903,7 @@ On December 7, the same signed final test app passed Full-resolution HD and 4K n
 
 ## Runtime model catalog and FLUX startup (2026-12-07)
 
-The local Runtime Manager now has cached asynchronous discovery, compact collapsible model rows, an explicit FLUX Storyboard entry point, Qwen/LTX/T5/RIFE dependencies, and a read-only bounded list of internal shared-model roots. Detection is distinct from package qualification and inference. Many legacy model roots are physically on the internal Mac drive; newer FLUX pilot weights/runtime remain on FrameFusion_C. No weights or global selections changed.
+The local Runtime Manager now has cached asynchronous discovery, compact collapsible model rows, an explicit FLUX Storyboard entry point, Qwen/LTX/T5/RIFE dependencies, and a read-only bounded list of internal shared-model roots. Detection is distinct from package qualification and inference. Many legacy model roots are physically on the internal Mac drive; newer FLUX pilot weights/runtime remain on the configured local model library. No weights or global selections changed.
 
 The FLUX pilot now routes no-reference requests to text-to-image and retains the reference-edit pipeline for supplied images, keeping one model resident per consecutive mode. Real network-denied Metal jobs passed at 432×768: 21.616 seconds text-only and 33.851 seconds for a one-reference edit, with peak MLX allocations of about 4.50/4.75 GiB. The separate Z-Image node's fail-closed package admission is unchanged. A playback trace scope-clock/cache-header correction is also included; compact mask storage is still a design/implementation follow-up and uncached 24 fps remains open.
 

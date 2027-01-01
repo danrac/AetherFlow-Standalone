@@ -285,6 +285,10 @@ class SandboxHelperStagingTests(unittest.TestCase):
                         manifest_output=receipt,
                         movie_helper_app=explicit_movie,
                     )
+                info = build_local_test.plistlib.loads((app / "Contents/Info.plist").read_bytes())
+                self.assertEqual(info["CFBundleIdentifier"], "org.aetherflow.test.custom")
+                self.assertEqual(info["NSRemovableVolumesUsageDescription"], build_local_test.REMOVABLE_VOLUME_USAGE_DESCRIPTION)
+                self.assertIn("external drives", info["NSRemovableVolumesUsageDescription"])
                 embedded = app / "Contents/MacOS/afs-movie"
                 expected_hash = hashlib.sha256(explicit_movie.read_bytes()).hexdigest()
                 self.assertEqual(embedded.read_bytes(), explicit_movie.read_bytes())

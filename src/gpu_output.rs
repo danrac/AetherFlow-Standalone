@@ -48,6 +48,13 @@ pub enum ByteOrder {
 pub enum TransferEncoding {
     Linear,
     Srgb,
+    DisplayP3,
+    Rec709,
+    LinearP3,
+    Linear2020,
+}
+impl TransferEncoding {
+    fn code(self) -> u32 { match self {Self::Linear=>0,Self::Srgb=>1,Self::DisplayP3=>2,Self::Rec709=>3,Self::LinearP3=>4,Self::Linear2020=>5} }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -97,10 +104,11 @@ struct Params {
     alpha_zero_rgb: u32,
     byte_order: u32,
     background: [f32; 4],
+    tone: [f32;4],
 }
 
 impl Params {
-    fn bytes(self) -> [u8; 48] {
+    fn bytes(self) -> [u8; 64] {
         self.words()
             .into_iter()
             .flat_map(u32::to_le_bytes)
@@ -109,7 +117,7 @@ impl Params {
             .expect("GPU output ABI has fixed size")
     }
 
-    fn words(self) -> [u32; 12] {
+    fn words(self) -> [u32; 16] {
         [
             self.width,
             self.height,
@@ -123,15 +131,17 @@ impl Params {
             self.background[1].to_bits(),
             self.background[2].to_bits(),
             self.background[3].to_bits(),
+            self.tone[0].to_bits(),self.tone[1].to_bits(),self.tone[2].to_bits(),self.tone[3].to_bits(),
         ]
     }
 }
 
-const PACK_WGSL: &str = r#"
+const PACK_WGSL: &str = concat!(include_str!("color_finishing.wgsl"),r#"
 struct Params {
     dimensions: vec4<u32>, // width, height, format, transfer
     controls: vec4<u32>, // is color, alpha mode, zero-alpha RGB policy, big-endian u16
     background: vec4<f32>,
+    tone: vec4<f32>,
 }
 @group(0) @binding(0) var source_image: texture_2d<f32>;
 @group(0) @binding(1) var<storage, read_write> output_words: array<u32>;
@@ -174,8 +184,20 @@ fn pack(@builtin(global_invocation_id) gid: vec3<u32>) {
     } else if params.controls.z == 1u {
         rgb = pixel.rgb;
     }
-    if params.controls.x == 1u && params.dimensions.w == 1u {
-        rgb = vec3<f32>(encode_srgb(rgb.r), encode_srgb(rgb.g), encode_srgb(rgb.b));
+    if params.controls.x == 1u {
+        if params.dimensions.z!=2u && params.tone.z>0.0 {rgb=sdr_tone_rgb(rgb,params.tone);}
+        let transfer = params.dimensions.w;
+        if transfer == 2u || transfer == 4u { rgb = working_to_p3(rgb); }
+        if transfer == 5u { rgb = working_to_2020(rgb); }
+        if params.dimensions.z!=2u && params.tone.w>0.0{
+            if transfer==2u{rgb=gamut_fit_p3(rgb);}
+            else if transfer==1u||transfer==3u{rgb=gamut_fit_709(rgb);}
+        }
+        if transfer == 1u || transfer == 2u {
+            rgb = vec3<f32>(encode_srgb(rgb.r), encode_srgb(rgb.g), encode_srgb(rgb.b));
+        } else if transfer == 3u {
+            rgb = vec3<f32>(encode_rec709(rgb.r), encode_rec709(rgb.g), encode_rec709(rgb.b));
+        }
     }
     if !finite(rgb.r) || !finite(rgb.g) || !finite(rgb.b) || !finite(alpha)
         || alpha < 0.0 || alpha > 1.0 {
@@ -215,7 +237,7 @@ fn pack(@builtin(global_invocation_id) gid: vec3<u32>) {
         output_words[base + 3u] = bitcast<u32>(alpha);
     }
 }
-"#;
+"#);
 
 struct PipelineSet {
     context: Arc<GpuContext>,
@@ -281,7 +303,7 @@ fn pipeline(context: Arc<GpuContext>) -> Result<Arc<PipelineSet>> {
                     ty: wgpu::BindingType::Buffer {
                         ty: wgpu::BufferBindingType::Uniform,
                         has_dynamic_offset: false,
-                        min_binding_size: wgpu::BufferSize::new(48),
+                        min_binding_size: wgpu::BufferSize::new(64),
                     },
                     count: None,
                 },
@@ -344,9 +366,27 @@ pub fn pack_rgba(
     options: OutputOptions,
     cancelled: &AtomicBool,
 ) -> Result<PackedPixels> {
+    pack_rgba_with_tone(frame,options,crate::color_finishing::ToneMapping::default(),cancelled)
+}
+/// Opt-in SDR output look. Raw float and numerical roles deliberately bypass.
+pub fn pack_rgba_with_tone(
+    frame:&GpuFrame,options:OutputOptions,tone:crate::color_finishing::ToneMapping,cancelled:&AtomicBool
+)->Result<PackedPixels>{
+    if !tone.valid(){return Err(fail("INVALID_TONE_MAPPING","Invalid SDR exposure"));}
+    let tone=if options.format==OutputFormat::Float32 || !frame.role().is_color(){crate::color_finishing::ToneMapping::default()}else{tone};
+    if !tone.is_default() && options.alpha!=AlphaMode::Straight{
+        return Err(fail("INVALID_TONE_MAPPING","SDR tone packing expects straight alpha; composite background at the proper presentation boundary"));
+    }
     if cancelled.load(Ordering::Acquire) {
         return Err(fail("CANCELLED", "output packing was cancelled"));
     }
+    if options.transfer.code() >= 2 {
+        let linear = matches!(options.transfer, TransferEncoding::LinearP3 | TransferEncoding::Linear2020);
+        if !frame.role().is_color() || linear != (options.format == OutputFormat::Float32) {
+            return Err(fail("UNSUPPORTED_OUTPUT_PROFILE", "Profile packing requires Color data and compatible encoding"));
+        }
+    }
+
     if let AlphaMode::CompositeBackground(background) = options.alpha {
         if frame.role() != ImageRole::Color {
             return Err(fail(
@@ -405,12 +445,13 @@ pub fn pack_rgba(
             OutputFormat::Rgba16 => 1,
             OutputFormat::Float32 => 2,
         },
-        transfer: u32::from(options.transfer == TransferEncoding::Srgb),
+        transfer: options.transfer.code(),
         role_color: u32::from(frame.role() == ImageRole::Color),
         alpha_mode: u32::from(matches!(options.alpha, AlphaMode::CompositeBackground(_))),
         alpha_zero_rgb: u32::from(options.alpha_zero_rgb == AlphaZeroRgb::PreservePremultiplied),
         byte_order: u32::from(options.byte_order == ByteOrder::BigEndian),
         background,
+        tone:tone.uniform(),
     };
     let output = context.device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("GPU final packed RGBA pixels"),
@@ -589,9 +630,10 @@ mod tests {
             alpha_zero_rgb: 0,
             byte_order: 0,
             background: [0.25, 0.5, 1.0, 0.0],
+            tone:crate::color_finishing::ToneMapping::default().uniform(),
         };
         let words = params.bytes();
-        assert_eq!(words.len(), 48);
+        assert_eq!(words.len(), 64);
         assert_eq!(
             &words[..16],
             &[3, 0, 0, 0, 2, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0]

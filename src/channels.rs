@@ -18,7 +18,12 @@ pub fn names(property: &str) -> Option<[&'static str; 2]> {
         _ => None,
     }
 }
-pub fn split(layer: &mut Layer, property: &str) {
+pub fn has_spatial(track:&Track)->bool{crate::spatial_path::has_spatial(track)}
+pub fn can_split(layer:&Layer,property:&str)->bool{
+    !layer.tracks.iter().any(|t|t.property==property&&has_spatial(t))
+}
+pub fn split(layer: &mut Layer, property: &str) -> Result<()> {
+    if !can_split(layer,property){return Err(crate::error("SPATIAL_PATH_ERROR",property,"Remove spatial Motion Path handles before separating dimensions"));}
     if let Some(names) = names(property) {
         if let Some(index) = layer.tracks.iter().position(|t| t.property == property) {
             let track = layer.tracks.remove(index);
@@ -35,6 +40,7 @@ pub fn split(layer: &mut Layer, property: &str) {
             }
         }
     }
+    Ok(())
 }
 pub fn edit(
     layer: &mut Layer,
@@ -52,7 +58,7 @@ pub fn edit(
     }
     let (base, index) = axis(property)
         .ok_or_else(|| crate::error("INVALID_PROPERTY", property, "not a separated dimension"))?;
-    split(layer, base);
+    split(layer, base)?;
     if force_key || layer.tracks.iter().any(|t| t.property == property) {
         let mut track = layer
             .tracks

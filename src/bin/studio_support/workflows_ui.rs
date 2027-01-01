@@ -1,8 +1,12 @@
 use super::*;
+#[path="curve_profile_editor.rs"] mod curve_profile_editor;
 #[path = "caption_nodes.rs"]
 mod caption_nodes;
+#[path = "node_output_preview.rs"]
+mod node_output_preview;
 use aetherflow_headless::workflows as wf;
 use std::collections::BTreeMap;
+use super::graph_canvas_common::{wire_points,wire_distance};
 type PendingWorkflowPreview = mpsc::Receiver<(
     String,
     Result<Arc<aetherflow_headless::gpu_display::GpuDisplayTexture>, String>,
@@ -232,6 +236,311 @@ struct WorkflowNodeDrag {
     revision: u64,
 }
 
+// The quick palette and library share the exact native creation catalog.
+fn workflow_library_entries() -> Vec<(String,String,&'static str)> {
+    [
+                        ("instance_source".into(),"Instance".into(),"Instances"),
+                        ("geometry_collection".into(),"Geometry Collection".into(),"Instances"),
+                        ("object_collection".into(),"Object Collection".into(),"Instances"),
+                        ("geometry_collection_transform".into(),"Transform Geometry Collection".into(),"Instances"),
+                        ("object_collection_transform".into(),"Transform Object Collection".into(),"Instances"),
+                        ("material_collection".into(),"Material Collection".into(),"Instances"),
+                        ("mograph_layer".into(),"MoGraph Layer Output".into(),"MoGraph"),
+                        (
+                            "video_generate".into(),
+                            "Video Generation".into(),
+                            "Generation",
+                        ),
+                        (
+                            "image_generate".into(),
+                            "Image Generator".into(),
+                            "Generation",
+                        ),
+                        (
+                            "hdri_generate".into(),
+                            "HDRI Generator".into(),
+                            "Generation",
+                        ),
+                        ("captions".into(), "Caption Source".into(), "Captions"),
+                        ("caption_style".into(), "Caption Style".into(), "Captions"),
+                        (
+                            "caption_publish".into(),
+                            "Publish Captions".into(),
+                            "Captions",
+                        ),
+                        (
+                            "texture_maps".into(),
+                            "Generate Texture Maps".into(),
+                            "Materials",
+                        ),
+                        ("material".into(), "Material".into(), "Materials"),
+                        ("set_material".into(), "Set Material".into(), "Materials"),
+                        ("smooth_subdivision".into(),"Smooth Subdivision".into(),"Modeling"),
+                        ("primitive_source".into(),"3D Primitive".into(),"Modeling"),
+                        ("water_surface".into(),"Water Surface".into(),"Modeling"),
+                        ("curve_guide".into(),"3D Curve / Profile".into(),"Modeling"),
+                        ("curve_profile_2d".into(),"2D Curve Profile".into(),"Modeling"),
+                        ("profile_collection".into(),"Profile Collection".into(),"Modeling"),
+                        ("boolean_geometry".into(),"Boolean".into(),"Modeling"),
+                        ("inset_face".into(),"Inset Face".into(),"Modeling"),
+                        ("extrude_face".into(),"Extrude Face".into(),"Modeling"),
+                        ("edge_bevel".into(),"Edge Bevel".into(),"Modeling"),
+                        ("sweep_profile".into(),"Sweep".into(),"Modeling"),
+                        ("revolve_profile".into(),"Revolve".into(),"Modeling"),
+                        ("fill_profile".into(),"Fill Profile".into(),"Modeling"),
+                        ("profile_extrude".into(),"Extrude Profile".into(),"Modeling"),
+                        ("bevel_profile".into(),"Bevel Profile".into(),"Modeling"),
+                        ("rounded_bevel_profile".into(),"Rounded Bevel Profile".into(),"Modeling"),
+                        ("rounded_edge_cap_bevel_profile".into(),"Rounded Profile / Sharper Edge Relief".into(),"Modeling"),
+                        ("rounded_cap_bevel_profile".into(),"Rounded Profile / Dense Cap".into(),"Modeling"),
+                        ("remesh".into(),"Remesh".into(),"Modeling"),
+                        ("twist_geometry".into(),"Twist".into(),"Modeling"),
+                        ("bend_geometry".into(),"Bend".into(),"Modeling"),
+                        ("surface_deform".into(),"Surface Deformation".into(),"Modeling"),
+                        ("fractal_deform".into(),"Fractal Deform".into(),"Modeling"),
+                        ("texture_displace".into(),"Texture Displace".into(),"Modeling"),
+                        ("fracture_chip".into(),"Fracture / Chip".into(),"Modeling"),
+                        ("directional_facet".into(),"Directional Facet / Ledge".into(),"Modeling"),
+                        ("fracture_shoulder".into(),"Fracture Shoulder".into(),"Modeling"),
+                        ("fissure_groove".into(),"Fissure / Groove".into(),"Modeling"),
+                        ("select_faces".into(),"Select Faces".into(),"Modeling"),
+                        ("select_profile_regions".into(),"Select Profile Regions".into(),"Modeling"),
+                        ("scene".into(), "Shared 3D Scene".into(), "Materials"),
+                        ("render_3d_image".into(),"Render 3D to Image".into(),"Outputs"),
+                        ("light_link".into(),"Light Linking".into(),"Materials"),
+                        ("light_directional".into(),"Directional Light".into(),"Lights"),
+                        ("light_point".into(),"Point Light".into(),"Lights"),
+                        ("light_spot".into(),"Spotlight".into(),"Lights"),
+                        ("light_area".into(),"Area Light".into(),"Lights"),
+                        ("light_ambient".into(),"Ambient Light".into(),"Lights"),
+                        ("volume_field".into(),"Density 3D Field".into(),"Volumetrics"),
+                        ("volume_render".into(),"Render Volume".into(),"Volumetrics"),
+                        ("light_collection".into(),"Light Collection".into(),"Lights"),
+                        ("light_collection_transform".into(),"Light Collection Transform".into(),"Lights"),
+                        ("agent".into(), "Agent".into(), "Agents"),
+                        ("resource_ref".into(), "Resource Reference".into(), "Agents"),
+                        ("object_layer".to_string(), "Object Layer".to_string(), "Inputs"),
+                        ("project_source".into(), "Project Item / Source".into(), "Inputs"),
+                        ("composition".into(), "Composition Input".into(), "Inputs"),
+                        ("text_input".into(), "Text Input".into(), "Text"),
+                        ("sequence".into(), "Picture Sequence".into(), "Sequencing"),
+                        ("sequencer".into(), "Sequencer".into(), "Sequencing"),
+                        ("precomp".into(), "Pre-comp".into(), "Layers"),
+                        ("layer_transform".into(), "Layer Transform".into(), "Layers"),
+                        ("animation_sine".into(),"Sine Motion".into(),"Animation"),
+                        ("animation_noise".into(),"Noise Motion".into(),"Animation"),
+                        ("animation_linear".into(),"Linear Motion".into(),"Animation"),
+                        ("motion_value".into(),"Motion Value".into(),"Animation"),
+                        ("motion_vector".into(),"Motion Vector".into(),"Animation"),
+                        ("motion_math".into(),"Motion Math".into(),"Animation"),
+                        ("canvas".into(), "Composition".into(), "Layers"),
+                        ("image_output".into(), "Viewer".into(), "Outputs"),
+                        ("render_output".into(), "Render".into(), "Outputs"),
+                        ("audio_output".into(), "Audio Output".into(), "Outputs"),
+                        ("geometry_output".into(), "3D Output".into(), "Outputs"),
+                        ("composite".into(), "Composite".into(), "Compositing"),
+                        ("matte".into(), "Matte".into(), "Compositing"),
+                    ]
+                    .into_iter()
+                    .chain(
+                        aetherflow_headless::effects::CATALOG
+                            .iter()
+                            .filter(|e| e.0 != "roto_brush")
+                            .map(|(k, n, _)| (format!("effect:{k}"), (*n).into(), "Effects")),
+                    )
+                    .collect()
+}
+
+#[derive(Clone)]
+struct NodePaletteTarget {
+    session: u64,
+    revision: u64,
+    workflow: String,
+    mograph: bool,
+    composition: Option<String>,
+    position: Option<egui::Pos2>,
+}
+
+struct NodePalette {
+    target: NodePaletteTarget,
+    query: String,
+    cursor: usize,
+    focus: bool,
+}
+
+fn workflow_library_heading(category:&str)->&'static str{
+    match category{
+        "Modeling"|"Materials"|"Lights"|"Volumetrics"=>"3D","Inputs"|"Outputs"=>"Inputs & Outputs",
+        "Captions"|"Text"=>"Text","Sequencing"|"Animation"|"Layers"|"Compositing"=>"Motion & Compositing",
+        "Agents"|"Generation"=>"AI","Effects"=>"Effects",_=>"MoGraph"
+    }
+}
+/// One creation catalog, one grouping function shared by browse/search/palette.
+/// Smooth Subdivision stays as the first always-visible Modeling row.
+fn workflow_modeling_subgroup(kind:&str)->&'static str{
+    match kind {
+        "smooth_subdivision"=>"",
+        "primitive_source"|"curve_guide"|"curve_profile_2d"|"profile_collection"|"water_surface"=>"Objects & Profiles",
+        "boolean_geometry"|"inset_face"|"extrude_face"|"edge_bevel"|"sweep_profile"|"revolve_profile"|"fill_profile"|"profile_extrude"|"bevel_profile"|"rounded_bevel_profile"|"rounded_edge_cap_bevel_profile"|"rounded_cap_bevel_profile"|"remesh"=>"Operations",
+        "twist_geometry"|"bend_geometry"|"surface_deform"|"fractal_deform"|"texture_displace"=>"Deformations",
+        "fracture_chip"|"directional_facet"|"fracture_shoulder"|"fissure_groove"=>"Surface Details",
+        "select_faces"|"select_profile_regions"=>"Selections",
+        _=>"",
+    }
+}
+fn workflow_modeling_search(kind:&str)->&'static str{
+    match kind {
+        "curve_guide"=>"Objects & Profiles 3D Curve Guide 3D Curve Profile closed planar",
+        "curve_profile_2d"=>"Objects & Profiles 2D Profile",
+        "surface_deform"=>"Deformations Surface Deform",
+        "fracture_chip"|"directional_facet"|"fracture_shoulder"|"fissure_groove"=>"Deformations Surface Details",
+        _=>workflow_modeling_subgroup(kind),
+    }
+}
+fn workflow_modeling_help(kind:&str)->Option<&'static str>{
+    match kind {
+        "curve_guide"=>Some("3D Curve3D guide; a closed planar guide also supplies Profile. Both outputs belong to this one native node."),
+        "fracture_chip"|"surface_deform"|"fissure_groove"=>Some("Native supported profile/stone geometry chain; check the connected surface readiness. Not a general arbitrary imported mesh modifier."),
+        "directional_facet"|"fracture_shoulder"=>Some("Native certified planar/dense-cap stone relief workflow; not a general arbitrary mesh modifier."),
+        "select_faces"=>Some("Native supported root-face selection; connect to a compatible modeling or material operation."),
+        "select_profile_regions"=>Some("Native supported closed profile Front/Back/Side regions."),
+        _=>None,
+    }
+}
+fn show_modeling_library_group(ui:&mut egui::Ui,state:&mut State,key:&'static str,label:&'static str,accent:Color32,draw:impl FnOnce(&mut egui::Ui,&mut State)){
+    let open=state.library_open_categories.contains(key);
+    let section=egui::CollapsingHeader::new(egui::RichText::new(label).strong().color(accent)).id_salt(("node-library-modeling-group",key)).open(Some(open)).show(ui,|ui|draw(ui,state));
+    #[cfg(test)]ui.ctx().data_mut(|d|d.insert_temp(egui::Id::new(("workflow-modeling-group-test",label)),section.header_response.rect));
+    if section.header_response.clicked(){if open{state.library_open_categories.remove(key);}else{state.library_open_categories.insert(key);}ui.ctx().request_repaint();}
+}
+fn workflow_effect_subgroup(kind:&str)->&'static str{
+    kind.strip_prefix("effect:").and_then(|k|aetherflow_headless::effects::CATALOG.iter().find(|e|e.0==k).map(|e|e.2)).unwrap_or("")
+}
+// Material publication identifies a live resource, not the graph's domain.
+// A normal workflow can publish Material and simultaneously own real native
+// Geometry, Motion, Instance or generation branches. Restrict the legacy
+// shader-only catalog only when no such authored mixed-domain nodes exist.
+fn shader_only_material_workflow(doc:&Document,w:&wf::Workflow)->bool{
+    node_output_preview::material_provider(doc,&w.id) && !w.nodes.iter().any(|n|{
+        matches!(n.kind.as_str(),"image_generate"|"video_generate"|"wan_video_generate"|
+            "wan_fast_video_generate"|"hdri_generate"|"captions"|"caption_style"|
+            "caption_publish"|"agent"|"resource_ref"|"sequence"|"sequencer"|
+            "scene"|"light_link"|"canvas"|"precomp"|"layer_transform"|"geometry_output"|
+            "render_output"|"audio_output"|"mograph_layer"|"layer_stack")
+        || n.motion.is_some()||n.light_graph.is_some()
+        || n.kind=="object" && matches!(n.mode.as_str(),"objectLayer"|"primitiveSource"|"nativeInstance")
+        // Legacy shader-only catalog admitted Set Material as a card,
+        // so an unconnected Set Material alone cannot grant mixed scope.
+        || n.kind!="set_material" && wf::outputs(n).iter().any(|p|matches!(*p,
+            "Geometry"|"Instances"|"Curve3D"|"Profile"|"Profile Collection"|
+            "Face Selection"|"Motion"|"Scalar"|"Vector"))
+        || n.kind=="set_material" && n.inputs.first().is_some_and(Option::is_some)
+    })
+}
+fn node_palette_entries(doc:&Document,w:&wf::Workflow,query:&str)->Vec<(String,String,&'static str)>{
+    // An attached Modeling graph is an authored connected modifier chain.
+    // A standalone disconnected node cannot be inserted by the library route.
+    if aetherflow_headless::modeling_nodes::linked_workflow(doc,&w.id)||w.nodes.len()>=wf::MAX_WORKFLOW_NODES{return vec![];}
+    let words:Vec<_>=query.split_whitespace().map(str::to_lowercase).collect();
+    // The provider query decodes the authored registry. It is graph-wide,
+    // never a per-catalog-entry property.
+    let material_provider=shader_only_material_workflow(doc,w);
+    workflow_library_entries().into_iter().filter(|(kind,label,category)|{
+        if kind=="image_output"&&w.nodes.iter().any(|n|n.kind=="image_output"){return false;}
+        if material_provider
+            && !matches!(*category,"Materials"|"Inputs"|"Effects"|"Compositing"|"Text"|"Layers"){
+            return false;
+        }
+        if material_provider&&matches!(kind.as_str(),"scene"|"light_link"|"object_layer"|"canvas"|"precomp"|"layer_transform"){return false;}
+        let text=format!("{label} {category} {kind} {} {} {} {}",workflow_library_heading(category),workflow_effect_subgroup(kind),workflow_modeling_search(kind),aetherflow_headless::effects::search_aliases(kind.strip_prefix("effect:").unwrap_or(""))).to_lowercase();
+        words.iter().all(|word|text.contains(word))
+    }).collect()
+}
+
+#[derive(Clone,Copy)]
+enum LibraryRoute<'a>{Workflow(&'a wf::Workflow),Instances(&'a Layer),Composition,Effects}
+struct LibraryEntry{kind:String,label:String,category:&'static str,available:bool,reason:&'static str}
+fn combined_library_catalog(doc:&Document,route:LibraryRoute<'_>,query:&str,selected:&str)->Vec<LibraryEntry>{
+    let normal_allowed=match route{LibraryRoute::Workflow(w)=>node_palette_entries(doc,w,"").into_iter().map(|e|e.0).collect::<std::collections::BTreeSet<_>>(),_=>Default::default()};
+    let native=match route{LibraryRoute::Instances(layer)=>super::mograph_graph::library_entries(doc,layer,""),_=>super::mograph_graph::base_library_entries()};
+    let native_ids=native.iter().map(|e|e.0.clone()).collect::<std::collections::BTreeSet<_>>();
+    let graph=aetherflow_headless::node_graph::get(doc).unwrap_or_default();
+    let bridge_locked=wf::timeline_bridges(doc).is_ok_and(|b|b.bridges.iter().any(|link|link.target_composition==doc.composition().id));
+    let normal=workflow_library_entries().into_iter().filter(|(kind,_,_)|kind!="instance_source"||matches!(route,LibraryRoute::Workflow(_))).map(|(kind,label,category)|{
+        let available=match route{
+            LibraryRoute::Workflow(_)=>normal_allowed.contains(&kind),
+            LibraryRoute::Instances(_)=>false,
+            LibraryRoute::Composition=>!bridge_locked&&(matches!(kind.as_str(),"composite"|"matte")||kind=="image_output"&&!graph.nodes.iter().any(|n|n.kind=="output")||kind=="object_layer"&&doc.composition().layers.iter().any(|l|l.id==selected)||kind.starts_with("effect:")),
+            LibraryRoute::Effects=>kind.starts_with("effect:")&&!selected.is_empty(),
+        };
+        let reason=match route{LibraryRoute::Instances(_)=>"This node needs an image, geometry or compositing workflow; switch workflows or open this controller in a mixed workflow.",LibraryRoute::Workflow(_)=>"This socket family or owned modeling/material workflow does not admit this node.",LibraryRoute::Composition=>"This native composition graph cannot insert this node here; use a normal workflow for mixed-domain processing.",LibraryRoute::Effects=>"This native layer graph accepts layer effects only."};
+        LibraryEntry{kind,label,category,available,reason}
+    });
+    let modifiers=native.into_iter().filter(|(kind,_,_)|kind!="instance"||!matches!(route,LibraryRoute::Workflow(_))).map(|(kind,label,category)|LibraryEntry{available:matches!(route,LibraryRoute::Instances(_))&&native_ids.contains(&kind),kind,label,category,reason:"Select an actual MoGraph controller workflow to add native Instances or Fields."});
+    let words=query.split_whitespace().map(str::to_lowercase).collect::<Vec<_>>();
+    normal.chain(modifiers).filter(|e|{
+        let text=format!("{} {} {} {} {} {} {}",e.kind,e.label,e.category,workflow_library_heading(e.category),workflow_effect_subgroup(&e.kind),workflow_modeling_search(&e.kind),aetherflow_headless::effects::search_aliases(e.kind.strip_prefix("effect:").unwrap_or(""))).to_lowercase();
+        words.iter().all(|w|text.contains(w))
+    }).collect()
+}
+/// A graph is attached only when the current native document has a real
+/// owner/reference. This catalog never calls an authoring or clone operation.
+#[derive(Clone,Debug,PartialEq,Eq)]
+enum AttachedGraphKind{
+    MoGraph,
+    Shader{workflow:String,node:Option<String>},
+    Geometry{workflow:String},
+    WorkflowBridge{workflow:String,node:String},
+    LayerEffects,
+    CompositionGraph,
+}
+#[derive(Clone,Debug,PartialEq,Eq)]
+struct AttachedGraph{owner:String,owner_name:String,label:String,kind:AttachedGraphKind}
+fn attached_graphs(doc:&aetherflow_headless::document::Document)->Vec<AttachedGraph>{
+    attached_graphs_in(doc,doc.composition())
+}
+fn attached_graphs_in(doc:&aetherflow_headless::document::Document,c:&aetherflow_headless::document::Composition)->Vec<AttachedGraph>{
+    use aetherflow_headless::mograph;
+    let book=wf::read(doc).ok();
+    let bridges=wf::timeline_bridges(doc).ok();
+    let mut out=vec![];
+    for id in &c.layer_order{
+        let Some(l)=c.layers.iter().find(|l|&l.id==id) else{continue};
+        let push=|out:&mut Vec<AttachedGraph>,label:String,kind:AttachedGraphKind|{
+            let graph=AttachedGraph{owner:l.id.clone(),owner_name:l.name.clone(),label,kind};
+            if !out.iter().any(|g|g.owner==graph.owner&&g.kind==graph.kind){out.push(graph)}
+        };
+        if mograph::source(l).is_some()&&mograph::validate(doc,c,l).is_ok(){push(&mut out,if l.scene_3d{"MoGraph · 3D".into()}else{"MoGraph · 2D".into()},AttachedGraphKind::MoGraph);}
+        if !l.effects.is_empty(){push(&mut out,"Layer Effects".into(),AttachedGraphKind::LayerEffects);}
+        // Reuse the established native layer graph resolver (including
+        // shared face-material aliases and multiple nodes in one workflow).
+        if let Some(book)=book.as_ref(){
+            for linked in super::shader_panel::layer_graph_links(doc,book,l){
+                if linked.modeling{push(&mut out,format!("Geometry · {}",linked.name),AttachedGraphKind::Geometry{workflow:linked.workflow});}
+                else{let node=linked.target_node().map(str::to_owned);push(&mut out,format!("Shader · {}",linked.name),AttachedGraphKind::Shader{workflow:linked.workflow,node});}
+            }
+            if let Some(bridges)=bridges.as_ref(){
+                for bridge in bridges.bridges.iter().filter(|b|b.target_composition==c.id&&(b.layer_id==l.id||b.native_lights.iter().any(|m|m.layer==l.id)||b.native_spatial_members.iter().any(|m|m.layer==l.id))){
+                    if let Some(w)=book.workflows.iter().find(|w|w.id==bridge.workflow_id&&w.nodes.iter().any(|n|n.id==bridge.target_node)){
+                        push(&mut out,format!("Timeline link · {}",w.name),AttachedGraphKind::WorkflowBridge{workflow:w.id.clone(),node:bridge.target_node.clone()});
+                    }
+                }
+            }
+        }
+    }
+    if aetherflow_headless::node_graph::get_for_composition(doc,&c.id).is_some_and(|g|!g.nodes.is_empty()){
+        out.push(AttachedGraph{owner:c.id.clone(),owner_name:c.name.clone(),label:"Composition Graph".into(),kind:AttachedGraphKind::CompositionGraph});
+    }
+    out
+}
+
+#[derive(Clone,Debug)]
+struct InspectorModifierDraft {session:u64,revision:u64,workflow:String,node:String,field:egui::Id,base:ModifierValue,value:ModifierValue}
+impl InspectorModifierDraft{
+    fn current(&self,session:u64,revision:u64,workflow:&str,node:&str)->bool{
+        self.session==session&&self.revision==revision&&self.workflow==workflow&&self.node==node
+    }
+}
 #[derive(Default)]
 pub struct State {
     pub(super) generation: generation_ui::State,
@@ -240,23 +549,42 @@ pub struct State {
     pub selected_nodes: std::collections::BTreeSet<String>,
     selected_composition_row: Option<(String, String, String)>,
     pub legacy: bool,
+    workflow_name_dialog:Option<String>,
+    workflow_remove_dialog:Option<String>,
+    normal_field:Option<(String,String,String,String)>,
+    pub(super) attached_mograph: Option<String>,
+    attached_mograph_composition: Option<String>,
+    pub(super) mograph_graph:super::mograph_graph::State,
+    workflow_fit_requested:bool,
+    pub(super) composition_fit_requested:bool,
     pub canvas_drop: Option<(Rect, egui::LayerId)>,
+    pub(super) canvas_keyboard_focus: bool,
+    node_palette: Option<NodePalette>,
+    palette_add: Option<(NodePaletteTarget,String)>,
     canvas_state: CanvasState,
+    inspector_modifier_draft:Option<InspectorModifierDraft>,
+    node_output: node_output_preview::PreviewState,
     session: u64,
     context: String,
     search: String,
-    library_drag: Option<String>,
+    pub(super) library_drag: Option<String>,
     connection: Option<wf::Link>,
     timeline_reorder_drag: Option<(String, usize)>,
     composition_row_drag: Option<(String, String)>,
     sequencer_reorder_drag: Option<(String, usize)>,
     selected_links: BTreeMap<WireSocket, wf::Link>,
     timeline_wire_drag: Option<(String, usize, u64)>,
+    ordinary_wire_drag:Option<(String,String,usize,wf::Link,u64,u64)>,
     link_marquee: Option<egui::Pos2>,
     node_drag: Option<WorkflowNodeDrag>,
     views: BTreeMap<String, ([f32; 2], f32)>,
     library_width: f32,
+    panel_resize_start:Option<(bool,f32,f32)>,
+    panel_available_width:Option<f32>,
     library_hidden: bool,
+    // Transient, per-open library affordances (not project or saved egui state).
+    library_open_categories: std::collections::BTreeSet<&'static str>,
+    library_last_frame: Option<u64>,
     inspector_hidden: bool,
     inspector_width: f32,
     caption_replace: bool,
@@ -283,7 +611,27 @@ pub struct State {
     key_clipboard: Option<WorkflowKeyClipboard>,
 }
 impl State {
+    // A graph attachment is a different authoring domain. Cancel every
+    // ordinary graph draft before changing route; old IDs are never edits
+    // against the previously active Workflow Book.
+    fn clear_workflow_graph_gestures(&mut self){
+        self.mograph_graph.cancel();
+        self.selected=None;self.selected_nodes.clear();self.selected_links.clear();
+        self.selected_composition_row=None;self.connection=None;self.node_drag=None;
+        self.link_marquee=None;self.timeline_wire_drag=None;self.ordinary_wire_drag=None;self.timeline_reorder_drag=None;
+        self.composition_row_drag=None;self.sequencer_reorder_drag=None;self.library_drag=None;self.panel_resize_start=None;
+        self.node_palette=None;self.palette_add=None;self.canvas_drop=None;self.canvas_keyboard_focus=false;
+        self.key_seek=None;self.key_selection.clear();self.key_lane_focus=None;
+        self.key_lane_rect=None;self.key_lane_owner_rect=None;self.key_value_rect=None;
+        self.key_drag=None;self.key_range_drag=None;self.key_value_draft=None;
+        self.key_value_generation=self.key_value_generation.wrapping_add(1);self.key_delete_latched=false;
+        self.cancel_gpu_preview();self.canvas_state.cancel_for_route_exit();
+    }
     pub(super) fn cancel_gpu_preview(&mut self) {
+        self.node_output.cancel_requests();
+        self.cancel_manual_gpu_preview();
+    }
+    fn cancel_manual_gpu_preview(&mut self) {
         if let Some(cancel) = &self.preview_cancel {
             cancel.store(true, std::sync::atomic::Ordering::Release);
         }
@@ -306,6 +654,7 @@ impl State {
         self.sequencer_reorder_drag = None;
         self.node_drag = None;
         self.timeline_wire_drag = None;
+        self.ordinary_wire_drag = None;
         self.key_seek = None;
         self.key_selection.clear();
         self.key_lane_focus = None;
@@ -395,7 +744,11 @@ fn composition_node_rows(
             let label = slot
                 .and_then(|slot| node.timeline_inputs[slot].as_ref())
                 .and_then(|link| workflow.nodes.iter().find(|source| source.id == link.node))
-                .map_or_else(|| layer.name.clone(), |source| source.name.clone());
+                 .map_or_else(|| layer.name.clone(), |source| {
+                    if let Some(b)=bridge.filter(|b|!b.native_spatial_members.is_empty()){
+                        format!("{} · {} members",source.name,b.native_spatial_members.len())
+                    }else{source.name.clone()}
+                });
             rows.push(CompositionNodeRow {
                 label,
                 layer_id: Some(layer.id.clone()),
@@ -1405,11 +1758,243 @@ fn inspector_fit_label(text: &str, width: f32) -> String {
         chars[..max_chars - 1].iter().collect::<String>() + "…"
     }
 }
+
+fn motion_math_value_editor(ui:&mut egui::Ui,value:&mut aetherflow_headless::motion_math::Value,label:&str,connected:bool){
+    use aetherflow_headless::motion_math::Value;
+    ui.push_id(label,|ui|{
+        ui.strong(label);
+        if connected{ui.weak("Connected signal · default retained");}
+        ui.add_enabled_ui(!connected,|ui|{
+            let vector=matches!(value,Value::Vector(_));
+            ui.horizontal(|ui|{
+                if ui.selectable_label(!vector,"Scalar").clicked()&&vector{if let Value::Vector(v)=value{*value=Value::Scalar(v[0]);}}
+                if ui.selectable_label(vector,"XYZ Vector").clicked()&&!vector{if let Value::Scalar(v)=value{*value=Value::Vector([*v;3]);}}
+            });
+            match value{
+                Value::Scalar(v)=>{icons::property_row(ui,"Value",|ui|{ui.add(icons::Number::new(v).range(-1e6..=1e6).speed(0.01));});}
+                Value::Vector(v)=>{for(i,label)in["X","Y","Z"].into_iter().enumerate(){icons::property_row(ui,label,|ui|{ui.add(icons::Number::new(&mut v[i]).range(-1e6..=1e6).speed(0.01));});}}
+            }
+        });
+    });
+}
+fn motion_math_node_editor(ui:&mut egui::Ui,m:&mut aetherflow_headless::animation_nodes::Motion,graph:&wf::Workflow,node:&str,time:f64){
+    use aetherflow_headless::{animation_nodes::Mode,motion_math::{self,Dimension,Operator,Settings,Value}};
+    let original=graph.nodes.iter().find(|n|n.id==node);
+    let connected=|i:usize|original.is_some_and(|n|n.inputs.get(i).and_then(Option::as_ref).is_some());
+    ui.strong("Motion Signal");
+    icons::property_row(ui,"Apply mode",|ui|{ui.horizontal(|ui|{ui.selectable_value(&mut m.mode,Mode::Absolute,"Absolute");ui.selectable_value(&mut m.mode,Mode::Relative,"Relative");});});
+    if let Some(settings)=&mut m.math_settings{
+        match settings{
+            Settings::Value{value}=>{icons::property_row(ui,"Value",|ui|{ui.add(icons::Number::new(value).range(-1e6..=1e6).speed(0.01));});}
+            Settings::Vector{values}=>{for(i,label)in["X","Y","Z"].into_iter().enumerate(){ui.add_enabled_ui(!connected(i),|ui|{icons::property_row(ui,label,|ui|{ui.add(icons::Number::new(&mut values[i]).range(-1e6..=1e6).speed(0.01));});});}}
+            Settings::Math{operator,output,a,b}=>{
+                icons::property_row(ui,"Operation",|ui|{
+                    let response=egui::ComboBox::from_id_salt("motion-math-operator").selected_text(format!("{operator:?}")).show_ui(ui,|ui|for op in [Operator::Add,Operator::Subtract,Operator::Multiply,Operator::Divide]{
+                        let r=ui.selectable_value(operator,op,format!("{op:?}"));
+                        #[cfg(test)]ui.data_mut(|d|d.insert_temp(egui::Id::new(("motion-math-op-test",op as u8)),r.rect));
+                        #[cfg(not(test))]let _=r;
+                    });
+                    #[cfg(test)]ui.data_mut(|d|d.insert_temp(egui::Id::new("motion-math-combo-test"),response.response.rect));
+                    #[cfg(not(test))]let _=response;
+                });
+                let old=*output;
+                icons::property_row(ui,"Output type",|ui|{ui.horizontal(|ui|{for(value,label)in[(Dimension::Scalar,"Scalar"),(Dimension::Vector,"XYZ Vector")]{let r=ui.selectable_value(output,value,label);#[cfg(test)]ui.data_mut(|d|d.insert_temp(egui::Id::new(("motion-math-type-test",value as u8)),r.rect));#[cfg(not(test))]let _=r;}});});
+                if *output!=old{
+                    // Explicit type change only; preserve linked signals.
+                    // Promote an unconnected default when a vector output
+                    // needs an initial vector so the edit is immediately valid.
+                    if *output==Dimension::Vector{
+                        if !connected(0)&&matches!(a,Value::Scalar(_))&&matches!(b,Value::Scalar(_)){if let Value::Scalar(v)=a{*a=Value::Vector([*v;3]);}}
+                        else if !connected(1)&&matches!(a,Value::Scalar(_))&&matches!(b,Value::Scalar(_)){if let Value::Scalar(v)=b{*b=Value::Vector([*v;3]);}}
+                    }else{
+                        if !connected(0){if let Value::Vector(v)=a{*a=Value::Scalar(v[0]);}}
+                        if !connected(1){if let Value::Vector(v)=b{*b=Value::Scalar(v[0]);}}
+                    }
+                }
+                motion_math_value_editor(ui,a,"A",connected(0));motion_math_value_editor(ui,b,"B",connected(1));
+                ui.small("Scalar broadcasts to XYZ. Vector × vector and other operations are componentwise; A then B.");
+                if *operator==Operator::Divide{ui.small("A ÷ B: zero or near-zero denominator returns 0 in that component.");}
+            }
+        }
+    }
+    // Inspect the actual connected signal at the current composition time,
+    // including today’s inspector draft, not a constant placeholder.
+    let mut draft=graph.clone();
+    if let Some(n)=draft.nodes.iter_mut().find(|n|n.id==node){n.motion=Some(m.clone());}
+    let port=if m.math_settings.as_ref().is_some_and(|s|s.output()==Dimension::Vector){"Motion Vector"}else{"Motion"};
+    match motion_math::expression(&draft,&wf::Link{node:node.into(),port:port.into()}){
+        Ok(e)=>match e.value(time){
+            Some(Value::Scalar(v))=>{ui.label(format!("Output @ {time:.3}s: {v:.3}"));}
+            Some(Value::Vector(v))=>{ui.label(format!("Output @ {time:.3}s: [{:.3}, {:.3}, {:.3}]",v[0],v[1],v[2]));}
+            None=>{ui.weak("Output unavailable at current time");}
+        },
+        Err(e)=>{ui.colored_label(Color32::LIGHT_RED,e);}
+    }
+    ui.small("Wire XYZ components to existing Object property channels; a Motion Vector wire carries all three components to Motion Math.");
+}
+
+fn motion_node_editor(ui:&mut egui::Ui,m:&mut aetherflow_headless::animation_nodes::Motion){
+    use aetherflow_headless::animation_nodes::{Axis,Kind,Mode,Target};
+    ui.strong("Animation");
+    icons::property_row(ui,"Target (Layer output)",|ui|{
+        egui::ComboBox::from_id_salt("motion-target").selected_text(format!("{:?}",m.target)).show_ui(ui,|ui|{
+            for value in [Target::Position,Target::Rotation,Target::Scale,Target::Opacity] {
+                if ui.selectable_value(&mut m.target,value,format!("{value:?}")).changed(){
+                    if value==Target::Rotation{m.axis=Axis::Z;}
+                    if value==Target::Opacity{m.axis=Axis::X;}
+                }
+            }
+        });
+    });
+    if m.target!=Target::Opacity {
+        icons::property_row(ui,"Axis",|ui|{ui.horizontal(|ui|for a in [Axis::X,Axis::Y,Axis::Z]{ui.selectable_value(&mut m.axis,a,format!("{a:?}"));});});
+    }
+    icons::property_row(ui,"Mode",|ui|{ui.horizontal(|ui|{ui.selectable_value(&mut m.mode,Mode::Absolute,"Absolute");ui.selectable_value(&mut m.mode,Mode::Relative,"Relative");});});
+    ui.small("Motion output: the connected Object property socket selects the channel. Layer output: use Target and Axis above.");
+    ui.small("Position px · rotation degrees · scale and opacity percent; relative scale multiplies the authored value.");
+    icons::property_row(ui,"Start seconds",|ui|{ui.add(icons::Number::new(&mut m.start).range(0. ..=m.end).speed(0.01));});
+    icons::property_row(ui,"End seconds",|ui|{ui.add(icons::Number::new(&mut m.end).range(m.start..=3600.).speed(0.01));});
+    ui.checkbox(&mut m.hold,"Hold endpoints outside interval");
+    if m.kind==Kind::Linear{
+        icons::property_row(ui,"Start value",|ui|{ui.add(icons::Number::new(&mut m.from).range(-1e6..=1e6).speed(0.5));});
+        icons::property_row(ui,"End value",|ui|{ui.add(icons::Number::new(&mut m.to).range(-1e6..=1e6).speed(0.5));});
+    }else{
+        icons::property_row(ui,"Amplitude",|ui|{ui.add(icons::Number::new(&mut m.amplitude).range(-1e6..=1e6).speed(0.5));});
+        icons::property_row(ui,"Frequency Hz",|ui|{ui.add(icons::Number::new(&mut m.frequency).range(0. ..=240.).speed(0.01));});
+        icons::property_row(ui,"Center value",|ui|{ui.add(icons::Number::new(&mut m.center).range(-1e6..=1e6).speed(0.5));});
+        if m.kind==Kind::Noise{icons::property_row(ui,"Seed",|ui|{ui.add(icons::Number::new(&mut m.seed).range(0..=u32::MAX));});}
+        if m.kind==Kind::Sine{
+            icons::property_row(ui,"Phase °",|ui|{ui.add(icons::Number::new(&mut m.phase_degrees).range(-36000. ..=36000.).speed(0.5));});
+            ui.checkbox(&mut m.curve.custom,"Custom Bézier waveform");
+            motion_waveform(ui,&mut m.curve);
+            if ui.button("Reset waveform").clicked(){m.curve=Default::default();}
+        }
+    }
+}
+fn motion_waveform(ui:&mut egui::Ui,curve:&mut aetherflow_headless::animation_nodes::Curve){
+    // Same native pointer-drag pattern as the text bevel Bézier graph editor.
+    let (rect,response)=ui.allocate_exact_size(egui::vec2(ui.available_width().max(90.),145.),egui::Sense::drag());
+    let r=rect.shrink(10.);
+    let ylim=if curve.custom{4.}else{1.2};
+    let to_screen=|x:f64,y:f64|egui::pos2(r.left()+r.width()*x as f32,r.center().y-r.height()*0.5*y as f32/ylim);
+    let handles=|c:&aetherflow_headless::animation_nodes::Curve|{
+        let mut points=Vec::new();
+        for i in 0..4{
+            points.push(to_screen(i as f64/4.,c.anchors[i]));
+            for j in 0..2{points.push(to_screen((i as f64+c.handles[i][j][0])/4.,c.handles[i][j][1]));}
+        }
+        points
+    };
+    let id=response.id.with("wave-handle");
+    if curve.custom&&response.drag_started(){if let Some(p)=response.interact_pointer_pos(){
+        let points=handles(curve);
+        if let Some((i,q))=points.iter().enumerate().min_by(|(_,a),(_,b)|a.distance(p).total_cmp(&b.distance(p))){
+            if q.distance(p)<15.{ui.data_mut(|d|d.insert_temp(id,i));}
+        }
+    }}
+    if curve.custom&&response.dragged(){if let (Some(i),Some(p))=(ui.data_mut(|d|d.get_temp::<usize>(id)),response.interact_pointer_pos()){
+        let s=i/3;let slot=i%3;
+        let y=((r.center().y-p.y)*2.*ylim/r.height()).clamp(-4.,4.) as f64;
+        if slot==0{curve.anchors[s]=y;}else{
+            let j=slot-1;
+            let x=((p.x-r.left())*4./r.width()) as f64-s as f64;
+            let bounds=if j==0{0. ..=curve.handles[s][1][0]}else{curve.handles[s][0][0]..=1.};
+            curve.handles[s][j]=[x.clamp(*bounds.start(),*bounds.end()),y];
+        }
+    }}
+    if response.drag_stopped(){ui.data_mut(|d|d.remove::<usize>(id));}
+    let painter=ui.painter_at(rect);painter.rect_filled(rect,4.,Color32::from_gray(22));
+    for x in [0.,0.25,0.5,0.75,1.]{painter.line_segment([to_screen(x,-ylim as f64),to_screen(x,ylim as f64)],egui::Stroke::new(0.6,Color32::from_gray(65)));}
+    painter.line_segment([to_screen(0.,0.),to_screen(1.,0.)],egui::Stroke::new(1.,Color32::GRAY));
+    painter.add(egui::Shape::line((0..=128).map(|i|{let t=i as f64/128.;to_screen(t,curve.evaluate(t))}).collect(),egui::Stroke::new(2.,Color32::LIGHT_BLUE)));
+    if curve.custom {
+        for i in 0..4{
+            for j in 0..2{
+                let a=to_screen((i+j) as f64/4.,curve.anchors[(i+j)%4]);
+                let h=to_screen((i as f64+curve.handles[i][j][0])/4.,curve.handles[i][j][1]);
+                painter.line_segment([a,h],egui::Stroke::new(1.,Color32::GRAY));
+                painter.circle_filled(h,3.5,Color32::GOLD);
+            }
+            painter.circle_filled(to_screen(i as f64/4.,curve.anchors[i]),4.5,Color32::LIGHT_BLUE);
+        }
+    }
+}
+// Presentation only: persisted links retain native output names and the
+// Material's input indices. Align PBR outputs to matching Material rows.
+const MATCHING_PBR_ROLES:[&str;5]=["Normal","Roughness","Metallic","Occlusion","Height"];
+fn workflow_display_outputs(n:&wf::Node)->Vec<&'static str>{
+    if n.kind=="texture_maps" {MATCHING_PBR_ROLES.to_vec()} else {wf::outputs(n)}
+}
+// One trial graph, validated through the normal native typed wire operation;
+// a pre-existing different authored link is never replaced by this shortcut.
+fn connect_matching_texture_maps(doc:&Document,w:&mut wf::Workflow,target:&str,source:&wf::Link)->Result<usize,String>{
+    let producer=w.nodes.iter().find(|n|n.id==source.node&&n.kind=="texture_maps").ok_or("Choose a Texture Maps output")?;
+    if !MATCHING_PBR_ROLES.contains(&source.port.as_str())||!wf::outputs(producer).contains(&source.port.as_str()){return Err("Choose a matching Texture Maps output".into());}
+    let material=w.nodes.iter().find(|n|n.id==target&&n.kind=="material").ok_or("Drop onto a Material node")?;
+    let ports=wf::inputs(material);
+    let mut pending=Vec::new();
+    for role in MATCHING_PBR_ROLES{
+        if !wf::outputs(producer).contains(&role){return Err(format!("Texture Maps has no {role} output"));}
+        let index=ports.iter().position(|name|*name==role).ok_or_else(||format!("Material has no {role} input"))?;
+        let want=wf::Link{node:source.node.clone(),port:role.into()};
+        match material.inputs.get(index).ok_or("Missing Material input")?{
+            Some(existing) if existing==&want=>{},
+            Some(_)=>return Err(format!("Material {role} already has a different connection. No connections changed.")),
+            None=>pending.push((index,want)),
+        }
+    }
+    let mut trial=w.clone();
+    for (index,link) in &pending{wf::connect_in_document(doc,&mut trial,target,*index,Some(link.clone()))?;}
+    let count=pending.len();*w=trial;Ok(count)
+}
+
+// An ordinary graph cable is one exact authored destination slot. Never
+// reinterpret a timeline bridge, or guess a second input/output role.
+fn wire_insert_port(node:&wf::Node,stream:&str)->Option<usize>{
+    if !matches!(stream,"Geometry"|"Image"|"Layer"){return None;}
+    let ins=wf::inputs(node);let outs=wf::outputs(node);
+    if outs.iter().filter(|p|**p==stream).count()!=1{return None;}
+    let mut matching=ins.iter().enumerate().filter(|(_,p)|**p==stream);
+    let (input,_)=matching.next()?;
+    if matching.next().is_some(){return None;}
+    // An auto-insert may leave only explicitly optional native Face Selection
+    // disconnected. Other multipart nodes must be wired deliberately.
+    if ins.len()!=1 && !(input==0&&ins.len()==2&&aetherflow_headless::modeling_nodes::optional_face_override(node)){return None;}
+    if node.inputs.iter().any(Option::is_some)||node.timeline_inputs.iter().any(Option::is_some)||node.muted{return None;}
+    Some(input)
+}
+fn insert_on_workflow_wire(doc:&aetherflow_headless::document::Document,w:&mut wf::Workflow,node:wf::Node,existing:bool,to:&str,input:usize,expected:&wf::Link)->Result<(),String>{
+    if node.id==to||node.id==expected.node{return Err("Choose a different connected wire".into());}
+    let target=w.nodes.iter().find(|n|n.id==to).ok_or("Destination no longer exists")?;
+    if target.kind=="composition"||target.inputs.get(input).and_then(Option::as_ref)!=Some(expected){return Err("The original wire changed; no connection was modified".into());}
+    let port=wire_insert_port(&node,&expected.port).ok_or("This node is not an unambiguous compatible operation")?;
+    if w.nodes.iter().any(|n|n.inputs.iter().flatten().any(|l|l.node==node.id)||n.timeline_inputs.iter().flatten().any(|l|l.node==node.id)){return Err("Disconnect this node before inserting it on a wire".into());}
+    let mut next=w.clone();
+    if existing{
+        let old=next.nodes.iter().find(|n|n.id==node.id).ok_or("Node no longer exists")?;
+        if old!=&node{return Err("The dragged node changed".into());}
+    }else{
+        if next.nodes.len()>=wf::MAX_WORKFLOW_NODES||next.nodes.iter().any(|n|n.id==node.id){return Err("Workflow node limit or duplicate node".into());}
+        next.nodes.push(node.clone());
+    }
+    wf::connect_in_document(doc,&mut next,&node.id,port,Some(expected.clone()))?;
+    wf::connect_in_document(doc,&mut next,to,input,Some(wf::Link{node:node.id,port:expected.port.clone()}))?;
+    *w=next;
+    Ok(())
+}
 fn port_color(port: &str) -> Color32 {
     match port {
         "Captions" => Color32::from_rgb(103, 194, 217),
         "Audio" => Color32::from_rgb(235, 184, 95),
-        "Geometry" => Color32::from_rgb(106, 195, 150),
+        "Geometry" | "Geometry or Instances" | "Geometry A" | "Geometry B" | "Geometry C" | "Geometry D" | "Geometry E" | "Geometry F" | "Geometry G" | "Geometry H" | "Geometry Collection" | "Target Geometry" | "Profile Collection" | "Profile A" | "Profile B" | "Profile C" | "Profile D" => Color32::from_rgb(106, 195, 150),
+        // Both accepted curve-source representations share the same visible
+        // socket color as their typed Bevel Profile alias.
+        "Profile" | "Curve3D" | "Bevel Profile" => Color32::from_rgb(112,140,160),
+        "Instances" => Color32::from_rgb(97,218,185),
+        "Light"|"Light A"|"Light B"|"Light C"|"Light D"|"Light E"|"Light F"|"Light G"|"Light H"|"Light Collection"=>Color32::from_rgb(237,199,105),
+        "Density" => Color32::from_rgb(112,140,160),
+        "Motion Vector"=>Color32::from_rgb(125,206,218),
+        "Motion" | "Motion X" | "Motion Y" | "Motion Z" | "Motion A" | "Motion B" | "Motion X Input" | "Motion Y Input" | "Motion Z Input" | "Position X" | "Position Y" | "Position Z" | "Rotation X" | "Rotation Y" | "Rotation Z" | "Scale X" | "Scale Y" | "Scale Z" | "Opacity" => Color32::from_rgb(208,140,238),
         _ => Color32::from_rgb(112, 140, 160),
     }
 }
@@ -2109,10 +2694,13 @@ impl Studio {
                 ));
             }
             export::set_image_format(&mut document, settings.image_format);
+            if aetherflow_headless::color_finishing::output(&document)==aetherflow_headless::color_finishing::OutputProfile::Legacy{
+                let _=aetherflow_headless::color_finishing::set_output(&mut document,settings.color_profile);
+            }
             aetherflow_headless::provenance::attach(
                 &mut document,
                 std::path::Path::new(&self.path),
-                self.ux.prefs.embed_project_path,
+                self.ux.prefs.embed_project_path && self.target.as_ref().is_some_and(|(path,target)|path==&self.path && target.verify_saved().is_ok()),
             );
             jobs.push(alpha::QueuedRender {
                 enabled: true,
@@ -2124,6 +2712,8 @@ impl Studio {
                 movie: settings.movie,
                 codec: settings.codec,
                 keep_sequence: settings.keep_sequence,
+                conform_originals: false,
+                delivery: None,
             });
         }
         let count = jobs.len();
@@ -2133,6 +2723,572 @@ impl Studio {
         Ok(())
     }
 
+    /// Navigation only: open an existing authored workflow by stable ID and
+    /// optionally an actual node within it. Never clone/create a provider,
+    /// change the selected composition layer, or write project history.
+    pub(super) fn open_linked_workflow(&mut self,id:&str,node:Option<&str>)->Result<(),String>{
+        let snap=self.session.snapshot();
+        let book=wf::read(&snap.document)?;
+        let workflow=book.workflows.iter().find(|w|w.id==id).ok_or_else(||"Linked workflow is no longer available".to_owned())?;
+        if node.is_some_and(|node|!workflow.nodes.iter().any(|n|n.id==node)){
+            return Err("Linked graph node is no longer available".into());
+        }
+        let state=&mut self.authoring.nodes.workflows;
+        if state.session!=snap.session_id{*state=State{session:snap.session_id,..Default::default()};}
+        if state.context!=id{
+            state.cancel_manual_gpu_preview();
+            state.canvas_state.cancel_for_route_exit();
+            state.preview_frame=0;
+        }
+        state.legacy=false;
+        state.mograph_graph.cancel();
+        state.attached_mograph=None;state.attached_mograph_composition=None;
+        state.select_bridge_owner(id,node.unwrap_or(""));
+        state.selected=node.map(str::to_owned);
+        state.selected_nodes.clear();
+        state.selected_nodes.extend(state.selected.clone());
+        state.selected_composition_row=None;
+        state.link_marquee=None;
+        self.authoring.nodes.open=true;
+        self.ux.prefs.hidden_panels.remove("Node Editor");
+        self.ux.prefs.collapsed_panels.remove("Node Editor");
+        if self.ux.maximized_panel.as_deref().is_some_and(|name|name!="Node Editor"){self.ux.maximized_panel=None;}
+        self.ux.selected_panel="Node Editor".into();
+        // Node output pin and its retained Viewer target intentionally survive.
+        Ok(())
+    }
+    fn focus_attached_graph_panel(&mut self){
+        self.authoring.nodes.open=true;
+        self.ux.prefs.hidden_panels.remove("Node Editor");
+        self.ux.prefs.collapsed_panels.remove("Node Editor");
+        if self.ux.maximized_panel.as_deref().is_some_and(|name|name!="Node Editor"){self.ux.maximized_panel=None;}
+        self.ux.selected_panel="Node Editor".into();
+    }
+    fn open_attached_graph(&mut self,target:&AttachedGraph)->Result<(),String>{
+        let snap=self.session.snapshot();
+        if !attached_graphs(&snap.document).iter().any(|g|g==target){return Err("Attached graph is no longer available".into())}
+        if !matches!(&target.kind,AttachedGraphKind::CompositionGraph){self.select_layer(&target.owner);}
+        match &target.kind{
+            AttachedGraphKind::Shader{workflow,node}=>self.open_linked_workflow(workflow,node.as_deref())?,
+            AttachedGraphKind::Geometry{workflow}=>self.open_linked_workflow(workflow,None)?,
+            AttachedGraphKind::WorkflowBridge{workflow,node}=>self.open_linked_workflow(workflow,Some(node))?,
+            kind=>{
+                let state=&mut self.authoring.nodes.workflows;
+                if state.session!=snap.session_id{*state=State{session:snap.session_id,..Default::default()};}
+                state.clear_workflow_graph_gestures();
+                state.attached_mograph=None;state.attached_mograph_composition=None;
+                match kind{
+                    AttachedGraphKind::MoGraph=>{state.legacy=false;state.attached_mograph=Some(target.owner.clone());state.attached_mograph_composition=Some(snap.document.composition().id.clone());}
+                    AttachedGraphKind::LayerEffects=>{state.legacy=true;self.authoring.nodes.composition=false;}
+                    AttachedGraphKind::CompositionGraph=>{state.legacy=true;self.authoring.nodes.composition=true;}
+                    _=>unreachable!(),
+                }
+                self.focus_attached_graph_panel();
+            }
+        }
+        Ok(())
+    }
+    /// A valid attached native controller has no independent image Workflow.
+    /// Its only authoritative rendered result is the active composition.
+    /// A viewport field choice in the ordinary Object Layer inspector is
+    /// transient and scoped to the selected native bound workflow node.
+    pub(super) fn select_normal_workflow_field(&mut self,workflow:&str,node:&str,owner:&str,field:&str){
+        self.authoring.nodes.workflows.normal_field=Some((workflow.into(),node.into(),owner.into(),field.into()));
+        self.selected=owner.into();self.ux.selected.clear();self.ux.selected.insert(owner.into());
+        self.alpha.tool=alpha::Tool::Select;
+    }
+    pub(super) fn normal_workflow_field(&self)->Option<(&str,&str)>{
+        let state=&self.authoring.nodes.workflows;
+        if state.legacy||state.attached_mograph.is_some()||state.session!=self.session.session_id(){return None}
+        let (workflow,node,owner,field)=state.normal_field.as_ref()?;
+        if state.active!=*workflow||state.selected.as_deref()!=Some(node.as_str())||self.selected!=*owner{return None}
+        let doc=self.session.document();
+        let book=wf::read(doc).ok()?;
+        let n=book.workflows.iter().find(|w|w.id==*workflow)?.nodes.iter().find(|n|n.id==*node)?;
+        if !n.object_instances||n.object_layer.as_deref()!=Some(owner.as_str())||n.item.as_deref()!=Some(doc.composition().id.as_str()){return None}
+        doc.composition().layers.iter().find(|l|l.id==*owner)?.modifiers.iter().find(|m|m.id==*field&&matches!(m.node,Some(aetherflow_headless::mograph::Node::Field(_))))?;
+        Some((owner,field))
+    }
+    pub(super) fn active_mograph_owner(&self)->Option<&str>{
+        let state=&self.authoring.nodes.workflows;
+        if state.session!=self.session.session_id(){return None;}
+        let owner=state.attached_mograph.as_deref()?;
+        let doc=self.session.shared_document();
+        if state.attached_mograph_composition.as_deref()!=Some(doc.composition().id.as_str()){return None;}
+        doc.composition().layers.iter().any(|layer|layer.id==owner&&aetherflow_headless::mograph::source(layer).is_some()).then_some(owner)
+    }
+    /// Timeline double-click is contextual only for a genuine controller.
+    /// Ordinary source Shape/text/footage/precomp layers keep their existing
+    /// double-click behavior. Never synthesize a workflow.
+    pub(super) fn open_mograph_controller(&mut self,id:&str)->bool{
+        let snap=self.session.snapshot();
+        if !snap.document.composition().layers.iter().find(|l|l.id==id).is_some_and(|l|aetherflow_headless::mograph::source(l).is_some()){return false}
+        if let Some(target)=attached_graphs(&snap.document).into_iter().find(|g|g.owner==id&&g.kind==AttachedGraphKind::MoGraph){
+            if let Err(e)=self.open_attached_graph(&target){self.status=e;}
+        }else{self.status="MoGraph source is no longer available".into();}
+        true
+    }
+    pub(super) fn reveal_composition_workflow(&mut self,id:&str){
+        let snap=self.session.snapshot();
+        if snap.document.composition().id!=id{return}
+        let state=&mut self.authoring.nodes.workflows;
+        if state.session!=snap.session_id{*state=State{session:snap.session_id,..Default::default()};}
+        state.clear_workflow_graph_gestures();
+        state.attached_mograph=None;state.attached_mograph_composition=None;
+        state.legacy=true;self.authoring.nodes.composition=true;
+        // No authoring or extra undo. Keep the user's current composition and
+        // Project selection; this is a live route even before a graph exists.
+        self.authoring.nodes.open=true;
+        self.ux.prefs.hidden_panels.remove("Node Editor");
+        self.ux.prefs.collapsed_panels.remove("Node Editor");
+    }
+    fn native_workflow_name(doc:&Document,c:&aetherflow_headless::document::Composition,owner:&str)->String{
+        use aetherflow_headless::mograph::{self,Source};
+        let Some(layer)=c.layers.iter().find(|l|l.id==owner)else{return "Instances".into()};
+        if !matches!(layer.name.as_str(),"MoGraph"|"MoGraph 3D · placements"|"MoGraph placement"|"MoGraph placements"){return layer.name.clone()}
+        let src=match mograph::source(layer){
+            Some(Source::Layer(id)|Source::Mesh(id))=>c.layers.iter().find(|l|&l.id==id).map(|l|l.name.as_str()),
+            Some(Source::Item(id))=>doc.assets.iter().find(|a|&a.id==id).map(|a|a.name.as_str()),
+            _=>None,
+        }.unwrap_or("Layer");
+        format!("{src} Instances")
+    }
+    fn workflow_selector(&mut self,ui:&mut egui::Ui,doc:&Document)->bool{
+        let book=match wf::read(doc){Ok(v)=>v,Err(e)=>{ui.label(e);return false}};
+        let state=&self.authoring.nodes.workflows;
+        let caption=if let Some(owner)=state.attached_mograph.as_ref(){
+            Self::native_workflow_name(doc,doc.composition(),owner)
+        }else if state.legacy {
+            if self.authoring.nodes.composition{doc.composition().name.clone()}else{"Layer Effects".into()}
+        }else{book.workflows.iter().find(|w|w.id==state.active).map(|w|w.name.clone()).unwrap_or("Workflows".into())};
+        ui.label("Workflows");
+        let mut pick_workflow=None;let mut pick_comp=None;let mut pick_graph=None;
+        let response=egui::ComboBox::from_id_salt("unified-workflows-selector").selected_text(&caption).truncate().width(ui.available_width().clamp(100.,240.)-45.).height(400.).show_ui(ui,|ui|{
+            for w in &book.workflows{
+                let row=ui.selectable_label(!state.legacy&&state.attached_mograph.is_none()&&state.active==w.id,&w.name);
+                #[cfg(test)] ui.ctx().data_mut(|d|{let key=egui::Id::new("active-workflow-selector-test-rows");let mut rows=d.get_temp::<Vec<(String,Rect)>>(key).unwrap_or_default();rows.push((w.id.clone(),row.rect));d.insert_temp(key,rows);});
+                if row.clicked(){pick_workflow=Some(w.id.clone());ui.close();}
+            }
+            for c in &doc.compositions{
+                let row=ui.selectable_label(state.legacy&&self.authoring.nodes.composition&&c.id==doc.composition().id,&c.name);
+                #[cfg(test)] ui.ctx().data_mut(|d|d.insert_temp(egui::Id::new(("unified-composition-row",c.id.as_str())),row.rect));
+                if row.clicked(){pick_comp=Some(c.id.clone());ui.close();}
+            }
+            let represented:std::collections::BTreeSet<_>=book.workflows.iter().map(|w|w.id.as_str()).collect();
+            for c in &doc.compositions{
+                for g in attached_graphs_in(doc,c).into_iter().filter(|g|g.kind!=AttachedGraphKind::CompositionGraph){
+                    // A regular workflow already names its linked shader,
+                    // geometry or timeline bridge: do not list aliases.
+                    let linked=match &g.kind{AttachedGraphKind::Shader{workflow,..}|AttachedGraphKind::Geometry{workflow}|AttachedGraphKind::WorkflowBridge{workflow,..}=>represented.contains(workflow.as_str()),_=>false};
+                    if linked{continue;}
+                    let label=match &g.kind{AttachedGraphKind::MoGraph=>Self::native_workflow_name(doc,c,&g.owner),AttachedGraphKind::LayerEffects=>format!("{} Effects",g.owner_name),_=>g.owner_name.clone()};
+                    let row=ui.selectable_label(false,label);
+                    #[cfg(test)] ui.ctx().data_mut(|d|d.insert_temp(egui::Id::new(("unified-native-row",g.owner.as_str())),row.rect));
+                    if row.clicked(){pick_graph=Some((c.id.clone(),g));ui.close();}
+                }
+            }
+        }).response.on_hover_text(caption);
+        #[cfg(test)] ui.ctx().data_mut(|d|d.insert_temp(egui::Id::new("active-workflow-selector-test-button"),response.rect));
+        let _=response;
+        if ui.small_button("+").on_hover_text("New Workflow").clicked(){self.authoring.nodes.workflows.workflow_name_dialog=Some(String::new());}
+        let plain=!self.authoring.nodes.workflows.legacy&&self.authoring.nodes.workflows.attached_mograph.is_none();
+        if ui.add_enabled(plain,egui::Button::new("−").small()).on_hover_text("Remove workflow").on_disabled_hover_text("This is a live composition/layer graph, not a removable standalone Workflow").clicked(){
+            self.authoring.nodes.workflows.workflow_remove_dialog=Some(self.authoring.nodes.workflows.active.clone());
+        }
+        if let Some(id)=pick_workflow{if let Err(e)=self.open_linked_workflow(&id,None){self.status=e;}return true}
+        if let Some(id)=pick_comp{
+            if doc.composition().id!=id{self.activate_comp(&id);}
+            self.reveal_composition_workflow(&id);return true
+        }
+        if let Some((cid,g))=pick_graph{
+            if doc.composition().id!=cid{self.activate_comp(&cid);}
+            if self.session.document().composition().id==cid{if let Err(e)=self.open_attached_graph(&g){self.status=e;}}
+            return true
+        }
+        false
+    }
+    fn workflow_manage_dialogs(&mut self,ctx:&egui::Context)->bool{
+        if let Some(mut name)=self.authoring.nodes.workflows.workflow_name_dialog.take(){
+            let mut create=false;let mut cancel=false;
+            let response=egui::Modal::new(egui::Id::new("new-workflow-name")).show(ctx,|ui|{
+                ui.heading("New Workflow");let field=ui.text_edit_singleline(&mut name);
+                if !field.has_focus(){field.request_focus()}
+                create=ui.input(|i|i.key_pressed(egui::Key::Enter));
+                ui.horizontal(|ui|{let ok=ui.button("OK");let no=ui.button("Cancel");
+                    #[cfg(test)] ui.ctx().data_mut(|d|{d.insert_temp(egui::Id::new("workflow-create-ok"),ok.rect);d.insert_temp(egui::Id::new("workflow-create-cancel"),no.rect);});
+                    create|=ok.clicked();cancel=no.clicked();
+                });
+            });
+            if create&&!name.trim().is_empty(){
+                if let Ok(mut book)=wf::read(self.session.document()){
+                    let count=book.workflows.len();self.add_workflow(&mut book,None);
+                    if book.workflows.len()>count{
+                        let id=self.authoring.nodes.workflows.active.clone();
+                        book.workflows.last_mut().unwrap().name=name.trim().to_owned();
+                        let mut next=self.session.snapshot().document;
+                        if let Err(e)=wf::store(&mut next,&book){self.status=e}else{self.replace_project(next);if let Err(e)=self.open_linked_workflow(&id,None){self.status=e;}}
+                    }
+                }
+            }else if !cancel&&!response.should_close(){self.authoring.nodes.workflows.workflow_name_dialog=Some(name);}
+            return true
+        }
+        if let Some(id)=self.authoring.nodes.workflows.workflow_remove_dialog.take(){
+            let mut yes=false;let mut no=false;
+            let response=egui::Modal::new(egui::Id::new("remove-workflow-confirm")).show(ctx,|ui|{
+                ui.heading("Remove this workflow from the project?");
+                ui.horizontal(|ui|{let confirm=ui.button("Yes");let cancel=ui.button("No");
+                    #[cfg(test)] ui.ctx().data_mut(|d|{d.insert_temp(egui::Id::new("workflow-delete-yes"),confirm.rect);d.insert_temp(egui::Id::new("workflow-delete-no"),cancel.rect);});
+                    yes=confirm.clicked();no=cancel.clicked();
+                });
+            });
+            if yes{
+                let mut next=self.session.snapshot().document;
+                let owned=aetherflow_headless::modeling_nodes::linked_workflow(&next,&id)||node_output_preview::material_provider(&next,&id)
+                    ||wf::timeline_bridges(&next).is_ok_and(|b|b.bridges.iter().any(|b|b.workflow_id==id))
+                    ||wf::read(&next).is_ok_and(|b|b.workflows.iter().any(|w|w.id==id&&w.nodes.iter().any(aetherflow_headless::mograph_workflow::is_bridge)));
+                if owned{self.status="This workflow owns a native attachment. Detach its source connections before removing it.".into();}
+                else if let Ok(mut book)=wf::read(&next){
+                    book.workflows.retain(|w|w.id!=id);
+                    if book.workflows.is_empty(){book.workflows.push(wf::new_workflow("workflow-1","Workflow 1"));}
+                    let chosen=book.workflows[0].id.clone();
+                    match wf::store(&mut next,&book).and_then(|_|next.validate().map_err(|e|e.to_string())){
+                        Ok(())=>{self.replace_project(next);if let Err(e)=self.open_linked_workflow(&chosen,None){self.status=e;}},
+                        Err(e)=>self.status=e,
+                    }
+                }
+            }else if !no&&!response.should_close(){self.authoring.nodes.workflows.workflow_remove_dialog=Some(id);}
+            return true
+        }
+        false
+    }
+    pub(super) fn open_mograph_workflow_template(&mut self,owner:&str){
+        if !self.flush_fields(){return}
+        let snap=self.session.snapshot();
+        match aetherflow_headless::mograph_workflow::attach_template(&snap.document,owner){
+            Ok((doc,id))=>{
+                if doc!=snap.document{self.replace_project(doc);}
+                self.status=self.open_linked_workflow(&id,None).map_or_else(|e|e,|_|"Opened native MoGraph Workflow".into());
+            }
+            Err(e)=>self.status=e,
+        }
+    }
+    fn add_native_library_node(&mut self,doc:&Document,route:LibraryRoute<'_>,kind:&str,position:Option<[f32;2]>){
+        if !combined_library_catalog(doc,route,"",&self.selected).iter().any(|e|e.kind==kind&&e.available){self.status="This node is incompatible with the current native graph.".into();return;}
+        if matches!(route,LibraryRoute::Effects){if let Some(effect)=kind.strip_prefix("effect:"){self.apply_effect_to_selection(effect);}return;}
+        use aetherflow_headless::node_graph as graph;
+        let before=graph::get(doc).unwrap_or_default();let mut after=before.clone();
+        let mut n=graph::new_node(&after,match kind{"object_layer"=>"source","image_output"=>"output",k if k.starts_with("effect:")=>"effect",k=>k});
+        if kind=="object_layer"{let Some(layer)=doc.composition().layers.iter().find(|l|l.id==self.selected)else{return;};n.layer=Some(layer.id.clone());n.name=layer.name.clone();}
+        if let Some(k)=kind.strip_prefix("effect:"){if !self.adjustment_package_available(k){self.status=format!("Enable {k} in Plugin Manager first.");return;}n.effect=Some(aetherflow_headless::effects::new_effect(k));n.name=aetherflow_headless::effects::display_name(k).into();}
+        if let Some(p)=position{n.position=p;}
+        let id=n.id.clone();after.nodes.push(n);
+        match super::composition_nodes::commit_composition_graph_edit(doc,&doc.composition().id,&before,&after){
+            Ok(next)=>{self.replace_project(next);self.authoring.nodes.select_graph_node(&id,egui::Modifiers::NONE);}
+            Err(e)=>self.status=e,
+        }
+    }
+    fn draw_combined_library(&mut self,ui:&mut egui::Ui,doc:&Document,route:LibraryRoute<'_>)->Option<String>{
+        let frame=ui.ctx().cumulative_frame_nr();let state=&mut self.authoring.nodes.workflows;
+        if state.library_last_frame.is_none_or(|last|frame>last.saturating_add(1)){state.library_open_categories.clear();}
+        state.library_last_frame=Some(frame);
+        ui.strong("Node Library");
+        ui.add(egui::TextEdit::singleline(&mut state.search).hint_text("Search nodes").desired_width(ui.available_width()));
+        let filter=state.search.trim().to_lowercase();
+        let entries=combined_library_catalog(doc,route,&filter,&self.selected);
+        let mut add=None;
+        egui::ScrollArea::vertical().id_salt("workflow-library-scroll").show(ui,|ui|{
+            let card=|ui:&mut egui::Ui,e:&LibraryEntry,state:&mut State,add:&mut Option<String>|{
+                let response=ui.add_enabled_ui(e.available,|ui|super::graph_canvas_common::library_card(ui,&e.label,e.category)).inner;
+                #[cfg(test)]{
+                    ui.ctx().data_mut(|d|{d.insert_temp(egui::Id::new(("workflow-library-entry-hit-test",e.kind.as_str())),(response.rect,response.rect.intersect(ui.clip_rect())));
+                        d.insert_temp(egui::Id::new(("mograph-library-entry-hit-test",e.kind.as_str())),response.rect);
+                        d.insert_temp(egui::Id::new(("combined-library-enabled",e.kind.as_str())),e.available);
+                    });
+                }
+                if e.available{if response.drag_started(){state.library_drag=Some(e.kind.clone());}if response.double_clicked(){*add=Some(e.kind.clone());}response.on_hover_text(if let Some(help)=workflow_modeling_help(&e.kind){format!("{} · {} · Drag or double-click\n{help}",e.label,e.category)}else{format!("{} · {} · Drag or double-click",e.label,e.category)});}
+                else{response.on_disabled_hover_text(e.reason);}
+            };
+            if !filter.is_empty(){
+                let mut groups=std::collections::BTreeMap::<&str,Vec<_>>::new();
+                for e in &entries{groups.entry(workflow_library_heading(e.category)).or_default().push(e);}
+                for (h,items) in groups{ui.label(egui::RichText::new(h).strong().color(Color32::from_rgb(175,218,230)));for e in items{card(ui,e,state,&mut add);}}
+                return;
+            }
+            for (heading,categories,key) in [
+                ("3D",&["Modeling","Materials","Lights"][..],"group:3D"),
+                ("Inputs & Outputs",&["Inputs","Outputs"][..],"group:Inputs & Outputs"),
+                ("Text",&["Captions","Text"][..],"group:Text"),
+                ("Motion & Compositing",&["Sequencing","Animation","Layers","Compositing"][..],"group:Motion & Compositing"),
+                ("AI",&["Agents","Generation"][..],"group:AI"),
+                ("Effects",&["Effects"][..],"group:Effects"),
+                ("MoGraph",&["MoGraph","Instances","Fields"][..],"group:MoGraph"),
+            ]{
+                let group_open=state.library_open_categories.contains(key);
+                let section=egui::CollapsingHeader::new(egui::RichText::new(heading).strong().color(Color32::from_rgb(175,218,230))).id_salt(("node-library-group",key)).open(Some(group_open)).show(ui,|ui|{
+                    for &category in categories{
+                        let group=entries.iter().filter(|e|e.category==category).collect::<Vec<_>>();if group.is_empty(){continue;}
+                        let accent=match category{
+                            "Inputs"=>Color32::from_rgb(104,187,163),"Outputs"=>Color32::from_rgb(225,177,103),
+                            "Modeling"=>Color32::from_rgb(95,177,205),"Materials"=>Color32::from_rgb(168,137,220),
+                            "Captions"=>Color32::from_rgb(111,198,211),"Text"=>Color32::from_rgb(175,209,132),
+                            "Sequencing"=>Color32::from_rgb(112,182,205),"Animation"=>Color32::from_rgb(197,143,219),
+                            "Layers"=>Color32::from_rgb(130,173,213),"Compositing"=>Color32::from_rgb(217,155,108),
+                            "Agents"=>Color32::from_rgb(193,147,218),"Generation"=>Color32::from_rgb(108,178,230),
+                            "Instances"=>Color32::from_rgb(97,218,185),"Fields"=>Color32::from_rgb(235,172,86),
+                            _=>Color32::from_rgb(172,190,210),
+                        };
+                        let [r,g,b,_]=accent.to_array();
+                        let frame=egui::Frame::new().fill(Color32::from_rgb(19+r/14,21+g/14,26+b/14))
+                            .stroke(egui::Stroke::new(1.,accent.gamma_multiply(0.55))).corner_radius(4.).inner_margin(4);
+                        if category=="Modeling"{
+                            let panel=frame.show(ui,|ui|{
+                                ui.set_min_width(ui.available_width());
+                                ui.label(egui::RichText::new("Modeling").strong().color(accent));
+                                // Keep primary subdivision (and any future unclassified
+                                // native catalog item) visible, never hide a supported row.
+                                for e in group.iter().filter(|e|workflow_modeling_subgroup(&e.kind).is_empty()){card(ui,e,state,&mut add);}
+                                for (key,label) in [("group:3D/Modeling/Objects","Objects & Profiles"),("group:3D/Modeling/Operations","Operations"),("group:3D/Modeling/Deformations","Deformations"),("group:3D/Modeling/Selections","Selections")]{
+                                    let has=group.iter().any(|e|workflow_modeling_subgroup(&e.kind)==label || label=="Deformations"&&workflow_modeling_subgroup(&e.kind)=="Surface Details");
+                                    if !has{continue;}
+                                    show_modeling_library_group(ui,state,key,label,accent,|ui,state|{
+                                        for e in group.iter().filter(|e|workflow_modeling_subgroup(&e.kind)==label){card(ui,e,state,&mut add);}
+                                        if label=="Deformations"&&group.iter().any(|e|workflow_modeling_subgroup(&e.kind)=="Surface Details"){
+                                            show_modeling_library_group(ui,state,"group:3D/Modeling/Deformations/Surface","Surface Details",accent,|ui,state|{
+                                                for e in group.iter().filter(|e|workflow_modeling_subgroup(&e.kind)=="Surface Details"){card(ui,e,state,&mut add);}
+                                            });
+                                        }
+                                    });
+                                }
+                            });
+                            #[cfg(test)]ui.ctx().data_mut(|d|d.insert_temp(egui::Id::new(("workflow-library-category-test",category)),panel.response.rect));
+                            #[cfg(not(test))]let _=panel;
+                            ui.add_space(3.);continue;
+                        }
+                        let mut subgroups=std::collections::BTreeMap::<&str,Vec<_>>::new();
+                        for e in group{subgroups.entry(if category=="Effects"{workflow_effect_subgroup(&e.kind)}else{category}).or_default().push(e);}
+                        for (sub,items) in subgroups{
+                            let panel=frame.show(ui,|ui|{
+                                ui.set_min_width(ui.available_width());
+                                ui.label(egui::RichText::new(if sub.is_empty(){category}else{sub}).strong().color(accent));
+                                for e in items{card(ui,e,state,&mut add);}
+                            });
+                            #[cfg(test)] ui.ctx().data_mut(|d|d.insert_temp(egui::Id::new(("workflow-library-category-test",category)),panel.response.rect));
+                            ui.add_space(3.);
+                        }
+                    }
+                });
+                #[cfg(test)] ui.ctx().data_mut(|d|d.insert_temp(egui::Id::new(("workflow-library-group-test",heading)),section.header_response.rect));
+                if section.header_response.clicked(){if group_open{state.library_open_categories.remove(key);}else{state.library_open_categories.insert(key);}ui.ctx().request_repaint();}
+            }
+        });
+        add
+    }
+    /// Shared panel geometry; preserve requested widths when a narrow dock
+    /// temporarily shrinks the actual panels, keeping a usable graph canvas.
+    fn node_panel_rects(&mut self,bounds:Rect)->(Rect,Rect,Rect){
+        let state=&mut self.authoring.nodes.workflows;
+        let total=bounds.width().max(0.);
+        let dock_resize=state.panel_available_width.is_some_and(|old|(old-total).abs()>1.)&&state.panel_resize_start.is_none();
+        if state.library_width<=0.||dock_resize{state.library_width=self.ux.prefs.node_library_width.clamp(100.,480.);}
+        if state.inspector_width<=0.||dock_resize{state.inspector_width=self.ux.prefs.node_inspector_width.clamp(130.,560.);}
+        state.panel_available_width=Some(total);
+        let mut left=if state.library_hidden{18.}else{state.library_width.clamp(0.,480.)};
+        let mut right=if state.inspector_hidden{18.}else{state.inspector_width.clamp(0.,560.)};
+        let minimum_canvas=(total*0.44).min(180.);
+        let gaps=10_f32.min((total-minimum_canvas).max(0.));
+        let budget=(total-minimum_canvas-gaps).max(0.);
+        let factor=if left+right>budget{budget/(left+right)}else{1.};
+        left*=factor;right*=factor;
+        let library=Rect::from_min_max(bounds.min,egui::pos2(bounds.left()+left,bounds.bottom()));
+        let inspector=Rect::from_min_max(egui::pos2(bounds.right()-right,bounds.top()),bounds.max);
+        let canvas=Rect::from_min_max(egui::pos2(library.right()+gaps*0.5,bounds.top()),egui::pos2(inspector.left()-gaps*0.5,bounds.bottom()));
+        (library,canvas,inspector)
+    }
+    fn node_frame_all_button(ui:&mut egui::Ui)->bool{
+        let r=icons::button(ui,icons::Icon::Fit,false,"Frame All · fit every graph node");
+        #[cfg(test)] ui.ctx().data_mut(|d|d.insert_temp(egui::Id::new("node-frame-all-icon-test"),r.rect));
+        r.clicked()
+    }
+    fn node_panel_chevrons(&mut self,ui:&mut egui::Ui,bounds:Rect,library:Rect,inspector:Rect){
+        let state=&mut self.authoring.nodes.workflows;
+        for (left,rect) in [(true,Rect::from_center_size(egui::pos2(library.right()-8.,bounds.center().y),egui::vec2(16.,32.))),(false,Rect::from_center_size(egui::pos2(inspector.left()+8.,bounds.center().y),egui::vec2(16.,32.)))]{
+            let hidden=if left{state.library_hidden}else{state.inspector_hidden};
+            let label=if left==hidden{"›"}else{"‹"};
+            #[cfg(test)] ui.ctx().data_mut(|d|d.insert_temp(egui::Id::new(if left{"workflow-library-toggle-test"}else{"workflow-inspector-toggle-test"}),rect));
+            if ui.put(rect,egui::Button::new(label).frame(false)).on_hover_text(if left{"Collapse / expand Node Library"}else{"Collapse / expand Inspector"}).clicked(){
+                if left{state.library_hidden=!state.library_hidden;state.library_open_categories.clear();state.library_last_frame=None;}
+                else{state.inspector_hidden=!state.inspector_hidden;}
+                ui.ctx().request_repaint();
+            }
+        }
+    }
+    fn node_panel_splitters(&mut self,ui:&mut egui::Ui,bounds:Rect,library:Rect,canvas:Rect,inspector:Rect){
+        #[cfg(test)] ui.ctx().data_mut(|d|d.insert_temp(egui::Id::new("node-panel-rects-test"),(library,canvas,inspector)));
+        let mut save=false;
+        for (x,left,collapsed) in [(library.right()+2.5,true,self.authoring.nodes.workflows.library_hidden),(inspector.left()-2.5,false,self.authoring.nodes.workflows.inspector_hidden)]{
+            if collapsed{continue;}
+            let r=Rect::from_min_max(egui::pos2(x-4.,bounds.top()),egui::pos2(x+4.,bounds.bottom()));
+            let response=ui.interact(r,ui.id().with(("unified-node-panel-resize",left)),egui::Sense::drag()).on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
+            #[cfg(test)] ui.ctx().data_mut(|d|d.insert_temp(egui::Id::new(("node-panel-resize-test",left)),r));
+            let color=if response.hovered()||response.dragged(){Color32::from_rgb(99,179,194)}else{Color32::from_rgb(48,54,65)};
+            ui.painter().line_segment([egui::pos2(x,bounds.top()),egui::pos2(x,bounds.bottom())],(if response.hovered()||response.dragged(){2.}else{1.},color));
+            if response.drag_started(){
+                let state=&mut self.authoring.nodes.workflows;
+                state.panel_resize_start=Some((left,if left{library.width()}else{inspector.width()},if left{self.ux.prefs.node_library_width}else{self.ux.prefs.node_inspector_width}));
+                // In a temporarily constrained dock, keep the opposite
+                // visible width fixed; preferences for that panel stay intact
+                // and restore when the dock widens again.
+                if !state.library_hidden{state.library_width=library.width();}
+                if !state.inspector_hidden{state.inspector_width=inspector.width();}
+            }
+            if response.dragged(){
+                let delta=response.total_drag_delta().unwrap_or_default().x;
+                let total=bounds.width().max(0.);let reserve=(total*0.44).min(180.);
+                let budget=(total-reserve-10.).max(0.);
+                let state=&mut self.authoring.nodes.workflows;
+                let (base,original)=state.panel_resize_start.filter(|(side,_,_)|*side==left).map(|(_,w,p)| (w,p)).unwrap_or_else(||if left{(library.width(),self.ux.prefs.node_library_width)}else{(inspector.width(),self.ux.prefs.node_inspector_width)});
+                if left{
+                    let maximum=(budget-inspector.width()).clamp(0.,480.);
+                    state.library_width=(base+delta).clamp(100_f32.min(maximum),maximum);
+                    self.ux.prefs.node_library_width=if (state.library_width-base).abs()>0.01{state.library_width.max(100.)}else{original};
+                }else{
+                    let maximum=(budget-library.width()).clamp(0.,560.);
+                    state.inspector_width=(base-delta).clamp(130_f32.min(maximum),maximum);
+                    self.ux.prefs.node_inspector_width=if (state.inspector_width-base).abs()>0.01{state.inspector_width.max(130.)}else{original};
+                }
+                ui.ctx().request_repaint();
+            }
+            if response.drag_stopped(){self.authoring.nodes.workflows.panel_resize_start=None;save=true;}
+        }
+        // Persist preferences once per completed gesture; no document or undo.
+        #[cfg(not(test))] if save{self.save_preferences();}
+        #[cfg(test)] let _=save;
+    }
+    fn attached_mograph_view(&mut self,ui:&mut egui::Ui,doc:&aetherflow_headless::document::Document,id:&str)->bool{
+        let Some(layer)=doc.composition().layers.iter().find(|l|l.id==id&&aetherflow_headless::mograph::source(l).is_some()&&aetherflow_headless::mograph::validate(doc,doc.composition(),l).is_ok()) else{return false};
+        let revision=self.session.revision();let session=self.session.session_id();
+        ui.horizontal(|ui|{
+            self.workflow_selector(ui,doc);
+            let state=&mut self.authoring.nodes.workflows;
+            if Self::node_frame_all_button(ui){state.mograph_graph.fit_requested=true;}
+        });
+        if self.authoring.nodes.workflows.attached_mograph.as_deref()!=Some(id)||self.session.revision()!=revision{return true}
+        let palette=self.authoring.nodes.workflows.palette_add.take();
+        if let Some((target,kind))=palette.filter(|(target,kind)|target.mograph&&target.composition.as_deref()==Some(doc.composition().id.as_str())&&target.workflow==id&&target.revision==revision&&target.session==session&&super::mograph_graph::library_entries(doc,layer,"").iter().any(|entry|entry.0==*kind)){
+            let position=target.position.and_then(|point|self.authoring.nodes.workflows.canvas_drop.map(|(area,_)|self.authoring.nodes.workflows.mograph_graph.graph_position(&doc.composition().id,id,area,point)));
+            self.add_mograph_graph_node(id,&kind,position);return true;
+        }
+        let bounds=ui.available_rect_before_wrap().intersect(ui.clip_rect());
+        let(library,canvas,inspector)=self.node_panel_rects(bounds);
+        let library_hidden=self.authoring.nodes.workflows.library_hidden;
+        let inspector_hidden=self.authoring.nodes.workflows.inspector_hidden;
+        let mut add=None;
+        if !library_hidden{
+            let mut library=ui.new_child(egui::UiBuilder::new().id_salt(("mograph-library",id)).max_rect(library));
+            library.set_clip_rect(library.max_rect().intersect(ui.clip_rect()));
+            add=self.draw_combined_library(&mut library,doc,LibraryRoute::Instances(layer));
+        }
+        if let Some(kind)=add{let p=self.authoring.nodes.workflows.mograph_graph.graph_position(&doc.composition().id,id,canvas,canvas.center());self.add_mograph_graph_node(id,&kind,Some(p));return true;}
+        self.mograph_graph_canvas(ui,layer,canvas);
+        if self.session.revision()!=revision{return true}
+        if !inspector_hidden{
+            let mut inspector=ui.new_child(egui::UiBuilder::new().id_salt(("mograph-inspector",id)).max_rect(inspector));
+            inspector.set_clip_rect(inspector.max_rect().intersect(ui.clip_rect()));
+            egui::ScrollArea::vertical().id_salt(("mograph-inspector-scroll",id)).show(&mut inspector,|ui|{
+                ui.strong("Inspector");
+                let selected=self.authoring.nodes.workflows.mograph_graph.selected_modifier().map(str::to_owned);
+                if let Some(modifier)=selected{self.modifier_node_inspector(ui,layer,&modifier);}
+                else{ui.weak("Select a modifier node to edit its native properties.");}
+            });
+        }
+        self.node_panel_splitters(ui,bounds,library,canvas,inspector);
+        self.node_panel_chevrons(ui,bounds,library,inspector);
+        true
+    }
+    pub(super) fn open_stone_source_graph(&mut self,asset:&str)->Result<(),String>{
+        let snap=self.session.snapshot();
+        let doc=snap.document;
+        let (next,id)=aetherflow_headless::modeling_nodes::attach_source_graph(&doc,asset)?;
+        if next!=doc{
+            self.replace_project(next);
+            if aetherflow_headless::modeling_nodes::source_workflow(self.session.document(),asset).as_deref()!=Some(id.as_str()){
+                return Err("Could not save linked Stone geometry graph".into());
+            }
+        }
+        self.open_linked_workflow(&id,None)?;
+        self.ux.prefs.smart_viewer_mode=super::ux::SmartViewerMode::NodeEditor;
+        Ok(())
+    }
+    /// Only an accepted, newly wired native Object Layer output can implicitly
+    /// attach. Ordinary workflow store, preview, reopen and Undo stay read-only
+    /// with respect to this decision; a detached graph remains detached until
+    /// its actual upstream wiring/binding is changed again.
+    fn auto_attach_object_outputs(next:&mut Document,before:&wf::Book,after:&wf::Book,active:&str)->Result<(),String>{
+        use aetherflow_headless::{modeling_nodes as m,geometry_material as gm};
+        use std::collections::{BTreeSet,BTreeMap};
+        // Collect graph structure, not coordinates, names or numeric settings.
+        // A second source or another reachable output claiming the same layer
+        // cannot be silently picked just because its recipe happens to compile.
+        fn upstream<'a>(w:&'a wf::Workflow,out:&str)->BTreeMap<&'a str,&'a wf::Node>{
+            let mut result=BTreeMap::new();let mut pending=vec![out];
+            while let Some(id)=pending.pop(){
+                let Some(n)=w.nodes.iter().find(|n|n.id==id)else{continue};
+                if result.insert(n.id.as_str(),n).is_some(){continue;}
+                pending.extend(n.inputs.iter().flatten().map(|l|l.node.as_str()));
+            }
+            result
+        }
+        fn object_targets<'a>(nodes:&BTreeMap<&'a str,&'a wf::Node>)->Vec<(&'a str,&'a str)>{
+            nodes.values().filter_map(|n|{
+                if n.object_geometry{Some((n.item.as_deref()?,n.object_layer.as_deref()?))}else{None}
+            }).collect()
+        }
+        let Some(w)=after.workflows.iter().find(|w|w.id==active)else{return Ok(())};
+        let old=before.workflows.iter().find(|x|x.id==active);
+        if !w.nodes.iter().any(|n|n.kind=="geometry_output")||!w.nodes.iter().any(|n|n.object_geometry){return Ok(())}
+        if old.is_some_and(|old|old.nodes.len()==w.nodes.len()&&w.nodes.iter().all(|n|old.nodes.iter().find(|p|p.id==n.id).is_some_and(|p|
+            p.inputs==n.inputs&&p.item==n.item&&p.object_layer==n.object_layer&&p.object_geometry==n.object_geometry&&p.kind==n.kind))){return Ok(())}
+        let mut claims:BTreeMap<(&str,&str),BTreeSet<(&str,&str)>>=BTreeMap::new();
+        for flow in &after.workflows{
+            for out in flow.nodes.iter().filter(|n|n.kind=="geometry_output"){
+                for target in object_targets(&upstream(flow,&out.id)){
+                    claims.entry(target).or_default().insert((&flow.id,&out.id));
+                }
+            }
+        }
+        for out in w.nodes.iter().filter(|n|n.kind=="geometry_output"){
+            if m::object_geometry_applied(next,&w.id,&out.id)||gm::direct_applied(next,&w.id,&out.id)
+                ||aetherflow_headless::live_geometry_output::owner(next,&w.id,&out.id).is_some(){continue;}
+            let current=upstream(w,&out.id);let targets=object_targets(&current);
+            let [(comp,layer)]=targets.as_slice()else{continue};
+            if *comp!=next.composition().id||claims.get(&(*comp,*layer)).is_none_or(|set|set.len()!=1){continue;}
+            // Do not choose a branch with an additional bound object lacking
+            // native Geometry, a multi-source Boolean, or an unsupported sink.
+            if current.values().any(|n|n.object_layer.is_some()&&!n.object_geometry){continue;}
+            let changed=old.is_none_or(|old|{
+                let prior=upstream(old,&out.id);
+                prior.len()!=current.len()||current.iter().any(|(id,n)|prior.get(id).is_none_or(|p|
+                    p.inputs!=n.inputs||p.item!=n.item||p.object_layer!=n.object_layer||p.object_geometry!=n.object_geometry||p.kind!=n.kind))
+            });
+            if !changed{continue;}
+            let direct=gm::direct_readiness(next,w,&out.id).is_ok();
+            if !direct&&m::object_geometry_readiness(next,w,&out.id).is_err(){continue;}
+            // Existing owners outside this graph take precedence over any
+            // inferred candidate, including direct material/live mesh outputs.
+            let occupied=after.workflows.iter().any(|flow|flow.nodes.iter().filter(|n|n.kind=="geometry_output").any(|n|{
+                let pair=m::object_geometry_inspection_owner(next,&flow.id,&n.id)
+                    .or_else(||gm::direct_inspection_owner(next,&flow.id,&n.id))
+                    .or_else(||aetherflow_headless::live_geometry_output::owner(next,&flow.id,&n.id).map(|b|(b.composition,b.layer)));
+                pair.is_some_and(|(c,l)|c==*comp&&l==*layer)
+            }));
+            let instance_consumer=after.workflows.iter().any(|flow|flow.nodes.iter().filter(|n|n.object_mesh_instances).any(|n|
+                if aetherflow_headless::mograph_instance_source::is_node(n){n.inputs.first().and_then(Option::as_ref).is_some_and(|source|object_targets(&upstream(flow,&source.node)).contains(&(*comp,*layer)))}
+                else{object_targets(&upstream(flow,&n.id)).contains(&(*comp,*layer))}));
+            if occupied||instance_consumer{continue;}
+            *next=if direct{gm::apply_direct(next,&w.id,&out.id)?}else{m::apply_object_layer_geometry(next,&w.id,&out.id)?};
+        }
+        Ok(())
+    }
     fn save_workflows(&mut self, book: &wf::Book) {
         let mut doc = self.session.snapshot().document;
         for effect in book
@@ -2202,6 +3358,7 @@ impl Studio {
         Ok(book)
     }
     pub(super) fn delete_workflow_node(&mut self) {
+        if self.authoring.nodes.workflows.attached_mograph.is_some(){self.delete_mograph_graph_selection();return;}
         if self.authoring.nodes.workflows.legacy {
             return;
         }
@@ -2318,16 +3475,181 @@ impl Studio {
             }
         }
     }
-    pub(super) fn node_editor(&mut self, ui: &mut egui::Ui) {
-        if self.authoring.nodes.workflows.legacy {
-            if ui.small_button("‹ Workflows").clicked() {
-                self.authoring.nodes.workflows.legacy = false;
-            }
-            self.legacy_node_editor(ui);
+    /// Compact active Workflow selector. Its closed label is allowed to
+    /// truncate, while the vertical popup wraps every complete authored name.
+    /// Choice identity remains the workflow ID, never the potentially duplicate name.
+    fn active_workflow_selector(ui:&mut egui::Ui,workflows:&[wf::Workflow],active:&mut String)->egui::Response{
+        let full=workflows.iter().find(|w|w.id==*active).map(|w|w.name.as_str()).unwrap_or("Choose workflow").to_owned();
+        let width=ui.available_width().clamp(1.,280.);
+        let response=ui.allocate_ui_with_layout(egui::vec2(width,ui.spacing().interact_size.y),egui::Layout::left_to_right(egui::Align::Center),|ui|{
+            ui.set_max_width(width);
+            egui::ComboBox::from_id_salt("active-workflow-selector")
+                .width(width).height(280.).truncate().selected_text(&full)
+                .show_ui(ui,|ui|{
+                    // ComboBox normally extends popup labels horizontally;
+                    // explicitly wrap long names in the native vertical list.
+                    ui.style_mut().wrap_mode=Some(egui::TextWrapMode::Wrap);
+                    for w in workflows{
+                        let row=ui.push_id(&w.id,|ui|ui.add(egui::Button::selectable(*active==w.id,&w.name).wrap())).inner;
+                        #[cfg(test)]
+                        ui.ctx().data_mut(|data|{
+                            let key=egui::Id::new("active-workflow-selector-test-rows");
+                            let mut rows=data.get_temp::<Vec<(String,Rect)>>(key).unwrap_or_default();
+                            rows.push((w.id.clone(),row.rect));data.insert_temp(key,rows);
+                        });
+                        if row.on_hover_text(&w.name).clicked(){*active=w.id.clone();ui.close();}
+                    }
+                }).response.on_hover_text(full)
+        }).inner;
+        #[cfg(test)]
+        ui.ctx().data_mut(|data|data.insert_temp(egui::Id::new("active-workflow-selector-test-button"),response.rect));
+        response
+    }
+    pub(super) fn node_palette_open(&self)->bool{
+        self.authoring.nodes.workflows.node_palette.is_some()
+    }
+    pub(super) fn open_context_picker(&mut self,ctx:&egui::Context){
+        if ctx.text_edit_focused()||self.authoring.live_layer.is_some(){return;}
+        let state=&mut self.authoring.nodes.workflows;
+        if self.ux.selected_panel!="Node Editor"{
+            self.open_effect_picker();
             return;
         }
+        if !state.canvas_keyboard_focus||state.legacy{return;}
+        if self.ux.prefs.hidden_panels.contains("Node Editor")||self.ux.prefs.collapsed_panels.contains("Node Editor"){return;}
+        let snap=self.session.snapshot();
+        let (target,mograph)=if let Some(owner)=state.attached_mograph.as_ref(){
+            if state.attached_mograph_composition.as_deref()!=Some(snap.document.composition().id.as_str())||!snap.document.composition().layers.iter().any(|layer|layer.id==*owner&&aetherflow_headless::mograph::source(layer).is_some()){return}
+            (owner.clone(),true)
+        }else{
+            let Some(w)=wf::read(&snap.document).ok().and_then(|b|b.workflows.into_iter().find(|w|w.id==state.active))else{return;};
+            (w.id,false)
+        };
+        let position=state.canvas_drop.and_then(|(rect,_)|ctx.pointer_hover_pos().filter(|p|rect.contains(*p)));
+        state.node_palette=Some(NodePalette{
+            target:NodePaletteTarget{session:snap.session_id,revision:snap.revision,workflow:target,mograph,composition:mograph.then(||snap.document.composition().id.clone()),position},
+            query:String::new(),cursor:0,focus:false,
+        });
+        ctx.request_repaint();
+    }
+    pub(super) fn node_palette_ui(&mut self,ctx:&egui::Context){
+        let Some(picker)=self.authoring.nodes.workflows.node_palette.as_mut()else{return;};
+        let snap=self.session.snapshot();
+        let route_matches=if picker.target.mograph{picker.target.composition.as_deref()==Some(snap.document.composition().id.as_str())&&self.authoring.nodes.workflows.attached_mograph_composition==picker.target.composition&&self.authoring.nodes.workflows.attached_mograph.as_deref()==Some(picker.target.workflow.as_str())}else{self.authoring.nodes.workflows.attached_mograph.is_none()&&picker.target.workflow==self.authoring.nodes.workflows.active};
+        if picker.target.session!=snap.session_id||picker.target.revision!=snap.revision||!route_matches{
+            self.authoring.nodes.workflows.node_palette=None;return;
+        }
+        let native=picker.target.mograph.then(||snap.document.composition().layers.iter().find(|l|l.id==picker.target.workflow&&aetherflow_headless::mograph::source(l).is_some())).flatten();
+        let workflow=if picker.target.mograph{None}else{wf::read(&snap.document).ok().and_then(|b|b.workflows.into_iter().find(|w|w.id==picker.target.workflow))};
+        let name=if let Some(layer)=native{layer.name.clone()}else if let Some(w)=workflow.as_ref(){w.name.clone()}else{self.authoring.nodes.workflows.node_palette=None;return};
+        let mut chosen=None;
+        let mut cancelled=false;
+        let dialog=egui::Modal::new(egui::Id::new("quick-node-search")).show(ctx,|ui|{
+            ui.set_width(340_f32.min(ctx.content_rect().width()*0.9));
+            ui.strong(format!("Add Node · {name}"));
+            let (up,down,enter,escape)=ui.input_mut(|input|(
+                input.consume_key(egui::Modifiers::NONE,egui::Key::ArrowUp),
+                input.consume_key(egui::Modifiers::NONE,egui::Key::ArrowDown),
+                input.consume_key(egui::Modifiers::NONE,egui::Key::Enter),
+                input.consume_key(egui::Modifiers::NONE,egui::Key::Escape)));
+            cancelled=escape;
+            let field=ui.add(egui::TextEdit::singleline(&mut picker.query).hint_text("Search nodes").desired_width(f32::INFINITY));
+            if !picker.focus{field.request_focus();picker.focus=true;}
+            if field.changed(){picker.cursor=0;}
+            let route=if let Some(layer)=native{LibraryRoute::Instances(layer)}else{LibraryRoute::Workflow(workflow.as_ref().unwrap())};
+            let results=combined_library_catalog(&snap.document,route,&picker.query,&self.selected);
+            if results.is_empty(){
+                if workflow.as_ref().is_some_and(|w|aetherflow_headless::modeling_nodes::linked_workflow(&snap.document,&w.id)){
+                    ui.weak("Use the attached Modeling graph’s modifier controls to add connected geometry steps.");
+                }else if workflow.as_ref().is_some_and(|w|w.nodes.len()>=wf::MAX_WORKFLOW_NODES){ui.weak("Workflow node limit: 128");}
+                else{ui.weak("No matching nodes");}
+                return;
+            }
+            picker.cursor=picker.cursor.min(results.len()-1);
+            if up{picker.cursor=(picker.cursor+results.len()-1)%results.len();}
+            if down{picker.cursor=(picker.cursor+1)%results.len();}
+            if enter&&!escape&&results[picker.cursor].available{chosen=Some(results[picker.cursor].kind.clone());}
+            egui::ScrollArea::vertical().max_height(260.).show(ui,|ui|{
+                for (index,e) in results.into_iter().enumerate(){
+                    let response=ui.add_enabled(e.available,egui::Button::selectable(picker.cursor==index,format!("{}  ·  {}",e.label,e.category))).on_disabled_hover_text(e.reason);
+                    if (up||down||field.changed())&&picker.cursor==index{response.scroll_to_me(None);}
+                    if response.clicked(){chosen=Some(e.kind);}
+                }
+            });
+        });
+        if cancelled||dialog.should_close()||chosen.is_some(){
+            let target=picker.target.clone();
+            self.authoring.nodes.workflows.node_palette=None;
+            if !cancelled{
+                if let Some(kind)=chosen{self.authoring.nodes.workflows.palette_add=Some((target,kind));}
+            }
+            ctx.request_repaint();
+        }
+    }
+
+    pub(super) fn node_editor(&mut self, ui: &mut egui::Ui) {
         let snap = self.session.snapshot();
         let doc = &snap.document;
+        if self.authoring.nodes.workflows.session!=snap.session_id{
+            self.authoring.nodes.workflows=State{session:snap.session_id,..Default::default()};
+        }
+        if self.workflow_manage_dialogs(ui.ctx()){return;}
+        if let Some(owner)=self.authoring.nodes.workflows.attached_mograph.clone(){
+            if self.active_mograph_owner()==Some(owner.as_str())&&self.attached_mograph_view(ui,doc,&owner){return}
+            self.authoring.nodes.workflows.clear_workflow_graph_gestures();
+            self.authoring.nodes.workflows.attached_mograph=None;self.authoring.nodes.workflows.attached_mograph_composition=None;
+            self.authoring.nodes.workflows.context.clear();
+            self.status="Attached MoGraph is no longer available in this composition".into();
+        }
+        if self.authoring.nodes.workflows.legacy {
+            ui.horizontal(|ui|{
+                self.workflow_selector(ui,doc);
+                if ui.add_enabled_ui(self.authoring.nodes.composition,|ui|Self::node_frame_all_button(ui)).inner{self.authoring.nodes.workflows.composition_fit_requested=true;}
+            });
+            if self.authoring.nodes.workflows.legacy&&self.authoring.nodes.workflows.attached_mograph.is_none(){
+                let bounds=ui.available_rect_before_wrap().intersect(ui.clip_rect());
+                let(library,canvas,inspector)=self.node_panel_rects(bounds);
+                let mut add=None;
+                let route=if self.authoring.nodes.composition{LibraryRoute::Composition}else{LibraryRoute::Effects};
+                if !self.authoring.nodes.workflows.library_hidden{let mut left=ui.new_child(egui::UiBuilder::new().id_salt("workflow-library").max_rect(library));
+                    left.set_clip_rect(left.max_rect().intersect(ui.clip_rect()));
+                    add=self.draw_combined_library(&mut left,doc,route);
+                }
+                let mut position=None;
+                if ui.input(|i|i.pointer.primary_released()){
+                    if let Some(kind)=self.authoring.nodes.workflows.library_drag.take(){
+                        if let Some(p)=ui.ctx().pointer_hover_pos().filter(|p|canvas.contains(*p)){
+                            if matches!(route,LibraryRoute::Composition){
+                                let id=egui::Id::new(("composition-graph-scene",self.session.session_id(),&doc.composition().id));
+                                if let Some(view)=ui.ctx().data(|d|d.get_temp::<super::composition_nodes::GraphSceneView>(id)){
+                                    let q=view.to_global.inverse()*p;
+                                    if view.rect.contains(q){position=Some([q.x,q.y]);add=Some(kind);}
+                                }
+                            }else{add=Some(kind);}
+                        }
+                    }
+                }
+                if let Some(kind)=add{self.add_native_library_node(doc,route,&kind,position);return;}
+                let mut content=ui.new_child(egui::UiBuilder::new().id_salt("native-workflow-content").max_rect(canvas));
+                content.set_clip_rect(canvas);
+                if self.authoring.nodes.workflows.inspector_hidden{
+                    if self.authoring.nodes.composition{self.composition_nodes_with_inspector(&mut content,None,true);}else{self.legacy_node_editor(&mut content);}
+                }else{
+                    let mut right=ui.new_child(egui::UiBuilder::new().id_salt("native-workflow-inspector").max_rect(inspector));right.set_clip_rect(inspector);
+                    right.strong("Inspector");
+                    egui::ScrollArea::vertical().id_salt("native-workflow-inspector-scroll").show(&mut right,|right|{
+                        if self.authoring.nodes.composition{
+                            if self.authoring.nodes.graph_selected.is_none(){right.weak("Select a node to edit its properties.");}
+                            self.composition_nodes_with_inspector(&mut content,Some(right),true);
+                        }
+                        else{self.legacy_node_editor(&mut content);self.layer_effects_inspector_body(right);}
+                    });
+                }
+                self.node_panel_splitters(ui,bounds,library,canvas,inspector);
+        self.node_panel_chevrons(ui,bounds,library,inspector);
+            }
+            return;
+        }
         let mut book = match wf::read(doc) {
             Ok(b) => b,
             Err(e) => {
@@ -2338,10 +3660,6 @@ impl Studio {
         let mut before = book.clone();
         let mut completed_key_move: Option<(WorkflowKeyFocus, Vec<Time>, Time, i64)> = None;
         let mut completed_key_value: Option<WorkflowKeyValueCommit> = None;
-        for w in &mut book.workflows {
-            ensure_viewer(w);
-        }
-        let key_value_book_baseline = book.clone();
         if self.authoring.nodes.workflows.session != snap.session_id {
             self.authoring.nodes.workflows = State {
                 session: snap.session_id,
@@ -2356,6 +3674,12 @@ impl Studio {
             self.authoring.nodes.workflows.active = book.workflows[0].id.clone();
         }
         let active = self.authoring.nodes.workflows.active.clone();
+        // Only normalize the workflow being edited. Opening an attached
+        // modeling chain must not make history entries in unrelated graphs.
+        if let Some(w)=book.workflows.iter_mut().find(|w|w.id==active){
+            if !aetherflow_headless::modeling_nodes::linked_workflow(doc,&w.id)&&!node_output_preview::material_provider(doc,&w.id){ensure_viewer(w);}
+        }
+        let key_value_book_baseline = book.clone();
         let modal_open = self.dialog_open();
         if self
             .authoring
@@ -2381,14 +3705,17 @@ impl Studio {
                 .wrapping_add(1);
         }
         let mut queue_all = false;
-        ui.horizontal(|ui| {
-            ui.menu_button("Workflow", |ui| {
+        let mut attachment_opened=false;
+        let mut open_mograph_template=false;
+        ui.horizontal_wrapped(|ui| {
+            ui.menu_button("Actions", |ui| {
+                if ui.button("New MoGraph template from selected layer").clicked(){open_mograph_template=true;ui.close();}
                 if ui.button("Queue all Render outputs").clicked() {
                     queue_all = true;
                     ui.close();
                 }
                 if ui.button("New workflow").clicked() {
-                    self.add_workflow(&mut book, None);
+                    self.authoring.nodes.workflows.workflow_name_dialog=Some(String::new());
                     ui.close();
                 }
                 if ui.button("Duplicate workflow").clicked() {
@@ -2435,45 +3762,22 @@ impl Studio {
                     }
                     ui.close();
                 }
-                if ui.button("Delete workflow").clicked() {
-                    book.workflows.retain(|w| w.id != active);
-                    if book.workflows.is_empty() {
-                        book.workflows
-                            .push(wf::new_workflow("workflow-1", "Workflow 1"));
-                    }
-                    self.authoring.nodes.workflows.active = book.workflows[0].id.clone();
-                    ui.close();
-                }
-                ui.separator();
-                if ui.button("Existing layer / composition graphs…").clicked() {
-                    self.authoring.nodes.workflows.legacy = true;
-                    ui.close();
-                }
             });
-            egui::ScrollArea::horizontal()
-                .id_salt("workflow-tabs")
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        for w in &book.workflows {
-                            if ui
-                                .selectable_label(
-                                    self.authoring.nodes.workflows.active == w.id,
-                                    &w.name,
-                                )
-                                .clicked()
-                            {
-                                self.authoring.nodes.workflows.active = w.id.clone();
-                            }
-                        }
-                    });
-                });
+            attachment_opened=self.workflow_selector(ui,doc);
+            if Self::node_frame_all_button(ui){self.authoring.nodes.workflows.workflow_fit_requested=true;}
+
         });
+        if open_mograph_template{let owner=self.selected.clone();self.open_mograph_workflow_template(&owner);return;}
+        if attachment_opened||self.authoring.nodes.workflows.legacy||self.authoring.nodes.workflows.attached_mograph.is_some(){return;}
         let index = book
             .workflows
             .iter()
             .position(|w| w.id == self.authoring.nodes.workflows.active)
             .unwrap_or(0);
         let w = &mut book.workflows[index];
+        let selected_draft_node=self.authoring.nodes.workflows.selected.clone();
+        let cancel_draft=ui.input(|i|i.key_pressed(egui::Key::Escape)||!i.focused)||modal_open;
+        self.authoring.nodes.workflows.node_output.apply_numeric_draft(&snap,w,selected_draft_node.as_deref(),cancel_draft);
         if self.authoring.nodes.workflows.context != w.id {
             let state = &mut self.authoring.nodes.workflows;
             state.context = w.id.clone();
@@ -2485,6 +3789,7 @@ impl Studio {
             state.connection = None;
             state.node_drag = None;
             state.timeline_wire_drag = None;
+            state.ordinary_wire_drag = None;
             state.preview = None;
             state.preview_key = None;
             state.preview_frame = 0;
@@ -2568,67 +3873,24 @@ impl Studio {
                 Err(_) => ui.ctx().request_repaint_after(Duration::from_millis(30)),
             }
         }
-        let bounds = ui.available_rect_before_wrap();
-        let state = &mut self.authoring.nodes.workflows;
-        if state.library_width == 0. {
-            state.library_width = 160.;
-        }
-        if state.inspector_width == 0. {
-            state.inspector_width = 230.;
-        }
-        let left = if state.library_hidden {
-            18.
-        } else {
-            state.library_width.min((bounds.width() * 0.25).max(80.))
-        };
-        let right = if state.inspector_hidden {
-            18.
-        } else {
-            state.inspector_width.min((bounds.width() * 0.32).max(100.))
-        };
-        let library = Rect::from_min_max(
-            bounds.min,
-            egui::pos2(bounds.left() + left, bounds.bottom()),
-        );
-        let inspector =
-            Rect::from_min_max(egui::pos2(bounds.right() - right, bounds.top()), bounds.max);
-        let canvas = Rect::from_min_max(
-            egui::pos2(library.right() + 5., bounds.top()),
-            egui::pos2(inspector.left() - 5., bounds.bottom()),
-        );
+        let bounds=ui.available_rect_before_wrap().intersect(ui.clip_rect());
+        let(library,canvas,inspector)=self.node_panel_rects(bounds);
+        let left=library.width();
+        let right=inspector.width();
         ui.painter()
             .rect_filled(bounds, 0., Color32::from_rgb(24, 27, 34));
-        let state = &mut self.authoring.nodes.workflows;
-        let left_toggle = Rect::from_center_size(
-            egui::pos2(library.right() - 8., bounds.center().y),
-            egui::vec2(16., 32.),
-        );
-        let right_toggle = Rect::from_center_size(
-            egui::pos2(inspector.left() + 8., bounds.center().y),
-            egui::vec2(16., 32.),
-        );
-        if ui
-            .put(
-                left_toggle,
-                egui::Button::new(if state.library_hidden { "›" } else { "‹" }).frame(false),
-            )
-            .on_hover_text("Collapse / expand Node Library")
-            .clicked()
-        {
-            state.library_hidden = !state.library_hidden;
-        }
-        if ui
-            .put(
-                right_toggle,
-                egui::Button::new(if state.inspector_hidden { "‹" } else { "›" }).frame(false),
-            )
-            .on_hover_text("Collapse / expand Inspector")
-            .clicked()
-        {
-            state.inspector_hidden = !state.inspector_hidden;
-        }
-        let mut add = None;
+        let mut add = self.authoring.nodes.workflows.palette_add.take().and_then(|(target,kind)|{
+            (!target.mograph&&target.session==snap.session_id&&target.revision==snap.revision&&target.workflow==w.id
+            &&node_palette_entries(doc,w,"").iter().any(|entry|entry.0==kind))
+                .then(||(kind,target.position.filter(|p|canvas.contains(*p)).unwrap_or_else(||canvas.center())))
+        });
         if !self.authoring.nodes.workflows.library_hidden {
+            let frame=ui.ctx().cumulative_frame_nr();
+            let state=&mut self.authoring.nodes.workflows;
+            if state.library_last_frame.is_none_or(|last|frame>last.saturating_add(1)){
+                state.library_open_categories.clear();
+            }
+            state.library_last_frame=Some(frame);
             let mut lib = ui.new_child(
                 egui::UiBuilder::new()
                     .id_salt("workflow-library")
@@ -2639,145 +3901,15 @@ impl Studio {
                     .layout(egui::Layout::top_down(egui::Align::Min)),
             );
             lib.set_clip_rect(lib.max_rect().intersect(ui.clip_rect()));
-            lib.strong("Node Library");
-            lib.add(
-                egui::TextEdit::singleline(&mut self.authoring.nodes.workflows.search)
-                    .hint_text("Search nodes")
-                    .desired_width(left - 12.),
-            );
-            let filter = self.authoring.nodes.workflows.search.to_lowercase();
-            egui::ScrollArea::vertical()
-                .id_salt("workflow-library-scroll")
-                .show(&mut lib, |ui| {
-                    let entries: Vec<_> = [
-                        (
-                            "video_generate".into(),
-                            "Video Generation".into(),
-                            "Generation",
-                        ),
-                        (
-                            "image_generate".into(),
-                            "Image Generator".into(),
-                            "Generation",
-                        ),
-                        (
-                            "hdri_generate".into(),
-                            "HDRI Generator".into(),
-                            "Generation",
-                        ),
-                        ("captions".into(), "Caption Source".into(), "Captions"),
-                        ("caption_style".into(), "Caption Style".into(), "Captions"),
-                        (
-                            "caption_publish".into(),
-                            "Publish Captions".into(),
-                            "Captions",
-                        ),
-                        (
-                            "texture_maps".into(),
-                            "Generate Texture Maps".into(),
-                            "Materials",
-                        ),
-                        ("material".into(), "Material".into(), "Materials"),
-                        ("mesh_material".into(), "Mesh Material".into(), "Materials"),
-                        ("scene".into(), "Shared 3D Scene".into(), "Materials"),
-                        ("object".to_string(), "Object".to_string(), "Inputs"),
-                        ("composition".into(), "Composition Input".into(), "Inputs"),
-                        ("text_input".into(), "Text Input".into(), "Text"),
-                        ("sequence".into(), "Picture Sequence".into(), "Sequencing"),
-                        ("sequencer".into(), "Sequencer".into(), "Sequencing"),
-                        ("precomp".into(), "Pre-comp".into(), "Layers"),
-                        ("layer_transform".into(), "Layer Transform".into(), "Layers"),
-                        ("canvas".into(), "Composition".into(), "Layers"),
-                        ("image_output".into(), "Viewer".into(), "Outputs"),
-                        ("render_output".into(), "Render".into(), "Outputs"),
-                        ("audio_output".into(), "Audio Output".into(), "Outputs"),
-                        ("geometry_output".into(), "3D Output".into(), "Outputs"),
-                        ("composite".into(), "Composite".into(), "Compositing"),
-                        ("matte".into(), "Matte".into(), "Compositing"),
-                    ]
-                    .into_iter()
-                    .chain(
-                        aetherflow_headless::effects::CATALOG
-                            .iter()
-                            .filter(|e| e.0 != "roto_brush")
-                            .map(|(k, n, _)| (format!("effect:{k}"), (*n).into(), "Effects")),
-                    )
-                    .collect();
-                    for category in [
-                        "Generation",
-                        "Materials",
-                        "Inputs",
-                        "Captions",
-                        "Text",
-                        "Compositing",
-                        "Layers",
-                        "Sequencing",
-                        "Outputs",
-                        "Effects",
-                    ] {
-                        let group: Vec<_> = entries
-                            .iter()
-                            .filter(|(_, label, c)| {
-                                *c == category
-                                    && format!("{label} {category}")
-                                        .to_lowercase()
-                                        .contains(&filter)
-                            })
-                            .collect();
-                        if group.is_empty() {
-                            continue;
-                        }
-                        egui::CollapsingHeader::new(category)
-                            .id_salt(("node-category", category))
-                            .default_open(true)
-                            .show(ui, |ui| {
-                                for (kind, label, _) in group {
-                                    let r = ui.add_sized(
-                                        [ui.available_width(), 32.],
-                                        egui::Button::new("")
-                                            .left_text(label)
-                                            .fill(Color32::from_rgb(38, 41, 53))
-                                            .stroke(egui::Stroke::new(
-                                                1.,
-                                                Color32::from_rgb(70, 72, 88),
-                                            ))
-                                            .corner_radius(4.)
-                                            .sense(egui::Sense::click_and_drag()),
-                                    );
-                                    let accent = if category == "Inputs" {
-                                        Color32::from_rgb(104, 187, 163)
-                                    } else if category == "Outputs" {
-                                        Color32::from_rgb(225, 177, 103)
-                                    } else {
-                                        Color32::from_rgb(112, 140, 160)
-                                    };
-                                    ui.painter().line_segment(
-                                        [
-                                            r.rect.left_top() + egui::vec2(1., 5.),
-                                            r.rect.left_bottom() + egui::vec2(1., -5.),
-                                        ],
-                                        egui::Stroke::new(2., accent),
-                                    );
-                                    if r.drag_started() {
-                                        self.authoring.nodes.workflows.library_drag =
-                                            Some(kind.clone());
-                                    }
-                                    if r.double_clicked() {
-                                        add = Some((kind.clone(), canvas.center()));
-                                    }
-                                    r.on_hover_text(format!(
-                                        "{category} · Drag into workflow, or double-click"
-                                    ));
-                                }
-                            });
-                    }
-                });
+            if let Some(kind)=self.draw_combined_library(&mut lib,doc,LibraryRoute::Workflow(w)){add=Some((kind,canvas.center()));}
         }
         let mut rebound = None;
         let mut text_source_edit = None;
         let mut new_text_node = None;
+        let mut created_curve_layer=None;
         let mut composition_document_edit = None;
         let mut run = None;
+        let mut native_mograph_committed=false;
         let mut overlay_conversion = None;
         let mut inspector_disconnect = None;
         let mut bound_layer_selection = None;
@@ -2786,8 +3918,15 @@ impl Studio {
         let mut sequencer_reorder = None;
         let mut new_precomp_compositions = Vec::new();
         let mut publish_captions = None;
+        let mut apply_object_geometry = None;
+        let mut live_geometry_output_action=None;
+        let mut live_volume_output_action=None;
+        let mut live_image_output_action=None;
         let mut generate = None;
+        let mut run_agent = None;
         let mut queue_output = false;
+        let mut numeric_drag_parameter:Option<String>=None;
+        self.observe_workflow_node_preview(w);
         if !self.authoring.nodes.workflows.inspector_hidden {
             let mut inspect = ui.new_child(
                 egui::UiBuilder::new()
@@ -2821,6 +3960,7 @@ impl Studio {
                 .collect();
             egui::ScrollArea::vertical().id_salt("workflow-inspector-scroll").show(&mut inspect,|ui|{
             ui.strong("Inspector");
+            self.workflow_node_inspector_preview(&mut *ui,w,&snap);
             // Selecting a connected row keeps the Composition Input node selected,
             // but exposes the source instance settings for that exact bridge here.
             if let Some((_, target_node, layer_id)) = self
@@ -2838,10 +3978,23 @@ impl Studio {
             {
                 let mut has_bridge_inspector = false;
                 if let Ok(bridge_book) = wf::timeline_bridges(doc) {
+                    if let Some(member)=bridge_book.bridges.iter()
+                        .filter(|b|b.workflow_id==w.id&&b.target_node==target_node)
+                        .flat_map(|b|&b.native_lights).find(|m|m.layer==layer_id){
+                        has_bridge_inspector=true;
+                        ui.strong("Native Light member");
+                        if ui.button("Edit Light node").clicked(){
+                            self.authoring.nodes.workflows.selected=Some(member.node.clone());
+                            self.authoring.nodes.workflows.selected_nodes.clear();
+                            self.authoring.nodes.workflows.selected_nodes.insert(member.node.clone());
+                        }
+                        ui.small("Individual light properties and animation remain in the native Light node and Timeline.");
+                    }
+
                     if let Some(bridge) = bridge_book.bridges.iter().find(|bridge| {
                         bridge.workflow_id == w.id
                             && bridge.target_node == target_node
-                            && bridge.layer_id == layer_id
+                            && bridge.layer_id == layer_id&&bridge.native_lights.is_empty()&&bridge.native_spatial_members.is_empty()
                     }) {
                         has_bridge_inspector = true;
                         let source_node_id = bridge.source_node.clone();
@@ -2849,7 +4002,17 @@ impl Studio {
                         let target_composition = bridge.target_composition.clone();
                         ui.separator();
                         ui.strong("Selected composition layer");
-                        if let Some(source_node) = w.nodes.iter_mut().find(|node| node.id == source_node_id) {
+                        if bridge.native_asset.is_some(){
+                            ui.small("Native 3D Primitive · editable layer");
+                            if doc.composition().id==target_composition&&self.layer().is_some_and(|l|l.id==bridge_layer_id){
+                                // Native 3D keys/pose live on the actual attached
+                                // Timeline layer, not the legacy child-comp's
+                                // Workflow Instance (2D) transform fields.
+                                self.object_controls(ui);
+                            }else{
+                                ui.small("Open the bound Composition to edit this layer's native 3D transform.");
+                            }
+                        }else if let Some(source_node) = w.nodes.iter_mut().find(|node| node.id == source_node_id) {
                             ui.label(inspector_fit_label(&source_node.item_name, ui.available_width()));
                             egui::CollapsingHeader::new("Transform")
                                 .id_salt(("workflow-bridge-transform", &bridge_layer_id))
@@ -2970,24 +4133,551 @@ impl Studio {
                     }
                 }
             }
+            let provider_workflow=w.id.clone();
             if let Some(n)=w.nodes.iter_mut().find(|n|Some(&n.id)==self.authoring.nodes.workflows.selected.as_ref()){
                 ui.add(
                     egui::TextEdit::singleline(&mut n.name)
                         .desired_width((ui.available_width() - 12.).max(32.))
                         .clip_text(true),
                 );
-                if matches!(n.kind.as_str(), "object" | "composition" | "text_input") {
+                let provider_node=n.id.clone();
+                let mute=ui.checkbox(&mut n.muted,"Mute node");
+                #[cfg(test)]ui.ctx().data_mut(|d|d.insert_temp(egui::Id::new(("workflow-mute-inspector-test",n.id.as_str())),mute.rect));
+                mute.on_hover_text("Disable this operation without removing settings or wires.");
+                if n.muted{
+                    ui.small(match wf::manual_availability(n){
+                        wf::ManualAvailability::Bypass=>"Muted · compatible input passes through",
+                        _=>"Muted · no compatible output",
+                    });
+                }
+                if let Some(settings)=&mut n.light_graph{
+                    use aetherflow_headless::{light_graph as lg,scene_lights::{Kind,AreaShape}};
+                    match settings{
+                        lg::Settings::Source{light}=>{
+                            // A published node inspects the actual native
+                            // layer; changing one field preserves all keys.
+                            let attached=lg::current_source(doc,&provider_workflow,&provider_node).ok().flatten();
+                            let mut value=attached.as_ref().unwrap_or(light).clone();
+                            let old=value.clone();
+                            let s=&mut value.source;
+                            ui.strong(format!("{:?} Light",s.kind));
+                            ui.checkbox(&mut value.visible,"Enabled");
+                            icons::property_row(ui,"Color",|ui|{icons::color_picker(ui,&mut s.color);});
+                            let number=|ui:&mut egui::Ui,label:&str,v:&mut f64,range:std::ops::RangeInclusive<f64>|{
+                                icons::property_row(ui,label,|ui|{
+                                    let response=ui.add(icons::Number::new(v).range(range));
+                                    #[cfg(test)] ui.ctx().data_mut(|d|d.insert_temp(egui::Id::new(("graph-light-source-field-test",&provider_node,label)),response.rect));
+                                    #[cfg(not(test))] let _=response;
+                                });
+                            };
+                            number(ui,"Intensity",&mut s.intensity,0. ..=100.);
+                            if matches!(s.kind,Kind::Point|Kind::Spot){number(ui,"Falloff",&mut s.distance,1. ..=100000.);}
+                            if s.kind!=Kind::Ambient{
+                                ui.checkbox(&mut s.shadows,"Cast Shadows");
+                                number(ui,"Shadow Bias",&mut s.bias,0.0001..=10.);
+                            }
+                            if matches!(s.kind,Kind::Directional|Kind::Point|Kind::Spot){
+                                let limit=if s.kind==Kind::Directional{15.}else{10000.};
+                                number(ui,"Shadow Spread",&mut s.softness,0. ..=limit);
+                                icons::property_row(ui,"Shadow Samples",|ui|{
+                                    egui::ComboBox::from_id_salt("graph-light-shadow-samples").selected_text(s.shadow_samples.to_string()).show_ui(ui,|ui|{
+                                        for v in [1,4,8,16]{ui.selectable_value(&mut s.shadow_samples,v,v.to_string());}
+                                    });
+                                });
+                            }
+                            if s.kind==Kind::Area{
+                                icons::property_row(ui,"Emitter Shape",|ui|{
+                                    egui::ComboBox::from_id_salt("graph-light-area-shape").selected_text(format!("{:?}",s.area_shape)).show_ui(ui,|ui|{
+                                        ui.selectable_value(&mut s.area_shape,AreaShape::Rectangle,"Rectangle");
+                                        ui.selectable_value(&mut s.area_shape,AreaShape::Square,"Square");
+                                        ui.selectable_value(&mut s.area_shape,AreaShape::Disk,"Disk");
+                                    });
+                                });
+                                number(ui,"Width",&mut s.area_width,1. ..=10000.);
+                                if s.area_shape.is_rectangle(){number(ui,"Height",&mut s.area_height,1. ..=10000.);}
+                            }
+                            if s.kind==Kind::Spot{
+                                number(ui,"Cone Angle",&mut s.cone_angle,1. ..=179.);
+                                number(ui,"Cone Feather",&mut s.cone_feather,0. ..=100.);
+                                ui.checkbox(&mut s.barn_doors.enabled,"Barn Doors");
+                                number(ui,"Left",&mut s.barn_doors.left,0. ..=100.);
+                                number(ui,"Right",&mut s.barn_doors.right,0. ..=100.);
+                                number(ui,"Top",&mut s.barn_doors.top,0. ..=100.);
+                                number(ui,"Bottom",&mut s.barn_doors.bottom,0. ..=100.);
+                                number(ui,"Feather",&mut s.barn_doors.feather,0. ..=15.);
+                            }
+                            ui.separator();ui.strong("Local Transform");
+                            for (i,axis) in ["X","Y","Z"].into_iter().enumerate(){
+                                number(ui,&format!("Position {axis}"),&mut value.position[i],-1000000. ..=1000000.);
+                                number(ui,&format!("Rotation {axis}"),&mut value.rotation[i],-1000000. ..=1000000.);
+                            }
+                            if attached.is_some(){ui.small("Native layer keys remain editable in Timeline; use local Transform fields rather than the world manipulator for graph-owned Lights.");}
+                            else{ui.small("Connect Light or Light Collection to Composition Input to publish a real scene light.");}
+                            if old!=value{n.kind=lg::kind_code(value.source.kind).into();*light=value;}
+                        }
+                        lg::Settings::Collection=>{
+                            ui.strong("Light Collection");
+                            let mut slots=n.inputs.len();
+                            icons::property_row(ui,"Light sockets",|ui|{ui.add(icons::Number::new(&mut slots).range(4..=8));});
+                            if slots!=n.inputs.len(){
+                                if slots<n.inputs.len()&&n.inputs[slots..].iter().any(Option::is_some){self.status="Disconnect occupied Light sockets before reducing collection size".into();}
+                                else{n.inputs.resize(slots,None);}
+                            }
+                            ui.small("Connect individual Lights. Connect collection to Composition Input or Transform. Each source remains an independent native emitter.");
+                        }
+                        lg::Settings::Transform{transform}=>{
+                            ui.strong("Light Collection Transform");
+                            ui.small("Pivot is relative to composition center. Group rotation preserves each light's own properties and animation.");
+                            for (i,axis) in ["X","Y","Z"].into_iter().enumerate(){
+                                for (label,v) in [(format!("Pivot {axis}"),&mut transform.pivot[i]),(format!("Position {axis}"),&mut transform.translation[i]),(format!("Rotation {axis}"),&mut transform.rotation[i])]{
+                                    icons::property_row(ui,&label,|ui|{
+                                        let response=ui.add(icons::Number::new(v).range(-1000000. ..=1000000.));
+                                        #[cfg(test)]ui.ctx().data_mut(|d|d.insert_temp(egui::Id::new(("graph-light-transform-field-test",&provider_node,&label)),response.rect));
+                                        #[cfg(not(test))]let _=response;
+                                    });
+                                }
+                            }
+                            ui.small("Connect scalar Motion outputs to the Position / Rotation sockets for live group animation.");
+                        }
+                    }
+                }
+                if let Some(group)=&mut n.light_link{
+                    ui.strong("Light Linking");
+                    ui.small("Select scene lights and the objects receiving them. Unassigned objects receive all lights. Casters and indirect bounce are unchanged; environment and legacy key/fill are independent.");
+                    let old=group.composition.clone();
+                    egui::ComboBox::from_id_salt("light-link-composition").selected_text(doc.compositions.iter().find(|c|Some(&c.id)==group.composition.as_ref()).map_or("Choose Composition",|c|c.name.as_str())).show_ui(ui,|ui|{
+                        for c in &doc.compositions{ui.selectable_value(&mut group.composition,Some(c.id.clone()),&c.name);}
+                    });
+                    if old!=group.composition{group.lights.clear();group.receivers.clear();}
+                    if let Some(c)=doc.compositions.iter().find(|c|Some(&c.id)==group.composition.as_ref()){
+                        ui.separator();ui.strong("Lights");
+                        ui.small("None selected = no native scene-light illumination");
+                        for l in c.layers.iter().filter(|l|l.light.is_some()){
+                            let mut included=group.lights.contains(&l.id);
+                            if ui.push_id(("link-light",&l.id),|ui|ui.checkbox(&mut included,&l.name)).inner.changed(){
+                                if included{group.lights.push(l.id.clone());}else{group.lights.retain(|id|id!=&l.id);}
+                            }
+                        }
+                        ui.separator();ui.strong("Receivers");
+                        for l in c.layers.iter().filter(|l|aetherflow_headless::light_linking::eligible(doc,l)){
+                            let other=aetherflow_headless::light_linking::membership(doc,&l.id)
+                                .is_some_and(|m|m["workflowId"].as_str()!=Some(provider_workflow.as_str())||m["nodeId"].as_str()!=Some(provider_node.as_str()));
+                            let mut included=group.receivers.contains(&l.id);
+                            let r=ui.push_id(("link-receiver",&l.id),|ui|ui.add_enabled(!other,egui::Checkbox::new(&mut included,&l.name))).inner;
+                            if r.changed(){if included{group.receivers.push(l.id.clone());}else{group.receivers.retain(|id|id!=&l.id);}}
+                            if other{r.on_disabled_hover_text("Already assigned to another Light Linking group; remove it there first.");}
+                        }
+                    }
+                }
+                if let Some(spec)=&mut n.curve_profile{
+                    let id=egui::Id::new(("native-2d-profile",snap.session_id,&provider_workflow,&n.id));
+                    if let Some(e)=curve_profile_editor::show(ui,id,snap.revision,spec){self.status=e;}
+                }
+                if n.kind=="curve_guide" {
+                    ui.small("Curve3D output from the same editable guide item used by Primitives and MoGraph.");
+                    if let Some(source)=n.item.as_deref(){
+                        match aetherflow_headless::curve3d::profile_at(doc,source,self.time()){
+                            Ok(_)=>{ui.small("Profile · ready: live closed XY curve for Fill, Extrude, Bevel or Sweep Profile.");}
+                            Err(e)=>{ui.colored_label(egui::Color32::from_rgb(235,170,100),format!("Profile unavailable: {e}"));}
+                        }
+                    }else{ui.small("Profile unavailable until a closed local XY curve is bound.");}
+                    ui.small("Curve3D rail remains independent. A Profile connection preserves the same editable curve source, not a copy.");
+                    if n.item.is_none()&&ui.button("Create 3D Curve").clicked(){
+                        let base=composition_document_edit.as_ref().unwrap_or(doc);
+                        match aetherflow_headless::curve3d::create_guide_node(base,n){
+                            Ok((next,id))=>{composition_document_edit=Some(next);created_curve_layer=Some(id);rebound=Some(n.id.clone());}
+                            Err(e)=>self.status=e.to_string(),
+                        }
+                    }
+                    if let Some(id)=super::project_properties::guide_picker(ui,doc,n.item.as_deref()){
+                        match wf::bind(doc,n,&id){Ok(())=>rebound=Some(n.id.clone()),Err(e)=>self.status=e}
+                    }
+                    if let Some(id)=n.item.as_deref(){
+                        let base=composition_document_edit.as_ref().unwrap_or(doc);
+                        if let Ok(mut curves)=aetherflow_headless::curve3d::items(base){
+                            if let Some(mut curve)=curves.remove(id){
+                                if ui.push_id(id,|ui|super::mograph_spatial::curve_shape_controls(ui,&mut curve)).inner{
+                                    let mut next=base.clone();
+                                    match aetherflow_headless::curve3d::store(&mut next,id,curve).and_then(|_|next.validate()){
+                                        Ok(())=>composition_document_edit=Some(next),Err(e)=>self.status=e.to_string(),
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                let persisted_modifier=n.modeling.clone();
+                let base_modifier=ModifierValue::of(n);
+                let inspector_numeric=self.authoring.nodes.workflows.inspector_modifier_draft.as_ref()
+                    .filter(|d|d.current(snap.session_id,snap.revision,&inspector_workflow_snapshot.id,&n.id)).cloned();
+                if let Some(d)=&inspector_numeric{let _=d.value.set(n);}
+                ui.data_mut(|d|d.remove::<(egui::Id,bool,bool,bool)>(egui::Id::new("native-modeling-scalar-response")));
+                if let Some(settings)=&mut n.modeling{
+                    use aetherflow_headless::modeling_nodes::Settings::*;
+                    match settings{
+                        Guide=>{ui.small("Editable Curve3D project item · local knot coordinates");}
+                        WaterSurface{recipe}=>{
+                            ui.small("Native moving open water mesh with stable UVs and real analytic normals. Assign a clear transmissive Material (water IOR ≈ 1.333). Geometry only; physical caustics are separately qualified.");
+                            inspector_number_row(ui,"Width",icons::Number::new(&mut recipe.width).range(1. ..=10000.));
+                            inspector_number_row(ui,"Height",icons::Number::new(&mut recipe.height).range(1. ..=10000.));
+                            inspector_number_row(ui,"Columns",icons::Number::new(&mut recipe.columns).range(4..=44));
+                            inspector_number_row(ui,"Rows",icons::Number::new(&mut recipe.rows).range(4..=44));
+                            for (i,wave) in [&mut recipe.primary,&mut recipe.secondary].into_iter().enumerate(){ui.push_id(("water-wave",i),|ui|{
+                                ui.strong(if i==0{"Primary Wave"}else{"Secondary Wave"});
+                                inspector_number_row(ui,"Amplitude",icons::Number::new(&mut wave.amplitude).range(0. ..=1000.));
+                                inspector_number_row(ui,"Wavelength",icons::Number::new(&mut wave.wavelength).range(1. ..=100000.));
+                                inspector_number_row(ui,"Direction °",icons::Number::new(&mut wave.direction_degrees).range(-360. ..=360.));
+                                inspector_number_row(ui,"Speed (px/s)",icons::Number::new(&mut wave.speed).range(-2000. ..=2000.));
+                                inspector_number_row(ui,"Phase",icons::Number::new(&mut wave.phase).range(-100. ..=100.));
+                            });}
+                            if let Err(e)=recipe.validate(){ui.colored_label(egui::Color32::from_rgb(235,170,100),e);}
+                        }
+                        ProfileCollection{offsets}=>{
+                            ui.small("Connect 2–4 distinct closed profiles. A and B required; C and D optional. Offsets place the native local profile origins in one shared XY layout. Overlaps refuse, not a Boolean union.");
+                            for (i,xy) in offsets.iter_mut().enumerate(){
+                                ui.push_id(("collection-offset",i),|ui|{
+                                    ui.strong(["Profile A","Profile B","Profile C","Profile D"][i]);
+                                    inspector_number_row(ui,"Local X",icons::Number::new(&mut xy[0]).range(-10000. ..=10000.).speed(1.));
+                                    inspector_number_row(ui,"Local Y (up)",icons::Number::new(&mut xy[1]).range(-10000. ..=10000.).speed(1.));
+                                });
+                            }
+                        }
+                        Boolean{settings}=>{
+                            let connected=n.inputs.iter().skip(2).any(Option::is_some);
+                            super::project_properties::boolean_controls(ui,settings,connected,true);
+                            n.inputs.resize(2+settings.extra_transforms.len(),None);
+                        },
+                        Surface{form}=>super::project_properties::profile_solid_controls(ui,form),
+                        ProfileExtrude{depth,animation,side_tint}=>{
+                            ui.small("Closed Shape / Curve3D or Profile Collection · shared source modifiers");
+                            if let Ok(time)=Time::new(self.authoring.nodes.workflows.preview_frame.max(0),w.fps as i64){
+                                use aetherflow_headless::geometry::{Profile,Modifier};
+                                let mut p=Profile{shape:String::new(),modifiers:vec![Modifier::Extrude{depth:*depth,animation:animation.clone(),side_tint:*side_tint}]};
+                                if let Ok(mut value)=p.depth_at(time){
+                                    let change=inspector_number_row(ui,"Depth",icons::Number::new(&mut value).range(0.1..=1000.)).changed();
+                                    let key=ui.button("Set depth key").clicked();
+                                    if change||key{
+                                        if let Err(e)=p.edit_depth(time,value,key){self.status=e.to_string()}else{
+                                            let Modifier::Extrude{depth:v,animation:t,..}=p.modifiers.remove(0);*depth=v;*animation=t;
+                                        }
+                                    }
+                                }
+                            }
+                            ui.label("Side tint");icons::color_picker(ui,side_tint);
+                        }
+                        FaceSelection{faces}=>{
+                            if n.mode=="rootFaceRange"{
+                                ui.label("Native Cube root regions");
+                                let count=aetherflow_headless::geometry_material::face_selection_count(doc,&inspector_workflow_snapshot,&n.id);
+                                match &count{Ok(n)=>{ui.small(format!("Face count: {n} · inclusive integer range (0–5). Stable regions include certified descendants, not render triangles."));},
+                                    Err(e)=>{ui.colored_label(egui::Color32::from_rgb(235,170,100),format!("Face count unavailable: {e}"));}}
+                                let (a,b)=aetherflow_headless::geometry_material::face_range(faces).unwrap_or((0,0));
+                                let(mut start,mut end)=(a as i32,b as i32);
+                                icons::property_row(ui,"Start / In",|ui|{
+                                    let r=ui.add(egui::DragValue::new(&mut start).range(0..=5).speed(0.1));
+                                    #[cfg(test)] ui.ctx().data_mut(|d|d.insert_temp(egui::Id::new("select-faces-start-test"),r.rect));
+                                    if r.changed(){end=end.max(start);}
+                                });
+                                icons::property_row(ui,"End / Out",|ui|{
+                                    let r=ui.add(egui::DragValue::new(&mut end).range(start..=5).speed(0.1));
+                                    #[cfg(test)] ui.ctx().data_mut(|d|d.insert_temp(egui::Id::new("select-faces-end-test"),r.rect));
+                                });
+                                if let Ok(selected)=aetherflow_headless::geometry_material::range_faces(start as usize,end as usize){*faces=selected;}
+                                ui.small(format!("Selected {} · {}",faces.len(),faces.iter().map(|f|format!("{f:?}")).collect::<Vec<_>>().join(", ")));
+                                if ui.button("Use Profile Regions").clicked(){
+                                    *settings=ProfileRegions{regions:vec![aetherflow_headless::face_materials::ProfileRegion::Front]};
+                                    n.mode="profileRegionRange".into();n.name="Select Profile Regions".into();
+                                }
+                            }else{
+                                ui.label("Cube faces");
+                                ui.small("Legacy Face Selection node; existing connections remain editable.");
+                                for face in aetherflow_headless::quad_model::FACES{
+                                    let mut active=faces.contains(&face);
+                                    if ui.checkbox(&mut active,format!("{face:?}")).changed(){
+                                        if active{faces.push(face)}else if faces.len()>1{faces.retain(|f|*f!=face)}
+                                    }
+                                }
+                            }
+                        }
+                        ProfileRegions{regions}=>{
+                            use aetherflow_headless::geometry_material as gm;
+                            ui.label("Native closed Profile regions");
+                            let count=gm::face_selection_count(doc,&inspector_workflow_snapshot,&n.id);
+                            match &count{
+                                Ok(n)=>{ui.small(format!("Region count: {n} · Front cap (0), Back cap (1), Sides / bevel / chips (2). Stable semantic groups, not render triangle indices."));},
+                                Err(e)=>{ui.colored_label(egui::Color32::from_rgb(235,170,100),format!("Region count unavailable: {e}"));}
+                            }
+                            let (a,b)=gm::profile_range(regions).unwrap_or((0,0));
+                            let(mut start,mut end)=(a as i32,b as i32);
+                            icons::property_row(ui,"Start / In",|ui|{
+                                let r=ui.add(egui::DragValue::new(&mut start).range(0..=2).speed(0.1));
+                                #[cfg(test)] ui.ctx().data_mut(|d|d.insert_temp(egui::Id::new("select-profile-regions-start-test"),r.rect));
+                                if r.changed(){end=end.max(start);}
+                            });
+                            icons::property_row(ui,"End / Out",|ui|{
+                                let r=ui.add(egui::DragValue::new(&mut end).range(start..=2).speed(0.1));
+                                #[cfg(test)] ui.ctx().data_mut(|d|d.insert_temp(egui::Id::new("select-profile-regions-end-test"),r.rect));
+                                let _=r;
+                            });
+                            if let Ok(v)=gm::range_profile_regions(start as usize,end as usize){*regions=v;}
+                            ui.small(format!("Selected {} · {}",regions.len(),regions.iter().map(|r|r.label()).collect::<Vec<_>>().join(", ")));
+                            ui.small("Opaque scalar materials only. Side region includes bevel and chip faces; no arbitrary polygon index or independent fillet band.");
+                            if ui.button("Use Cube root regions").clicked(){
+                                *settings=FaceSelection{faces:vec![aetherflow_headless::quad_model::Face::Top]};
+                                n.mode="rootFaceRange".into();n.name="Select Faces".into();
+                            }
+                        }
+                        InsetFace{amount,faces}|ExtrudeFace{amount,faces}=>{
+                            let inset=n.kind=="inset_face";
+                            if inset{inspector_number_row(ui,"Inset fraction",icons::Number::new(amount).range(0.001..=0.9).speed(0.005));}
+                            else{inspector_number_row(ui,"Outward depth",icons::Number::new(amount).range(0.1..=1000.));}
+                            if ui.button(if inset{"Independent inset controls"}else{"Independent cap controls"}).clicked(){
+                                *settings=if inset{InsetCaps{amount:*amount,faces:faces.clone(),caps:vec![]}}else{ExtrudeCaps{amount:*amount,faces:faces.clone(),caps:vec![]}};
+                                return;
+                            }
+                            if let Some(faces)=faces{
+                                let connected=n.inputs.get(1).and_then(Option::as_ref).is_some();
+                                ui.label("Face Selection");
+                                if connected{ui.small("Connected Select Faces overrides these preserved built-in Cube faces. Disconnect to restore them.");}
+                                else if n.inputs.len()==1{
+                                    if ui.button("Expose Face Selection override").clicked(){n.inputs.push(None);}
+                                }else{ui.small("Optional Select Faces input overrides these built-in root faces when connected.");}
+                                ui.add_enabled_ui(!connected,|ui|{
+                                    for face in aetherflow_headless::quad_model::FACES{
+                                        let mut active=faces.contains(&face);
+                                        if ui.checkbox(&mut active,format!("{face:?}")).changed(){
+                                            if active{faces.push(face);}else if faces.len()>1{faces.retain(|f|*f!=face);}
+                                        }
+                                    }
+                                });
+                            }else{
+                                ui.small("Legacy Face Selection connection is preserved.");
+                                if ui.button("Use embedded Face Selection").clicked(){
+                                    match aetherflow_headless::modeling_nodes::convert_face_selection_to_embedded(&inspector_workflow_snapshot,&n.id){
+                                        Ok(f)=>{*faces=Some(f);n.inputs.truncate(1);n.inputs.push(None);}
+                                        Err(e)=>self.status=e,
+                                    }
+                                }
+                            }
+                        }
+                        ExtrudeCaps{amount,faces,caps}=>{
+                            inspector_number_row(ui,"Default distance",icons::Number::new(amount).range(0.1..=1000.));
+                            let connected=n.inputs.get(1).and_then(Option::as_ref).is_some();
+                            if connected{ui.weak("Connected Select Faces controls enabled cap IDs. Disconnect to restore saved checkboxes.");}
+                            else if n.inputs.len()==1{if ui.button("Expose Face Selection override").clicked(){n.inputs.push(None);}}
+                            if let Some(faces)=faces{
+                                ui.add_enabled_ui(!connected,|ui|for face in aetherflow_headless::quad_model::FACES{
+                                    let mut active=faces.contains(&face);
+                                    if ui.checkbox(&mut active,format!("{face:?}")).changed(){if active{faces.push(face)}else if faces.len()>1{faces.retain(|v|*v!=face)}}
+                                });
+                            }
+                            let eligible=if connected{inspector_workflow_snapshot.nodes.iter().find(|v|v.id==n.id).and_then(|v|aetherflow_headless::modeling_nodes::active_extrusion_faces(&inspector_workflow_snapshot,v).ok()).unwrap_or_default()}else{faces.clone().unwrap_or_default()};
+                            let key=egui::Id::new(("active-native-cap",&inspector_workflow_snapshot.id,&n.id));
+                            let mut selected=ui.data(|d|d.get_temp::<aetherflow_headless::quad_model::Face>(key)).filter(|f|eligible.contains(f)).or_else(||eligible.first().copied());
+                            ui.small("Active enabled face · one manipulator");
+                            for face in &eligible{if ui.selectable_label(selected==Some(*face),format!("{face:?}")).clicked(){selected=Some(*face);}}
+                            if let Some(face)=selected{
+                                ui.data_mut(|d|d.insert_temp(key,face));
+                                let mut value=caps.iter().find(|c|c.face==face).cloned().unwrap_or_else(||aetherflow_headless::quad_model::CapTransform::identity(face,*amount));
+                                let old=value.clone();
+                                inspector_number_row(ui,"Distance",icons::Number::new(&mut value.distance).range(0.1..=1000.));
+                                inspector_number_row(ui,"Cap scale",icons::Number::new(&mut value.scale).range(0.05..=aetherflow_headless::quad_model::CAP_SCALE_MAX).speed(0.01));
+                                inspector_number_row(ui,"Cap roll",icons::Number::new(&mut value.roll).range(-45.0..=45.));
+                                if value!=old{match value.validate(){Ok(())=>{if let Some(old)=caps.iter_mut().find(|c|c.face==face){*old=value;}else{caps.push(value);}},Err(e)=>self.status=e.to_string()}}
+                            }else{ui.data_mut(|d|d.remove::<aetherflow_headless::quad_model::Face>(key));}
+                            ui.small("Uniform cap scale 5–400% and normal-axis roll. Expanded caps must pass native collision/topology checks; reduce scale, roll or adjust depth if refused.");
+                        },
+                        InsetCaps{amount,faces,caps}=>{
+                            inspector_number_row(ui,"Default inset fraction",icons::Number::new(amount).range(0.001..=0.9).speed(0.005));
+                            let connected=n.inputs.get(1).and_then(Option::as_ref).is_some();
+                            if connected{ui.weak("Connected Select Faces controls enabled cap IDs. Disconnect to restore saved checkboxes.");}
+                            else if n.inputs.len()==1{if ui.button("Expose Face Selection override").clicked(){n.inputs.push(None);}}
+                            if let Some(faces)=faces{
+                                ui.add_enabled_ui(!connected,|ui|for face in aetherflow_headless::quad_model::FACES{
+                                    let mut active=faces.contains(&face);
+                                    if ui.checkbox(&mut active,format!("{face:?}")).changed(){if active{faces.push(face)}else if faces.len()>1{faces.retain(|v|*v!=face)}}
+                                });
+                            }
+                            let eligible=if connected{inspector_workflow_snapshot.nodes.iter().find(|v|v.id==n.id).and_then(|v|aetherflow_headless::modeling_nodes::active_extrusion_faces(&inspector_workflow_snapshot,v).ok()).unwrap_or_default()}else{faces.clone().unwrap_or_default()};
+                            let key=egui::Id::new(("active-native-cap",&inspector_workflow_snapshot.id,&n.id));
+                            let mut selected=ui.data(|d|d.get_temp::<aetherflow_headless::quad_model::Face>(key)).filter(|f|eligible.contains(f)).or_else(||eligible.first().copied());
+                            ui.small("Active enabled face · one manipulator");
+                            for face in &eligible{if ui.selectable_label(selected==Some(*face),format!("{face:?}")).clicked(){selected=Some(*face);}}
+                            if let Some(face)=selected{
+                                ui.data_mut(|d|d.insert_temp(key,face));
+                                let mut value=caps.iter().find(|c|c.face==face).cloned().unwrap_or_else(||aetherflow_headless::quad_model::CapInset{face,amount:*amount});
+                                let old=value.clone();
+                                inspector_number_row(ui,"Inset fraction",icons::Number::new(&mut value.amount).range(0.001..=0.9).speed(0.005));
+                                if value!=old{match value.validate(){Ok(())=>{if let Some(old)=caps.iter_mut().find(|c|c.face==face){*old=value;}else{caps.push(value);}},Err(e)=>self.status=e.to_string()}}
+                            }else{ui.data_mut(|d|d.remove::<aetherflow_headless::quad_model::Face>(key));}
+                            ui.small("In-plane inset fraction only · existing cap outline stays outside the smaller native cap.");
+                        },
+                        Deform{step}=>super::project_properties::deformation_controls(ui,step),
+                        FractalDeform{settings}=>super::project_properties::fractal_deform_controls(ui,settings),
+                        TextureDisplace{settings}=>super::project_properties::texture_displace_controls(ui,settings),
+                        StoneModifier{step}=>{
+                            if let aetherflow_headless::stone_modifiers::Step::EdgeBevel{width,segments,bypass,..}=step{
+                                let connected=n.inputs.get(1).and_then(Option::as_ref).is_some();
+                                super::project_properties::edge_bevel_values(ui,width,segments,connected);
+                                let cut_lip=n.inputs.first().and_then(Option::as_ref).and_then(|l|inspector_workflow_snapshot.nodes.iter().find(|v|v.id==l.node)).is_some_and(|v|matches!(&v.modeling,Some(Boolean{settings}) if settings.rectilinear));
+                                if cut_lip{
+                                    ui.small("Recessed cut lips only · actual rounded cross-section, Resolution 1–5. Width cannot merge or collapse glyph contours; invalid width is refused, never clamped.");
+                                }
+                                let mut custom=n.mode=="customBevelProfile";
+                                let toggle=ui.checkbox(&mut custom,"Custom Profile").on_hover_text(
+                                    "Connect a valid Bevel cross-section from a 2D Curve Profile or an open monotone outward/inward static local-XY 3D Curve. Connecting raises Resolution to 2 when needed (range 2–5). Disconnect restores the built-in bevel and retains Resolution.");
+                                if toggle.changed(){
+                                    n.mode=if custom{"customBevelProfile"}else{"normal"}.into();
+                                    n.inputs.resize(if custom{2}else{1},None);
+                                }
+                                if custom{
+                                    let diagnostic=egui::Id::new(("bevel-profile-wire-error",snap.session_id,snap.revision,&inspector_workflow_snapshot.id,&n.id));
+                                    if let Some(error)=ui.data(|d|d.get_temp::<String>(diagnostic)){
+                                        ui.colored_label(Color32::from_rgb(235,170,100),format!("Profile invalid: {error}"));
+                                    }else if connected{
+                                        ui.small("Profile connected");
+                                    }else{
+                                        ui.small("Connect Profile").on_hover_text("No custom cable yet; built-in bevel is active.");
+                                    }
+                                }
+                                ui.push_id(("edge-bevel", &n.id),|ui|super::project_properties::edge_bevel_options(ui,bypass));
+                            }else{
+                                super::project_properties::stone_modifier_controls(ui,step);
+                            }
+                        },
+                        Remesh{resolution}=>{
+                            inspector_number_row(ui,"Resolution",icons::Number::new(resolution).range(8..=40));
+                            ui.small("Voxel signed-distance rebuild · cells on longest local axis. Rebuilds normals and box UVs; source UVs and face IDs are not retained. Closed connected mesh only; thin details may round or refuse. 65,536 triangle maximum.");
+                        }
+                        SmoothSubdivision{levels,smoothing,crease}=>{
+                            inspector_number_row(ui,"Levels",icons::Number::new(levels).range(1..=6));
+                            inspector_number_row(ui,"Smoothing",icons::Number::new(smoothing).range(0.0..=1.).speed(0.01));
+                            inspector_number_row(ui,"Crease",icons::Number::new(crease).range(0.0..=1.).speed(0.01));
+                            ui.small("Last operation · 65,536 triangle maximum");
+                        }
+                    }
+                }
+                if let Some((field,changed,dragged,_stopped))=ui.data(|d|d.get_temp::<(egui::Id,bool,bool,bool)>(egui::Id::new("native-modeling-scalar-response"))){
+                    let next=ModifierValue::of(n);
+                    if let (Some(base),Some(value))=(base_modifier,next){
+                        let existing=inspector_numeric.as_ref().is_some_and(|d|d.field==field);
+                        if existing||changed&&dragged{
+                            let restored=n.modeling.clone();n.modeling=persisted_modifier.clone();
+                            let mut test=n.clone();let isolated=value.set(&mut test).is_ok()&&test.modeling==restored;
+                            if isolated{
+                                if !existing{self.authoring.nodes.workflows.canvas_state.geometry_inspection.modifier_draft.cancel();}
+                                self.authoring.nodes.workflows.inspector_modifier_draft=Some(InspectorModifierDraft{
+                                    session:snap.session_id,revision:snap.revision,workflow:inspector_workflow_snapshot.id.clone(),node:n.id.clone(),field,
+                                    base:inspector_numeric.as_ref().map_or(base,|d|d.base),value,
+                                });
+                                ui.ctx().request_repaint();
+                            }else{n.modeling=restored;self.authoring.nodes.workflows.inspector_modifier_draft=None;}
+                        }
+                    }
+                }
+                if let Some(spec)=&mut n.primitive_source{
+                    use aetherflow_headless::primitive_workflow::Kind;
+                    ui.strong("3D Primitive");
+                    let previous=spec.kind;
+                    let kind_selector=egui::ComboBox::from_id_salt(("native-primitive-kind",&n.id)).selected_text(spec.kind.name()).width((ui.available_width()-24.).max(30.)).show_ui(ui,|ui|{
+                        for kind in [Kind::Cube,Kind::Sphere,Kind::Cylinder]{
+                            let r=ui.selectable_value(&mut spec.kind,kind,kind.name());
+                            #[cfg(test)] ui.ctx().data_mut(|d|d.insert_temp(egui::Id::new(("native-primitive-kind-test",kind.name())),r.rect));
+                        }
+                    });
+                    #[cfg(test)] ui.ctx().data_mut(|d|d.insert_temp(egui::Id::new("native-primitive-kind-selector-test"),kind_selector.response.rect));
+                    let _=kind_selector;
+                    if spec.kind!=previous&&spec.kind==Kind::Cube{spec.segments=32;}
+                    if spec.kind!=previous{n.item_name=format!("3D {}",spec.kind.name());}
+                    ui.weak("Local dimensions · scene pixels");
+                    for (axis,label) in ["Width","Height","Depth"].into_iter().enumerate(){inspector_number_row(ui,label,icons::Number::new(&mut spec.dimensions[axis]).range(1.0..=10000.).speed(1.));}
+                    if spec.kind!=Kind::Cube{inspector_number_row(ui,"Segments",icons::Number::new(&mut spec.segments).range(8..=64));}
+                    icons::property_row(ui,"Source color",|ui|{icons::color_picker(ui,&mut spec.color);});
+                    ui.small("Native editable mesh · Geometry and rendered Layer outputs. The node owns one reusable source item.");
+                }
+                if aetherflow_headless::mograph_collections::collection(n){
+                    ui.strong(match n.kind.as_str(){"object_collection"=>"Object Collection","geometry_collection"=>"Geometry Collection",_=>"Material Collection"});
+                    let old=n.inputs.len();let mut slots=old;
+                    icons::property_row(ui,"Sockets",|ui|{
+                        let combo=egui::ComboBox::from_id_salt(("collection-sockets",&n.id)).selected_text(old.to_string()).show_ui(ui,|ui|{
+                            for count in 4..=8{
+                                let enabled=count>=old||!n.inputs[count..].iter().any(Option::is_some);
+                                let row=ui.add_enabled(enabled,egui::Button::selectable(slots==count,count.to_string()))
+                                    .on_disabled_hover_text("Disconnect occupied trailing sockets before reducing size");
+                                #[cfg(test)]ui.data_mut(|d|d.insert_temp(egui::Id::new(("collection-socket-count-test",count)),(row.rect,row.enabled())));
+                                if row.clicked(){slots=count;ui.close();}
+                            }
+                        });
+                        #[cfg(test)]ui.data_mut(|d|d.insert_temp(egui::Id::new("collection-socket-combo-test"),combo.response.rect));
+                        #[cfg(not(test))]let _=combo;
+                    });
+                    if slots!=old{if let Err(e)=aetherflow_headless::mograph_collections::resize(n,slots){self.status=e;}}
+                    ui.small("Slots are ordered top to bottom. Empty sockets do not participate.");
+                }
+                if let Some(group)=n.collection_spatial_transform.as_mut(){
+                    let spatial=n.kind==aetherflow_headless::mograph_collection_transform::THREE;
+                    ui.strong("Collection Transform · local pivot");
+                    for i in 0..if spatial{3}else{2}{
+                        inspector_number_row(ui,["Pivot X","Pivot Y","Pivot Z"][i],icons::Number::new(&mut group.rigid.pivot[i]).range(-1e6..=1e6));
+                        inspector_number_row(ui,["Position X","Position Y","Position Z"][i],icons::Number::new(&mut group.rigid.translation[i]).range(-1e6..=1e6));
+                        inspector_number_row(ui,["Scale X","Scale Y","Scale Z"][i],icons::Number::new(&mut group.scale[i]).range(0.000001..=1000.).speed(0.005));
+                    }
+                    for i in if spatial{0..3}else{2..3}{
+                        inspector_number_row(ui,["Rotation X","Rotation Y","Rotation Z"][i],icons::Number::new(&mut group.rigid.rotation[i]).range(-1e6..=1e6));
+                    }
+                    ui.small("Transforms each chosen source before its native Instance placement; Motion sockets animate group settings without changing membership.");
+                }
+                if n.primitive_source.is_none()&&matches!(n.kind.as_str(), "object" | "composition" | "text_input" | "resource_ref") {
+                    let direct_instance=aetherflow_headless::mograph_instance_2d::is_instance(n);
+                    if direct_instance{
+                        let mut spatial=!aetherflow_headless::mograph_instance_2d::is_node(n);
+                        ui.strong(if spatial{"Instance · native 3D placements"}else{"Instance · native 2D placements"});
+                        if n.object_layer.is_none()&&n.inputs.iter().all(Option::is_none){
+                            let before=spatial;
+                            ui.horizontal(|ui|{ui.selectable_value(&mut spatial,false,"2D");ui.selectable_value(&mut spatial,true,"3D");});
+                            if spatial!=before{if let Err(e)=aetherflow_headless::mograph_instance_2d::set_domain(n,spatial){self.status=e;}}
+                        }
+                        let mut collections=n.collection_seeds.is_some();
+                        if ui.checkbox(&mut collections,"Collections").changed(){
+                            if let Err(e)=aetherflow_headless::mograph_collections::expose(n,collections){self.status=e;}
+                        }
+                        if let Some(seeds)=n.collection_seeds.as_mut(){
+                            use aetherflow_headless::mograph_collections::Selection;
+                            for (i,(label,mode,seed)) in [(if spatial{"Geometry assignment"}else{"Object assignment"},&mut seeds.geometry_selection,&mut seeds.geometry),("Material assignment",&mut seeds.material_selection,&mut seeds.material)].into_iter().enumerate(){
+                                if !spatial&&i==1{continue;}
+                                egui::ComboBox::from_id_salt(("collection-assignment",label)).selected_text(match mode{Selection::Sequential=>"Sequential",Selection::Random=>"Random"}).show_ui(ui,|ui|{
+                                    ui.selectable_value(mode,Selection::Sequential,"Sequential");
+                                    ui.selectable_value(mode,Selection::Random,"Random");
+                                });
+                                if *mode==Selection::Random{inspector_number_row(ui,label,icons::Number::new(seed).range(0..=1_000_000));}
+                            }
+                            ui.small(if spatial{"Geometry or first Collection entry anchors placement. Geometry Collection accepts native Object Layers or supported Cube modifier outputs; Material Collection supports opaque scalar/UV/triplanar."}else{"Layer or first Object Collection entry anchors placement once. Object Collection chooses native 2D artwork."});
+                        }
+                        if n.object_layer.is_none(){ui.weak(if spatial{"Connect Geometry from a native 3D Object Layer, directly or through a supported modeling chain. This creates one actual native controller in the current composition."}else{"Connect Layer from a native 2D Object Layer. This creates one native controller in the current composition."});}
+                        else{
+                            ui.small(if spatial{"Geometry is the instanced source. Disconnect restores the original mesh/material. Connect independent native 3D Primitive Geometry or Object Layer Geometry to Target Geometry for Surface placement; disconnect that target wire to edit the last native target manually."}else{"Layer is the native 2D source; use the existing placement, transform, field and randomize controls."});
+                            if let Some((whole,faces))=n.object_layer.as_ref().and_then(|id|aetherflow_headless::geometry_material::instance_material_ids(doc,id)){
+                                ui.strong("Material from Geometry wire");
+                                if let Some(id)=whole{if let Some(m)=aetherflow_headless::text3d::materials::get(doc,&id){ui.label(m.name);}}
+                                if !faces.is_empty(){ui.small(format!("{} selected Cube root regions · base on new bevel strips",faces.len()));}
+                            }
+                        }
+                    }
                     let composition_input = n.kind == "composition";
                     let text_input = n.kind == "text_input";
-                    let item_label=if n.item.is_some(){n.item_name.as_str()}else{"Choose Project item…"};
+                    let layer_mode=n.mode=="objectLayer";
+                    let project_source=n.mode=="projectSource";
+                    let item_label=if n.item.is_some(){n.item_name.as_str()}else if n.mode=="objectLayer"||composition_input{"Choose composition…"}else{"Choose Project item…"};
                     let item_label=inspector_fit_label(item_label,ui.available_width());
-                    egui::ComboBox::from_id_salt("object-input").width((ui.available_width()-24.).max(30.)).selected_text(item_label).show_ui(ui,|ui|{
+                    if !direct_instance{let picker=egui::ComboBox::from_id_salt("object-input").width((ui.available_width()-24.).max(30.)).selected_text(item_label).show_ui(ui,|ui|{
                         let items = doc.assets.iter()
-                            .filter(|item| !composition_input && (!text_input || item.kind == "text"))
+                            .filter(|item| !composition_input && !layer_mode && (!text_input || item.kind == "text"))
                             .map(|item| (&item.id, &item.name))
-                            .chain(doc.compositions.iter().filter(|_| !text_input).map(|comp| (&comp.id, &comp.name)));
+                            .chain(doc.compositions.iter().filter(|_| !text_input&&!project_source).map(|comp| (&comp.id, &comp.name)));
                         for (id, name) in items {
-                            if ui.selectable_label(n.item.as_ref() == Some(id), name).clicked() {
+                            let option=ui.selectable_label(n.item.as_ref() == Some(id), name);
+                            #[cfg(test)]if composition_input{ui.ctx().data_mut(|d|d.insert_temp(egui::Id::new(("live-texture-comp-option",n.id.as_str(),id.as_str())),option.rect));}
+                            if option.clicked() {
                                 match wf::bind(doc, n, id) {
                                     Ok(()) => rebound = Some(n.id.clone()),
                                     Err(error) => self.status = error,
@@ -2995,25 +4685,34 @@ impl Studio {
                             }
                         }
                     });
-                    if n.kind == "object" {
+                    #[cfg(test)]if composition_input{ui.ctx().data_mut(|d|d.insert_temp(egui::Id::new(("live-texture-comp-picker",n.id.as_str())),picker.response.rect));}
+                    #[cfg(not(test))]let _=picker;
+                    if composition_input&&n.inputs.iter().all(Option::is_none)&&n.timeline_inputs.is_empty(){ui.weak("Live texture: connect Layer to Material or Texture Maps. Edit the original composition in Project; no baked image is created.");}
+                    }
+                    if n.kind=="object" && n.item_kind=="mesh" {
+                        if let Some(id)=&n.item{self.primitive_item_controls(ui,id);}
+                    }
+                    if matches!(n.kind.as_str(), "object" | "resource_ref") {
                         if let Some(comp) = doc.compositions.iter().find(|comp| Some(&comp.id) == n.item.as_ref()) {
-                            let selected = n.object_layer.as_ref().map_or("Entire composition", |id| {
+                            let selected = n.object_layer.as_ref().map_or(if n.mode=="objectLayer"{"Choose layer…"}else{"Entire composition"}, |id| {
                                 comp.layers.iter().find(|layer| &layer.id == id)
                                     .map_or("Missing layer", |layer| layer.name.as_str())
                             });
-                            egui::ComboBox::from_id_salt(("object-source-layer", &n.id))
+                            if !direct_instance{egui::ComboBox::from_id_salt(("object-source-layer", &n.id))
                                 .selected_text(inspector_fit_label(selected, ui.available_width()))
                                 .width((ui.available_width() - 24.).max(30.))
                                 .show_ui(ui, |ui| {
-                                    ui.selectable_value(&mut n.object_layer, None, "Entire composition");
+                                    if n.mode!="objectLayer" && ui.selectable_label(n.object_layer.is_none(),"Entire composition").clicked(){
+                                        if n.kind=="object"{if let Err(e)=wf::bind_object_layer(doc,n,None){self.status=e;}}else{n.object_layer=None;}
+                                    }
                                     for id in comp.layer_order.iter().rev() {
                                         if let Some(layer) = comp.layers.iter().find(|layer| &layer.id == id) {
-                                            let supported = wf::object_layer_supported(doc, layer);
+                                            let supported = n.kind == "resource_ref" || n.mode=="objectLayer" || wf::object_layer_supported(doc, layer);
                                             let response = ui.add_enabled(supported, egui::Button::selectable(
                                                 n.object_layer.as_ref() == Some(id), &layer.name,
                                             ));
                                             if response.clicked() {
-                                                n.object_layer = Some(id.clone());
+                                                if n.kind=="object"{if let Err(e)=wf::bind_object_layer(doc,n,Some(id)){self.status=e;}}else{n.object_layer=Some(id.clone());}
                                             }
                                             if !supported {
                                                 response.on_disabled_hover_text("This layer requires its source composition");
@@ -3021,9 +4720,72 @@ impl Studio {
                                         }
                                     }
                                 });
+                            }else{ui.label(format!("Controller: {selected}"));}
+                            if n.kind=="object"&&n.object_layer.is_some(){
+                                if n.object_mesh_instances{
+                                    ui.small("Geometry drives this native 3D MoGraph controller. Connect Geometry from its original mesh layer or the same graph-owned 3D Primitive asset through Cube Inset/Extrude with embedded faces, convex Edge Bevel, Smooth Subdivision and terminal Twist/Bend; disconnect to restore the original. Source layer, keys and other controllers stay unchanged.");
+                                }
+                                if n.object_instances {
+                                    ui.small("Native MoGraph Instances · live linked to this controller; no copied source keys");
+                                    if let Some(controller)=comp.layers.iter().find(|l|Some(&l.id)==n.object_layer.as_ref()){
+                                        if direct_instance&&n.object_mesh_instances {
+                                            let placements=controller.modifiers.iter().filter(|m|matches!(m.kind.as_str(),"array"|"grid"|"surface"|"path")).collect::<Vec<_>>();
+                                            if !placements.is_empty()||n.target_geometry_stage.is_some(){
+                                                let label=n.target_geometry_stage.as_ref().map_or("Expose Target Geometry input".to_owned(),|id|format!("Target Geometry · {id}"));
+                                                ui.menu_button(label,|ui|{
+                                                    if ui.button("No Target Geometry socket").clicked(){if let Err(e)=aetherflow_headless::mograph_instance_source::set_target_stage(doc,n,None){self.status=e;}ui.close();}
+                                                    for m in placements{if ui.selectable_label(n.target_geometry_stage.as_ref()==Some(&m.id),format!("Placement · {}",m.id)).clicked(){if let Err(e)=aetherflow_headless::mograph_instance_source::set_target_stage(doc,n,Some(&m.id)){self.status=e;}ui.close();}}
+                                                });
+                                            }
+                                        }
+                                        if n.object_mesh_instances{
+                                            let eligible=controller.modifiers.iter().filter(|m|aetherflow_headless::mograph_graph_density::stage_eligible(m)).collect::<Vec<_>>();
+                                            let label=n.density_target.as_ref().map_or("Expose Density Image input".to_owned(),|id|format!("Density input · {id}"));
+                                            if !eligible.is_empty()||n.density_target.is_some(){
+                                                ui.menu_button(label,|ui|{
+                                                    if ui.button("No Density socket").clicked(){if let Err(e)=aetherflow_headless::mograph_graph_density::set_target(doc,n,None){self.status=e;}ui.close();}
+                                                    for m in eligible{
+                                                        if ui.selectable_label(n.density_target.as_ref()==Some(&m.id),format!("Surface · {}",m.id)).clicked(){if let Err(e)=aetherflow_headless::mograph_graph_density::set_target(doc,n,Some(&m.id)){self.status=e;}ui.close();}
+                                                    }
+                                                });
+                                                ui.weak("Connect stock Voronoi or Turbulence Noise Image to Density. Live native UV, no baked file.");
+                                            }
+                                        }
+                                        if comp.id==doc.composition().id {
+                                            let fields=controller.modifiers.iter().filter(|m|matches!(m.node,Some(aetherflow_headless::mograph::Node::Field(_)))).collect::<Vec<_>>();
+                                            if !fields.is_empty(){
+                                                ui.menu_button("Viewport Field handles",|ui|{
+                                                    for m in fields{
+                                                        let label=match m.node{Some(aetherflow_headless::mograph::Node::Field(kind))=>format!("{kind:?} Field · {}",m.id),_=>continue};
+                                                        if ui.button(label).clicked(){
+                                                            self.select_normal_workflow_field(&inspector_workflow_snapshot.id,&n.id,&controller.id,&m.id);
+                                                            ui.close();
+                                                        }
+                                                    }
+                                                });
+                                            }
+                                            let before=self.session.revision();
+                                            self.modifier_controls_in_properties_card(ui,controller);
+                                            if self.session.revision()!=before{native_mograph_committed=true;return;}
+                                        }
+                                    }
+                                }
+                                if n.motion_target_3d.is_none(){
+                                    if ui.button("Expose property inputs").clicked(){
+                                        let target=n.object_layer.clone();if let Err(e)=wf::bind_object_layer(doc,n,target.as_deref()){self.status=e;}
+                                    }
+                                }else if !direct_instance{ui.small("Motion sockets drive this exact timeline layer. Disconnect to restore authored motion. Mask sockets will use a future typed mask stack.");}
+                                if n.object_geometry{
+                                    ui.small("Geometry is the actual local mesh before graph modeling. Smooth Subdivision or Edge Bevel requires a native Cube. Disconnect incompatible Geometry links before changing layer type. Layer and Motion stay independent.");
+                                }else if n.object_layer.as_ref().is_some_and(|id|aetherflow_headless::modeling_nodes::can_bind_object_geometry(doc,n,id)){
+                                    if ui.button("Expose Geometry output").clicked(){
+                                        let target=n.object_layer.clone();if let Err(e)=wf::bind_object_layer(doc,n,target.as_deref()){self.status=e;}
+                                    }
+                                }
+                            }
                         }
                     }
-                    if n.kind != "composition" {
+                    if !matches!(n.kind.as_str(), "composition" | "resource_ref") {
                         let text_id = if let Some(layer_id) = &n.object_layer {
                             doc.compositions.iter().find(|comp| Some(&comp.id) == n.item.as_ref())
                                 .and_then(|comp| comp.layers.iter().find(|layer| &layer.id == layer_id))
@@ -3063,11 +4825,12 @@ impl Studio {
                         let mut edited_document = composition_document_edit
                             .take()
                             .unwrap_or_else(|| doc.clone());
-                        if super::project_properties::composition_properties(
-                            ui,
-                            &mut edited_document,
-                            composition_id,
-                        ) {
+                        let old_layout=self.ux.prefs.composition_render_settings;
+                        let changed=super::project_properties::composition_properties(
+                            ui,&mut edited_document,composition_id,self.session.session_id(),&mut self.ux.prefs.composition_render_settings,&mut self.ux.project_settings,
+                        );
+                        if self.ux.prefs.composition_render_settings!=old_layout{self.save_preferences();}
+                        if changed {
                             if let Some(composition) = edited_document
                                 .compositions
                                 .iter()
@@ -3082,7 +4845,7 @@ impl Studio {
                     ui.small(format!("Outputs: {}",wf::outputs(n).join(", ")));
                     if n.kind=="composition" {
                         let mut layers=n.timeline_inputs.len();icons::property_row(ui,"Timeline Layers",|ui|{if ui.add(icons::Number::new(&mut layers).range(1..=8)).changed(){n.timeline_inputs.resize(layers,None);}});
-                        ui.small("Connect Image or Layer outputs. Drag rows to reorder, or drag an occupied socket away to disconnect.");
+                        ui.small("Connect Image, Layer, 3D Primitive Geometry, Light, Light Collection, or native Object/Geometry Collection. Collections retain existing layer identities; disconnecting leaves spatial members. Drag rows to reorder, or drag an occupied socket away to disconnect.");
                         for (slot, link) in n.timeline_inputs.iter().enumerate() {
                             if link.is_some() {
                                 ui.horizontal(|ui| {
@@ -3106,7 +4869,11 @@ impl Studio {
                                             .filter(|bridge| {
                                                 bridge.target_composition == bound.id
                                             })
-                                            .map(|bridge| bridge.layer_id)
+                                             .flat_map(|bridge| {
+                                                if !bridge.native_spatial_members.is_empty(){bridge.native_spatial_members.into_iter().map(|m|m.layer).collect()}
+                                                else if !bridge.native_lights.is_empty(){bridge.native_lights.into_iter().map(|m|m.layer).collect()}
+                                                else{vec![bridge.layer_id]}
+                                            })
                                             .collect()
                                     })
                                     .unwrap_or_default();
@@ -3169,16 +4936,85 @@ impl Studio {
                         if ui.button("Publish / Update captions").clicked(){publish_captions=Some(n.id.clone());}
                     }
                 }
+                if self.agent_node_controls(ui, &inspector_workflow_snapshot.id, n) { run_agent=Some(n.id.clone()); }
                 if self.generation_controls(ui, doc, n) { generate=Some(n.id.clone()); }
                 if let Some(material)=&mut n.material {
-                    icons::property_row(ui,"Base color",|ui|{icons::color_picker(ui,&mut material.color);});
-                    for (name,value,max) in [("Roughness",&mut material.roughness,1.),("Metallic",&mut material.metallic,1.),("Emission",&mut material.emission,8.)] {icons::property_row(ui,name,|ui|{ui.add(icons::Number::new(value).range(0. ..=max).speed(0.01));});}
-                    icons::property_row(ui,"Displacement",|ui|{ui.add(icons::Number::new(&mut material.maps.displacement).range(-100. ..=100.).speed(0.01));});
+                    let shared_shader=n.kind=="mesh_material"&&n.inputs.get(6).and_then(Option::as_ref).is_some();
+                    let connected_maps=if n.kind=="material"{n.inputs.iter().any(Option::is_some)}else{[1,2,3,4,5,7].into_iter().any(|i|n.inputs.get(i).and_then(Option::as_ref).is_some())};
+                    let advanced=doc.composition().render_engine.engine.supports(aetherflow_headless::scene_render_settings::Capability::Transmission);
+                    if shared_shader{ui.small("Shader values driven by connected Material. Select that Material to edit its native surface.");}
+                    else{
+                        if n.kind=="material"&&material.model!=aetherflow_headless::lighting::Model::Holdout {
+                            super::shader_panel::material_graph_height_fields(ui,material,n.inputs.get(5).is_some_and(Option::is_some));
+                    if n.kind=="material" {
+                        let mut enabled=material.maps.bump.is_some_and(|b|b.enabled);
+                        let r=ui.checkbox(&mut enabled,"Shader Bump from Height");
+                        #[cfg(test)]ui.data_mut(|d|d.insert_temp(egui::Id::new("workflow-shader-bump-test"),r.rect));
+                        if r.changed(){material.maps.bump.get_or_insert_with(Default::default).enabled=enabled;}
+                        if let Some(b)=material.maps.bump.as_mut().filter(|b|b.enabled){
+                            icons::property_row(ui,"Bump strength",|ui|{ui.add(icons::Number::new(&mut b.strength).range(0. ..=1.).speed(0.01));});
+                            icons::property_row(ui,"Bump distance (scene units)",|ui|{ui.add(icons::Number::new(&mut b.distance).range(0. ..=100.).speed(0.01));});
+                            icons::property_row(ui,"Bump filter width (texels)",|ui|{ui.add(icons::Number::new(&mut b.filter_width).range(0.1 ..=8.).speed(0.01));});
+                            ui.checkbox(&mut b.invert,"Invert bump");
+                            ui.small("Live Height gradients perturb the existing Normal, without changing geometry. Opaque native UV or Triplanar mesh; direct source-free stock Fractal Noise Height Image. Triplanar needs an opaque RGB still Base Color. Combined Closed Surface Normal Height on one native Cube uses only the unresolved Height gradient.");
+                            if n.inputs.get(5).is_none_or(Option::is_none)&&!material.maps.has_height_source(){ui.weak("Height disconnected: Bump is inactive; saved settings are retained.");}
+                        }
+                    }
+                        }
+                        super::shader_panel::workflow_surface_fields(ui,material,n.kind!="material"||connected_maps,advanced,connected_maps);
+                    }
+                    if material.model!=aetherflow_headless::lighting::Model::Holdout {
+                    if n.kind=="material" {
+                        if n.inputs.get(6..8).is_some_and(|ports|ports.iter().any(Option::is_some)){ui.small("Subsurface Strength image multiplies the scalar amount; Tint image multiplies scatter color, not Base Color. Bilinear opaque PBR only.");}
+                        let mut tri=material.mapping.triplanar();
+                        let only_height=n.inputs.get(5).is_some_and(Option::is_some)&&n.inputs.iter().enumerate().all(|(i,p)|i==5||p.is_none());
+                        let can_project=(n.inputs.first().is_some_and(Option::is_some)||only_height)&&material.enabled&&material.model==aetherflow_headless::lighting::Model::MetallicRoughness
+                            &&material.transmission==0.&&material.emission==0.&&material.object_field.is_none()
+                            &&material.filter.is_default()&&material.mapping.rotation_degrees==0.
+                            &&!material.mapping.has_mirror()&&!material.mapping.has_transparent_border()
+                            &&(material.maps.displacement==0.||material.maps.displacement_direction==aetherflow_headless::lighting::DisplacementDirection::ClosedSurfaceNormal);
+                        let response=ui.add_enabled(tri||can_project,egui::Checkbox::new(&mut tri,"Triplanar image projection"));
+                        #[cfg(test)]ui.data_mut(|data|data.insert_temp(egui::Id::new("workflow-material-triplanar-control"),response.rect));
+                        if response.changed(){
+                            material.mapping.projection=if tri{aetherflow_headless::mesh_texture::Projection::Triplanar}else{aetherflow_headless::mesh_texture::Projection::Uv};
+                            if tri&&n.inputs.get(5).is_some_and(Option::is_some){material.maps.displacement_direction=aetherflow_headless::lighting::DisplacementDirection::ClosedSurfaceNormal;}
+                            if !tri&&material.maps.displacement_direction==aetherflow_headless::lighting::DisplacementDirection::ClosedSurfaceNormal
+                                &&!(material.maps.bump.is_some()&&material.maps.displacement!=0.&&n.inputs.get(5).is_some_and(Option::is_some)){
+                                material.maps.displacement=0.;material.maps.displacement_direction=aetherflow_headless::lighting::DisplacementDirection::WorldZ;
+                            }
+                        }
+                        if !tri&&!can_project&&n.inputs.first().is_some_and(Option::is_some){ui.small("Projection needs opaque PBR, no transmission or emission, bilinear Clamp or Repeat.");}
+                    }
+                    if !shared_shader{super::shader_panel::texture_transform_fields(ui,material);}
+                    if n.kind!="material"&&!shared_shader{icons::property_row(ui,"Displacement",|ui|{
+                        let response=ui.add(icons::Number::new(&mut material.maps.displacement).range(-100. ..=100.).speed(0.01));
+                        #[cfg(test)]ui.data_mut(|d|d.insert_temp(egui::Id::new("workflow-material-displacement-control"),response.rect));
+                        let _=response;
+                    });}
                     ui.checkbox(&mut material.smooth,"Smooth primitive normals");
-                    ui.small("Geometry + optional image/maps → rendered Image. Map inputs accept matching Texture Maps outputs or raw image Objects. This is the 3D-to-image boundary.");
+                    let mut cavity=material.maps.cavity_strength.is_some();
+                    let cavity_checkbox=ui.checkbox(&mut cavity,"Occlusion socket: Local Cavity");
+                    #[cfg(test)]ui.data_mut(|data|data.insert_temp(egui::Id::new("workflow-local-cavity-check-test"),cavity_checkbox.rect));
+                    if cavity_checkbox.changed(){material.maps.cavity_strength=cavity.then_some(1.);}
+                    if let Some(v)=&mut material.maps.cavity_strength {
+                        icons::property_row(ui,"Cavity strength",|ui|{ui.add(icons::Number::new(v).range(0. ..=1.).speed(0.01));});
+                        ui.small("Connect local recess visibility to the existing Occlusion port. Texture Maps Occlusion already estimates local recesses, not measured AO.");
+                    }
+                    if n.kind=="material"{
+                        let occlusion=n.inputs.get(4).is_some_and(Option::is_some);
+                        if !occlusion&&material.maps.cavity_strength.is_some(){ui.weak("Occlusion disconnected: Local Cavity is inactive; saved strength is retained.");}
+                        if material.mapping.triplanar()&&n.inputs.first().is_none_or(Option::is_none){ui.weak("Triplanar projection is inactive without its base Image. Reconnect the base before adding maps.");}
+                    }else{
+                        ui.small("Geometry + optional image/maps → rendered Image. Map inputs accept matching Texture Maps outputs or raw image Objects. Shared Material supplies the surface.");
+                    }
+                    }else{ui.small("Assign this Material to native 3D composition objects in Shader. Graph image sockets do not accept Holdout.");}
                 }
                 if let Some(settings)=&mut n.maps {
-                    ui.small("Local image-detail derivation; not measured material recovery.");
+                    ui.small("Local image-detail estimate, not measured material recovery.");
+                    let mut improved=settings.relief.is_some();
+                    icons::property_row(ui,"Method",|ui|{let method=egui::ComboBox::from_id_salt("texture-map-method").selected_text(if improved{"Multi-scale Relief"}else{"Legacy Luminance"}).show_ui(ui,|ui|{let legacy=ui.selectable_value(&mut improved,false,"Legacy Luminance");let relief=ui.selectable_value(&mut improved,true,"Multi-scale Relief");#[cfg(test)]ui.ctx().data_mut(|d|{d.insert_temp(egui::Id::new("relief-method-legacy-test"),legacy.rect);d.insert_temp(egui::Id::new("relief-method-improved-test"),relief.rect);});let _=(legacy,relief);});#[cfg(test)]ui.ctx().data_mut(|d|d.insert_temp(egui::Id::new("relief-method-combo-test"),method.response.rect));let _=method;});
+                    if improved {let r=settings.relief.get_or_insert_with(Default::default);icons::property_row(ui,"Detail scale (%)",|ui|{ui.add(icons::Number::new(&mut r.radius_percent).range(1. ..=25.).speed(0.1));});icons::property_row(ui,"Remove broad lighting",|ui|{ui.add(icons::Number::new(&mut r.illumination_reduction).range(0. ..=1.).speed(0.005));});ui.small("Normal and Height amounts are independent; Roughness follows local texture activity, Occlusion estimates cavities.");}else{settings.relief=None;}
+
                     for (name,value,max) in [("Normal strength",&mut settings.normal_strength,8.),("Roughness",&mut settings.roughness,1.),("Variation",&mut settings.variation,1.),("Height",&mut settings.height,1.),("Metallic",&mut settings.metallic,1.),("Occlusion",&mut settings.occlusion,1.)] {icons::property_row(ui,name,|ui|{ui.add(icons::Number::new(value).range(0. ..=max).speed(0.01));});}
                     ui.checkbox(&mut settings.invert,"Invert height");
                     ui.small("Connect a map output directly to Viewer or Render. Maps export as non-color data.");
@@ -3201,6 +5037,7 @@ impl Studio {
                 }
                 if n.kind=="layer_stack" {let mut count=n.inputs.len();icons::property_row(ui,"Legacy Layers",|ui|{if ui.add(icons::Number::new(&mut count).range(1..=8)).changed(){n.inputs.resize(count,None);}});ui.small("Legacy image stack. Use Pre-comp for new layer-based projects.");}
                 if n.kind=="scene" {let mut count=n.inputs.len()/2;icons::property_row(ui,"Geometry/material pairs",|ui|{if ui.add(icons::Number::new(&mut count).range(1..=4)).changed(){n.inputs.resize(count.saturating_mul(2),None);}});ui.small("Each pair is Geometry then Material. The scene renders all connected meshes through one shared depth-aware composition.");}
+                if let Some(motion)=&mut n.motion {if motion.kind.math(){motion_math_node_editor(ui,motion,&inspector_workflow_snapshot,&n.id,self.time().seconds());}else{motion_node_editor(ui,motion);}}
                 if matches!(n.kind.as_str(), "object" | "text_input" | "composition" | "layer_transform") {
                     let input_transform_label = if self
                         .authoring
@@ -3278,6 +5115,17 @@ impl Studio {
                         }
                     }
                     ui.small("Offsets use workflow FPS frames: negative clips the source at output time zero; positive creates a gap. In/out trims remain the full source composition duration.");
+                }
+                if n.kind==aetherflow_headless::volume_graph::FIELD{ui.small("Native 3D density / velocity field, not an image. Connect Volume to Render Volume. First scope: isolated ambient volume preview.");}
+                if n.kind==aetherflow_headless::volume_graph::RENDER{
+                    use aetherflow_headless::volume_graph as vg;
+                    ui.small("Volume → Image: native camera ray march. Image Viewer is an isolated ambient preview.");
+                    if let Some(b)=vg::owner(doc,&w.id,&n.id){ui.label("Live native Volume layer");if let Some(c)=doc.compositions.iter().find(|c|c.id==b.composition){ui.small(&c.name);}
+                       let r=ui.button("Detach live Volume layer");#[cfg(test)]ui.ctx().data_mut(|d|d.insert_temp(egui::Id::new("live-volume-detach-pointer"),r.rect));if r.clicked(){live_volume_output_action=Some((n.id.clone(),false));}
+                    }else{let ready=vg::ready(&inspector_workflow_snapshot,&n.id);let r=ui.add_enabled(ready.is_ok(),egui::Button::new("Create live Volume layer"));#[cfg(test)]ui.ctx().data_mut(|d|d.insert_temp(egui::Id::new("live-volume-create-pointer"),r.rect));if r.clicked(){live_volume_output_action=Some((n.id.clone(),true));}
+                        if let Err(e)=ready{ui.small(e);}
+                    }
+                    ui.small("The native layer uses the current composition camera, point/directional/spot/area/ambient lights and optional opaque scene depth (extended lighting supports up to 32 authored light samples). Edit its world container and density in this graph. Detach retains the current native effect.");
                 }
                 if let Some(effect) = &mut n.effect {
                     if icons::visibility(ui, effect.enabled).clicked() {
@@ -3380,6 +5228,8 @@ impl Studio {
                                 source_port,
                             }
                         });
+                        ui.ctx().data_mut(|d|d.remove::<String>(egui::Id::new("native-graph-numeric-drag-parameter")));
+                        if effect.kind==aetherflow_headless::effects::FRACTAL_NOISE_ID{ui.weak("Source-free material noise: Image → Roughness / Height / Occlusion. For RGB Normal, connect Image → Texture Maps → Normal. This is the same Fractal Noise effect used on ordinary layers.");}
                         workspace::effect_parameters_with_context_at_time_and_lane(
                             ui,
                             effect,
@@ -3506,6 +5356,7 @@ impl Studio {
                                 }
                             },
                         );
+                        numeric_drag_parameter=ui.ctx().data(|d|d.get_temp::<String>(egui::Id::new("native-graph-numeric-drag-parameter")));
                         #[cfg(test)]
                         {
                             state.key_marker_positions = key_marker_positions;
@@ -3829,6 +5680,17 @@ impl Studio {
                         );
                     }
                 }
+                if n.kind=="set_material"{
+                    let mut selected=n.material_face_selection;
+                    let response=egui::ComboBox::from_id_salt("set-material-target").selected_text(if selected{"Selected faces"}else{"All faces"}).show_ui(ui,|ui|{
+                        ui.selectable_value(&mut selected,false,"All faces");
+                        let r=ui.selectable_value(&mut selected,true,"Selected faces");
+                        #[cfg(test)] ui.ctx().data_mut(|d|d.insert_temp(egui::Id::new("set-material-selected-faces-test"),r.rect));
+                    });
+                    #[cfg(test)] ui.ctx().data_mut(|d|d.insert_temp(egui::Id::new("set-material-target-test"),response.response.rect));
+                    if selected!=n.material_face_selection{n.material_face_selection=selected;n.inputs.resize(wf::inputs(n).len(),None);}
+                    ui.small(if selected{"Connect Select Faces to Face Selection. Native root regions retain their material through certified modeling; new bevel strips use base material. Independent Instance supports scalar Cube regions."}else{"Geometry + Material → Geometry. Continue into supported modeling, 3D Output or Instance. Direct independent Instance accepts opaque scalar, UV still-image PBR or bounded opaque triplanar graph PBR. Physical Height is limited to the original unmodified native Cube; processed geometry is refused."});
+                }
                 if n.kind=="composite" || n.kind=="matte"{egui::ComboBox::from_id_salt("workflow-mode").selected_text(&n.mode).show_ui(ui,|ui|{for mode in if n.kind=="composite"{aetherflow_headless::document::BLEND_MODES.as_slice()}else{aetherflow_headless::document::MATTE_MODES.as_slice()}{ui.selectable_value(&mut n.mode,(*mode).into(),*mode);}});}
                 if n.kind.ends_with("_output"){
                     ui.separator();ui.label("Output settings");ui.add(egui::TextEdit::singleline(&mut w.name).desired_width(ui.available_width()));
@@ -3836,8 +5698,53 @@ impl Studio {
                     inspector_number_row(ui,"Height",icons::Number::new(&mut w.height).range(1..=1920));
                     inspector_number_row(ui,"FPS",icons::Number::new(&mut w.fps).range(1..=240));
                     inspector_number_row(ui,"Frames",icons::Number::new(&mut w.frames).range(1..=216000));
-                    if ui.button("Create composition").clicked(){run=Some((n.id.clone(),false));}
-                    if n.kind=="render_output" && ui.button("Add to render queue").clicked(){run=Some((n.id.clone(),false));queue_output=true;}
+                    if n.kind=="geometry_output"{
+                        let live=aetherflow_headless::modeling_nodes::object_geometry_applied(doc,&w.id,&n.id);
+                        let owner=aetherflow_headless::live_geometry_output::owner(doc,&w.id,&n.id);
+                        let direct_material=aetherflow_headless::geometry_material::direct_applied(doc,&w.id,&n.id);
+                        if let Some(owner)=owner{
+                            ui.label("Live Geometry · current native layer");
+                            if let Some(layer)=doc.compositions.iter().find(|c|c.id==owner.composition).and_then(|c|c.layers.iter().find(|l|l.id==owner.layer)){ui.small(&layer.name);}
+                            if ui.button("Detach live geometry layer").clicked(){live_geometry_output_action=Some((n.id.clone(),false));}
+                            ui.small("The editable graph updates this native layer in its existing composition. Detach keeps the current mesh recipe.");
+                        }else if direct_material{
+                            ui.label("Live Material · existing Object Layer");
+                            if ui.button("Detach material and restore original").clicked(){apply_object_geometry=Some((n.id.clone(),false));}
+                        }else if live{
+                            ui.label("Live Geometry · existing Object Layer");
+                            if ui.button("Detach geometry and restore original").clicked(){apply_object_geometry=Some((n.id.clone(),false));}
+                            ui.small("Edit the connected native Cube modeling nodes. Detach before changing source or disconnecting the live chain.");
+                        }else{
+                            let direct_ready=aetherflow_headless::geometry_material::direct_readiness(doc,&inspector_workflow_snapshot,&n.id);
+                            let readiness=aetherflow_headless::modeling_nodes::object_geometry_readiness(doc,&inspector_workflow_snapshot,&n.id).or_else(|e|direct_ready.clone().map_err(|_|e));
+                            let create_ready=aetherflow_headless::live_geometry_output::readiness(doc,&inspector_workflow_snapshot,&n.id);
+                            let object_route=readiness.is_ok()||create_ready.is_err()&&inspector_workflow_snapshot.nodes.iter().any(|n|n.object_geometry);
+                            if object_route{
+                                if ui.add_enabled(readiness.is_ok(),egui::Button::new("Apply to existing Object Layer")).clicked(){apply_object_geometry=Some((n.id.clone(),true));}
+                                if let Err(error)=readiness{ui.colored_label(egui::Color32::from_rgb(235,170,100),format!("Cannot apply: {error}"));}
+                                else{ui.small("This graph was disconnected from its owner or predates automatic attachment. Apply to reconnect; new unambiguous native Geometry wiring attaches automatically.");}
+                            }else{
+                                if ui.add_enabled(create_ready.is_ok(),egui::Button::new("Create live geometry layer")).clicked(){live_geometry_output_action=Some((n.id.clone(),true));}
+                                if let Err(error)=create_ready{ui.colored_label(egui::Color32::from_rgb(235,170,100),format!("Cannot create: {error}"));}
+                                else{ui.small("Create one native layer in the current composition. Further graph edits update that existing layer; no new composition.");}
+                            }
+                        }
+                    }else if aetherflow_headless::render_3d_image::has_branch_public(&inspector_workflow_snapshot,&n.id){
+                        if let Some(b)=aetherflow_headless::render_3d_image::live_owner(doc,&w.id,&n.id){
+                            ui.label("Live 2D Image · current native composition");
+                            ui.small("Edit the connected 3D branch and 2D effects; original 3D subject is retained. Re-enabling it in Timeline draws both.");
+                            let response=ui.button("Detach live Image and restore original");
+                            #[cfg(test)]ui.ctx().data_mut(|d|d.insert_temp(egui::Id::new("live-render3d-detach-pointer"),response.rect));
+                            if response.clicked(){live_image_output_action=Some((n.id.clone(),false));}
+                            let _=b;
+                        }else{
+                            let response=ui.button("Create live Image layer (hide 3D subject)");
+                            #[cfg(test)]ui.ctx().data_mut(|d|d.insert_temp(egui::Id::new("live-render3d-create-pointer"),response.rect));
+                            if response.clicked(){live_image_output_action=Some((n.id.clone(),true));}
+                            ui.small("Render this real spatial subject with its original camera, lights and time, then apply connected 2D effects. One full-frame editable output layer in the same composition; no baked image.");
+                        }
+                    }else if ui.button("Create composition").clicked(){run=Some((n.id.clone(),false));}
+                    if n.kind=="render_output" && !aetherflow_headless::render_3d_image::has_branch_public(&inspector_workflow_snapshot,&n.id) && ui.button("Add to render queue").clicked(){run=Some((n.id.clone(),false));queue_output=true;}
                     if n.kind=="image_output" || n.kind=="render_output"{
                         workflow_frame_control(
                             ui,
@@ -3908,6 +5815,7 @@ impl Studio {
                 }
             }
         }
+        if native_mograph_committed{return;}
         self.authoring.nodes.workflows.canvas_drop = Some((canvas, ui.layer_id()));
         if let Some(layer_id) = bound_layer_selection {
             self.selected = layer_id.clone();
@@ -3916,6 +5824,7 @@ impl Studio {
         }
         let mut timeline_action = None;
         let mut canvas_bound_layer_selection = None;
+        #[cfg(test)] ui.data_mut(|d|d.insert_temp(egui::Id::new("workflow-node-route-canvas-test"),canvas));
         self.workflow_canvas(
             ui,
             w,
@@ -3924,10 +5833,15 @@ impl Studio {
             &mut timeline_action,
             &mut canvas_bound_layer_selection,
         );
+        // A canvas press can change selection after the Inspector's earlier
+        // observe call. Retire the obsolete auto output in this same UI turn.
+        self.observe_workflow_node_preview(w);
         if let Some(layer_id) = canvas_bound_layer_selection {
-            self.selected = layer_id.clone();
-            self.ux.selected.clear();
-            self.ux.selected.insert(layer_id);
+            if doc.composition().layers.iter().find(|l|l.id==layer_id).is_some_and(|l|aetherflow_headless::curve3d::get(doc,l).is_some()){
+                self.select_layer(&layer_id);self.alpha.tool=alpha::Tool::Select;
+            }else{
+                self.selected = layer_id.clone();self.ux.selected.clear();self.ux.selected.insert(layer_id);
+            }
         }
         if timeline_action.is_none() {
             if let Some((target, input)) = inspector_disconnect {
@@ -3971,8 +5885,16 @@ impl Studio {
         if let Some((kind, p)) = add {
             if kind == "image_output" && w.nodes.iter().any(|n| n.kind == "image_output") {
                 self.status = "The workflow already has a Viewer output".into();
-            } else if w.nodes.len() < 64 {
+            } else if w.nodes.len() < wf::MAX_WORKFLOW_NODES {
                 let mut n = wf::new_node(w, &kind);
+                if kind=="curve_guide" {
+                    let base=composition_document_edit.as_ref().unwrap_or(doc);
+                    match aetherflow_headless::curve3d::create_guide_node(base,&mut n){
+                        Ok((next,id))=>{composition_document_edit=Some(next);created_curve_layer=Some(id);},
+                        Err(e)=>{self.status=e.to_string();return;}
+                    }
+                }
+                super::generation_ui::bind_new_image_node(&mut n,self.cached_runtime_locations_snapshot());
                 if n.kind == "text_input" {
                     new_text_node = Some(n.id.clone());
                     text_source_edit = Some((
@@ -4029,7 +5951,7 @@ impl Studio {
                 self.authoring.nodes.workflows.selected = Some(n.id.clone());
                 w.nodes.push(n);
             } else {
-                self.status = "Workflow node limit: 64".into();
+                self.status = "Workflow node limit: 128".into();
             }
         }
         if let Some((layer_id, target_composition, start_frame, fps, duration)) =
@@ -4214,11 +6136,66 @@ impl Studio {
             w.nodes.retain(|node| node.id != node_id);
             self.authoring.nodes.workflows.selected = None;
         }
+        let inspector_release=ui.input(|i|i.pointer.primary_released());
+        let inspector_cancel=ui.input(|i|!i.focused||i.key_pressed(egui::Key::Escape));
+        let inspector_current=self.authoring.nodes.workflows.inspector_modifier_draft.as_ref().is_some_and(|d|
+            d.current(snap.session_id,snap.revision,&w.id,self.authoring.nodes.workflows.selected.as_deref().unwrap_or("")));
+        if inspector_cancel||!inspector_current{
+            if self.authoring.nodes.workflows.inspector_modifier_draft.take().is_some(){self.authoring.nodes.workflows.canvas_state.geometry_inspection.modifier_draft.cancel();}
+        }else if inspector_release{
+            let g=self.authoring.nodes.workflows.inspector_modifier_draft.take().unwrap();
+            if g.value!=g.base{
+                let view=&mut self.authoring.nodes.workflows.canvas_state.geometry_inspection;
+                if let Some((value,Ok((d,_))))=view.modifier_draft.poll(){view.modifier_draft.accepted=Some((value,d));}
+                let parked_time=view.clock.map(|(_,c)|c.time(view.frame)).unwrap_or_else(||Time::new(0,1).unwrap());
+                let prepared=view.modifier_draft.accepted.take().filter(|(v,_)|*v==g.value).and_then(|(_,d)|d).map(Ok);
+                let outcome=prepared.unwrap_or_else(||modifier_candidate(&snap.document,&g.workflow,&g.node,g.value,parked_time));
+                let held=view.modifier_draft.texture;
+                let orbit=view.orbit.key();
+                match outcome{
+                    Ok(d)=>match self.session.apply(g.revision,&[Command::ReplaceDocument{document:d}]){
+                        Ok(_)=>if let Some(texture)=held{
+                            let current=self.session.shared_document();
+                            let dep=GeometryDependency{session:g.session,revision:self.session.revision(),workflow:g.workflow.clone(),node:g.node.clone(),time:parked_time,sources:geometry_sources(&current),registry:aetherflow_headless::plugin_api::external_effect_generation()};
+                            self.authoring.nodes.workflows.canvas_state.geometry_inspection.modifier_release_hold=Some((GeometryPreviewKey{dependency:dep,orbit},texture));
+                        },
+                        Err(e)=>self.status=e.to_string()
+                    },Err(e)=>self.status=e
+                }
+            }
+            self.authoring.nodes.workflows.canvas_state.geometry_inspection.modifier_draft.cancel();
+            ui.ctx().request_repaint();
+            return;
+        }
         let runnable = w.clone();
-        if book != before
+        let selected_draft_node=self.authoring.nodes.workflows.selected.clone();
+        let down=ui.input(|i|i.pointer.primary_down());
+        self.authoring.nodes.workflows.node_output.discard_cancelled_numeric_edit(&snap,&before,&mut book,down);
+        let deferred=text_document.is_none()&&composition_document_edit.is_none()&&new_precomp_compositions.is_empty()
+            &&self.authoring.nodes.workflows.node_output.defer_numeric_edit(&snap,&before,&book,&runnable.id,selected_draft_node.as_deref(),numeric_drag_parameter.as_deref(),down);
+        if deferred{ui.ctx().request_repaint();}
+        // Exact one-field provider edits need no full workflow re-sync.
+        // The Session transaction still validates the entire candidate once.
+        let mut narrow_handled=false;
+        if !deferred&&!self.authoring.nodes.workflows.node_output.legacy_fixture()
+            &&text_document.is_none()&&composition_document_edit.is_none()&&new_precomp_compositions.is_empty()
+            &&completed_key_value.is_none()&&completed_key_move.is_none(){
+            if let Some(edit)=selected_draft_node.as_deref().and_then(|node|wf::infer_shader_numeric_change(&before,&book,&runnable.id,node)){
+                if !self.flush_fields(){narrow_handled=true;}
+                else{
+                    self.playing=false;
+                    match self.session.apply_shader_numeric(snap.revision,&edit){
+                        Ok(Some(_))=>{self.ensure_selection();self.fields_for=None;self.edit_started=Some(Instant::now());self.status="Edit applied · Cmd+Z to undo".into();narrow_handled=true;}
+                        Ok(None)=>{}
+                        Err(e)=>{self.status=e.to_string();narrow_handled=true;}
+                    }
+                }
+            }
+        }
+        if !narrow_handled&&!deferred&&(book != before
             || !new_precomp_compositions.is_empty()
             || text_document.is_some()
-            || composition_document_edit.is_some()
+            || composition_document_edit.is_some())
         {
             let mut next = text_document.unwrap_or_else(|| {
                 composition_document_edit.unwrap_or_else(|| self.session.snapshot().document)
@@ -4239,7 +6216,11 @@ impl Studio {
             {
                 editor::admit_particle_appearance_features(&mut next, effect);
             }
-            match wf::store(&mut next, &book) {
+            let authored=wf::store(&mut next,&book).and_then(|_|{
+                if book!=before{Self::auto_attach_object_outputs(&mut next,&before,&book,&runnable.id)?;}
+                Ok(())
+            });
+            match authored {
                 Ok(()) => {
                     let validation_ok = if completed_key_value.is_some() {
                         match next.validate() {
@@ -4256,6 +6237,9 @@ impl Studio {
                     if validation_ok {
                         let revision_before = self.session.revision();
                         self.replace_project(next);
+                        if self.session.revision()!=revision_before{
+                            if let Some(id)=created_curve_layer.as_deref(){self.select_layer(id);self.alpha.tool=alpha::Tool::Select;}
+                        }
                         if let Some((mut focus, key_times, key_time, frame)) = completed_key_move {
                             let accepted = self.session.snapshot();
                             let persisted =
@@ -4418,8 +6402,78 @@ impl Studio {
                 Err(error) => self.status = error,
             }
         }
+        if let Some(id) = run_agent {
+            let saved = wf::read(self.session.document())
+                .ok()
+                .and_then(|book| book.workflows.into_iter().find(|w| w.id == runnable.id));
+            if saved.as_ref() != Some(&runnable) {
+                self.status = "Agent not started: graph edits were not accepted; resolve validation before Run".into();
+            } else if let Err(error) = self.start_agent_node(&runnable.id, &id) {
+                self.status = error;
+            }
+        }
         if let Some(id) = generate {
             self.start_generation(&runnable.id, &id);
+        }
+        if let Some((id,apply))=apply_object_geometry{
+            let snapshot=self.session.snapshot();
+            let persisted=wf::read(&snapshot.document).ok().and_then(|b|b.workflows.into_iter().find(|w|w.id==runnable.id));
+            if persisted.as_ref()!=Some(&runnable){
+                self.status="Geometry graph edits were not accepted; resolve validation before applying".into();
+            }else{
+                let result=if apply{
+                    if aetherflow_headless::geometry_material::direct_readiness(&snapshot.document,&runnable,&id).is_ok(){
+                        aetherflow_headless::geometry_material::apply_direct(&snapshot.document,&runnable.id,&id)
+                    }else{aetherflow_headless::modeling_nodes::apply_object_layer_geometry(&snapshot.document,&runnable.id,&id)}
+                }else{
+                    if aetherflow_headless::geometry_material::direct_applied(&snapshot.document,&runnable.id,&id){
+                        aetherflow_headless::geometry_material::detach_direct(&snapshot.document,&runnable.id,&id)
+                    }else{aetherflow_headless::modeling_nodes::detach_object_layer_geometry(&snapshot.document,&runnable.id,&id)}
+                };
+                match result{
+                    Ok(doc)=>{
+                        self.replace_project(doc);
+                        self.status=if apply{"Live geometry applied to the existing Object Layer"}else{"Original Object Layer geometry restored"}.into();
+                    }
+                    Err(e)=>self.status=e,
+                }
+            }
+        }
+        if let Some((id,create))=live_image_output_action{
+            let snapshot=self.session.snapshot();
+            let persisted=wf::read(&snapshot.document).ok().and_then(|b|b.workflows.into_iter().find(|w|w.id==runnable.id));
+            if persisted.as_ref()!=Some(&runnable){self.status="Image graph edits were not accepted; resolve validation before publishing".into();}
+            else{
+                let result=if create{aetherflow_headless::render_3d_image::create_live(&snapshot.document,&runnable.id,&id).map(|(d,b)|(d,Some(b.layer)))}else{aetherflow_headless::render_3d_image::detach_live(&snapshot.document,&runnable.id,&id).map(|d|(d,None))};
+                match result{Ok((doc,layer))=>{self.replace_project(doc);if self.session.revision()!=snapshot.revision{if let Some(layer)=layer{self.selected=layer;self.ux.selected.clear();self.ux.selected.insert(self.selected.clone());self.sync_fields();}self.status=if create{"Created live native 2D Image layer; original 3D subject retained but hidden"}else{"Detached live Image; original visibility restored"}.into();}},Err(e)=>self.status=e}
+            }
+        }
+        if let Some((id,create))=live_volume_output_action{
+            let snapshot=self.session.snapshot();
+            let persisted=wf::read(&snapshot.document).ok().and_then(|b|b.workflows.into_iter().find(|w|w.id==runnable.id));
+            if persisted.as_ref()!=Some(&runnable){self.status="Volume graph edits were not accepted; resolve validation before publishing".into();}
+            else{
+                let result=if create{aetherflow_headless::volume_graph::create(&snapshot.document,&runnable.id,&id).map(|(d,b)|(d,Some(b.layer)))}
+                else{aetherflow_headless::volume_graph::detach(&snapshot.document,&runnable.id,&id).map(|d|(d,None))};
+                match result{Ok((doc,layer))=>{self.replace_project(doc);if self.session.revision()!=snapshot.revision{if let Some(layer)=layer{self.selected=layer;self.ux.selected.clear();self.ux.selected.insert(self.selected.clone());self.sync_fields();}
+                    self.status=if create{"Created live native Volume layer in current composition"}else{"Detached Volume graph; native layer retained"}.into();}},Err(e)=>self.status=e}
+            }
+        }
+        if let Some((id,create))=live_geometry_output_action{
+            let snapshot=self.session.snapshot();
+            let persisted=wf::read(&snapshot.document).ok().and_then(|b|b.workflows.into_iter().find(|w|w.id==runnable.id));
+            if persisted.as_ref()!=Some(&runnable){self.status="Geometry graph edits were not accepted; resolve validation before creating".into();}
+            else{
+                let result=if create{aetherflow_headless::live_geometry_output::create(&snapshot.document,&runnable.id,&id).map(|(doc,b)|(doc,Some(b.layer)))}
+                    else{aetherflow_headless::live_geometry_output::detach(&snapshot.document,&runnable.id,&id).map(|doc|(doc,None))};
+                match result{
+                    Ok((doc,layer))=>{
+                        self.replace_project(doc);
+                        if let Some(layer)=layer{self.selected=layer;self.ux.selected.clear();self.ux.selected.insert(self.selected.clone());self.sync_fields();}
+                        self.status=if create{"Created live native Geometry layer in current composition"}else{"Detached Geometry graph; native layer retained"}.into();
+                    },Err(e)=>self.status=e
+                }
+            }
         }
         if let Some(id) = publish_captions {
             let replace = self.authoring.nodes.workflows.caption_replace;
@@ -4445,7 +6499,9 @@ impl Studio {
             }
         }
         if let Some((output, preview)) = run {
-            match wf::build(&self.session.snapshot().document, &runnable, &output) {
+            if preview&&self.gpu_device_lost.is_some(){self.status="GPU unavailable for the native Workflow preview".into();return}
+            let built=if preview{wf::build_preview(&self.session.snapshot().document,&runnable,&output)}else{wf::build(&self.session.snapshot().document,&runnable,&output)};
+            match built {
                 Ok((document, cid)) => {
                     if preview && self.gpu_device_lost.is_none() {
                         let (tx, rx) = mpsc::sync_channel(1);
@@ -4486,35 +6542,13 @@ impl Studio {
                 Err(e) => self.status = e,
             }
         }
-        for (x, left) in [(library.right() + 2., true), (inspector.left() - 2., false)] {
-            let r = Rect::from_min_max(
-                egui::pos2(x - 2., bounds.top()),
-                egui::pos2(x + 2., bounds.bottom()),
-            );
-            let response = ui
-                .interact(
-                    r,
-                    ui.id().with(("workflow-split", left)),
-                    egui::Sense::drag(),
-                )
-                .on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
-            if response.dragged() {
-                let state = &mut self.authoring.nodes.workflows;
-                if left {
-                    state.library_width =
-                        (state.library_width + ui.input(|i| i.pointer.delta().x)).clamp(100., 300.);
-                } else {
-                    state.inspector_width = (state.inspector_width
-                        - ui.input(|i| i.pointer.delta().x))
-                    .clamp(170., 400.);
-                }
-            }
-        }
+        self.node_panel_splitters(ui,bounds,library,canvas,inspector);
+        self.node_panel_chevrons(ui,bounds,library,inspector);
         ui.allocate_rect(bounds, egui::Sense::hover());
     }
     fn add_workflow(&mut self, book: &mut wf::Book, copy: Option<wf::Workflow>) {
-        if book.workflows.len() >= 32 {
-            self.status = "Workflow limit: 32".into();
+        if book.workflows.len() >= wf::MAX_WORKFLOWS {
+            self.status = "Workflow limit: 128".into();
             return;
         }
         let mut i = 1;
@@ -4528,6 +6562,7 @@ impl Studio {
         let id = format!("workflow-{i}");
         let mut w = copy.unwrap_or_else(|| wf::new_workflow(&id, &format!("Workflow {i}")));
         w.id = id.clone();
+        for n in &mut w.nodes{if n.primitive_source.is_some(){n.item=Some(aetherflow_headless::primitive_workflow::fresh_id());}if n.curve_profile.is_some(){n.item=Some(aetherflow_headless::curve_profile_workflow::fresh_id());}}
         book.workflows.push(w);
         self.authoring.nodes.workflows.active = id;
     }
@@ -4582,58 +6617,7 @@ impl Studio {
             .views
             .entry(w.id.clone())
             .or_insert(([0.; 2], 1.));
-        let background = ui.interact(
-            canvas,
-            ui.id().with("background"),
-            egui::Sense::click_and_drag(),
-        );
-        let hand = ui.input(|i| {
-            i.pointer.middle_down() || (i.modifiers.alt && i.key_down(egui::Key::Space))
-        });
-        if background.contains_pointer() {
-            let scroll = ui.input(|i| i.smooth_scroll_delta);
-            if !ui.input(|i| i.modifiers.shift) {
-                if scroll.y != 0. {
-                    let old = nav.1;
-                    nav.1 = (old * (scroll.y * 0.005).exp()).clamp(0.3, 2.);
-                    if let Some(pointer) = ui.ctx().pointer_hover_pos() {
-                        let local = pointer - canvas.min;
-                        for axis in 0..2 {
-                            nav.0[axis] = local[axis] - (local[axis] - nav.0[axis]) * nav.1 / old;
-                        }
-                    }
-                }
-            } else {
-                nav.0[0] += scroll.x;
-                nav.0[1] += scroll.y;
-            }
-        }
-        if hand && background.dragged() {
-            let delta = ui.input(|i| i.pointer.delta());
-            nav.0[0] += delta.x;
-            nav.0[1] += delta.y;
-        }
-        let (pan, zoom) = *nav;
-        let origin = canvas.min + egui::vec2(pan[0], pan[1]);
-        let spacing = 24. * zoom;
-        for (axis, pan_axis) in pan.iter().enumerate() {
-            let length = if axis == 0 {
-                canvas.width()
-            } else {
-                canvas.height()
-            };
-            for n in 0..=(length / spacing).ceil() as i32 {
-                let offset = n as f32 * spacing + pan_axis.rem_euclid(spacing);
-                let major = (n - (pan_axis / spacing).floor() as i32).rem_euclid(5) == 0;
-                let stroke =
-                    egui::Stroke::new(0.5, Color32::from_gray(if major { 49 } else { 31 }));
-                if axis == 0 {
-                    p.vline(canvas.left() + offset, canvas.y_range(), stroke);
-                } else {
-                    p.hline(canvas.x_range(), canvas.top() + offset, stroke);
-                }
-            }
-        }
+        let (background,hand,origin,zoom)=super::graph_canvas_common::navigation(&ui,canvas,&p,nav);
         if let Some(kind) = &self.authoring.nodes.workflows.library_drag {
             if let Some(pos) = ui.ctx().pointer_hover_pos() {
                 p.text(
@@ -4643,13 +6627,7 @@ impl Studio {
                     egui::FontId::proportional(12.),
                     Color32::LIGHT_BLUE,
                 );
-                if ui.input(|i| i.pointer.primary_released()) && canvas.contains(pos) {
-                    *add = Some((kind.clone(), pos));
-                }
             }
-        }
-        if ui.input(|i| i.pointer.primary_released()) {
-            self.authoring.nodes.workflows.library_drag = None;
         }
         let mut rects = BTreeMap::new();
         for n in &w.nodes {
@@ -4672,7 +6650,7 @@ impl Studio {
             let composition_rows_len = composition_rows.get(&n.id).map_or(0, Vec::len);
             let rows = (wf::inputs(n).len() + n.timeline_inputs.len())
                 .max(composition_rows_len)
-                .max(wf::outputs(n).len())
+                .max(workflow_display_outputs(n).len())
                 .max(1);
             rects.insert(
                 n.id.clone(),
@@ -4691,12 +6669,11 @@ impl Studio {
                         rects.get(&n.id),
                         w.nodes.iter().find(|n| n.id == link.node),
                     ) {
-                        let out = wf::outputs(source)
+                        let out = workflow_display_outputs(source)
                             .iter()
                             .position(|port| *port == link.port)
                             .unwrap_or(0);
-                        let a =
-                            egui::pos2(from.right(), from.top() + (40. + out as f32 * 22.) * zoom);
+                        let a = super::graph_canvas_common::socket_anchor(*from,out,false,zoom);
                         let input_row = if n.kind == "composition" {
                             composition_input_rows
                                 .get(&(n.id.clone(), index))
@@ -4705,14 +6682,10 @@ impl Studio {
                         } else {
                             index
                         };
-                        let b =
-                            egui::pos2(to.left(), to.top() + (40. + input_row as f32 * 22.) * zoom);
-                        let points = [
-                            a,
-                            a + egui::vec2(60. * zoom, 0.),
-                            b - egui::vec2(60. * zoom, 0.),
-                            b,
-                        ];
+                        let b = super::graph_canvas_common::socket_anchor(*to,input_row,true,zoom);
+                        let detached=self.authoring.nodes.workflows.ordinary_wire_drag.as_ref().is_some_and(|(workflow,target,input,expected,session,revision)|
+                            workflow==&w.id&&target==&n.id&&*input==index&&expected==link&&*session==self.session.session_id()&&*revision==self.session.revision());
+                        let points=super::graph_canvas_common::wire_curve(a,if detached{ui.ctx().pointer_hover_pos().unwrap_or(b)}else{b},zoom);
                         wires.push((
                             (n.id.clone(), index, false),
                             link.clone(),
@@ -4724,17 +6697,12 @@ impl Studio {
                             false,
                         )) == Some(link);
                         p.add(egui::epaint::CubicBezierShape::from_points_stroke(
-                            [
-                                a,
-                                a + egui::vec2(60. * zoom, 0.),
-                                b - egui::vec2(60. * zoom, 0.),
-                                b,
-                            ],
+                            points,
                             false,
                             Color32::TRANSPARENT,
                             egui::Stroke::new(
-                                if selected { 3.5 } else { 1.7 },
-                                if selected {
+                                if selected||detached { 3.5 } else { 1.7 },
+                                if selected||detached {
                                     Color32::WHITE
                                 } else {
                                     port_color(&link.port)
@@ -4755,7 +6723,7 @@ impl Studio {
                 ) else {
                     continue;
                 };
-                let output = wf::outputs(source)
+                let output = workflow_display_outputs(source)
                     .iter()
                     .position(|port| *port == link.port)
                     .unwrap_or(0);
@@ -4763,22 +6731,14 @@ impl Studio {
                     .get(&(n.id.clone(), slot))
                     .copied()
                     .unwrap_or(slot);
-                let a = egui::pos2(
-                    from.right(),
-                    from.top() + (40. + output as f32 * 22.) * zoom,
-                );
-                let b = egui::pos2(to.left(), to.top() + (40. + row as f32 * 22.) * zoom);
+                let a = super::graph_canvas_common::socket_anchor(*from,output,false,zoom);
+                let b = super::graph_canvas_common::socket_anchor(*to,row,true,zoom);
                 let key = (n.id.clone(), slot, true);
                 let wire = wf::Link {
                     node: link.node.clone(),
                     port: link.port.clone(),
                 };
-                let points = [
-                    a,
-                    a + egui::vec2(60. * zoom, 0.),
-                    b - egui::vec2(60. * zoom, 0.),
-                    b,
-                ];
+                let points=super::graph_canvas_common::wire_curve(a,b,zoom);
                 let selected =
                     self.authoring.nodes.workflows.selected_links.get(&key) == Some(&wire);
                 wires.push((key, wire, wire_points(points)));
@@ -4791,7 +6751,9 @@ impl Studio {
                     .is_some_and(|(target, input, _)| target == &n.id && *input == slot);
                 let points = if detached {
                     let end = ui.ctx().pointer_hover_pos().unwrap_or(b);
-                    [a, points[1], end - egui::vec2(60. * zoom, 0.), end]
+                    let curve=super::graph_canvas_common::wire_curve(a,end,zoom);
+                    #[cfg(test)]ui.ctx().data_mut(|d|d.insert_temp(egui::Id::new("workflow-timeline-pending-wire-test"),curve));
+                    curve
                 } else {
                     points
                 };
@@ -4810,7 +6772,49 @@ impl Studio {
                 ));
             }
         }
+        // Use exactly the displayed cable polylines, in screen coordinates.
+        // A crossing is deliberately ambiguous even if one candidate matches.
+        let released=ui.input(|i|i.pointer.primary_released());
+        let valid_gesture=!hand&&ui.input(|i|i.focused&&!i.key_pressed(egui::Key::Escape));
+        let pending_library=self.authoring.nodes.workflows.library_drag.clone();
+        let existing_drag=self.authoring.nodes.workflows.node_drag.as_ref().filter(|d|d.revision==self.session.revision());
+        let existing_node=if pending_library.is_none()&&existing_drag.is_some()&&self.authoring.nodes.workflows.selected_nodes.len()==1{
+            self.authoring.nodes.workflows.selected_nodes.iter().next().and_then(|id|w.nodes.iter().find(|n|&n.id==id)).cloned()
+        }else{None};
+        let mut library_insert=None;
+        let mut existing_insert=None;
+        if valid_gesture{
+            if let Some(point)=ui.ctx().pointer_hover_pos().filter(|p|canvas.contains(*p)&&!rects.iter().any(|(id,r)|existing_node.as_ref().is_none_or(|n|&n.id!=id)&&r.contains(*p))){
+                let hits=wires.iter().filter(|(_,_,points)|wire_distance(points,point)<=7.).collect::<Vec<_>>();
+                if let Some(kind)=pending_library.as_ref(){
+                    if hits.is_empty(){
+                        if released{*add=Some((kind.clone(),point));}
+                    }else{
+                        let node=wf::new_node(w,kind);
+                        let compatible=hits.len()==1&&!hits[0].0.2&&wire_insert_port(&node,&hits[0].1.port).is_some();
+                        if compatible{
+                            let (key,link,points)=hits[0];
+                            p.add(egui::Shape::line(points.clone(),egui::Stroke::new(3.5,Color32::LIGHT_GREEN)));
+                            if released{library_insert=Some((node,point,key.clone(),link.clone()));}
+                        }else if released{self.status="Cannot insert here: choose one compatible connected wire".into();}
+                    }
+                }else if let Some(node)=existing_node.as_ref(){
+                    if hits.len()==1&&!hits[0].0.2&&wire_insert_port(node,&hits[0].1.port).is_some()
+                        &&!w.nodes.iter().any(|n|n.inputs.iter().flatten().any(|l|l.node==node.id)||n.timeline_inputs.iter().flatten().any(|l|l.node==node.id)){
+                        let (key,link,points)=hits[0];
+                        p.add(egui::Shape::line(points.clone(),egui::Stroke::new(3.5,Color32::LIGHT_GREEN)));
+                        if released{existing_insert=Some((node.clone(),key.clone(),link.clone()));}
+                    }
+                }
+            }else if released&&pending_library.is_some()&&ui.ctx().pointer_hover_pos().is_some_and(|point|canvas.contains(point)){
+                // Preserve ordinary drop-to-add on occupied node cards; only
+                // exposed cable segments take the auto-insert route.
+                *add=pending_library.as_ref().zip(ui.ctx().pointer_hover_pos()).map(|(kind,p)|(kind.clone(),p));
+            }
+        }
+        if released{self.authoring.nodes.workflows.library_drag=None;}
         let mut connection = None;
+        let mut mute_toggle=None;
         for n in &w.nodes {
             let r = rects[&n.id];
             let selected = self
@@ -4820,48 +6824,48 @@ impl Studio {
                 .selected_nodes
                 .contains(&n.id)
                 || self.authoring.nodes.workflows.selected.as_ref() == Some(&n.id);
-            p.rect_filled(
-                r,
-                4.,
-                if selected {
-                    Color32::from_rgb(49, 59, 69)
-                } else {
-                    Color32::from_rgb(32, 36, 45)
-                },
-            );
-            let header = Rect::from_min_size(r.min, egui::vec2(r.width(), 27. * zoom));
-            p.rect_filled(header, 4., Color32::from_rgb(46, 52, 61));
-            if selected {
-                p.rect_stroke(
-                    r,
-                    4.,
-                    egui::Stroke::new(1.5, Color32::WHITE),
-                    egui::StrokeKind::Inside,
-                );
+            let title=if n.muted {format!("Muted · {}",n.name)}else{n.name.clone()};
+            // Always-visible authored mute (not a missing-effect/runtime
+            // warning). Header and control have disjoint hit rectangles.
+            let reserve=50.*zoom;
+            let response=super::graph_canvas_common::node_header_reserved(&ui,&p,r,zoom,&n.id,&title,selected,reserve);
+            let mute_rect=Rect::from_min_max(egui::pos2(r.right()-reserve+3.*zoom,r.top()+3.*zoom),egui::pos2(r.right()-4.*zoom,r.top()+24.*zoom));
+            let mute=ui.interact(mute_rect,ui.id().with((&n.id,"mute-toggle")),egui::Sense::click());
+            let muted_color=Color32::from_rgb(220,188,137);
+            p.rect_filled(mute_rect,3.,if mute.hovered(){Color32::from_rgb(74,79,90)}else{Color32::from_rgb(38,43,52)});
+            p.rect_stroke(mute_rect,3.,egui::Stroke::new(1.,if n.muted{muted_color}else{Color32::from_gray(110)}),egui::StrokeKind::Inside);
+            p.text(mute_rect.center(),egui::Align2::CENTER_CENTER,if n.muted{"Muted"}else{"Mute"},egui::FontId::proportional(9.5*zoom),if n.muted{muted_color}else{Color32::from_gray(219)});
+            #[cfg(test)]ui.data_mut(|d|d.insert_temp(egui::Id::new(("workflow-mute-tile-test",n.id.as_str())),mute_rect));
+            if mute.clicked()&&!hand{mute_toggle=Some((n.id.clone(),!n.muted));}
+            mute.on_hover_text(if n.muted{"Unmute this node · restore its authored operation"}else{"Mute this node · compatible input passes through; otherwise output becomes unavailable"});
+            #[cfg(test)]ui.data_mut(|d|d.insert_temp(egui::Id::new(("workflow-node-header-route-test",n.id.as_str())),response.rect));
+            if n.muted{
+                p.rect_stroke(r,4.,egui::Stroke::new(1.5,Color32::from_rgb(179,145,93)),egui::StrokeKind::Inside);
+                let badge=match wf::manual_availability(n){wf::ManualAvailability::Bypass=>"Bypass",_=>"Inactive"};
+                p.text(r.min+egui::vec2(8.,28.)*zoom,egui::Align2::LEFT_TOP,badge,egui::FontId::proportional(8.5*zoom),Color32::from_rgb(220,188,137));
             }
-            let response = ui.interact(
-                header,
-                ui.id().with((&n.id, "header")),
-                egui::Sense::click_and_drag(),
-            );
+            response.context_menu(|ui|{
+                if ui.button(if n.muted{"Unmute Node"}else{"Mute Node"}).clicked(){
+                    mute_toggle=Some((n.id.clone(),!n.muted));ui.close();
+                }
+                if n.muted { ui.label(match wf::manual_availability(n){
+                    wf::ManualAvailability::Bypass=>"Compatible unary input passes through.",
+                    _=>"No compatible output while muted."
+                }); }
+            });
             if response.clicked() {
                 self.authoring.nodes.workflows.selected_links.clear();
                 self.authoring.nodes.workflows.selected_composition_row = None;
                 let modifiers = ui.input(|input| input.modifiers);
                 let state = &mut self.authoring.nodes.workflows;
-                if modifiers.command || modifiers.ctrl || modifiers.shift {
-                    if !state.selected_nodes.remove(&n.id) {
-                        state.selected_nodes.insert(n.id.clone());
+                super::graph_canvas_common::click_select(&mut state.selected_nodes,&mut state.selected,&n.id,modifiers);
+                if n.kind=="curve_guide"&&!n.muted&&state.selected.as_ref()==Some(&n.id){
+                    if let Some(item)=n.item.as_deref(){
+                        let matches:Vec<_>=timeline_document.composition().layers.iter().filter(|l|l.source.as_deref()==Some(item)&&aetherflow_headless::curve3d::get(&timeline_document,l).is_some()).collect();
+                        if let Some(guide)=matches.iter().find(|l|l.id==self.selected).or_else(||(matches.len()==1).then(||&matches[0])){
+                            *bound_layer_selection=Some(guide.id.clone());
+                        }
                     }
-                    state.selected = state
-                        .selected_nodes
-                        .contains(&n.id)
-                        .then(|| n.id.clone())
-                        .or_else(|| state.selected_nodes.iter().next().cloned());
-                } else {
-                    state.selected_nodes.clear();
-                    state.selected_nodes.insert(n.id.clone());
-                    state.selected = Some(n.id.clone());
                 }
             }
             if response.drag_started() && !hand {
@@ -4892,14 +6896,7 @@ impl Studio {
                     drag.delta = response.total_drag_delta().unwrap_or_default() / zoom;
                 }
             }
-            p.text(
-                header.min + egui::vec2(8., 6.) * zoom,
-                egui::Align2::LEFT_TOP,
-                n.name.chars().take(24).collect::<String>(),
-                egui::FontId::proportional(11. * zoom),
-                Color32::WHITE,
-            );
-            for (left, ports) in [(true, wf::inputs(n)), (false, wf::outputs(n))] {
+            for (left, ports) in [(true, wf::inputs(n)), (false, workflow_display_outputs(n))] {
                 for (i, port) in ports.iter().enumerate() {
                     // Saved legacy composition overlays remain migratable in
                     // the Inspector, but are not exposed as normal graph inputs.
@@ -4924,10 +6921,8 @@ impl Studio {
                     } else {
                         i
                     };
-                    let point = egui::pos2(
-                        if left { r.left() } else { r.right() },
-                        r.top() + (40. + row as f32 * 22.) * zoom,
-                    );
+                    let point=super::graph_canvas_common::socket_anchor(r,row,left,zoom);
+                    #[cfg(test)] ui.ctx().data_mut(|d|{d.insert_temp(egui::Id::new(("workflow-port-test",n.id.as_str(),*port,left)),point);if left&&n.kind=="material"&&i==5{d.insert_temp(egui::Id::new(("workflow-port-test",n.id.as_str(),"Displacement Map",left)),point);}});
                     let socket =
                         Rect::from_center_size(point, egui::Vec2::splat(15. * zoom.max(0.7)));
                     let response = ui.interact(
@@ -4935,7 +6930,16 @@ impl Studio {
                         ui.id().with((&n.id, left, i)),
                         egui::Sense::click_and_drag(),
                     );
-                    let label = if left && n.kind == "composite" {
+                    let response=if left&&n.kind=="material"&&i==5{
+                        response.on_hover_text("Displacement Map (Height): connect a grayscale Image, still image item, or Texture Maps Height. Raw numeric data moves actual geometry and shadows when Displacement Strength is nonzero. Neutral gray 0.5. Optional shader Bump uses this scalar only while geometry displacement is inactive in its current tier.")
+                    }else if !left&&n.kind=="texture_maps"{
+                        response.on_hover_text("Control-drag to Material to connect all matching texture maps. Existing different connections are preserved.")
+                    }else if left&&*port=="Bevel Profile"{
+                        response.on_hover_text("Accepts blue Profile or Curve3D output. Use an open outward convex cross-section, not a full opened circle; Resolution 2–5.")
+                    }else if left&&n.inputs.get(i).is_some_and(Option::is_some){
+                        response.on_hover_text("Drag this connected input into empty graph space, or right-click Disconnect.")
+                    }else{response};
+                    let label = if left&&n.kind=="material"&&i==5{"Displacement Map".to_owned()}else if left && n.kind == "composite" {
                         if i == 0 {
                             "Background".to_owned()
                         } else {
@@ -4962,6 +6966,8 @@ impl Studio {
                                     }
                                 },
                             )
+                    } else if !left && *port == "Image" && wf::flux_placeholder(n) {
+                        "Image · gray placeholder".to_owned()
                     } else if left && n.kind == "matte" && i == 1 {
                         "Matte".to_owned()
                     } else if left && n.kind == "composition" {
@@ -5049,6 +7055,13 @@ impl Studio {
                             Color32::LIGHT_GRAY,
                         );
                     }
+                    if left&&!hand&&response.drag_started(){
+                        if let Some(link)=n.inputs.get(i).and_then(Option::as_ref){
+                            let state=&mut self.authoring.nodes.workflows;
+                            state.connection=None;state.selected_links.clear();
+                            state.ordinary_wire_drag=Some((w.id.clone(),n.id.clone(),i,link.clone(),self.session.session_id(),self.session.revision()));
+                        }
+                    }
                     if !left && (response.clicked() || response.drag_started()) {
                         self.authoring.nodes.workflows.connection = Some(wf::Link {
                             node: n.id.clone(),
@@ -5086,7 +7099,7 @@ impl Studio {
                 {
                     let slot = entry.socket_slot;
                     let link = slot.and_then(|slot| n.timeline_inputs[slot].as_ref());
-                    let point = egui::pos2(r.left(), r.top() + (40. + row as f32 * 22.) * zoom);
+                    let point=super::graph_canvas_common::socket_anchor(r,row,true,zoom);
                     let module = Rect::from_center_size(
                         egui::pos2(r.center().x, point.y),
                         egui::vec2((r.width() - 8. * zoom).max(24. * zoom), 20. * zoom),
@@ -5096,6 +7109,7 @@ impl Studio {
                         .and_then(|link| timeline_layer_by_connection.get(&link.connection_id));
                     let layer_selected = linked_layer.is_some_and(|id| self.selected == *id);
                     if let Some(slot) = slot {
+                        #[cfg(test)]ui.ctx().data_mut(|d|d.insert_temp(egui::Id::new(("native-spatial-timeline-socket",n.id.as_str(),slot)),point));
                         let row_response = ui
                             .interact(
                                 module,
@@ -5105,7 +7119,7 @@ impl Studio {
                             .on_hover_text(if link.is_some() {
                                 "Select this layer to edit it in the Inspector. Drag the row to reorder it."
                             } else {
-                                "Connect an Image or Layer output to add it to the composition."
+                                "Connect Image, Layer, 3D Primitive Geometry, Light, Light Collection, or native Object/Geometry Collection to add or attach real layers."
                             });
                         p.rect_filled(
                             module,
@@ -5196,7 +7210,7 @@ impl Studio {
                             .on_hover_text(if link.is_some() {
                                 "Drag the socket away to disconnect. Drag the layer row to reorder."
                             } else {
-                                "Connect an Image or Layer output"
+                                "Connect Image, Layer, 3D Primitive Geometry, Light, Light Collection, or Object/Geometry Collection"
                             });
                         p.circle_filled(point, 4. * zoom, Color32::from_rgb(110, 193, 148));
                         p.text(
@@ -5347,17 +7361,62 @@ impl Studio {
                 }
             }
         }
+        if let Some((id,muted))=mute_toggle{
+            if let Some(n)=w.nodes.iter_mut().find(|n|n.id==id){n.muted=muted;}
+        }
+        if ui.input(|i|i.pointer.primary_released()){
+            let state=&mut self.authoring.nodes.workflows;
+            if let Some((workflow,target,input,expected,session,revision))=state.ordinary_wire_drag.take(){
+                if workflow==w.id&&session==self.session.session_id()&&revision==self.session.revision()
+                    &&ui.input(|i|i.focused&&!i.key_pressed(egui::Key::Escape))
+                    &&ui.ctx().pointer_hover_pos().is_some_and(|point|canvas.contains(point)&&!rects.values().any(|rect|rect.expand(8.*zoom).contains(point)))
+                    &&w.nodes.iter().find(|n|n.id==target).and_then(|n|n.inputs.get(input)).and_then(Option::as_ref)==Some(&expected){
+                    connection=Some((target,input,None));
+                }
+            }
+        }
+        let batch_control=ui.input(|i|i.modifiers.ctrl&&i.pointer.primary_released()&&i.focused&&!i.key_pressed(egui::Key::Escape))&&!hand;
+        if batch_control && connection.is_none(){
+            // A Control-drop may land on the Material body as well as its
+            // sockets; ordinary dragging/clicking never takes this path.
+            if let Some(point)=ui.ctx().pointer_hover_pos().filter(|point|canvas.contains(*point)){
+                if let Some(link)=self.authoring.nodes.workflows.connection.as_ref(){
+                    if w.nodes.iter().any(|n|n.id==link.node&&n.kind=="texture_maps"){
+                        let targets=w.nodes.iter().filter(|n|n.kind=="material"&&rects.get(&n.id).is_some_and(|r|r.contains(point))).collect::<Vec<_>>();
+                        if targets.len()==1{connection=Some((targets[0].id.clone(),0,self.authoring.nodes.workflows.connection.take()));}
+                    }
+                }
+            }
+        }
         if let Some((id, input, link)) = connection {
+            let bulk=batch_control&&link.as_ref().is_some_and(|l|w.nodes.iter().any(|n|n.id==l.node&&n.kind=="texture_maps"))
+                &&w.nodes.iter().any(|n|n.id==id&&n.kind=="material");
+            if bulk{
+                match connect_matching_texture_maps(&timeline_document,w,&id,link.as_ref().unwrap()){
+                    Ok(0)=>self.status="Matching texture maps already connected".into(),
+                    Ok(count)=>self.status=format!("Connected {count} matching texture maps"),
+                    Err(e)=>self.status=e,
+                }
+            }else{
+            let bevel_target=input==1&&w.nodes.iter().any(|n|n.id==id&&aetherflow_headless::modeling_nodes::custom_bevel_socket(n));
+            let diagnostic=egui::Id::new(("bevel-profile-wire-error",self.session.session_id(),self.session.revision(),&w.id,&id));
             if let Err(e) = wf::connect_in_document(&timeline_document, w, &id, input, link) {
+                if bevel_target{ui.data_mut(|d|d.insert_temp(diagnostic,e.clone()));}
                 self.status = e;
+            }else if bevel_target{ui.data_mut(|d|d.remove::<String>(diagnostic));}
             }
         }
         if let Some(link) = &self.authoring.nodes.workflows.connection {
-            if let (Some(r), Some(pos)) = (rects.get(&link.node), ui.ctx().pointer_hover_pos()) {
-                p.line_segment(
-                    [r.right_center(), pos],
-                    egui::Stroke::new(1., port_color(&link.port)),
-                );
+            // The stored link identifies the actual output, not the center of
+            // the card. Recompute its current visible socket through the same
+            // pan/zoom/row geometry used by the final cable and socket hit.
+            if let (Some(r),Some(source),Some(pos))=(rects.get(&link.node),w.nodes.iter().find(|n|n.id==link.node),ui.ctx().pointer_hover_pos()){
+                if let Some(row)=workflow_display_outputs(source).iter().position(|port|*port==link.port){
+                    let anchor=super::graph_canvas_common::socket_anchor(*r,row,false,zoom);
+                    let curve=super::graph_canvas_common::wire_curve(anchor,pos,zoom);
+                    #[cfg(test)]ui.ctx().data_mut(|d|d.insert_temp(egui::Id::new("workflow-pending-wire-test"),curve));
+                    p.add(egui::epaint::CubicBezierShape::from_points_stroke(curve,false,Color32::TRANSPARENT,egui::Stroke::new(1.7,port_color(&link.port))));
+                }
             }
         }
         if ui.input(|i| i.pointer.primary_released()) {
@@ -5378,6 +7437,9 @@ impl Studio {
                     *timeline_action = Some(TimelineCanvasAction::Disconnect { target, input });
                 }
             }
+            if let Some((node,key,link))=existing_insert.take(){
+                if let Err(error)=insert_on_workflow_wire(&timeline_document,w,node,true,&key.0,key.1,&link){self.status=error;}
+            }
             if let Some(drag) = state.node_drag.take() {
                 if drag.revision == self.session.revision()
                     && ui.input(|i| i.focused && !i.key_pressed(egui::Key::Escape))
@@ -5396,6 +7458,7 @@ impl Studio {
         if ui.input(|i| i.key_pressed(egui::Key::Escape) || !i.focused) {
             self.authoring.nodes.workflows.node_drag = None;
             self.authoring.nodes.workflows.timeline_wire_drag = None;
+            self.authoring.nodes.workflows.ordinary_wire_drag = None;
             self.authoring.nodes.workflows.connection = None;
             self.authoring.nodes.workflows.library_drag = None;
             self.authoring.nodes.workflows.timeline_reorder_drag = None;
@@ -5478,12 +7541,778 @@ impl Studio {
                 state.selected_nodes.clear();
             }
         }
+        if let Some((mut node,point,key,link))=library_insert{
+            node.position=[(point.x-origin.x)/zoom-90.,(point.y-origin.y)/zoom-30.];
+            let id=node.id.clone();
+            match insert_on_workflow_wire(&timeline_document,w,node,false,&key.0,key.1,&link){
+                Ok(())=>{state.selected=Some(id.clone());state.selected_nodes.clear();state.selected_nodes.insert(id);state.selected_links.clear();}
+                Err(error)=>self.status=error,
+            }
+        }
+        let mut fit_requested=std::mem::take(&mut state.workflow_fit_requested);
+        background.context_menu(|ui|{
+            if ui.button("Frame All").clicked(){fit_requested=true;ui.close();}
+        });
+        if fit_requested{
+            let graph_rects=rects.values().map(|r|Rect::from_min_size(egui::pos2((r.min.x-origin.x)/zoom,(r.min.y-origin.y)/zoom),r.size()/zoom));
+            if let Some(fit)=super::graph_canvas_common::frame_all(canvas,graph_rects){state.views.insert(w.id.clone(),fit);ui.ctx().request_repaint();}
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_curve_guide_node_circle_preset_and_explicit_count_regenerate(){
+        use aetherflow_headless::curve3d::{self as cv,CurvePreset};
+        let(tx,_)=mpsc::sync_channel(1);let(_,rx)=mpsc::sync_channel(1);
+        let mut s=Studio::from_parts(tx,rx,std::env::temp_dir());
+        let mut w=wf::new_workflow("circle-guide-ui","Circle Guide UI");
+        let mut n=wf::new_node(&w,"curve_guide");
+        let(mut d,guide)=cv::create_guide_node(&editor::blank(),&mut n).unwrap();
+        let item=n.item.clone().unwrap();let node=n.id.clone();w.nodes.push(n);
+        wf::store(&mut d,&wf::Book{version:1,workflows:vec![w.clone()]}).unwrap();
+        s.replace_project(d);let other=s.session.document().composition().layers.iter().find(|l|l.id!=guide).unwrap().id.clone();
+        s.select_layer(&other);s.authoring.nodes.workflows.session=s.session.session_id();s.authoring.nodes.workflows.active=w.id;
+        // Let the normal graph context initialize, then click the actual
+        // Guide header to focus the real native layer (not a test-injected selection).
+        let ctx=egui::Context::default();ctx.all_styles_mut(|style|style.animation_time=0.);
+        let run=|s:&mut Studio,events:Vec<egui::Event>|ctx.run_ui(egui::RawInput{
+            screen_rect:Some(Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1500.,900.))),events,..Default::default()
+        },|ui|s.node_editor(ui));
+        fn find(sh:&egui::Shape,label:&str)->Option<egui::Pos2>{match sh{
+            egui::Shape::Text(t) if t.galley.text()==label=>Some(t.pos+t.galley.size()*0.5),
+            egui::Shape::Vec(v)=>v.iter().find_map(|s|find(s,label)),_=>None
+        }}
+        let label=|out:&egui::FullOutput,name:&str|out.shapes.iter().find_map(|sh|find(&sh.shape,name));
+        let ptr=|pos,pressed|egui::Event::PointerButton{pos,button:egui::PointerButton::Primary,pressed,modifiers:egui::Modifiers::NONE};
+        let click=|s:&mut Studio,pos:egui::Pos2|{
+            run(s,vec![egui::Event::PointerMoved(pos),ptr(pos,true)]);run(s,vec![ptr(pos,false)]);run(s,vec![])
+        };
+        let live=|s:&Studio|cv::items(s.session.document()).unwrap()[&item].clone();
+        run(&mut s,vec![]);let out=run(&mut s,vec![]);
+        let header=label(&out,"3D Curve").expect("actual guide header");
+        let out=click(&mut s,header);
+        assert_eq!(s.authoring.nodes.workflows.selected.as_deref(),Some(node.as_str()));
+        assert_eq!(s.selected,guide);
+        assert_eq!(live(&s),CurvePreset::OpenBezier.curve());
+        let baseline=s.session.snapshot();
+        let pos=ctx.data(|d|d.get_temp::<Rect>(egui::Id::new("curve-shape-combo-test"))).expect("native curve shape chooser").center();
+        let open=click(&mut s,pos);
+        let out=click(&mut s,label(&open,"Circle Curve").unwrap());
+        assert_eq!(live(&s),CurvePreset::Circle.curve());assert_eq!(s.session.revision(),baseline.revision+1);
+        let circle=s.session.snapshot();
+        let pos=ctx.data(|d|d.get_temp::<Rect>(egui::Id::new("circle-count-field-test"))).unwrap().center();
+        run(&mut s,vec![egui::Event::PointerMoved(pos),ptr(pos,true)]);
+        run(&mut s,vec![egui::Event::PointerMoved(pos+egui::vec2(12.,0.))]);
+        run(&mut s,vec![ptr(pos+egui::vec2(12.,0.),false)]);
+        assert_eq!(s.session.revision(),circle.revision,"count draft alone is not an edit");
+        let draft=run(&mut s,vec![]);let regen=label(&draft,"Regenerate Circle").unwrap();click(&mut s,regen);
+        assert!(live(&s).knots.len()>4&&live(&s).knots.len()<=64);assert!(live(&s).closed);
+        assert_eq!(s.session.revision(),circle.revision+1);
+        assert_eq!(wf::read(s.session.document()).unwrap().workflows[0].nodes[0].item.as_deref(),Some(item.as_str()));
+        assert_eq!(Document::parse(&s.session.document().serialize().unwrap()).unwrap(),*s.session.document());
+        s.history(false);assert_eq!(s.session.document(),&circle.document);
+        s.history(false);assert_eq!(s.session.document(),&baseline.document);
+        let _=out;
+    }
+
+    #[test]
+    fn native_curve_profile_socket_connection_uses_live_guide(){
+        use aetherflow_headless::{curve3d as cv,geometry};
+        let(tx,_)=mpsc::sync_channel(1);let(_,rx)=mpsc::sync_channel(1);
+        let mut s=Studio::from_parts(tx,rx,std::env::temp_dir());
+        let mut w=wf::new_workflow("curve-profile-wire","Native Profile wire");
+        let mut guide=wf::new_node(&w,"curve_guide");guide.position=[60.,100.];
+        let(mut d,_)=cv::create_guide_node(&editor::blank(),&mut guide).unwrap();
+        let asset=guide.item.clone().unwrap();let g=guide.id.clone();
+        cv::store(&mut d,&asset,cv::CurvePreset::Circle.curve()).unwrap();w.nodes.push(guide);
+        let mut extrude=wf::new_node(&w,"profile_extrude");extrude.position=[330.,100.];let e=extrude.id.clone();w.nodes.push(extrude);
+        let mut sink=wf::new_node(&w,"geometry_output");sink.position=[595.,100.];let o=sink.id.clone();w.nodes.push(sink);
+        wf::store(&mut d,&wf::Book{version:1,workflows:vec![w.clone()]}).unwrap();
+        s.replace_project(d);s.authoring.nodes.workflows.session=s.session.session_id();s.authoring.nodes.workflows.active=w.id.clone();
+        s.authoring.nodes.workflows.views.insert(w.id.clone(),([36.,28.],0.85));
+        let ctx=egui::Context::default();ctx.all_styles_mut(|style|style.animation_time=0.);
+        let run=|s:&mut Studio,events:Vec<egui::Event>|{let _=ctx.run_ui(egui::RawInput{screen_rect:Some(Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1500.,900.))),events,..Default::default()},|ui|s.node_editor(ui));};
+        let port=|id:&str,ty:&str,left:bool|ctx.data(|d|d.get_temp::<egui::Pos2>(egui::Id::new(("workflow-port-test",id,ty,left)))).expect("actual typed native socket");
+        let drag=|s:&mut Studio,a:egui::Pos2,b:egui::Pos2|{
+            let button=|pos,pressed|egui::Event::PointerButton{pos,pressed,button:egui::PointerButton::Primary,modifiers:egui::Modifiers::NONE};
+            run(s,vec![egui::Event::PointerMoved(a)]);run(s,vec![button(a,true)]);
+            let mid=a+(b-a)*0.5;
+            run(s,vec![egui::Event::PointerMoved(mid)]);
+            let pending=ctx.data(|d|d.get_temp::<[egui::Pos2;4]>(egui::Id::new("workflow-pending-wire-test"))).expect("actual pending cable");
+            assert_eq!(pending,super::super::graph_canvas_common::wire_curve(a,mid,0.85));run(s,vec![egui::Event::PointerMoved(b)]);run(s,vec![button(b,false)]);run(s,vec![]);
+        };
+        run(&mut s,vec![]);run(&mut s,vec![]);
+        assert_ne!(port(&g,"Profile",false),port(&g,"Curve3D",false));
+        let before=s.session.snapshot();
+        drag(&mut s,port(&g,"Profile",false),port(&e,"Profile",true));
+        let book=wf::read(s.session.document()).unwrap();let actual=&book.workflows[0];
+        assert_eq!(actual.nodes.iter().find(|n|n.id==e).unwrap().inputs[0],Some(wf::Link{node:g.clone(),port:"Profile".into()}));
+        assert_eq!(s.session.revision(),before.revision+1);
+        drag(&mut s,port(&e,"Geometry",false),port(&o,"Geometry",true));
+        let book=wf::read(s.session.document()).unwrap();let actual=&book.workflows[0];
+        let (built,_)=wf::build(s.session.document(),actual,&o).unwrap();
+        let native=built.assets.iter().find_map(geometry::recipe).unwrap();
+        assert!(matches!(native,geometry::Geometry::Shape(p) if p.shape==asset));
+        assert_eq!(s.session.revision(),before.revision+2);
+        s.history(false);s.history(false);assert_eq!(s.session.document(),&before.document);
+    }
+
+    #[test]
+    fn native_fill_profile_library_and_geometry_socket(){
+        use aetherflow_headless::{curve3d as cv,geometry,profile_solid::Form};
+        let(tx,_)=mpsc::sync_channel(1);let(_,rx)=mpsc::sync_channel(1);
+        let mut s=Studio::from_parts(tx,rx,std::env::temp_dir());
+        let mut w=wf::new_workflow("fill-profile-wire","Fill Profile native UI");
+        let mut guide=wf::new_node(&w,"curve_guide");guide.position=[60.,75.];
+        let(mut d,_)=cv::create_guide_node(&editor::blank(),&mut guide).unwrap();
+        let asset=guide.item.clone().unwrap();let g=guide.id.clone();
+        cv::store(&mut d,&asset,cv::CurvePreset::Circle.curve()).unwrap();w.nodes.push(guide);
+        let mut sink=wf::new_node(&w,"geometry_output");sink.position=[595.,75.];let o=sink.id.clone();w.nodes.push(sink);
+        wf::store(&mut d,&wf::Book{version:1,workflows:vec![w.clone()]}).unwrap();
+        s.replace_project(d);s.authoring.nodes.workflows.session=s.session.session_id();s.authoring.nodes.workflows.active=w.id.clone();
+        let ctx=egui::Context::default();ctx.all_styles_mut(|style|style.animation_time=0.);
+        let run=|s:&mut Studio,events:Vec<egui::Event>|{let _=ctx.run_ui(egui::RawInput{screen_rect:Some(Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1500.,900.))),events,..Default::default()},|ui|s.node_editor(ui));};
+        let drag=|s:&mut Studio,a:egui::Pos2,b:egui::Pos2|{
+            let button=|pos,pressed|egui::Event::PointerButton{pos,pressed,button:egui::PointerButton::Primary,modifiers:egui::Modifiers::NONE};
+            run(s,vec![egui::Event::PointerMoved(a)]);run(s,vec![button(a,true)]);
+            run(s,vec![egui::Event::PointerMoved(a+(b-a)*0.5)]);run(s,vec![egui::Event::PointerMoved(b)]);run(s,vec![button(b,false)]);run(s,vec![]);
+        };
+        s.authoring.nodes.workflows.search="Fill Profile".into();
+        run(&mut s,vec![]);run(&mut s,vec![]);
+        let from=ctx.data(|d|d.get_temp::<(Rect,Rect)>(egui::Id::new(("workflow-library-entry-hit-test","fill_profile")))).unwrap().0.center();
+        let canvas=s.authoring.nodes.workflows.canvas_drop.unwrap().0;
+        let dest=egui::pos2(canvas.center().x,canvas.center().y+120.);
+        drag(&mut s,from,dest);
+        let book=wf::read(s.session.document()).unwrap();let f=book.workflows[0].nodes.iter().find(|n|n.kind=="fill_profile").expect("actual modeling library created Fill").id.clone();
+        s.authoring.nodes.workflows.search.clear();run(&mut s,vec![]);run(&mut s,vec![]);
+        let port=|id:&str,ty:&str,left:bool|ctx.data(|d|d.get_temp::<egui::Pos2>(egui::Id::new(("workflow-port-test",id,ty,left)))).expect("actual typed native socket");
+        drag(&mut s,port(&g,"Profile",false),port(&f,"Profile",true));
+        drag(&mut s,port(&f,"Geometry",false),port(&o,"Geometry",true));
+        let book=wf::read(s.session.document()).unwrap();
+        let (built,_)=wf::build(s.session.document(),&book.workflows[0],&o).unwrap();
+        let native=built.assets.iter().find_map(geometry::recipe).unwrap();
+        assert!(matches!(native,geometry::Geometry::Solid(p) if p.shape==asset&&matches!(p.form,Form::Fill)));
+    }
+
+    #[test]
+    fn native_edge_bevel_custom_profile_socket_pointer_and_live_output(){
+        use aetherflow_headless::{curve_profile_workflow::Spec,geometry,modeling_nodes::Settings,stone_modifiers::Step};
+        let(tx,_)=mpsc::sync_channel(1);let(_,rx)=mpsc::sync_channel(1);let mut s=Studio::from_parts(tx,rx,std::env::temp_dir());
+        let mut d=editor::blank();let mut w=wf::new_workflow("bevel-profile-pointer","Native Custom Bevel");
+        let mut p=wf::new_node(&w,"primitive_source");p.position=[35.,75.];let source=p.id.clone();w.nodes.push(p);
+        let mut profile=wf::new_node(&w,"curve_profile_2d");profile.position=[35.,330.];
+        // Opening the default whole circle is not a valid bevel cross-section.
+        let mut initial=Spec::default();initial.closed=false;profile.curve_profile=Some(initial);
+        let pid=profile.id.clone();let item=profile.item.clone().unwrap();w.nodes.push(profile);
+        let mut bevel=wf::new_node(&w,"edge_bevel");bevel.position=[360.,75.];let bid=bevel.id.clone();
+        bevel.modeling=Some(Settings::StoneModifier{step:Step::EdgeBevel{id:"bevel".into(),width:24.,segments:1,profile:None,bypass:false}});w.nodes.push(bevel);
+        let mut sink=wf::new_node(&w,"geometry_output");sink.position=[670.,75.];let oid=sink.id.clone();w.nodes.push(sink);
+        wf::connect_in_document(&d,&mut w,&bid,0,Some(wf::Link{node:source,port:"Geometry".into()})).unwrap();
+        wf::connect_in_document(&d,&mut w,&oid,0,Some(wf::Link{node:bid.clone(),port:"Geometry".into()})).unwrap();
+        wf::store(&mut d,&wf::Book{version:1,workflows:vec![w.clone()]}).unwrap();s.replace_project(d);
+        s.authoring.nodes.workflows.session=s.session.session_id();s.authoring.nodes.workflows.active=w.id.clone();s.authoring.nodes.workflows.context=w.id.clone();s.authoring.nodes.workflows.selected=Some(bid.clone());
+        let ctx=egui::Context::default();ctx.all_styles_mut(|style|style.animation_time=0.);
+        let draw=|s:&mut Studio,events:Vec<egui::Event>|ctx.run_ui(egui::RawInput{screen_rect:Some(Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1850.,1050.))),events,..Default::default()},|ui|s.node_editor(ui));
+        let button=|pos,pressed|egui::Event::PointerButton{pos,pressed,button:egui::PointerButton::Primary,modifiers:egui::Modifiers::NONE};
+        let click=|s:&mut Studio,pos|{draw(s,vec![egui::Event::PointerMoved(pos)]);draw(s,vec![button(pos,true)]);draw(s,vec![button(pos,false)]);draw(s,vec![]);};
+        let label=|out:&egui::FullOutput,text:&str|out.shapes.iter().find_map(|sh|match &sh.shape{egui::Shape::Text(t)if t.galley.text()==text=>Some(t.pos+t.galley.size()*0.5),_=>None}).unwrap_or_else(||panic!("missing {text}"));
+        draw(&mut s,vec![]);let out=draw(&mut s,vec![]);let before=s.session.snapshot();click(&mut s,label(&out,"Custom Profile"));
+        let after_toggle=s.session.snapshot();assert_eq!(after_toggle.revision,before.revision+1);
+        let book=wf::read(&after_toggle.document).unwrap();let node=book.workflows[0].nodes.iter().find(|n|n.id==bid).unwrap();
+        assert!(aetherflow_headless::modeling_nodes::custom_bevel_socket(node));assert_eq!(node.inputs[1],None);
+        assert!(matches!(&node.modeling,Some(Settings::StoneModifier{step:Step::EdgeBevel{segments:1,..}})));
+        let port=|id:&str,ty:&str,left:bool|ctx.data(|d|d.get_temp::<egui::Pos2>(egui::Id::new(("workflow-port-test",id,ty,left)))).expect("typed Bevel Profile socket");
+        assert_eq!(port_color("Profile"),port_color("Bevel Profile"));
+        assert_eq!(port_color("Curve3D"),port_color("Bevel Profile"));
+        let drag_profile=|s:&mut Studio|{
+            let a=port(&pid,"Profile",false);let b=port(&bid,"Bevel Profile",true);
+            draw(s,vec![egui::Event::PointerMoved(a)]);draw(s,vec![button(a,true)]);draw(s,vec![egui::Event::PointerMoved(a+(b-a)*0.5)]);draw(s,vec![egui::Event::PointerMoved(b)]);draw(s,vec![button(b,false)]);draw(s,vec![]);
+        };
+        drag_profile(&mut s);
+        let rejected=s.session.snapshot();assert_eq!(rejected.revision,after_toggle.revision);assert_eq!(rejected.document,after_toggle.document);
+        let error=ctx.data(|d|d.get_temp::<String>(egui::Id::new(("bevel-profile-wire-error",rejected.session_id,rejected.revision,&w.id,&bid)))).expect("native wire error");
+        assert!(error.contains("open monotone curve")||error.contains("as many authored cubic spans"),"{error}");
+        s.authoring.nodes.workflows.selected=Some(pid.clone());draw(&mut s,vec![]);let out=draw(&mut s,vec![]);
+        click(&mut s,label(&out,"Bevel cross-section"));
+        let preset=s.session.snapshot();assert_eq!(preset.revision,after_toggle.revision+1);
+        let current=wf::read(&preset.document).unwrap();
+        let actual=current.workflows[0].nodes.iter().find(|n|n.id==pid).unwrap().curve_profile.as_ref().unwrap();
+        assert!(!actual.closed&&actual.knots.len()==2);
+        s.authoring.nodes.workflows.selected=Some(bid.clone());draw(&mut s,vec![]);draw(&mut s,vec![]);
+        drag_profile(&mut s);
+        let linked=s.session.snapshot();assert_eq!(linked.revision,preset.revision+1);
+        let book=wf::read(&linked.document).unwrap();let n=book.workflows[0].nodes.iter().find(|n|n.id==bid).unwrap();assert_eq!(n.inputs[1].as_ref().unwrap().node,pid);
+        assert!(matches!(&n.modeling,Some(Settings::StoneModifier{step:Step::EdgeBevel{segments:2,..}})));
+        s.authoring.nodes.workflows.selected=Some(oid.clone());draw(&mut s,vec![]);let out=draw(&mut s,vec![]);click(&mut s,label(&out,"Create live geometry layer"));
+        let published=s.session.snapshot();let owner=aetherflow_headless::live_geometry_output::owner(&published.document,&w.id,&oid).unwrap();
+        let native=geometry::recipe(published.document.assets.iter().find(|a|a.id==owner.asset).unwrap()).unwrap();
+        assert!(matches!(native,geometry::Geometry::StoneModifiers(r)if r.steps[0].bevel_profile()==Some(item.as_str())));
+        assert_eq!(Document::parse(&published.document.serialize().unwrap()).unwrap(),published.document);
+        s.session.undo(s.session.revision()).unwrap();assert_eq!(s.session.snapshot().document,linked.document);
+        s.session.undo(s.session.revision()).unwrap();assert_eq!(s.session.snapshot().document,preset.document);
+        let book=wf::read(s.session.document()).unwrap();let n=book.workflows[0].nodes.iter().find(|n|n.id==bid).unwrap();assert_eq!(n.inputs[1],None);assert!(matches!(&n.modeling,Some(Settings::StoneModifier{step:Step::EdgeBevel{segments:1,..}})));
+        s.session.undo(s.session.revision()).unwrap();assert_eq!(s.session.snapshot().document,after_toggle.document);
+        s.session.undo(s.session.revision()).unwrap();assert_eq!(s.session.snapshot().document,before.document);
+    }
+
+    #[test]
+    fn native_ordered_custom_bevel_profile_socket_pointer_and_live_output(){
+        use aetherflow_headless::{curve_profile_workflow::{Spec,Knot},geometry,modeling_nodes::Settings,stone_modifiers::Step};
+        let(tx,_)=mpsc::sync_channel(1);let(_,rx)=mpsc::sync_channel(1);let mut s=Studio::from_parts(tx,rx,std::env::temp_dir());
+        let mut d=editor::blank();let mut w=wf::new_workflow("bevel-profile-pointer","Native Custom Bevel");
+        let mut p=wf::new_node(&w,"primitive_source");p.position=[35.,75.];let source=p.id.clone();w.nodes.push(p);
+        let mut profile=wf::new_node(&w,"curve_profile_2d");profile.position=[35.,330.];
+        profile.curve_profile=Some(Spec{closed:false,knots:vec![Knot{anchor:[100.,0.],incoming:[0.,0.],outgoing:[0.,55.]},Knot{anchor:[0.,100.],incoming:[55.,0.],outgoing:[0.,0.]}]});
+        let pid=profile.id.clone();let item=profile.item.clone().unwrap();w.nodes.push(profile);
+        let mut ext=wf::new_node(&w,"extrude_face");ext.position=[245.,75.];let eid=ext.id.clone();w.nodes.push(ext);
+        let mut bevel=wf::new_node(&w,"edge_bevel");bevel.position=[465.,75.];let bid=bevel.id.clone();
+        bevel.modeling=Some(Settings::StoneModifier{step:Step::EdgeBevel{id:"bevel".into(),width:24.,segments:4,profile:None,bypass:false}});w.nodes.push(bevel);
+        let mut sink=wf::new_node(&w,"geometry_output");sink.position=[705.,75.];let oid=sink.id.clone();w.nodes.push(sink);
+        wf::connect_in_document(&d,&mut w,&eid,0,Some(wf::Link{node:source,port:"Geometry".into()})).unwrap();
+        wf::connect_in_document(&d,&mut w,&bid,0,Some(wf::Link{node:eid,port:"Geometry".into()})).unwrap();
+        wf::connect_in_document(&d,&mut w,&oid,0,Some(wf::Link{node:bid.clone(),port:"Geometry".into()})).unwrap();
+        wf::store(&mut d,&wf::Book{version:1,workflows:vec![w.clone()]}).unwrap();s.replace_project(d);
+        s.authoring.nodes.workflows.session=s.session.session_id();s.authoring.nodes.workflows.active=w.id.clone();s.authoring.nodes.workflows.context=w.id.clone();s.authoring.nodes.workflows.selected=Some(bid.clone());
+        let ctx=egui::Context::default();ctx.all_styles_mut(|style|style.animation_time=0.);
+        let draw=|s:&mut Studio,events:Vec<egui::Event>|ctx.run_ui(egui::RawInput{screen_rect:Some(Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1850.,1050.))),events,..Default::default()},|ui|s.node_editor(ui));
+        let button=|pos,pressed|egui::Event::PointerButton{pos,pressed,button:egui::PointerButton::Primary,modifiers:egui::Modifiers::NONE};
+        let click=|s:&mut Studio,pos|{draw(s,vec![egui::Event::PointerMoved(pos)]);draw(s,vec![button(pos,true)]);draw(s,vec![button(pos,false)]);draw(s,vec![]);};
+        let label=|out:&egui::FullOutput,text:&str|out.shapes.iter().find_map(|sh|match &sh.shape{egui::Shape::Text(t)if t.galley.text()==text=>Some(t.pos+t.galley.size()*0.5),_=>None}).unwrap_or_else(||panic!("missing {text}"));
+        draw(&mut s,vec![]);let out=draw(&mut s,vec![]);let before=s.session.snapshot();click(&mut s,label(&out,"Custom Profile"));
+        let after_toggle=s.session.snapshot();assert_eq!(after_toggle.revision,before.revision+1);
+        let book=wf::read(&after_toggle.document).unwrap();let node=book.workflows[0].nodes.iter().find(|n|n.id==bid).unwrap();
+        assert!(aetherflow_headless::modeling_nodes::custom_bevel_socket(node));assert_eq!(node.inputs[1],None);
+        let port=|id:&str,ty:&str,left:bool|ctx.data(|d|d.get_temp::<egui::Pos2>(egui::Id::new(("workflow-port-test",id,ty,left)))).expect("typed Bevel Profile socket");
+        let a=port(&pid,"Profile",false);let b=port(&bid,"Bevel Profile",true);
+        draw(&mut s,vec![egui::Event::PointerMoved(a)]);draw(&mut s,vec![button(a,true)]);draw(&mut s,vec![egui::Event::PointerMoved(a+(b-a)*0.5)]);draw(&mut s,vec![egui::Event::PointerMoved(b)]);draw(&mut s,vec![button(b,false)]);draw(&mut s,vec![]);
+        let linked=s.session.snapshot();assert_eq!(linked.revision,after_toggle.revision+1);
+        let book=wf::read(&linked.document).unwrap();assert_eq!(book.workflows[0].nodes.iter().find(|n|n.id==bid).unwrap().inputs[1].as_ref().unwrap().node,pid);
+        s.authoring.nodes.workflows.selected=Some(oid.clone());draw(&mut s,vec![]);let out=draw(&mut s,vec![]);click(&mut s,label(&out,"Create live geometry layer"));
+        let published=s.session.snapshot();let owner=aetherflow_headless::live_geometry_output::owner(&published.document,&w.id,&oid).unwrap();
+        let native=geometry::recipe(published.document.assets.iter().find(|a|a.id==owner.asset).unwrap()).unwrap();
+        assert!(matches!(native,geometry::Geometry::Cube{steps,..}if aetherflow_headless::quad_model::bevel_profile(&steps[1])==Some(item.as_str())));
+        assert_eq!(Document::parse(&published.document.serialize().unwrap()).unwrap(),published.document);
+        s.session.undo(s.session.revision()).unwrap();assert_eq!(s.session.snapshot().document,linked.document);
+        s.session.undo(s.session.revision()).unwrap();assert_eq!(s.session.snapshot().document,after_toggle.document);
+        s.session.undo(s.session.revision()).unwrap();assert_eq!(s.session.snapshot().document,before.document);
+    }
+
+    #[test]
+    fn native_r66_taper_and_local_concave_custom_profile_pointer_and_live_output(){
+        use aetherflow_headless::{curve_profile_workflow::{Spec,Knot},geometry,modeling_nodes::Settings,stone_modifiers::Step};
+        for concave in [false,true]{
+        use aetherflow_headless::quad_model::{Face,CapTransform};
+        let(tx,_)=mpsc::sync_channel(1);let(_,rx)=mpsc::sync_channel(1);let mut s=Studio::from_parts(tx,rx,std::env::temp_dir());
+        let mut d=editor::blank();let mut w=wf::new_workflow("bevel-profile-pointer","Native Custom Bevel");
+        let mut p=wf::new_node(&w,"primitive_source");p.position=[35.,75.];let source=p.id.clone();w.nodes.push(p);
+        let mut profile=wf::new_node(&w,"curve_profile_2d");profile.position=[35.,330.];
+        profile.curve_profile=Some(Spec{closed:false,knots:vec![Knot{anchor:[100.,0.],incoming:[0.,0.],outgoing:[0.,55.]},Knot{anchor:[0.,100.],incoming:[55.,0.],outgoing:[0.,0.]}]});
+        let pid=profile.id.clone();let item=profile.item.clone().unwrap();w.nodes.push(profile);
+        let mut ext=wf::new_node(&w,"extrude_face");ext.position=[245.,75.];
+        let caps=if concave{vec![CapTransform::identity(Face::Top,96.73854064941406),CapTransform::identity(Face::Left,113.74275207519531)]}else{vec![CapTransform{face:Face::Top,distance:120.56727695465088,scale:0.6848307251930237,roll:0.}]};
+        ext.modeling=Some(Settings::ExtrudeCaps{amount:48.,faces:Some(caps.iter().map(|c|c.face).collect()),caps});let eid=ext.id.clone();w.nodes.push(ext);
+        let mut bevel=wf::new_node(&w,"edge_bevel");bevel.position=[465.,75.];let bid=bevel.id.clone();
+        bevel.modeling=Some(Settings::StoneModifier{step:Step::EdgeBevel{id:"bevel".into(),width:1.5,segments:4,profile:None,bypass:false}});w.nodes.push(bevel);
+        let mut smooth=wf::new_node(&w,"smooth_subdivision");smooth.position=[705.,75.];smooth.modeling=Some(Settings::SmoothSubdivision{levels:1,smoothing:0.7,crease:0.2});let sid=smooth.id.clone();w.nodes.push(smooth);
+        let mut sink=wf::new_node(&w,"geometry_output");sink.position=[925.,75.];let oid=sink.id.clone();w.nodes.push(sink);
+        wf::connect_in_document(&d,&mut w,&eid,0,Some(wf::Link{node:source,port:"Geometry".into()})).unwrap();
+        wf::connect_in_document(&d,&mut w,&bid,0,Some(wf::Link{node:eid,port:"Geometry".into()})).unwrap();
+        wf::connect_in_document(&d,&mut w,&sid,0,Some(wf::Link{node:bid.clone(),port:"Geometry".into()})).unwrap();
+        wf::connect_in_document(&d,&mut w,&oid,0,Some(wf::Link{node:sid,port:"Geometry".into()})).unwrap();
+        wf::store(&mut d,&wf::Book{version:1,workflows:vec![w.clone()]}).unwrap();s.replace_project(d);
+        s.authoring.nodes.workflows.session=s.session.session_id();s.authoring.nodes.workflows.active=w.id.clone();s.authoring.nodes.workflows.context=w.id.clone();s.authoring.nodes.workflows.selected=Some(bid.clone());
+        let ctx=egui::Context::default();ctx.all_styles_mut(|style|style.animation_time=0.);
+        let draw=|s:&mut Studio,events:Vec<egui::Event>|ctx.run_ui(egui::RawInput{screen_rect:Some(Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1850.,1050.))),events,..Default::default()},|ui|s.node_editor(ui));
+        let button=|pos,pressed|egui::Event::PointerButton{pos,pressed,button:egui::PointerButton::Primary,modifiers:egui::Modifiers::NONE};
+        let click=|s:&mut Studio,pos|{draw(s,vec![egui::Event::PointerMoved(pos)]);draw(s,vec![button(pos,true)]);draw(s,vec![button(pos,false)]);draw(s,vec![]);};
+        let label=|out:&egui::FullOutput,text:&str|out.shapes.iter().find_map(|sh|match &sh.shape{egui::Shape::Text(t)if t.galley.text()==text=>Some(t.pos+t.galley.size()*0.5),_=>None}).unwrap_or_else(||panic!("missing {text}"));
+        draw(&mut s,vec![]);let out=draw(&mut s,vec![]);let before=s.session.snapshot();click(&mut s,label(&out,"Custom Profile"));
+        let after_toggle=s.session.snapshot();assert_eq!(after_toggle.revision,before.revision+1);
+        let book=wf::read(&after_toggle.document).unwrap();let node=book.workflows[0].nodes.iter().find(|n|n.id==bid).unwrap();
+        assert!(aetherflow_headless::modeling_nodes::custom_bevel_socket(node));assert_eq!(node.inputs[1],None);
+        let port=|id:&str,ty:&str,left:bool|ctx.data(|d|d.get_temp::<egui::Pos2>(egui::Id::new(("workflow-port-test",id,ty,left)))).expect("typed Bevel Profile socket");
+        let a=port(&pid,"Profile",false);let b=port(&bid,"Bevel Profile",true);
+        draw(&mut s,vec![egui::Event::PointerMoved(a)]);draw(&mut s,vec![button(a,true)]);draw(&mut s,vec![egui::Event::PointerMoved(a+(b-a)*0.5)]);draw(&mut s,vec![egui::Event::PointerMoved(b)]);draw(&mut s,vec![button(b,false)]);draw(&mut s,vec![]);
+        let linked=s.session.snapshot();assert_eq!(linked.revision,after_toggle.revision+1);
+        let book=wf::read(&linked.document).unwrap();assert_eq!(book.workflows[0].nodes.iter().find(|n|n.id==bid).unwrap().inputs[1].as_ref().unwrap().node,pid);
+        s.authoring.nodes.workflows.selected=Some(oid.clone());draw(&mut s,vec![]);let out=draw(&mut s,vec![]);click(&mut s,label(&out,"Create live geometry layer"));
+        let published=s.session.snapshot();let owner=aetherflow_headless::live_geometry_output::owner(&published.document,&w.id,&oid).unwrap();
+        let native=geometry::recipe(published.document.assets.iter().find(|a|a.id==owner.asset).unwrap()).unwrap();
+        assert!(matches!(native,geometry::Geometry::Cube{steps,..}if aetherflow_headless::quad_model::bevel_profile(&steps[1])==Some(item.as_str())));
+        assert_eq!(Document::parse(&published.document.serialize().unwrap()).unwrap(),published.document);
+        s.session.undo(s.session.revision()).unwrap();assert_eq!(s.session.snapshot().document,linked.document);
+        s.session.undo(s.session.revision()).unwrap();assert_eq!(s.session.snapshot().document,after_toggle.document);
+        s.session.undo(s.session.revision()).unwrap();assert_eq!(s.session.snapshot().document,before.document);
+        }
+    }
+
+    #[test]
+    fn native_r67_transformed_adjacent_and_roll_custom_profile_pointer_and_live_output(){
+        use aetherflow_headless::{curve_profile_workflow::{Spec,Knot},geometry,modeling_nodes::Settings,stone_modifiers::Step};
+        for roll in [0.,12.]{
+        use aetherflow_headless::quad_model::{Face,CapTransform};
+        let(tx,_)=mpsc::sync_channel(1);let(_,rx)=mpsc::sync_channel(1);let mut s=Studio::from_parts(tx,rx,std::env::temp_dir());
+        let mut d=editor::blank();let mut w=wf::new_workflow("bevel-profile-pointer","Native Custom Bevel");
+        let mut p=wf::new_node(&w,"primitive_source");p.position=[35.,75.];let source=p.id.clone();w.nodes.push(p);
+        let mut profile=wf::new_node(&w,"curve_profile_2d");profile.position=[35.,330.];
+        profile.curve_profile=Some(Spec{closed:false,knots:vec![Knot{anchor:[100.,0.],incoming:[0.,0.],outgoing:[0.,55.]},Knot{anchor:[0.,100.],incoming:[55.,0.],outgoing:[0.,0.]}]});
+        let pid=profile.id.clone();let item=profile.item.clone().unwrap();w.nodes.push(profile);
+        let mut ext=wf::new_node(&w,"extrude_face");ext.position=[245.,75.];
+        let caps=vec![CapTransform{face:Face::Top,distance:96.73854064941406,scale:0.7090341001749039,roll},CapTransform::identity(Face::Left,113.74275207519531)];
+        ext.modeling=Some(Settings::ExtrudeCaps{amount:48.,faces:Some(caps.iter().map(|c|c.face).collect()),caps});let eid=ext.id.clone();w.nodes.push(ext);
+        let mut bevel=wf::new_node(&w,"edge_bevel");bevel.position=[465.,75.];let bid=bevel.id.clone();
+        bevel.modeling=Some(Settings::StoneModifier{step:Step::EdgeBevel{id:"bevel".into(),width:1.5,segments:4,profile:None,bypass:false}});w.nodes.push(bevel);
+        let mut smooth=wf::new_node(&w,"smooth_subdivision");smooth.position=[705.,75.];smooth.modeling=Some(Settings::SmoothSubdivision{levels:1,smoothing:0.7,crease:0.2});let sid=smooth.id.clone();w.nodes.push(smooth);
+        let mut sink=wf::new_node(&w,"geometry_output");sink.position=[925.,75.];let oid=sink.id.clone();w.nodes.push(sink);
+        wf::connect_in_document(&d,&mut w,&eid,0,Some(wf::Link{node:source,port:"Geometry".into()})).unwrap();
+        wf::connect_in_document(&d,&mut w,&bid,0,Some(wf::Link{node:eid,port:"Geometry".into()})).unwrap();
+        wf::connect_in_document(&d,&mut w,&sid,0,Some(wf::Link{node:bid.clone(),port:"Geometry".into()})).unwrap();
+        wf::connect_in_document(&d,&mut w,&oid,0,Some(wf::Link{node:sid,port:"Geometry".into()})).unwrap();
+        wf::store(&mut d,&wf::Book{version:1,workflows:vec![w.clone()]}).unwrap();s.replace_project(d);
+        s.authoring.nodes.workflows.session=s.session.session_id();s.authoring.nodes.workflows.active=w.id.clone();s.authoring.nodes.workflows.context=w.id.clone();s.authoring.nodes.workflows.selected=Some(bid.clone());
+        let ctx=egui::Context::default();ctx.all_styles_mut(|style|style.animation_time=0.);
+        let draw=|s:&mut Studio,events:Vec<egui::Event>|ctx.run_ui(egui::RawInput{screen_rect:Some(Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1850.,1050.))),events,..Default::default()},|ui|s.node_editor(ui));
+        let button=|pos,pressed|egui::Event::PointerButton{pos,pressed,button:egui::PointerButton::Primary,modifiers:egui::Modifiers::NONE};
+        let click=|s:&mut Studio,pos|{draw(s,vec![egui::Event::PointerMoved(pos)]);draw(s,vec![button(pos,true)]);draw(s,vec![button(pos,false)]);draw(s,vec![]);};
+        let label=|out:&egui::FullOutput,text:&str|out.shapes.iter().find_map(|sh|match &sh.shape{egui::Shape::Text(t)if t.galley.text()==text=>Some(t.pos+t.galley.size()*0.5),_=>None}).unwrap_or_else(||panic!("missing {text}"));
+        draw(&mut s,vec![]);let out=draw(&mut s,vec![]);let before=s.session.snapshot();click(&mut s,label(&out,"Custom Profile"));
+        let after_toggle=s.session.snapshot();assert_eq!(after_toggle.revision,before.revision+1);
+        let book=wf::read(&after_toggle.document).unwrap();let node=book.workflows[0].nodes.iter().find(|n|n.id==bid).unwrap();
+        assert!(aetherflow_headless::modeling_nodes::custom_bevel_socket(node));assert_eq!(node.inputs[1],None);
+        let port=|id:&str,ty:&str,left:bool|ctx.data(|d|d.get_temp::<egui::Pos2>(egui::Id::new(("workflow-port-test",id,ty,left)))).expect("typed Bevel Profile socket");
+        let a=port(&pid,"Profile",false);let b=port(&bid,"Bevel Profile",true);
+        draw(&mut s,vec![egui::Event::PointerMoved(a)]);draw(&mut s,vec![button(a,true)]);draw(&mut s,vec![egui::Event::PointerMoved(a+(b-a)*0.5)]);draw(&mut s,vec![egui::Event::PointerMoved(b)]);draw(&mut s,vec![button(b,false)]);draw(&mut s,vec![]);
+        let linked=s.session.snapshot();assert_eq!(linked.revision,after_toggle.revision+1);
+        let book=wf::read(&linked.document).unwrap();assert_eq!(book.workflows[0].nodes.iter().find(|n|n.id==bid).unwrap().inputs[1].as_ref().unwrap().node,pid);
+        s.authoring.nodes.workflows.selected=Some(oid.clone());draw(&mut s,vec![]);let out=draw(&mut s,vec![]);click(&mut s,label(&out,"Create live geometry layer"));
+        let published=s.session.snapshot();let owner=aetherflow_headless::live_geometry_output::owner(&published.document,&w.id,&oid).unwrap();
+        let native=geometry::recipe(published.document.assets.iter().find(|a|a.id==owner.asset).unwrap()).unwrap();
+        assert!(matches!(native,geometry::Geometry::Cube{steps,..}if aetherflow_headless::quad_model::bevel_profile(&steps[1])==Some(item.as_str())));
+        assert_eq!(Document::parse(&published.document.serialize().unwrap()).unwrap(),published.document);
+        s.session.undo(s.session.revision()).unwrap();assert_eq!(s.session.snapshot().document,linked.document);
+        s.session.undo(s.session.revision()).unwrap();assert_eq!(s.session.snapshot().document,after_toggle.document);
+        s.session.undo(s.session.revision()).unwrap();assert_eq!(s.session.snapshot().document,before.document);
+        }
+    }
+
+    #[test]
+    fn native_r67_post_chip_custom_profile_pointer_and_live_output(){
+        use aetherflow_headless::{curve_profile_workflow::{Spec,Knot},geometry,modeling_nodes::Settings,stone_modifiers::Step};
+        for roll in [0.]{
+        use aetherflow_headless::quad_model::{Face,CapTransform};
+        let(tx,_)=mpsc::sync_channel(1);let(_,rx)=mpsc::sync_channel(1);let mut s=Studio::from_parts(tx,rx,std::env::temp_dir());
+        let mut d=editor::blank();let mut w=wf::new_workflow("bevel-profile-pointer","Native Custom Bevel");
+        let mut p=wf::new_node(&w,"primitive_source");p.position=[35.,75.];let source=p.id.clone();w.nodes.push(p);
+        let mut profile=wf::new_node(&w,"curve_profile_2d");profile.position=[35.,330.];
+        profile.curve_profile=Some(Spec{closed:false,knots:vec![Knot{anchor:[100.,0.],incoming:[0.,0.],outgoing:[0.,55.]},Knot{anchor:[0.,100.],incoming:[55.,0.],outgoing:[0.,0.]}]});
+        let pid=profile.id.clone();let item=profile.item.clone().unwrap();w.nodes.push(profile);
+        let mut ext=wf::new_node(&w,"extrude_face");ext.position=[220.,75.];
+        let caps=vec![CapTransform{face:Face::Top,distance:96.73854064941406,scale:0.7090341001749039,roll},CapTransform::identity(Face::Left,113.74275207519531)];
+        ext.modeling=Some(Settings::ExtrudeCaps{amount:48.,faces:Some(caps.iter().map(|c|c.face).collect()),caps});let eid=ext.id.clone();w.nodes.push(ext);
+        let mut chip=wf::new_node(&w,"fracture_chip");chip.position=[420.,75.];let cid=chip.id.clone();chip.modeling=Some(Settings::StoneModifier{step:Step::FractureChip{id:cid.clone(),seed:22,count:1,depth:12.,scale:1.,irregularity:0.6,front_only:true,focus:None,bypass:false}});w.nodes.push(chip);
+        let mut bevel=wf::new_node(&w,"edge_bevel");bevel.position=[620.,75.];let bid=bevel.id.clone();
+        bevel.modeling=Some(Settings::StoneModifier{step:Step::EdgeBevel{id:"bevel".into(),width:1.5,segments:4,profile:None,bypass:false}});w.nodes.push(bevel);
+        let mut smooth=wf::new_node(&w,"smooth_subdivision");smooth.position=[820.,75.];smooth.modeling=Some(Settings::SmoothSubdivision{levels:1,smoothing:0.7,crease:0.2});let sid=smooth.id.clone();w.nodes.push(smooth);
+        let mut sink=wf::new_node(&w,"geometry_output");sink.position=[1020.,75.];let oid=sink.id.clone();w.nodes.push(sink);
+        wf::connect_in_document(&d,&mut w,&eid,0,Some(wf::Link{node:source,port:"Geometry".into()})).unwrap();
+        wf::connect_in_document(&d,&mut w,&cid,0,Some(wf::Link{node:eid,port:"Geometry".into()})).unwrap();
+        wf::connect_in_document(&d,&mut w,&bid,0,Some(wf::Link{node:cid,port:"Geometry".into()})).unwrap();
+        wf::connect_in_document(&d,&mut w,&sid,0,Some(wf::Link{node:bid.clone(),port:"Geometry".into()})).unwrap();
+        wf::connect_in_document(&d,&mut w,&oid,0,Some(wf::Link{node:sid,port:"Geometry".into()})).unwrap();
+        wf::store(&mut d,&wf::Book{version:1,workflows:vec![w.clone()]}).unwrap();s.replace_project(d);
+        s.authoring.nodes.workflows.session=s.session.session_id();s.authoring.nodes.workflows.active=w.id.clone();s.authoring.nodes.workflows.context=w.id.clone();s.authoring.nodes.workflows.selected=Some(bid.clone());
+        let ctx=egui::Context::default();ctx.all_styles_mut(|style|style.animation_time=0.);
+        let draw=|s:&mut Studio,events:Vec<egui::Event>|ctx.run_ui(egui::RawInput{screen_rect:Some(Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(2150.,1050.))),events,..Default::default()},|ui|s.node_editor(ui));
+        let button=|pos,pressed|egui::Event::PointerButton{pos,pressed,button:egui::PointerButton::Primary,modifiers:egui::Modifiers::NONE};
+        let click=|s:&mut Studio,pos|{draw(s,vec![egui::Event::PointerMoved(pos)]);draw(s,vec![button(pos,true)]);draw(s,vec![button(pos,false)]);draw(s,vec![]);};
+        let label=|out:&egui::FullOutput,text:&str|out.shapes.iter().find_map(|sh|match &sh.shape{egui::Shape::Text(t)if t.galley.text()==text=>Some(t.pos+t.galley.size()*0.5),_=>None}).unwrap_or_else(||panic!("missing {text}"));
+        draw(&mut s,vec![]);let out=draw(&mut s,vec![]);let before=s.session.snapshot();click(&mut s,label(&out,"Custom Profile"));
+        let after_toggle=s.session.snapshot();assert_eq!(after_toggle.revision,before.revision+1);
+        let book=wf::read(&after_toggle.document).unwrap();let node=book.workflows[0].nodes.iter().find(|n|n.id==bid).unwrap();
+        assert!(aetherflow_headless::modeling_nodes::custom_bevel_socket(node));assert_eq!(node.inputs[1],None);
+        let port=|id:&str,ty:&str,left:bool|ctx.data(|d|d.get_temp::<egui::Pos2>(egui::Id::new(("workflow-port-test",id,ty,left)))).expect("typed Bevel Profile socket");
+        let a=port(&pid,"Profile",false);let b=port(&bid,"Bevel Profile",true);
+        draw(&mut s,vec![egui::Event::PointerMoved(a)]);draw(&mut s,vec![button(a,true)]);draw(&mut s,vec![egui::Event::PointerMoved(a+(b-a)*0.5)]);draw(&mut s,vec![egui::Event::PointerMoved(b)]);draw(&mut s,vec![button(b,false)]);draw(&mut s,vec![]);
+        let linked=s.session.snapshot();assert_eq!(linked.revision,after_toggle.revision+1);
+        let book=wf::read(&linked.document).unwrap();assert_eq!(book.workflows[0].nodes.iter().find(|n|n.id==bid).unwrap().inputs[1].as_ref().unwrap().node,pid);
+        s.authoring.nodes.workflows.selected=Some(oid.clone());draw(&mut s,vec![]);let out=draw(&mut s,vec![]);click(&mut s,label(&out,"Create live geometry layer"));
+        let published=s.session.snapshot();let owner=aetherflow_headless::live_geometry_output::owner(&published.document,&w.id,&oid).unwrap();
+        let native=geometry::recipe(published.document.assets.iter().find(|a|a.id==owner.asset).unwrap()).unwrap();
+        assert!(matches!(native,geometry::Geometry::MeshModifiers(stack)if stack.steps.iter().any(|op|matches!(op,aetherflow_headless::mesh_modifiers::Operation::Bevel{step}if step.bevel_profile()==Some(item.as_str())))));
+        assert_eq!(Document::parse(&published.document.serialize().unwrap()).unwrap(),published.document);
+        s.session.undo(s.session.revision()).unwrap();assert_eq!(s.session.snapshot().document,linked.document);
+        s.session.undo(s.session.revision()).unwrap();assert_eq!(s.session.snapshot().document,after_toggle.document);
+        s.session.undo(s.session.revision()).unwrap();assert_eq!(s.session.snapshot().document,before.document);
+        }
+    }
+
+    #[test]
+    fn native_profile_collection_library_typed_ports_and_live_layer_pointer(){
+        use aetherflow_headless::{curve3d as cv,geometry};
+        let(tx,_)=mpsc::sync_channel(1);let(_,rx)=mpsc::sync_channel(1);
+        let mut s=Studio::from_parts(tx,rx,std::env::temp_dir());
+        let mut w=wf::new_workflow("profile-collection-wire","Native Profile Collection");
+        let mut d=editor::blank();let mut guides=vec![];
+        for i in 0..2{
+            let mut guide=wf::new_node(&w,"curve_guide");guide.position=[45.,75.+i as f32*220.];
+            let(next,_)=cv::create_guide_node(&d,&mut guide).unwrap();d=next;
+            let asset=guide.item.clone().unwrap();cv::store(&mut d,&asset,cv::CurvePreset::Circle.curve()).unwrap();
+            guides.push(guide.id.clone());w.nodes.push(guide);
+        }
+        let mut ext=wf::new_node(&w,"profile_extrude");ext.position=[660.,75.];let e=ext.id.clone();w.nodes.push(ext);
+        let mut sink=wf::new_node(&w,"geometry_output");sink.position=[900.,75.];let o=sink.id.clone();w.nodes.push(sink);
+        wf::store(&mut d,&wf::Book{version:1,workflows:vec![w.clone()]}).unwrap();
+        s.replace_project(d);s.authoring.nodes.workflows.session=s.session.session_id();s.authoring.nodes.workflows.active=w.id.clone();
+        let ctx=egui::Context::default();ctx.all_styles_mut(|style|style.animation_time=0.);
+        let run=|s:&mut Studio,events:Vec<egui::Event>|ctx.run_ui(egui::RawInput{screen_rect:Some(Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1850.,1050.))),events,..Default::default()},|ui|s.node_editor(ui));
+        let drag=|s:&mut Studio,a:egui::Pos2,b:egui::Pos2|{
+            let button=|pos,pressed|egui::Event::PointerButton{pos,pressed,button:egui::PointerButton::Primary,modifiers:egui::Modifiers::NONE};
+            run(s,vec![egui::Event::PointerMoved(a)]);run(s,vec![button(a,true)]);
+            run(s,vec![egui::Event::PointerMoved(a+(b-a)*0.5)]);run(s,vec![egui::Event::PointerMoved(b)]);run(s,vec![button(b,false)]);run(s,vec![]);
+        };
+        s.authoring.nodes.workflows.search="Profile Collection".into();
+        run(&mut s,vec![]);run(&mut s,vec![]);
+        let from=ctx.data(|d|d.get_temp::<(Rect,Rect)>(egui::Id::new(("workflow-library-entry-hit-test","profile_collection")))).unwrap().0.center();
+        let canvas=s.authoring.nodes.workflows.canvas_drop.unwrap().0;
+        let dest=egui::pos2(canvas.left()+385.,canvas.top()+310.);
+        drag(&mut s,from,dest);
+        let book=wf::read(s.session.document()).unwrap();let c=book.workflows[0].nodes.iter().find(|n|n.kind=="profile_collection").expect("native modeling library Collection").id.clone();
+        s.authoring.nodes.workflows.search.clear();run(&mut s,vec![]);run(&mut s,vec![]);
+        let port=|id:&str,ty:&str,left:bool|ctx.data(|d|d.get_temp::<egui::Pos2>(egui::Id::new(("workflow-port-test",id,ty,left)))).expect("actual typed native socket");
+        drag(&mut s,port(&guides[0],"Profile",false),port(&c,"Profile A",true));
+        drag(&mut s,port(&guides[1],"Profile",false),port(&c,"Profile B",true));
+        drag(&mut s,port(&c,"Profile Collection",false),port(&e,"Profile",true));
+        drag(&mut s,port(&e,"Geometry",false),port(&o,"Geometry",true));
+        let book=wf::read(s.session.document()).unwrap();
+        let collection=book.workflows[0].nodes.iter().find(|n|n.id==c).unwrap();
+        assert!(collection.inputs[0].is_some()&&collection.inputs[1].is_some());assert_eq!(collection.inputs[2],None);
+        assert_eq!(book.workflows[0].nodes.iter().find(|n|n.id==e).unwrap().inputs[0].as_ref().unwrap().port,"Profile Collection");
+        s.authoring.nodes.workflows.selected=Some(o.clone());
+        run(&mut s,vec![]);let out=run(&mut s,vec![]);
+        let pos=out.shapes.iter().find_map(|sh|match &sh.shape{egui::Shape::Text(t)if t.galley.text()=="Create live geometry layer"=>Some(t.pos+t.galley.size()*0.5),_=>None}).expect("actual 3D Output live layer control");
+        let before=s.session.snapshot();
+        for pressed in [true,false]{run(&mut s,vec![egui::Event::PointerMoved(pos),egui::Event::PointerButton{pos,pressed,button:egui::PointerButton::Primary,modifiers:egui::Modifiers::NONE}]);}
+        run(&mut s,vec![]);
+        let after=s.session.snapshot();
+        let owner=aetherflow_headless::live_geometry_output::owner(&after.document,&w.id,&o).expect("actual live publication");
+        assert_eq!(after.document.compositions.len(),before.document.compositions.len());
+        let native=geometry::recipe(after.document.assets.iter().find(|a|a.id==owner.asset).unwrap()).unwrap();
+        assert!(matches!(native,geometry::Geometry::ProfileCollection(c) if c.members.len()==2));
+        assert_eq!(Document::parse(&after.document.serialize().unwrap()).unwrap(),after.document);
+        s.history(false);assert_eq!(s.session.document(),&before.document);
+    }
+
+    #[test]
+    fn native_boolean_library_two_geometry_ports_and_operation_pointer(){
+        use aetherflow_headless::{boolean_geometry as bg,geometry,primitives};
+        let(tx,_)=mpsc::sync_channel(1);let(_,rx)=mpsc::sync_channel(1);
+        let mut s=Studio::from_parts(tx,rx,std::env::temp_dir());
+        let(d,l1)=primitives::add(&editor::blank(),"cube").unwrap();let(d,l2)=primitives::add(&d,"cube").unwrap();let(mut d,l3)=primitives::add(&d,"cube").unwrap();
+        let item=|d:&Document,id:&str|d.composition().layers.iter().find(|l|l.id==id).unwrap().source.clone().unwrap();
+        let (a,b)=(item(&d,&l1),item(&d,&l2));
+        let mut w=wf::new_workflow("native-boolean-ui","Boolean UI");
+        let mut na=wf::new_node(&w,"project_source");wf::bind(&d,&mut na,&a).unwrap();na.position=[60.,80.];let aid=na.id.clone();w.nodes.push(na);
+        let mut nb=wf::new_node(&w,"project_source");wf::bind(&d,&mut nb,&b).unwrap();nb.position=[60.,280.];let bid=nb.id.clone();w.nodes.push(nb);
+        let mut nc=wf::new_node(&w,"project_source");wf::bind(&d,&mut nc,&item(&d,&l3)).unwrap();nc.position=[60.,480.];let cid=nc.id.clone();w.nodes.push(nc);
+        let mut sink=wf::new_node(&w,"geometry_output");sink.position=[600.,80.];let o=sink.id.clone();w.nodes.push(sink);
+        wf::store(&mut d,&wf::Book{version:1,workflows:vec![w.clone()]}).unwrap();
+        s.replace_project(d);s.authoring.nodes.workflows.session=s.session.session_id();s.authoring.nodes.workflows.active=w.id.clone();
+        let ctx=egui::Context::default();ctx.all_styles_mut(|style|style.animation_time=0.);
+        let run=|s:&mut Studio,events:Vec<egui::Event>|{let _=ctx.run_ui(egui::RawInput{screen_rect:Some(Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1500.,900.))),events,..Default::default()},|ui|s.node_editor(ui));};
+        let button=|pos,pressed|egui::Event::PointerButton{pos,pressed,button:egui::PointerButton::Primary,modifiers:egui::Modifiers::NONE};
+        let click=|s:&mut Studio,p:egui::Pos2|{run(s,vec![egui::Event::PointerMoved(p)]);run(s,vec![button(p,true)]);run(s,vec![button(p,false)]);run(s,vec![]);};
+        let drag=|s:&mut Studio,a:egui::Pos2,b:egui::Pos2|{
+            run(s,vec![egui::Event::PointerMoved(a)]);run(s,vec![button(a,true)]);
+            run(s,vec![egui::Event::PointerMoved(a+(b-a)*0.5)]);run(s,vec![egui::Event::PointerMoved(b)]);run(s,vec![button(b,false)]);run(s,vec![]);
+        };
+        s.authoring.nodes.workflows.search="Boolean".into();run(&mut s,vec![]);run(&mut s,vec![]);
+        let from=ctx.data(|d|d.get_temp::<(Rect,Rect)>(egui::Id::new(("workflow-library-entry-hit-test","boolean_geometry")))).unwrap().0.center();
+        let canvas=s.authoring.nodes.workflows.canvas_drop.unwrap().0;
+        drag(&mut s,from,egui::pos2(canvas.center().x,canvas.center().y+100.));
+        let book=wf::read(s.session.document()).unwrap();let id=book.workflows[0].nodes.iter().find(|n|n.kind=="boolean_geometry").unwrap().id.clone();
+        s.authoring.nodes.workflows.search.clear();run(&mut s,vec![]);run(&mut s,vec![]);
+        let port=|id:&str,ty:&str,left:bool|ctx.data(|d|d.get_temp::<egui::Pos2>(egui::Id::new(("workflow-port-test",id,ty,left)))).expect("actual typed native Boolean socket");
+        drag(&mut s,port(&aid,"Geometry",false),port(&id,"Geometry A",true));
+        drag(&mut s,port(&bid,"Geometry",false),port(&id,"Geometry B",true));
+        drag(&mut s,port(&id,"Geometry",false),port(&o,"Geometry",true));
+        // Clicking the actual node header selects the native Settings owner.
+        let out=wf::read(s.session.document()).unwrap();let n=out.workflows[0].nodes.iter().find(|n|n.id==id).unwrap();
+        assert_eq!(n.inputs.len(),2);assert!(n.inputs.iter().all(Option::is_some));
+        let before=s.session.snapshot();
+        // The wire gesture may select the connected sink; restore the actual
+        // Boolean selection in the graph and draw the real Inspector.
+        s.authoring.nodes.workflows.selected=Some(id.clone());s.authoring.nodes.workflows.selected_nodes.clear();s.authoring.nodes.workflows.selected_nodes.insert(id.clone());
+        run(&mut s,vec![]);
+        let combo=ctx.data(|d|d.get_temp::<Rect>(egui::Id::new("native-boolean-op-selector-test"))).unwrap().center();click(&mut s,combo);
+        let option=ctx.data(|d|d.get_temp::<Rect>(egui::Id::new(("native-boolean-operation-test",bg::Operation::Difference.label())))).unwrap().center();click(&mut s,option);
+        let book=wf::read(s.session.document()).unwrap();let n=book.workflows[0].nodes.iter().find(|n|n.id==id).unwrap();
+        assert!(matches!(&n.modeling,Some(aetherflow_headless::modeling_nodes::Settings::Boolean{settings})if settings.operation==bg::Operation::Difference));
+        let (built,_)=wf::build(s.session.document(),&book.workflows[0],&o).unwrap();
+        let g=built.assets.iter().find_map(geometry::recipe).unwrap();assert!(matches!(g,geometry::Geometry::Boolean(r)if r.settings.operation==bg::Operation::Difference&&r.a==bg::Operand::Asset(a)&&r.b==bg::Operand::Asset(b)));
+        assert_eq!(s.session.revision(),before.revision+1);s.history(false);assert_eq!(s.session.document(),&before.document);
+        // The same ordinary Boolean node exposes real extra Geometry ports
+        // only when the artist opts into Rectilinear mode.
+        s.authoring.nodes.workflows.selected=Some(id.clone());
+        run(&mut s,vec![]);run(&mut s,vec![]);
+        let toggle=ctx.data(|d|d.get_temp::<Rect>(egui::Id::new("native-boolean-rectilinear-toggle"))).unwrap().center();
+        let legacy=s.session.snapshot();click(&mut s,toggle);
+        let book=wf::read(s.session.document()).unwrap();let n=book.workflows[0].nodes.iter().find(|n|n.id==id).unwrap();
+        assert_eq!(n.inputs.len(),8);assert!(n.inputs[..2].iter().all(Option::is_some));assert!(n.inputs[2..].iter().all(Option::is_none));
+        assert_eq!(s.session.revision(),legacy.revision+1);
+        let enabled=s.session.snapshot();
+        run(&mut s,vec![]);run(&mut s,vec![]);
+        drag(&mut s,port(&cid,"Geometry",false),port(&id,"Geometry C",true));
+        let book=wf::read(s.session.document()).unwrap();let n=book.workflows[0].nodes.iter().find(|n|n.id==id).unwrap();
+        assert!(n.inputs[..3].iter().all(Option::is_some),"{:?}",n.inputs);assert_eq!(s.session.revision(),enabled.revision+1);
+        let (built,_)=wf::build(s.session.document(),&book.workflows[0],&o).unwrap();
+        assert!(built.assets.iter().find_map(geometry::recipe).is_some_and(|g|matches!(g,geometry::Geometry::Boolean(r) if r.settings.rectilinear&&r.extras.len()==1)));
+        s.history(false);assert_eq!(s.session.document(),&enabled.document);s.history(false);assert_eq!(s.session.document(),&legacy.document);
+        // Same actual graph/Inspector, independent robust solver opt-in and
+        // dynamic C socket. Preserve ordinary wire/undo semantics.
+        s.authoring.nodes.workflows.selected=Some(id.clone());run(&mut s,vec![]);run(&mut s,vec![]);
+        let toggle=ctx.data(|d|d.get_temp::<Rect>(egui::Id::new("native-boolean-manifold-toggle"))).unwrap().center();
+        click(&mut s,toggle);
+        let book=wf::read(s.session.document()).unwrap();let n=book.workflows[0].nodes.iter().find(|n|n.id==id).unwrap();
+        assert!(matches!(&n.modeling,Some(aetherflow_headless::modeling_nodes::Settings::Boolean{settings}) if settings.manifold&&!settings.rectilinear));
+        assert_eq!(n.inputs.len(),8);assert!(n.inputs[..2].iter().all(Option::is_some));
+        let robust=s.session.snapshot();run(&mut s,vec![]);run(&mut s,vec![]);
+        drag(&mut s,port(&cid,"Geometry",false),port(&id,"Geometry C",true));
+        let book=wf::read(s.session.document()).unwrap();let n=book.workflows[0].nodes.iter().find(|n|n.id==id).unwrap();assert!(n.inputs[..3].iter().all(Option::is_some));
+        let (built,_)=wf::build(s.session.document(),&book.workflows[0],&o).unwrap();
+        assert!(built.assets.iter().find_map(geometry::recipe).is_some_and(|g|matches!(g,geometry::Geometry::Boolean(r) if r.settings.manifold&&r.extras.len()==1)));
+        assert_eq!(Document::parse(&built.serialize().unwrap()).unwrap(),built);
+        s.history(false);assert_eq!(s.session.document(),&robust.document);s.history(false);assert_eq!(s.session.document(),&legacy.document);
+    }
+
+    #[test]
+    fn actual_rectilinear_cut_lip_edge_bevel_pointer_wire_and_undo(){
+        use aetherflow_headless::{boolean_geometry as bg,geometry,primitives,modeling_nodes::Settings as M,stone_modifiers::Step};
+        let(tx,_)=mpsc::sync_channel(1);let(_,rx)=mpsc::sync_channel(1);
+        let mut studio=Studio::from_parts(tx,rx,std::env::temp_dir());
+        let(mut d,layer)=primitives::add(&editor::blank(),"cube").unwrap();
+        let id=d.composition().layers.iter().find(|l|l.id==layer).unwrap().source.clone().unwrap();
+        let item=d.assets.iter().find(|a|a.id==id).unwrap();let size=item.size[0].min(item.size[1])*0.64;
+        let transform=|lo:[f64;3],hi:[f64;3]|bg::Transform{translation:std::array::from_fn(|i|(lo[i]+hi[i])*0.5),scale:std::array::from_fn(|i|(hi[i]-lo[i])/size),rotation:[0.;3]};
+        let mut w=wf::new_workflow("cut-lip-pointer","Native cut lip");let mut source=wf::new_node(&w,"project_source");wf::bind(&d,&mut source,&id).unwrap();source.position=[60.,120.];let src=source.id.clone();w.nodes.push(source);
+        let mut b=wf::new_node(&w,"boolean_geometry");b.position=[270.,120.];let bid=b.id.clone();
+        b.modeling=Some(M::Boolean{settings:bg::Settings{operation:bg::Operation::Difference,a:transform([-10.,-10.,-4.],[10.,10.,0.]),b:transform([-3.,-6.,-2.],[0.,6.,1.]),rectilinear:true,manifold:false,extra_transforms:vec![bg::Transform::default();6]}});
+        b.inputs.resize(8,None);for i in 0..2{b.inputs[i]=Some(wf::Link{node:src.clone(),port:"Geometry".into()});}w.nodes.push(b);
+        let mut bevel=wf::new_node(&w,"edge_bevel");bevel.position=[510.,120.];let eid=bevel.id.clone();bevel.modeling=Some(M::StoneModifier{step:Step::EdgeBevel{id:eid.clone(),width:0.5,segments:3,profile:None,bypass:false}});w.nodes.push(bevel);
+        let mut sink=wf::new_node(&w,"geometry_output");sink.position=[730.,120.];let out=sink.id.clone();w.nodes.push(sink);
+        wf::store(&mut d,&wf::Book{version:1,workflows:vec![w.clone()]}).unwrap();studio.replace_project(d);studio.authoring.nodes.workflows.session=studio.session.session_id();studio.authoring.nodes.workflows.active=w.id.clone();
+        let ctx=egui::Context::default();ctx.all_styles_mut(|style|style.animation_time=0.);
+        let run=|s:&mut Studio,events:Vec<egui::Event>|{let _=ctx.run_ui(egui::RawInput{screen_rect:Some(Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1600.,900.))),events,..Default::default()},|ui|s.node_editor(ui));};
+        let button=|pos,pressed|egui::Event::PointerButton{pos,pressed,button:egui::PointerButton::Primary,modifiers:egui::Modifiers::NONE};
+        let drag=|s:&mut Studio,a:egui::Pos2,b:egui::Pos2|{run(s,vec![egui::Event::PointerMoved(a)]);run(s,vec![button(a,true)]);run(s,vec![egui::Event::PointerMoved(a+(b-a)*0.5)]);run(s,vec![egui::Event::PointerMoved(b)]);run(s,vec![button(b,false)]);run(s,vec![]);};
+        run(&mut studio,vec![]);run(&mut studio,vec![]);
+        let port=|id:&str,ty:&str,left:bool|ctx.data(|d|d.get_temp::<egui::Pos2>(egui::Id::new(("workflow-port-test",id,ty,left)))).unwrap();
+        drag(&mut studio,port(&bid,"Geometry",false),port(&eid,"Geometry",true));
+        let wired=studio.session.snapshot();
+        drag(&mut studio,port(&eid,"Geometry",false),port(&out,"Geometry",true));
+        let book=wf::read(studio.session.document()).unwrap();let(built,_)=wf::build(studio.session.document(),&book.workflows[0],&out).unwrap();
+        let g=built.assets.iter().find_map(geometry::recipe).unwrap();assert!(matches!(g,geometry::Geometry::MeshModifiers(_)));
+        let mesh=geometry::evaluate(&built,g,aetherflow_headless::document::Time::new(0,1).unwrap()).unwrap();
+        assert!(mesh.normals.iter().flatten().any(|n|n[2]>0.1&&n[2]<0.99));
+        assert_eq!(studio.session.revision(),wired.revision+1);studio.history(false);assert_eq!(studio.session.document(),&wired.document);
+    }
+
+    #[test]
+    fn native_workflow_visible_mute_tile_inspector_typed_bypass_and_one_undo(){
+        use aetherflow_headless::{render,document::Time};
+        let(tx,_)=mpsc::sync_channel(1);let(_,rx)=mpsc::sync_channel(1);
+        let mut studio=Studio::from_parts(tx,rx,std::env::temp_dir());
+        let mut d=editor::blank();editor::materialize_sources(&mut d).unwrap();
+        let mut w=wf::new_workflow("visible-mute-ui","Visible mute UI");w.width=64;w.height=48;
+        let mut source=wf::new_node(&w,"object");wf::bind(&d,&mut source,&d.assets[0].id).unwrap();source.position=[40.,80.];let src=source.id.clone();w.nodes.push(source);
+        let mut effect=wf::new_node(&w,"effect:invert");effect.inputs=vec![Some(wf::Link{node:src.clone(),port:"Image".into()})];effect.position=[280.,80.];let fx=effect.id.clone();w.nodes.push(effect);
+        let mut sink=wf::new_node(&w,"image_output");sink.inputs=vec![Some(wf::Link{node:fx.clone(),port:"Image".into()})];sink.position=[520.,80.];w.nodes.push(sink);
+        wf::store(&mut d,&wf::Book{version:1,workflows:vec![w.clone()]}).unwrap();
+        studio.replace_project(d);studio.authoring.nodes.workflows.session=studio.session.session_id();studio.authoring.nodes.workflows.active=w.id.clone();
+        studio.authoring.nodes.workflows.views.insert(w.id.clone(),([12.,20.],0.8));
+        studio.authoring.nodes.workflows.inspector_hidden=false;
+        let ctx=egui::Context::default();ctx.all_styles_mut(|style|style.animation_time=0.);
+        let screen=Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1500.,900.));
+        let run=|studio:&mut Studio,events:Vec<egui::Event>|{let _=ctx.run_ui(egui::RawInput{screen_rect:Some(screen),events,..Default::default()},|ui|studio.node_editor(ui));};
+        let click=|studio:&mut Studio,pos:egui::Pos2|{
+            let button=|pressed|egui::Event::PointerButton{pos,button:egui::PointerButton::Primary,pressed,modifiers:egui::Modifiers::NONE};
+            run(studio,vec![egui::Event::PointerMoved(pos)]);run(studio,vec![button(true)]);run(studio,vec![button(false)]);run(studio,vec![]);
+        };
+        let position=|label:&str,id:&str|ctx.data(|d|d.get_temp::<Rect>(egui::Id::new((label,id)))).expect("actual pointer hit rectangle").center();
+        let pixels=|studio:&Studio,n:&str|{let doc=studio.session.document();let book=wf::read(doc).unwrap();render::rgba8(&wf::evaluate_image_branch(doc,&book.workflows[0],n,"Image",Time::new(0,1).unwrap()).unwrap())};
+        run(&mut studio,vec![]);run(&mut studio,vec![]);
+        let raw=pixels(&studio,&src);let active=pixels(&studio,&fx);assert_ne!(raw,active);
+        let before=studio.session.snapshot();
+        click(&mut studio,position("workflow-node-header-route-test",&fx));
+        assert_eq!(studio.authoring.nodes.workflows.selected.as_deref(),Some(fx.as_str()));
+        assert_eq!(studio.session.revision(),before.revision);
+        click(&mut studio,position("workflow-mute-tile-test",&fx));
+        let muted=studio.session.snapshot();assert_eq!(muted.revision,before.revision+1);
+        let mut expected=w.clone();expected.nodes[1].muted=true;assert_eq!(wf::read(&muted.document).unwrap().workflows[0],expected);
+        assert_eq!(pixels(&studio,&fx),raw);assert_eq!(Document::parse(&muted.document.serialize().unwrap()).unwrap(),muted.document);
+        assert_eq!(studio.authoring.nodes.workflows.selected.as_deref(),Some(fx.as_str()));
+        assert!(studio.authoring.nodes.workflows.node_drag.is_none());
+        // The actual Inspector toggle edits the very same authored flag.
+        click(&mut studio,position("workflow-mute-inspector-test",&fx));
+        assert_eq!(studio.session.revision(),muted.revision+1);
+        assert_eq!(wf::read(studio.session.document()).unwrap().workflows[0],w);
+        assert_eq!(pixels(&studio,&fx),active);
+        studio.history(false);assert_eq!(studio.session.document(),&muted.document);
+        studio.history(false);assert_eq!(studio.session.document(),&before.document);
+        // Source generators explicitly become unavailable, never synthesize pixels.
+        run(&mut studio,vec![]);click(&mut studio,position("workflow-mute-tile-test",&src));
+        let next=studio.session.document();let book=wf::read(next).unwrap();assert_eq!(wf::manual_availability(&book.workflows[0].nodes[0]),wf::ManualAvailability::Unavailable);
+        assert!(wf::evaluate_image_branch(next,&book.workflows[0],&fx,"Image",Time::new(0,1).unwrap()).unwrap_err().contains("muted"));
+    }
+
+    #[test]
+    fn ordinary_workflow_node_context_menu_manual_mute_and_undo(){
+        let (tx,_)=mpsc::sync_channel(1);let(_,rx)=mpsc::sync_channel(1);
+        let mut studio=Studio::from_parts(tx,rx,std::env::temp_dir());
+        let mut doc=studio.session.snapshot().document;
+        let mut w=wf::new_workflow("mute-ui","Mute UI");
+        let mut effect=wf::new_node(&w,"effect:invert");effect.position=[140.,120.];let id=effect.id.clone();w.nodes.push(effect);
+        let before_book=wf::Book{version:1,workflows:vec![w.clone()]};wf::store(&mut doc,&before_book).unwrap();
+        studio.replace_project(doc.clone());
+        let ctx=egui::Context::default();let canvas=Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(900.,500.));
+        let run=|studio:&mut Studio,w:&mut wf::Workflow,events:Vec<egui::Event>|ctx.run_ui(egui::RawInput{screen_rect:Some(canvas),events,..Default::default()},|ui|studio.workflow_canvas(ui,w,canvas,&mut None,&mut None,&mut None));
+        fn text_rect(shape:&egui::Shape,q:&str)->Option<Rect>{match shape{egui::Shape::Text(t) if t.galley.text().contains(q)=>Some(t.galley.rect.translate(t.pos.to_vec2())),egui::Shape::Vec(v)=>v.iter().find_map(|s|text_rect(s,q)),_=>None}}
+        let f=run(&mut studio,&mut w,vec![]);
+        let header=f.shapes.iter().find_map(|s|text_rect(&s.shape,"Invert")).expect("real node header painted").center();
+        let ptr=|pos,button,pressed|egui::Event::PointerButton{pos,button,pressed,modifiers:egui::Modifiers::NONE};
+        run(&mut studio,&mut w,vec![egui::Event::PointerMoved(header),ptr(header,egui::PointerButton::Secondary,true)]);
+        run(&mut studio,&mut w,vec![ptr(header,egui::PointerButton::Secondary,false)]);
+        let f=run(&mut studio,&mut w,vec![]);
+        let item=f.shapes.iter().find_map(|s|text_rect(&s.shape,"Mute Node")).expect("actual context Mute Node menu").center();
+        run(&mut studio,&mut w,vec![egui::Event::PointerMoved(item),ptr(item,egui::PointerButton::Primary,true)]);
+        run(&mut studio,&mut w,vec![ptr(item,egui::PointerButton::Primary,false)]);
+        let f=run(&mut studio,&mut w,vec![]);
+        assert!(w.nodes[0].muted);assert_eq!(w.nodes[0].id,id);
+        assert!(f.shapes.iter().any(|s|text_rect(&s.shape,"Muted ·").is_some()));
+        assert!(f.shapes.iter().any(|s|text_rect(&s.shape,"Inactive").is_some()));
+        let revision=studio.session.revision();
+        let mut next=studio.session.snapshot().document;wf::store(&mut next,&wf::Book{version:1,workflows:vec![w]}).unwrap();studio.replace_project(next);
+        assert_eq!(studio.session.revision(),revision+1);
+        studio.session.undo(studio.session.revision()).unwrap();assert_eq!(wf::read(&studio.session.snapshot().document).unwrap(),before_book);
+    }
+
+
+    #[test]
+    fn mograph_palette_delete_and_clipboard_never_mutate_inactive_workflow(){
+        let(tx,_)=mpsc::sync_channel(1);let(_,rx)=mpsc::sync_channel(1);
+        let mut s=Studio::from_parts(tx,rx,std::env::temp_dir());
+        let mut d=editor::blank();let owner=aetherflow_headless::mograph::create(&mut d,aetherflow_headless::mograph::Source::Layer("solid-blue".into())).unwrap();
+        let mut book=wf::read(&d).unwrap();let mut node=wf::new_node(&book.workflows[0],"image_output");node.id="ordinary-output".into();book.workflows[0].nodes.push(node);wf::store(&mut d,&book).unwrap();
+        s.apply(vec![Command::ReplaceDocument{document:d}]);
+        s.authoring.nodes.workflows.active=book.workflows[0].id.clone();s.authoring.nodes.workflows.selected=Some("ordinary-output".into());s.authoring.nodes.workflows.selected_nodes.insert("ordinary-output".into());
+        let before=s.session.snapshot();assert!(s.open_mograph_controller(&owner));assert!(s.authoring.nodes.workflows.selected.is_none());
+        s.delete_workflow_node();assert_eq!(s.session.revision(),before.revision);
+        s.ux.selected_panel="Node Editor".into();s.authoring.nodes.workflows.canvas_keyboard_focus=true;
+        let ctx=egui::Context::default();let _=ctx.run_ui(egui::RawInput::default(),|ui|s.open_context_picker(ui.ctx()));
+        let target=s.authoring.nodes.workflows.node_palette.take().unwrap().target;
+        assert!(target.mograph);assert_eq!(target.workflow,owner);
+        s.authoring.nodes.workflows.palette_add=Some((target,"randomize".into()));
+        let _=ctx.run_ui(egui::RawInput::default(),|ui|s.node_editor(ui));
+        let added=s.session.snapshot();assert_eq!(wf::read(&added.document).unwrap(),book);
+        assert!(added.document.composition().layers.iter().find(|l|l.id==owner).unwrap().modifiers.iter().any(|m|m.kind=="randomize"));
+        s.select_all_mograph_graph_nodes();s.copy_workflow_nodes();s.duplicate_workflow_nodes();assert_eq!(wf::read(&s.session.snapshot().document).unwrap(),book);
+        s.session.undo(s.session.revision()).unwrap();assert_eq!(s.session.snapshot().document,added.document);
+        // Simulate a composition boundary with the same layer ID: a stale owner
+        // must never be resolved against another composition or mutate a workflow.
+        s.authoring.nodes.workflows.attached_mograph_composition=Some("other-composition".into());
+        assert!(s.active_mograph_owner().is_none());
+        let revision=s.session.revision();s.delete_workflow_node();assert_eq!(s.session.revision(),revision);
+    }
+    #[test]
+    fn mograph_library_drag_uses_native_modifier_at_graph_drop_position(){
+        let(tx,_)=mpsc::sync_channel(1);let(_,rx)=mpsc::sync_channel(1);let mut s=Studio::from_parts(tx,rx,std::env::temp_dir());
+        let mut doc=editor::blank();let owner=aetherflow_headless::mograph::create(&mut doc,aetherflow_headless::mograph::Source::Layer("solid-blue".into())).unwrap();
+        s.apply(vec![Command::ReplaceDocument{document:doc}]);assert!(s.open_mograph_controller(&owner));
+        s.authoring.nodes.workflows.search="randomize".into();
+        let prior=s.session.snapshot();let book=wf::read(&prior.document).unwrap();let ctx=egui::Context::default();
+        let run=|s:&mut Studio,events:Vec<egui::Event>|ctx.run_ui(egui::RawInput{screen_rect:Some(Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1200.,760.))),events,..Default::default()},|ui|s.node_editor(ui));
+        run(&mut s,vec![]);let card=ctx.data(|data|data.get_temp::<Rect>(egui::Id::new(("mograph-library-entry-hit-test","randomize")))).unwrap();
+        let area=s.authoring.nodes.workflows.canvas_drop.unwrap().0;let from=card.center();let to=area.center();
+        let button=|pos,pressed|egui::Event::PointerButton{pos,button:egui::PointerButton::Primary,pressed,modifiers:egui::Modifiers::NONE};
+        run(&mut s,vec![egui::Event::PointerMoved(from),button(from,true)]);
+        run(&mut s,vec![egui::Event::PointerMoved(from+egui::vec2(10.,0.))]);
+        run(&mut s,vec![egui::Event::PointerMoved(to)]);run(&mut s,vec![button(to,false)]);
+        let after=s.session.snapshot();assert_eq!(after.revision,prior.revision+1);assert_eq!(wf::read(&after.document).unwrap(),book);
+        assert!(after.document.composition().layers.iter().find(|l|l.id==owner).unwrap().modifiers.iter().any(|m|m.kind=="randomize"));
+        assert!(after.document.extensions.contains_key("org.aetherflow.mograph-graph-layout"));
+        s.session.undo(s.session.revision()).unwrap();assert_eq!(s.session.snapshot().document,prior.document);
+    }
+    #[test]
+    fn attached_graph_catalog_and_mograph_double_click_route_are_read_only(){
+        use aetherflow_headless::{geometry,modeling_nodes,mograph,stone_modifiers::{Source as StoneSource,Stack,Step},text3d::materials};
+        let (mut d,shape,source)=aetherflow_headless::shape_contents::create_item_layer_at(&editor::blank(),false,[0.,0.],[220.,150.]).unwrap();
+        let initial_book=wf::read(&d).unwrap();
+        let first=mograph::create(&mut d,mograph::Source::Layer(source.clone())).unwrap();
+        let second=mograph::create(&mut d,mograph::Source::Layer(source.clone())).unwrap();
+        assert_eq!(wf::read(&d).unwrap(),initial_book,"Controller creation must not append a duplicated Workflow");
+        let (mut d,mesh)=geometry::add_recipe(&d,geometry::Geometry::StoneModifiers(Stack{source:StoneSource::Profile{shape,depth:65.},steps:vec![Step::chip(),Step::bevel()]})).unwrap();
+        editor::materialize_sources(&mut d).unwrap();
+        let asset=d.composition().layers.iter().find(|l|l.id==mesh).unwrap().source.clone().unwrap();
+        let (mut d,geometry_graph)=modeling_nodes::attach_source_graph(&d,&asset).unwrap();
+        let mut w=wf::new_workflow("attached-stone-shader","Attached stone shader");
+        let n=wf::new_node(&w,"material");let shader_node=n.id.clone();let surface=n.material.clone().unwrap();w.nodes.push(n);
+        let mut book=wf::read(&d).unwrap();book.workflows.push(w.clone());wf::store(&mut d,&book).unwrap();
+        d=materials::set(&d,"attached-stone",Some(materials::Material{name:"Stone alias".into(),surface,graph:Some(materials::GraphSource{workflow:w.id.clone(),node:shader_node.clone()})})).unwrap();
+        d=materials::assign(&d,&[mesh.clone()],None,"attached-stone").unwrap();
+        let catalog=attached_graphs(&d);
+        assert_eq!(catalog.iter().filter(|g|g.kind==AttachedGraphKind::MoGraph).count(),2);
+        assert!(!catalog.iter().any(|g|g.owner==source&&g.kind==AttachedGraphKind::MoGraph),"A source object is not its controller");
+        let shader=catalog.iter().find(|g|g.owner==mesh&&g.kind==(AttachedGraphKind::Shader{workflow:w.id.clone(),node:Some(shader_node.clone())})).unwrap().clone();
+        let geometry=catalog.iter().find(|g|g.owner==mesh&&g.kind==(AttachedGraphKind::Geometry{workflow:geometry_graph.clone()})).unwrap().clone();
+        let second_graph=catalog.iter().find(|g|g.owner==second&&g.kind==AttachedGraphKind::MoGraph).unwrap().clone();
+        let (tx,_)=mpsc::sync_channel(1);let (_,rx)=mpsc::sync_channel(1);
+        let mut studio=Studio::from_parts(tx,rx,std::env::temp_dir());studio.session=Session::new(d.clone()).unwrap();studio.ensure_selection();studio.sync_fields();
+        let rev=studio.session.revision();let bytes=d.serialize().unwrap();let book=wf::read(&d).unwrap();
+        assert!(studio.open_mograph_controller(&first));assert!(!studio.authoring.nodes.workflows.legacy);
+        assert_eq!(studio.authoring.nodes.workflows.attached_mograph.as_deref(),Some(first.as_str()));
+        assert!(!studio.open_mograph_controller(&source));
+        assert_eq!(studio.authoring.nodes.workflows.attached_mograph.as_deref(),Some(first.as_str()));
+        // Dedicated graph is drawn directly, not a collapsed legacy section.
+        let ctx=egui::Context::default();let response=ctx.run_ui(egui::RawInput{screen_rect:Some(Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(900.,760.))),..Default::default()},|ui|studio.node_editor(ui));
+        fn has_text(s:&egui::Shape,q:&str)->bool{match s{egui::Shape::Text(t)=>t.galley.text().contains(q),egui::Shape::Vec(c)=>c.iter().any(|s|has_text(s,q)),_=>false}}
+        assert!(ctx.data(|d|d.get_temp::<Rect>(egui::Id::new("node-frame-all-icon-test"))).is_some());
+        assert!(!response.shapes.iter().any(|s|has_text(&s.shape,"Frame All")||has_text(&s.shape,"Open in Workflow")));
+        assert!(response.shapes.iter().any(|s|has_text(&s.shape,"Input")));
+        assert!(!response.shapes.iter().any(|s|has_text(&s.shape,"Green connects")));
+        assert!(response.shapes.iter().any(|s|has_text(&s.shape,"Workflows")));
+        assert!(!response.shapes.iter().any(|s|has_text(&s.shape,"Attached graphs")));
+        assert!(!response.shapes.iter().any(|s|has_text(&s.shape,"Connect stages")));
+        studio.open_attached_graph(&second_graph).unwrap();assert_eq!(studio.selected,second);
+        studio.open_attached_graph(&shader).unwrap();assert_eq!(studio.authoring.nodes.workflows.active,w.id);assert_eq!(studio.authoring.nodes.workflows.selected.as_deref(),Some(shader_node.as_str()));assert!(studio.authoring.nodes.workflows.attached_mograph.is_none());
+        studio.open_attached_graph(&geometry).unwrap();assert_eq!(studio.authoring.nodes.workflows.active,geometry_graph);assert!(studio.authoring.nodes.workflows.selected.is_none());
+        assert_eq!(studio.session.revision(),rev);let after=studio.session.snapshot().document;
+        assert_eq!(after.serialize().unwrap(),bytes,"Graph navigation must never mutate or duplicate project data");assert_eq!(wf::read(&after).unwrap(),book);
+        let mut stale=second_graph.clone();stale.owner="missing".into();assert!(studio.open_attached_graph(&stale).is_err());
+    }
+
+    #[test]
+    fn attached_effect_and_composition_catalog_requires_actual_authored_graph(){
+        use aetherflow_headless::{effects,node_graph};
+        let mut d=editor::blank();let id=d.composition().layers[0].id.clone();
+        assert!(attached_graphs(&d).is_empty(),"An empty comp has no phantom attachments");
+        d.composition_mut().layers[0].effects.push(effects::default_effect("invert"));
+        editor::feature(&mut d,"color-effects.v1");
+        let mut graph=node_graph::Graph::default();
+        let mut source=node_graph::new_node(&graph,"source");source.layer=Some(id.clone());let src=source.id.clone();graph.nodes.push(source);
+        let mut output=node_graph::new_node(&graph,"output");output.source=Some(src);graph.nodes.push(output);
+        graph.enabled=true;node_graph::store(&mut d,&graph);
+        let catalog=attached_graphs(&d);
+        assert!(catalog.iter().any(|g|g.owner==id&&g.kind==AttachedGraphKind::LayerEffects));
+        assert!(catalog.iter().any(|g|g.owner==d.composition().id&&g.kind==AttachedGraphKind::CompositionGraph));
+        let bytes=d.serialize().unwrap();let (tx,_)=mpsc::sync_channel(1);let (_,rx)=mpsc::sync_channel(1);
+        let mut studio=Studio::from_parts(tx,rx,std::env::temp_dir());studio.session=Session::new(d.clone()).unwrap();studio.ensure_selection();studio.sync_fields();let rev=studio.session.revision();
+        studio.open_attached_graph(catalog.iter().find(|g|g.kind==AttachedGraphKind::LayerEffects).unwrap()).unwrap();assert!(studio.authoring.nodes.workflows.legacy&&!studio.authoring.nodes.composition);
+        studio.open_attached_graph(catalog.iter().find(|g|g.kind==AttachedGraphKind::CompositionGraph).unwrap()).unwrap();assert!(studio.authoring.nodes.workflows.legacy&&studio.authoring.nodes.composition);
+        assert_eq!(studio.session.revision(),rev);assert_eq!(studio.session.snapshot().document.serialize().unwrap(),bytes);
+    }
 
     #[test]
     fn device_loss_cancels_and_forgets_pending_workflow_gpu_preview() {
@@ -5537,6 +8366,7 @@ mod tests {
             tangents: Some(TemporalTangents {
                 incoming: [0.2, 0.3],
                 outgoing: [0.4, 0.5],
+                ..Default::default()
             }),
         };
         let second_key = Key {
@@ -5763,6 +8593,7 @@ mod tests {
                         tangents: Some(TemporalTangents {
                             incoming: [0.1, 0.2],
                             outgoing: [0.3, 0.4],
+                            ..Default::default()
                         }),
                     },
                     Key {
@@ -5771,6 +8602,7 @@ mod tests {
                         tangents: Some(TemporalTangents {
                             incoming: [0.5, 0.6],
                             outgoing: [0.7, 0.8],
+                            ..Default::default()
                         }),
                     },
                 ],
@@ -9805,6 +12637,158 @@ mod tests {
     }
 
     #[test]
+    fn native_primitive_geometry_socket_drag_attaches_one_real_composition_layer(){
+        let (tx,_)=mpsc::sync_channel(1);let (_,rx)=mpsc::sync_channel(1);
+        let mut studio=Studio::from_parts(tx,rx,std::env::temp_dir());
+        let mut doc=editor::blank();
+        let comp=doc.composition().id.clone();
+        let mut w=wf::new_workflow("native-primitive-composition","Native Primitive");
+        let mut primitive=wf::new_node(&w,"primitive_source");
+        primitive.position=[60.,70.];let source=primitive.id.clone();let asset=primitive.item.clone().unwrap();
+        w.nodes.push(primitive);
+        let mut target=wf::new_node(&w,"composition");wf::bind(&doc,&mut target,&comp).unwrap();
+        target.position=[400.,70.];target.timeline_inputs=vec![None,None];let target_id=target.id.clone();
+        w.nodes.push(target);
+        wf::store(&mut doc,&wf::Book{version:1,workflows:vec![w.clone()]}).unwrap();
+        studio.replace_project(doc.clone());
+        let doc=studio.session.snapshot().document; // Studio materializes unrelated existing blank-layer source first.
+        let ctx=egui::Context::default();ctx.all_styles_mut(|style|style.animation_time=0.);
+        let canvas=Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(800.,500.));
+        let button=|pos,pressed|egui::Event::PointerButton{pos,pressed,button:egui::PointerButton::Primary,modifiers:egui::Modifiers::NONE};
+        let run=|studio:&mut Studio,w:&mut wf::Workflow,events:Vec<egui::Event>|{
+            let mut action=None;let mut add=None;
+            let out=ctx.run_ui(egui::RawInput{screen_rect:Some(canvas),events,..Default::default()},|ui|{
+                let mut selected_layer=None;
+                studio.workflow_canvas(ui,w,canvas,&mut add,&mut action,&mut selected_layer);
+            });
+            (action,out.shapes)
+        };
+        let (_,shapes)=run(&mut studio,&mut w,vec![]);
+        let socket=|color:Color32|shapes.iter().find_map(|s|match &s.shape{
+            egui::Shape::Circle(c) if c.fill==color=>Some(c.center),_=>None
+        }).unwrap();
+        let from=socket(port_color("Geometry"));
+        let to=socket(Color32::from_rgb(110,193,148));
+        run(&mut studio,&mut w,vec![egui::Event::PointerMoved(from),button(from,true)]);
+        run(&mut studio,&mut w,vec![egui::Event::PointerMoved(from+egui::vec2(20.,0.))]);
+        let action=run(&mut studio,&mut w,vec![egui::Event::PointerMoved(to),button(to,false)]).0
+            .expect("native Geometry socket drag produces timeline action");
+        assert!(matches!(&action,TimelineCanvasAction::Connect{source:l,..} if l.node==source&&l.port=="Geometry"));
+        studio.commit_timeline_action(&w.id,action).unwrap();
+        let connected=studio.session.snapshot().document;
+        let layer_id=wf::attached_primitive_layer(&connected,&w.id,&source,&comp).unwrap().unwrap();
+        let layer=connected.composition().layers.iter().find(|l|l.id==layer_id).unwrap();
+        assert!(layer.scene_3d&&layer.object_transform.is_some());
+        assert_eq!(layer.source.as_deref(),Some(asset.as_str()));
+        assert_eq!(connected.assets.len(),doc.assets.len());
+        assert_eq!(connected.compositions.len(),doc.compositions.len());
+        assert_eq!(connected.composition().layers.len(),doc.composition().layers.len()+1);
+        assert_eq!(connected.composition().layers.iter().filter(|l|l.source.as_deref()==Some(asset.as_str())).count(),1);
+        let reopened=aetherflow_headless::document::Document::parse(&connected.serialize().unwrap()).unwrap();
+        assert_eq!(wf::attached_primitive_layer(&reopened,&w.id,&source,&comp).unwrap(),Some(layer_id.clone()));
+        assert!(wf::connect_timeline_input(&connected,&w.id,&target_id,1,&source,"Geometry").is_err(),"no duplicate source layer");
+        let mut edited=connected.clone();let mut b=wf::read(&edited).unwrap();
+        let node=b.workflows[0].nodes.iter_mut().find(|n|n.id==source).unwrap();
+        node.primitive_source.as_mut().unwrap().dimensions=[250.,100.,175.];
+        wf::store(&mut edited,&b).unwrap();
+        assert_eq!(wf::attached_primitive_layer(&edited,&w.id,&source,&comp).unwrap(),Some(layer_id.clone()));
+        assert_eq!(edited.composition().layers.iter().find(|l|l.id==layer_id),Some(layer),"native layer transform and time retained");
+        assert_ne!(edited.assets.iter().find(|a|a.id==asset),connected.assets.iter().find(|a|a.id==asset));
+        let disconnected=wf::disconnect_timeline_input(&edited,&w.id,&target_id,0).unwrap();
+        assert!(wf::attached_primitive_layer(&disconnected,&w.id,&source,&comp).unwrap().is_none());
+        assert!(disconnected.assets.iter().any(|a|a.id==asset),"graph's primitive survives detach");
+        assert_eq!(disconnected.composition().layers.len(),doc.composition().layers.len());
+        assert_eq!(disconnected.compositions.len(),doc.compositions.len());
+        studio.session.undo(studio.session.revision()).unwrap();assert_eq!(studio.session.snapshot().document,doc);
+        studio.session.redo(studio.session.revision()).unwrap();assert_eq!(studio.session.snapshot().document,connected);
+    }
+    #[test]
+    fn native_light_source_inspector_pointer_edits_actual_light_and_preserves_identity(){
+        use aetherflow_headless::light_graph as lg;
+        let(tx,_)=mpsc::sync_channel(1);let(_,rx)=mpsc::sync_channel(1);let mut studio=Studio::from_parts(tx,rx,std::env::temp_dir());
+        let mut doc=editor::blank();let comp=doc.composition().id.clone();let mut w=wf::new_workflow("light-source-inspector","Native light inspector");
+        let mut sources=vec![];
+        for (i,kind) in ["light_directional","light_point","light_spot","light_area","light_ambient"].into_iter().enumerate(){
+            let mut n=wf::new_node(&w,kind);n.position=[30.,40.+i as f32*115.];sources.push(n.id.clone());w.nodes.push(n);
+        }
+        let mut t=wf::new_node(&w,"composition");wf::bind(&doc,&mut t,&comp).unwrap();t.position=[420.,80.];let target=t.id.clone();w.nodes.push(t);
+        wf::store(&mut doc,&wf::Book{version:1,workflows:vec![w.clone()]}).unwrap();
+        doc=wf::connect_timeline_input(&doc,&w.id,&target,0,&sources[1],"Light").unwrap();
+        studio.replace_project(doc);studio.authoring.nodes.workflows.active=w.id.clone();studio.authoring.nodes.workflows.context=w.id.clone();studio.authoring.nodes.workflows.legacy=false;studio.authoring.nodes.workflows.session=studio.session.session_id();
+        let ctx=egui::Context::default();ctx.all_styles_mut(|style|style.animation_time=0.);
+        let rect=Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1660.,1600.));
+        let run=|s:&mut Studio,events|ctx.run_ui(egui::RawInput{screen_rect:Some(rect),events,focused:true,..Default::default()},|root|egui::CentralPanel::default().show(root,|ui|s.node_editor(ui)).inner);
+        let hook=|id:&str,name:&str|ctx.data(|d|d.get_temp::<Rect>(egui::Id::new(("graph-light-source-field-test",id,name))));
+        for (i,id) in sources.iter().enumerate(){
+            studio.authoring.nodes.workflows.selected=Some(id.clone());run(&mut studio,vec![]);run(&mut studio,vec![]);
+            assert!(hook(id,"Intensity").is_some());assert_eq!(hook(id,"Falloff").is_some(),i==1||i==2);
+            assert_eq!(hook(id,"Cone Angle").is_some(),i==2);assert_eq!(hook(id,"Left").is_some(),i==2);
+            assert_eq!(hook(id,"Width").is_some(),i==3);assert_eq!(hook(id,"Shadow Spread").is_some(),i<3);
+            assert_eq!(hook(id,"Shadow Bias").is_some(),i!=4);
+        }
+        studio.authoring.nodes.workflows.selected=Some(sources[1].clone());run(&mut studio,vec![]);run(&mut studio,vec![]);
+        let before=studio.session.snapshot();let layer=wf::timeline_bridges(&before.document).unwrap().bridges[0].native_lights[0].layer.clone();
+        let field=hook(&sources[1],"Intensity").unwrap().center();
+        let event=|p,pressed|egui::Event::PointerButton{pos:p,button:egui::PointerButton::Primary,pressed,modifiers:Default::default()};
+        run(&mut studio,vec![egui::Event::PointerMoved(field)]);run(&mut studio,vec![event(field,true)]);
+        let to=field+egui::vec2(30.,0.);run(&mut studio,vec![egui::Event::PointerMoved(to)]);run(&mut studio,vec![event(to,false)]);run(&mut studio,vec![]);
+        let after=studio.session.snapshot();assert_ne!(after.document,before.document,"actual native Light field pointer edits source: {}",studio.status);
+        let l=after.document.composition().layers.iter().find(|l|l.id==layer).unwrap();
+        assert_ne!(l.light.as_ref().unwrap().intensity,before.document.composition().layers.iter().find(|l|l.id==layer).unwrap().light.as_ref().unwrap().intensity);
+        let b=wf::read(&after.document).unwrap();let source=b.workflows[0].nodes.iter().find(|n|n.id==sources[1]).unwrap();
+        assert_eq!(lg::source(source).unwrap().source,l.light.clone().unwrap());
+        assert_eq!(wf::timeline_bridges(&after.document).unwrap().bridges[0].native_lights[0].layer,layer);
+        assert_eq!(after.document.compositions.len(),before.document.compositions.len());assert_eq!(after.document.assets.len(),before.document.assets.len());
+        studio.history(false);assert_eq!(studio.session.snapshot().document,before.document);
+    }
+    #[test]
+    fn native_light_collection_pointer_drag_publishes_actual_emitters(){
+        let (tx,_)=mpsc::sync_channel(1);let (_,rx)=mpsc::sync_channel(1);
+        let mut studio=Studio::from_parts(tx,rx,std::env::temp_dir());let mut doc=editor::blank();
+        let comp=doc.composition().id.clone();let mut w=wf::new_workflow("light-pointer","Light pointer");
+        let mut light=wf::new_node(&w,"light_point");light.position=[30.,50.];let source=light.id.clone();w.nodes.push(light);
+        let mut collection=wf::new_node(&w,"light_collection");collection.position=[270.,50.];let group=collection.id.clone();w.nodes.push(collection);
+        let mut target=wf::new_node(&w,"composition");wf::bind(&doc,&mut target,&comp).unwrap();target.position=[530.,50.];w.nodes.push(target);
+        wf::store(&mut doc,&wf::Book{version:1,workflows:vec![w.clone()]}).unwrap();studio.replace_project(doc.clone());
+        let ctx=egui::Context::default();ctx.all_styles_mut(|style|style.animation_time=0.);
+        let canvas=Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(900.,500.));
+        let button=|pos,pressed|egui::Event::PointerButton{pos,pressed,button:egui::PointerButton::Primary,modifiers:egui::Modifiers::NONE};
+        let run=|studio:&mut Studio,w:&mut wf::Workflow,events:Vec<egui::Event>|{
+            let mut action=None;let mut add=None;
+            let out=ctx.run_ui(egui::RawInput{screen_rect:Some(canvas),events,..Default::default()},|ui|{
+                let mut selected_layer=None;
+                studio.workflow_canvas(ui,w,canvas,&mut add,&mut action,&mut selected_layer);
+            });(action,out.shapes)
+        };
+        run(&mut studio,&mut w,vec![]);
+        let port=|id:&str,ty:&str,left:bool|ctx.data(|d|d.get_temp::<egui::Pos2>(egui::Id::new(("workflow-port-test",id,ty,left)))).unwrap();
+        let from=port(&source,"Light",false);let to=port(&group,"Light A",true);
+        run(&mut studio,&mut w,vec![egui::Event::PointerMoved(from),button(from,true)]);
+        run(&mut studio,&mut w,vec![egui::Event::PointerMoved(from+egui::vec2(20.,0.))]);
+        run(&mut studio,&mut w,vec![egui::Event::PointerMoved(to),button(to,false)]);
+        assert_eq!(w.nodes.iter().find(|n|n.id==group).unwrap().inputs[0].as_ref().unwrap().node,source);
+        let mut revision=studio.session.snapshot().document;wf::store(&mut revision,&wf::Book{version:1,workflows:vec![w.clone()]}).unwrap();studio.replace_project(revision);
+        let revision=studio.session.snapshot().document;
+        let (_,shapes)=run(&mut studio,&mut w,vec![]);
+        let from=port(&group,"Light Collection",false);
+        let to=shapes.iter().find_map(|s|match &s.shape{egui::Shape::Circle(c) if c.fill==Color32::from_rgb(110,193,148)=>Some(c.center),_=>None}).unwrap();
+        run(&mut studio,&mut w,vec![egui::Event::PointerMoved(from),button(from,true)]);
+        run(&mut studio,&mut w,vec![egui::Event::PointerMoved(from+egui::vec2(20.,0.))]);
+        let action=run(&mut studio,&mut w,vec![egui::Event::PointerMoved(to),button(to,false)]).0.unwrap();
+        studio.commit_timeline_action(&w.id,action).unwrap();let after=studio.session.snapshot().document;
+        let b=wf::timeline_bridges(&after).unwrap();let row=&b.bridges[0].native_lights[0];
+        assert!(after.composition().layers.iter().any(|l|l.id==row.layer&&l.light.is_some()&&l.scene_3d&&l.source.is_none()));
+        assert_eq!(after.compositions.len(),revision.compositions.len());assert_eq!(after.assets.len(),revision.assets.len());
+        assert_eq!(aetherflow_headless::scene_lights::resolved(&after,Time::new(0,1).unwrap()).unwrap().len(),1);
+        studio.authoring.nodes.workflows.active=w.id.clone();studio.authoring.nodes.workflows.selected=Some(group.clone());studio.ux.viewer_focus="Node Editor".into();
+        studio.ux.prefs.smart_viewer_mode=super::super::ux::SmartViewerMode::Auto;
+        assert!(!studio.smart_viewer_is_node(),"Follow Focus shows the actual native lit composition");
+        studio.ux.prefs.smart_viewer_mode=super::super::ux::SmartViewerMode::NodeEditor;
+        assert!(studio.smart_viewer_is_node(),"explicit Node Viewer remains available");
+        studio.session.undo(studio.session.revision()).unwrap();assert_eq!(studio.session.snapshot().document,revision);
+        studio.session.redo(studio.session.revision()).unwrap();assert_eq!(studio.session.snapshot().document,after);
+    }
+    #[test]
     fn timeline_layers_socket_connects_disconnects_and_undoes_canonical_layer() {
         let (tx, _) = mpsc::sync_channel(1);
         let (_, rx) = mpsc::sync_channel(1);
@@ -10009,6 +12993,7 @@ mod tests {
                 _ => None,
             })
             .unwrap();
+        let source_socket=shapes.iter().find_map(|shape|match &shape.shape{egui::Shape::CubicBezier(bezier)=>Some(bezier.points[0]),_=>None}).unwrap();
         let away = layer_socket - egui::vec2(45., 0.);
         run(
             &mut studio,
@@ -10023,6 +13008,11 @@ mod tests {
             &mut connected_workflow,
             vec![egui::Event::PointerMoved(away)],
         );
+        // Repaint once while held: the disconnected input state is created
+        // after the painted wires in the initial drag frame.
+        run(&mut studio,&mut connected_workflow,vec![]);
+        let pending=ctx.data(|d|d.get_temp::<[egui::Pos2;4]>(egui::Id::new("workflow-timeline-pending-wire-test"))).expect("actual reverse cable");
+        assert_eq!(pending[0],source_socket);assert_eq!(pending[3],away);
         let action = run(
             &mut studio,
             &mut connected_workflow,
@@ -10925,6 +13915,191 @@ mod tests {
         assert!(s.authoring.nodes.workflows.inspector_hidden);
     }
     #[test]
+    fn node_library_categories_default_collapsed_search_expands_and_reopen_resets(){
+        let (tx,_)=mpsc::sync_channel(1);let (_,rx)=mpsc::sync_channel(1);
+        let mut s=Studio::from_parts(tx,rx,std::env::temp_dir());
+        let ctx=egui::Context::default();
+        ctx.all_styles_mut(|style|style.animation_time=0.);
+        let draw=|s:&mut Studio,events:Vec<egui::Event>|{
+            let mut out=ctx.run_ui(egui::RawInput{
+                screen_rect:Some(Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1100.,650.))),
+                events,..Default::default()
+            },|ui|s.node_editor(ui));
+            out.textures_delta.clear();
+            out.shapes.iter().filter_map(|shape|match &shape.shape{
+                egui::Shape::Text(t) if t.pos.x<160.=>Some(t.galley.text().to_owned()),
+                _=>None,
+            }).collect::<Vec<_>>()
+        };
+        let button=|pos,pressed|egui::Event::PointerButton{pos,button:egui::PointerButton::Primary,pressed,modifiers:Default::default()};
+        let click=|s:&mut Studio,pos|{
+            draw(s,vec![egui::Event::PointerMoved(pos),button(pos,true)]);
+            draw(s,vec![button(pos,false)]);
+        };
+        draw(&mut s,vec![]);let initial=draw(&mut s,vec![]);
+        let before=s.session.snapshot();
+        for category in ["3D","Inputs & Outputs","Text","Motion & Compositing","AI","Effects","MoGraph"]{
+            assert!(initial.iter().any(|t|t==category),"missing header {category}: {initial:?}");
+        }
+        for node in ["Text Input","Image Generator","Sine Motion","Agent"]{
+            assert!(!initial.iter().any(|t|t==node),"unexpected expanded {node}");
+        }
+        let group_header=ctx.data(|d|d.get_temp::<Rect>(egui::Id::new(("workflow-library-group-test","Text")))).unwrap();
+        click(&mut s,group_header.center());draw(&mut s,vec![]);
+        let open=draw(&mut s,vec![]);
+        assert!(open.iter().any(|t|t=="Text Input"));
+        assert!(s.authoring.nodes.workflows.library_open_categories.contains("group:Text"));
+        s.authoring.nodes.workflows.search="Sine Motion".into();
+        let found=draw(&mut s,vec![]);
+        assert!(found.iter().any(|t|t=="Sine Motion"));
+        assert!(!found.iter().any(|t|t=="Text Input"));
+        s.authoring.nodes.workflows.search="Agent".into();
+        let found=draw(&mut s,vec![]);
+        assert!(found.iter().any(|t|t=="Agent"));
+        s.authoring.nodes.workflows.search.clear();
+        let restored=draw(&mut s,vec![]);
+        assert!(restored.iter().any(|t|t=="Text Input"));
+        assert!(!restored.iter().any(|t|t=="Sine Motion"||t=="Agent"));
+        let toggle=|ctx:&egui::Context|ctx.data(|d|d.get_temp::<Rect>(egui::Id::new("workflow-library-toggle-test"))).unwrap().center();
+        click(&mut s,toggle(&ctx));
+        assert!(s.authoring.nodes.workflows.library_hidden);
+        draw(&mut s,vec![]);
+        click(&mut s,toggle(&ctx));
+        assert!(!s.authoring.nodes.workflows.library_hidden);
+        let reopened=draw(&mut s,vec![]);
+        assert!(!reopened.iter().any(|t|t=="Text Input"));
+        assert!(s.authoring.nodes.workflows.library_open_categories.is_empty());
+        assert!(s.session.current(&before),"library state must not edit the project");
+    }
+
+    #[test]
+    fn modeling_library_nested_catalog_is_complete_searchable_and_native_authorable(){
+        let doc=editor::blank();let w=wf::new_workflow("modeling-group-catalog","Normal modeling");
+        let modeling=workflow_library_entries().into_iter().filter(|(_,_,c)|*c=="Modeling").collect::<Vec<_>>();
+        assert_eq!(modeling.len(),29);assert_eq!(modeling[0].0,"smooth_subdivision");
+        let ids=modeling.iter().map(|(k,_,_)|k.as_str()).collect::<std::collections::BTreeSet<_>>();assert_eq!(ids.len(),29);
+        for (group,count) in [("",1),("Objects & Profiles",5),("Operations",13),("Deformations",4),("Surface Details",4),("Selections",2)]{
+            assert_eq!(modeling.iter().filter(|(k,_,_)|workflow_modeling_subgroup(k)==group).count(),count, "{group}");
+        }
+        let all=combined_library_catalog(&doc,LibraryRoute::Workflow(&w),"Modeling","");
+        assert_eq!(all.iter().filter(|e|e.category=="Modeling"&&e.available).count(),29);
+        let details=combined_library_catalog(&doc,LibraryRoute::Workflow(&w),"Surface Details","");assert_eq!(details.iter().map(|e|e.kind.as_str()).collect::<Vec<_>>(),vec!["fracture_chip","directional_facet","fracture_shoulder","fissure_groove"]);
+        let deform=node_palette_entries(&doc,&w,"Deformations");assert_eq!(deform.len(),8);
+        for query in ["3D Curve Guide","3D Curve Profile"]{let found=node_palette_entries(&doc,&w,query);assert_eq!(found.iter().filter(|(k,_,_)|k=="curve_guide").count(),1);assert!(found.iter().all(|(k,_,_)|matches!(k.as_str(),"curve_guide"|"curve_profile_2d")));}
+        // Names/attached functionality retained: every catalog kind can be
+        // instantiated and serialized in a real editable ordinary workflow.
+        for (kind,_,_) in modeling{
+            let mut d=doc.clone();let mut w=wf::new_workflow("native-catalog-kind","Catalog native node");let n=wf::new_node(&w,&kind);let id=n.id.clone();w.nodes.push(n);
+            wf::store(&mut d,&wf::Book{version:1,workflows:vec![w]}).unwrap_or_else(|e|panic!("{kind}: {e}"));d.validate().unwrap_or_else(|e|panic!("{kind}: {e}"));
+            let parsed=Document::parse(&d.serialize().unwrap()).unwrap();assert_eq!(parsed,d);
+            assert!(wf::read(&parsed).unwrap().workflows[0].nodes.iter().any(|n|n.id==id));
+        }
+    }
+    #[test]
+    fn modeling_library_actual_nested_headers_and_grouped_pointer_drag(){
+        let(tx,_)=mpsc::sync_channel(1);let(_,rx)=mpsc::sync_channel(1);let mut studio=Studio::from_parts(tx,rx,std::env::temp_dir());
+        let mut doc=editor::blank();let mut w=wf::new_workflow("modeling-library-pointer","Native modeling");let n=wf::new_node(&w,"image_output");w.nodes.push(n);
+        wf::store(&mut doc,&wf::Book{version:1,workflows:vec![w.clone()]}).unwrap();studio.replace_project(doc);
+        studio.authoring.nodes.workflows.active=w.id.clone();studio.authoring.nodes.workflows.context=w.id.clone();studio.authoring.nodes.workflows.legacy=false;studio.authoring.nodes.workflows.session=studio.session.session_id();
+        let ctx=egui::Context::default();ctx.all_styles_mut(|style|style.animation_time=0.);
+        let rect=Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1660.,1350.));
+        let draw=|s:&mut Studio,events|{ctx.data_mut(|d|{for (k,_,cat) in workflow_library_entries(){if cat=="Modeling"{d.remove::<(Rect,Rect)>(egui::Id::new(("workflow-library-entry-hit-test",k.as_str())));}}for g in ["Objects & Profiles","Operations","Deformations","Surface Details","Selections"]{d.remove::<Rect>(egui::Id::new(("workflow-modeling-group-test",g)));}});ctx.run_ui(egui::RawInput{screen_rect:Some(rect),events,focused:true,..Default::default()},|root|{egui::CentralPanel::default().show(root,|ui|s.node_editor(ui));})};
+        let button=|pos,pressed|egui::Event::PointerButton{pos,button:egui::PointerButton::Primary,pressed,modifiers:Default::default()};
+        let click=|s:&mut Studio,p|{draw(s,vec![egui::Event::PointerMoved(p),button(p,true)]);draw(s,vec![button(p,false)]);draw(s,vec![]);};
+        let group=|name:&str|ctx.data(|d|d.get_temp::<Rect>(egui::Id::new(("workflow-modeling-group-test",name))));
+        let row=|kind:&str|ctx.data(|d|d.get_temp::<(Rect,Rect)>(egui::Id::new(("workflow-library-entry-hit-test",kind))));
+        draw(&mut studio,vec![]);draw(&mut studio,vec![]);let before=studio.session.snapshot();
+        assert!(row("smooth_subdivision").is_none());let h=ctx.data(|d|d.get_temp::<Rect>(egui::Id::new(("workflow-library-group-test","3D")))).unwrap().center();click(&mut studio,h);
+        let smooth=row("smooth_subdivision").expect("prominent Smooth Subdivision row").0;
+        let objects=group("Objects & Profiles").unwrap();assert!(smooth.max.y<=objects.min.y);assert!(group("Operations").is_some());assert!(group("Selections").is_some());
+        assert!(row("primitive_source").is_none());assert!(group("Surface Details").is_none());
+        click(&mut studio,group("Deformations").unwrap().center());
+        assert!(row("twist_geometry").is_some());assert!(row("bend_geometry").is_some());assert!(row("surface_deform").is_some());assert!(row("fracture_chip").is_none());
+        click(&mut studio,group("Surface Details").unwrap().center());assert!(row("fracture_chip").is_some()&&row("directional_facet").is_some()&&row("fracture_shoulder").is_some()&&row("fissure_groove").is_some());
+        studio.authoring.nodes.workflows.search="3D Curve Profile".into();draw(&mut studio,vec![]);assert!(row("curve_guide").is_some());assert!(row("fracture_chip").is_none());
+        studio.authoring.nodes.workflows.search.clear();draw(&mut studio,vec![]);assert!(row("fracture_chip").is_some(),"search preserves normal nested expansion state");assert!(studio.session.current(&before));
+        click(&mut studio,group("Objects & Profiles").unwrap().center());let hit=row("primitive_source").expect("real grouped primitive card");assert!(hit.1.is_positive());let water=row("water_surface").expect("real grouped Water Surface card");assert!(water.1.is_positive());
+        let canvas=studio.authoring.nodes.workflows.canvas_drop.unwrap().0;let from=hit.1.center();let target=canvas.min+egui::vec2(290.,150.);
+        draw(&mut studio,vec![egui::Event::PointerMoved(from)]);draw(&mut studio,vec![egui::Event::PointerMoved(from),button(from,true)]);draw(&mut studio,vec![egui::Event::PointerMoved(target)]);draw(&mut studio,vec![button(target,false)]);draw(&mut studio,vec![]);
+        let authored=studio.session.snapshot();assert_eq!(authored.revision,before.revision+1);
+        let b=wf::read(&authored.document).unwrap();assert_eq!(b.workflows[0].nodes.iter().filter(|n|n.primitive_source.is_some()).count(),1);assert_eq!(authored.document.composition().layers.len(),before.document.composition().layers.len());
+        studio.history(false);assert_eq!(studio.session.snapshot().document,before.document);
+        // Water is authored from the visible native grouped entry, not a fixture-injected node.
+        draw(&mut studio,vec![]);let hit=row("water_surface").expect("visible Water Surface card after Undo");
+        let canvas=studio.authoring.nodes.workflows.canvas_drop.unwrap().0;let from=hit.1.center();let target=canvas.min+egui::vec2(290.,150.);
+        let prev=studio.session.snapshot();
+        draw(&mut studio,vec![egui::Event::PointerMoved(from)]);draw(&mut studio,vec![egui::Event::PointerMoved(from),button(from,true)]);draw(&mut studio,vec![egui::Event::PointerMoved(target)]);draw(&mut studio,vec![button(target,false)]);draw(&mut studio,vec![]);
+        let authored=studio.session.snapshot();assert_eq!(authored.revision,prev.revision+1);
+        let b=wf::read(&authored.document).unwrap();let water=b.workflows[0].nodes.iter().find(|n|n.kind=="water_surface").expect("actual native Water Source node");
+        assert!(matches!(water.modeling,Some(aetherflow_headless::modeling_nodes::Settings::WaterSurface{..})));assert_eq!(wf::outputs(water),vec!["Geometry"]);
+        assert_eq!(authored.document.composition().layers.len(),before.document.composition().layers.len());
+        studio.history(false);assert_eq!(studio.session.snapshot().document,before.document);
+
+    }
+    #[test]
+    fn actual_library_drop_on_geometry_wire_is_atomic_and_native(){
+        use aetherflow_headless::{geometry,live_geometry_output as live,primitives};
+        let(tx,_)=mpsc::sync_channel(1);let(_,rx)=mpsc::sync_channel(1);
+        let mut s=Studio::from_parts(tx,rx,std::env::temp_dir());s.gpu_device_lost=Some("CPU native wire test".into());
+        let(mut d,layer)=primitives::add(&editor::blank(),"cube").unwrap();
+        let asset=d.composition().layers.iter().find(|l|l.id==layer).unwrap().source.clone().unwrap();
+        let mut w=wf::new_workflow("wire-insert-native","Wire insert native");
+        let mut source=wf::new_node(&w,"project_source");wf::bind(&d,&mut source,&asset).unwrap();source.position=[55.,75.];let source_id=source.id.clone();w.nodes.push(source);
+        let mut output=wf::new_node(&w,"geometry_output");output.position=[615.,75.];let sink=output.id.clone();w.nodes.push(output);
+        let original=wf::Link{node:source_id.clone(),port:"Geometry".into()};wf::connect_in_document(&d,&mut w,&sink,0,Some(original.clone())).unwrap();
+        wf::store(&mut d,&wf::Book{version:1,workflows:vec![w.clone()]}).unwrap();let(d,owner)=live::create(&d,&w.id,&sink).unwrap();
+        s.replace_project(d);s.authoring.nodes.workflows.active=w.id.clone();s.authoring.nodes.workflows.context=w.id.clone();s.authoring.nodes.workflows.session=s.session.session_id();
+        let ctx=egui::Context::default();ctx.all_styles_mut(|style|style.animation_time=0.);
+        let run=|s:&mut Studio,events:Vec<egui::Event>|{let _=ctx.run_ui(egui::RawInput{screen_rect:Some(Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1500.,900.))),events,focused:true,..Default::default()},|ui|s.node_editor(ui));};
+        let button=|pos,pressed|egui::Event::PointerButton{pos,pressed,button:egui::PointerButton::Primary,modifiers:Default::default()};
+        let drag=|s:&mut Studio,from:egui::Pos2,to:egui::Pos2|{run(s,vec![egui::Event::PointerMoved(from),button(from,true)]);run(s,vec![egui::Event::PointerMoved(from+(to-from)*0.5)]);run(s,vec![egui::Event::PointerMoved(to)]);run(s,vec![button(to,false)]);run(s,vec![]);};
+        let library=|s:&mut Studio,query:&str,kind:&str|{s.authoring.nodes.workflows.search=query.into();run(s,vec![]);run(s,vec![]);ctx.data(|d|d.get_temp::<(Rect,Rect)>(egui::Id::new(("workflow-library-entry-hit-test",kind)))).unwrap().0.center()};
+        let cable=||{let port=|id:&str,left|ctx.data(|d|d.get_temp::<egui::Pos2>(egui::Id::new(("workflow-port-test",id,"Geometry",left)))).unwrap();port(&source_id,false).lerp(port(&sink,true),0.5)};
+        let wrong=library(&mut s,"Boolean","boolean_geometry");let before=s.session.snapshot();let midpoint=cable();drag(&mut s,wrong,midpoint);
+        assert!(s.session.current(&before),"ambiguous Boolean must leave original cable intact");
+        let correct=library(&mut s,"Smooth Subdivision","smooth_subdivision");let midpoint=cable();drag(&mut s,correct,midpoint);
+        let after=s.session.snapshot();assert_eq!(after.revision,before.revision+1,"{}",s.status);
+        let book=wf::read(&after.document).unwrap();let result=&book.workflows[0];let added=result.nodes.iter().find(|n|n.kind=="smooth_subdivision").unwrap();
+        let before_book=wf::read(&before.document).unwrap();let baseline=&before_book.workflows[0];
+        assert_eq!(result.nodes.len(),baseline.nodes.len()+1,"exactly one new node: before {:?}, after {:?}",baseline.nodes.iter().map(|n|(&n.id,&n.kind)).collect::<Vec<_>>(),result.nodes.iter().map(|n|(&n.id,&n.kind)).collect::<Vec<_>>());
+        assert!(baseline.nodes.iter().all(|n|result.nodes.iter().any(|r|r.id==n.id&&r.kind==n.kind)));
+        assert_eq!(added.inputs[0],Some(original.clone()));
+        assert_eq!(result.nodes.iter().find(|n|n.id==sink).unwrap().inputs[0],Some(wf::Link{node:added.id.clone(),port:"Geometry".into()}));
+        assert_eq!(live::owner(&after.document,&w.id,&sink),Some(owner.clone()));
+        let recipe=geometry::recipe(after.document.assets.iter().find(|a|a.id==owner.asset).unwrap()).expect("actual materialized Smooth native recipe");
+        geometry::evaluate(&after.document,recipe,aetherflow_headless::document::Time::new(0,1).unwrap()).unwrap();
+        assert_eq!(Document::parse(&after.document.serialize().unwrap()).unwrap(),after.document);
+        s.history(false);assert_eq!(s.session.document(),&before.document);s.history(true);assert_eq!(s.session.document(),&after.document);
+        // Moving a previously disconnected native node follows the same wire
+        // insertion transaction. The positioning and two cables undo together.
+        s.history(false);assert_eq!(s.session.document(),&before.document);
+        let from=library(&mut s,"Smooth Subdivision","smooth_subdivision");let blank=cable()+egui::vec2(0.,180.);drag(&mut s,from,blank);
+        let detached=s.session.snapshot();let detached_book=wf::read(&detached.document).unwrap();
+        let detached_node=detached_book.workflows[0].nodes.iter().find(|n|n.kind=="smooth_subdivision").unwrap();
+        assert!(detached_node.inputs.iter().all(Option::is_none));
+        let id=detached_node.id.clone();
+        let header=ctx.data(|d|d.get_temp::<Rect>(egui::Id::new(("workflow-node-header-route-test",id.as_str())))).unwrap().center();
+        let midpoint=cable();drag(&mut s,header,midpoint);
+        let reattached=s.session.snapshot();assert_eq!(reattached.revision,detached.revision+1,"{}",s.status);
+        let final_book=wf::read(&reattached.document).unwrap();let final_w=&final_book.workflows[0];
+        assert_eq!(final_w.nodes.iter().find(|n|n.id==id).unwrap().inputs[0],Some(original));
+        assert_eq!(final_w.nodes.iter().find(|n|n.id==sink).unwrap().inputs[0],Some(wf::Link{node:id,port:"Geometry".into()}));
+        assert_eq!(live::owner(&reattached.document,&w.id,&sink),Some(owner));
+        s.history(false);assert_eq!(s.session.document(),&detached.document);
+    }
+    #[test]
+    fn native_wire_insert_refuses_stale_incompatible_and_connected_node(){
+        let d=editor::blank();let mut w=wf::new_workflow("insert-check","Insert check");
+        let a=wf::new_node(&w,"canvas");let source=a.id.clone();w.nodes.push(a);
+        let mut b=wf::new_node(&w,"image_output");let sink=b.id.clone();b.inputs[0]=Some(wf::Link{node:source.clone(),port:"Image".into()});w.nodes.push(b);
+        let original=w.clone();let bad=wf::new_node(&w,"smooth_subdivision");
+        assert!(insert_on_workflow_wire(&d,&mut w,bad,false,&sink,0,&wf::Link{node:source.clone(),port:"Image".into()}).is_err());assert_eq!(w,original);
+        let good=wf::new_node(&w,"effect:com.aetherflow.builtin.fractal-noise");let link=wf::Link{node:source,port:"Image".into()};
+        assert!(insert_on_workflow_wire(&d,&mut w,good.clone(),false,&sink,0,&wf::Link{node:"stale".into(),port:"Image".into()}).is_err());assert_eq!(w,original);
+        insert_on_workflow_wire(&d,&mut w,good.clone(),false,&sink,0,&link).unwrap();let accepted=w.clone();
+        let already=w.nodes.iter().find(|n|n.id==good.id).unwrap().clone();assert!(insert_on_workflow_wire(&d,&mut w,already,true,&sink,0,&wf::Link{node:good.id,port:"Image".into()}).is_err());assert_eq!(w,accepted);
+    }
+    #[test]
     fn library_drag_creates_node_and_focused_delete_preserves_layers() {
         let (tx, _) = mpsc::sync_channel(1);
         let (_, rx) = mpsc::sync_channel(1);
@@ -10945,7 +14120,7 @@ mod tests {
             );
             let point = out.shapes.iter().rev().find_map(|s| {
                 if let egui::Shape::Text(t) = &s.shape {
-                    if t.galley.text() == "Object" && t.pos.x < 160. {
+                    if t.galley.text() == "Object Layer" && t.pos.x < 160. {
                         Some(t.pos + t.galley.size() * 0.5)
                     } else {
                         None
@@ -10958,6 +14133,8 @@ mod tests {
             point
         };
         run(&mut s, vec![]);
+        s.authoring.nodes.workflows.search="Object Layer".into();
+        run(&mut s,vec![]);
         let p = run(&mut s, vec![]).unwrap();
         let target = egui::pos2(450., 240.);
         let button = |pos, pressed| egui::Event::PointerButton {
@@ -11008,6 +14185,10 @@ mod tests {
         let (_, rx) = mpsc::sync_channel(1);
         let mut studio = Studio::from_parts(tx, rx, std::env::temp_dir());
         let ctx = egui::Context::default();
+        // A fresh search forces the category open. The animated reveal can
+        // paint partially clipped text before its button is fully interactive.
+        // Settle immediately in this deterministic native pointer harness.
+        ctx.all_styles_mut(|style|style.animation_time=0.);
         let draw = |studio: &mut Studio, events| {
             let mut output = ctx.run_ui(
                 egui::RawInput {
@@ -11034,7 +14215,12 @@ mod tests {
                 })
         };
         draw(&mut studio, vec![]);
-        let start = draw(&mut studio, vec![]).expect("Text Input library entry");
+        studio.authoring.nodes.workflows.search="Text Input".into();
+        draw(&mut studio,vec![]);
+        assert!(draw(&mut studio, vec![]).is_some(),"Text Input library entry");
+        let (raw,visible)=ctx.data(|d|d.get_temp::<(Rect,Rect)>(egui::Id::new(("workflow-library-entry-hit-test","text_input")))).expect("real Text Input button");
+        assert!(visible.is_positive()&&visible.contains(raw.center()),"Text Input is still clipped: {raw:?}, {visible:?}");
+        let start=raw.center();
         let before = studio.session.snapshot().document;
         let end = egui::pos2(450., 240.);
         let button = |pos, pressed| egui::Event::PointerButton {
@@ -11046,7 +14232,10 @@ mod tests {
         draw(&mut studio, vec![egui::Event::PointerMoved(start)]);
         draw(&mut studio, vec![button(start, true)]);
         draw(&mut studio, vec![egui::Event::PointerMoved(end)]);
+        assert_eq!(studio.authoring.nodes.workflows.library_drag.as_deref(),Some("text_input"),
+            "real Text Input button did not capture drag; raw={raw:?}, visible={visible:?}");
         draw(&mut studio, vec![]);
+        assert_eq!(studio.authoring.nodes.workflows.library_drag.as_deref(),Some("text_input"));
         draw(&mut studio, vec![button(end, false)]);
         let doc = studio.session.snapshot().document;
         let book = wf::read(&doc).unwrap();
@@ -11054,7 +14243,7 @@ mod tests {
             .nodes
             .iter()
             .find(|node| node.kind == "text_input")
-            .unwrap_or_else(|| panic!("{}", studio.status));
+            .unwrap_or_else(|| panic!("Text Input drop captured but node missing: status={}, nodes={:?}",studio.status,book.workflows[0].nodes.iter().map(|n|n.kind.as_str()).collect::<Vec<_>>()));
         let item = node.item.as_deref().expect("new text source binding");
         assert_eq!(
             aetherflow_headless::text::source(&doc, item)
@@ -12685,9 +15874,12 @@ mod tests {
             |ui| studio.node_editor(ui),
         );
 
-        let inspector_left = size.x - (230_f32.min(size.x * 0.32));
+        // Read the actual resized dock bounds, rather than the obsolete
+        // fixed percentage cap. Keep the native text clipping assertions.
+        let (_,_,inspector)=context.data(|d|d.get_temp::<(Rect,Rect,Rect)>(egui::Id::new("node-panel-rects-test"))).unwrap();
+        let inspector_left=inspector.left();
         let content_left = inspector_left + 18.;
-        let content_right = size.x - 6.;
+        let content_right = inspector.right() - 6.;
         let mut labels = std::collections::BTreeMap::new();
         let mut overflow = None;
         for clipped in &output.shapes {
@@ -12725,31 +15917,2591 @@ mod tests {
 
 include!("node_canvas.rs");
 
-fn wire_points(p: [egui::Pos2; 4]) -> Vec<egui::Pos2> {
-    (0..=64)
-        .map(|i| {
-            let t = i as f32 / 64.;
-            let u = 1. - t;
-            egui::pos2(
-                u * u * u * p[0].x
-                    + 3. * u * u * t * p[1].x
-                    + 3. * u * t * t * p[2].x
-                    + t * t * t * p[3].x,
-                u * u * u * p[0].y
-                    + 3. * u * u * t * p[1].y
-                    + 3. * u * t * t * p[2].y
-                    + t * t * t * p[3].y,
-            )
-        })
-        .collect()
+
+#[cfg(test)]
+mod animation_node_tests {
+    use super::*;
+    use aetherflow_headless::{animation_nodes as a,document::{Time,Track,Key},editor,evaluate,render,export,session::Session};
+    fn time(s:i64)->Time{Time::new(s,1).unwrap()}
+    fn motion(w:&mut wf::Workflow,kind:&str,mode:a::Mode)->String{
+        let mut n=wf::new_node(w,kind);let m=n.motion.as_mut().unwrap();m.mode=mode;m.start=0.;m.end=2.;m.frequency=0.25;m.amplitude=20.;m.seed=77;m.from=0.;m.to=100.;
+        let id=n.id.clone();w.nodes.push(n);id
+    }
+    fn object(doc:&Document,w:&mut wf::Workflow,comp:&str,id:&str)->String{
+        let mut n=wf::new_node(w,"object_layer");
+        wf::bind(doc,&mut n,comp).unwrap();wf::bind_object_layer(doc,&mut n,Some(id)).unwrap();
+        let id=n.id.clone();w.nodes.push(n);id
+    }
+    fn wire(doc:&Document,w:&mut wf::Workflow,target:&str,port:&str,source:&str){
+        let node=w.nodes.iter().find(|n|n.id==target).unwrap();
+        let index=wf::inputs(node).iter().position(|p|*p==port).unwrap();
+        wf::connect_in_document(doc,w,target,index,Some(wf::Link{node:source.into(),port:"Motion".into()})).unwrap();
+    }
+    fn gpu(d:&Document)->Vec<u8>{
+        let frame=render::at_time_gpu_cancelable(d,time(1),&||false).unwrap();
+        export::gpu_image_bytes(&frame,export::ImageFormat::Png8,None,&std::sync::atomic::AtomicBool::new(false)).unwrap()
+    }
+    #[test]
+    fn animation_nodes_direct_object_channels_preserve_instances_and_keys(){
+        let mut doc=editor::demo();editor::materialize_sources(&mut doc).unwrap();
+        let parent=doc.composition().id.clone();
+        let source=doc.composition().layers.iter().find(|l|l.id=="solid-red").unwrap().source.clone().unwrap();
+        let (second,Command::ReplaceDocument{document})=editor::instance(&doc,&source).unwrap() else{panic!()};doc=document;
+        // Two precomp instances of the same source composition in the parent.
+        let (nested,nested_id)=editor::composition_from_item(&doc,&source).unwrap();doc=nested;doc.active_composition=Some(parent.clone());
+        let (pre1,Command::ReplaceDocument{document})=editor::instance(&doc,&nested_id).unwrap() else{panic!()};doc=document;
+        let (pre2,Command::ReplaceDocument{document})=editor::instance(&doc,&nested_id).unwrap() else{panic!()};doc=document;
+        // Keyframed X is authored independently of the procedural offset.
+        editor::feature(&mut doc,"separate-dimensions.v1");
+        let red=doc.composition_mut().layers.iter_mut().find(|l|l.id=="solid-red").unwrap();
+        aetherflow_headless::channels::split(red,"position").unwrap();
+        red.tracks.retain(|t|t.property!="positionX");
+        red.tracks.push(Track{property:"positionX".into(),interpolation:"linear".into(),keys:vec![Key{time:time(0),value:serde_json::json!(100.),tangents:None},Key{time:time(2),value:serde_json::json!(200.),tangents:None}]});
+        let authored=doc.clone();
+        assert!(doc.validate().is_ok());
+        let mut w=wf::new_workflow("animation-benchmark","Motion benchmark");
+        let sine=motion(&mut w,"animation_sine",a::Mode::Relative);
+        let noise=motion(&mut w,"animation_noise",a::Mode::Absolute);
+        let linear=motion(&mut w,"animation_linear",a::Mode::Relative);
+        let o=object(&doc,&mut w,&parent,"solid-red");
+        let nested=object(&doc,&mut w,&parent,&pre1);
+        assert_eq!(wf::inputs(w.nodes.iter().find(|n|n.id==o).unwrap()).len(),6);
+        wire(&doc,&mut w,&o,"Position X",&sine);
+        wire(&doc,&mut w,&o,"Rotation Z",&noise);
+        wire(&doc,&mut w,&o,"Scale X",&linear);
+        wire(&doc,&mut w,&nested,"Position Y",&linear);
+        wire(&doc,&mut w,&nested,"Opacity",&noise);
+        let book=wf::Book{version:1,workflows:vec![w.clone()]};
+        assert_eq!(doc,authored,"binding alone cannot edit the project");
+        wf::store(&mut doc,&book).unwrap();
+        doc.validate().unwrap();
+        let lookup=|d:&Document,id:&str|d.composition().layers.iter().find(|l|l.id==id).unwrap().clone();
+        let red=lookup(&doc,"solid-red");let original=lookup(&authored,"solid-red");
+        assert_eq!(red.tracks,original.tracks);
+        assert!((evaluate::layer_values(&red,time(1)).unwrap().0[0]-170.).abs()<1e-9);
+        assert_eq!(evaluate::layer_values(&red,time(1)).unwrap().0[1],evaluate::layer_values(&original,time(1)).unwrap().0[1]);
+        assert_eq!(evaluate::transform(&red,time(1)).unwrap().scale[0],evaluate::transform(&original,time(1)).unwrap().scale[0]*1.5);
+        assert_eq!(lookup(&doc,&second),lookup(&authored,&second));
+        assert_eq!(lookup(&doc,&pre2),lookup(&authored,&pre2));
+        let a=lookup(&authored,&pre1);let b=lookup(&doc,&pre1);
+        assert_eq!(evaluate::layer_values(&b,time(1)).unwrap().0[1],evaluate::layer_values(&a,time(1)).unwrap().0[1]+50.);
+        assert_eq!(doc.compositions.iter().find(|c|c.id==nested_id),authored.compositions.iter().find(|c|c.id==nested_id));
+        assert_ne!(gpu(&doc),gpu(&authored));
+        let reopened=Document::parse(&doc.serialize().unwrap()).unwrap();
+        assert_eq!(evaluate::transform(&lookup(&reopened,"solid-red"),time(1)).unwrap(),evaluate::transform(&red,time(1)).unwrap());
+        let mut session=Session::new(authored.clone()).unwrap();
+        session.apply(0,&[Command::ReplaceDocument{document:doc.clone()}]).unwrap();
+        session.undo(session.revision()).unwrap();
+        assert_eq!(session.document(),&authored);
+        session.redo(session.revision()).unwrap();assert_eq!(session.document(),&doc);
+        // Two Object nodes cannot claim the same physical channel.
+        let mut bad=w.clone();let duplicate=object(&doc,&mut bad,&parent,"solid-red");
+        wire(&doc,&mut bad,&duplicate,"Position X",&sine);
+        let mut not_changed=doc.clone();
+        assert!(wf::store(&mut not_changed,&wf::Book{version:1,workflows:vec![bad]}).is_err());
+        assert_eq!(not_changed,doc);
+        let mut unplugged=w.clone();for n in &mut unplugged.nodes{if n.motion_target_3d.is_some(){n.inputs.fill(None);}}
+        wf::store(&mut doc,&wf::Book{version:1,workflows:vec![unplugged]}).unwrap();
+        assert_eq!(lookup(&doc,"solid-red"),original);
+        // Native 3D axis and independent scale preserve other axes.
+        let (mut doc,sphere)=aetherflow_headless::primitives::add(&doc,"sphere").unwrap();
+        let base=lookup(&doc,&sphere);
+        let mut w=wf::new_workflow("z-motion","3D motion");
+        let z=motion(&mut w,"animation_linear",a::Mode::Relative);
+        let o=object(&doc,&mut w,&parent,&sphere);
+        assert_eq!(wf::inputs(w.nodes.iter().find(|n|n.id==o).unwrap()).len(),10);
+        wire(&doc,&mut w,&o,"Position Z",&z);
+        wf::store(&mut doc,&wf::Book{version:1,workflows:vec![w]}).unwrap();
+        let tr=evaluate::object_transform(&lookup(&doc,&sphere),time(1)).unwrap().unwrap();
+        let base=evaluate::object_transform(&base,time(1)).unwrap().unwrap();
+        assert_eq!(tr.position,[base.position[0],base.position[1],base.position[2]+50.]);
+    }
+
+
+    #[test]
+    fn animation_node_workflow_viewer_and_canvas_show_actual_output(){
+        let mut doc=editor::demo();editor::materialize_sources(&mut doc).unwrap();
+        let parent=doc.composition().id.clone();
+        let source=doc.composition().layers.iter().find(|l|l.id=="solid-red").unwrap().source.clone().unwrap();
+        let mut w=wf::new_workflow("visual-motion","Animation graph");
+        let node=object(&doc,&mut w,&parent,"solid-red");
+        let sine=motion(&mut w,"animation_sine",a::Mode::Relative);
+        wire(&doc,&mut w,&node,"Position X",&sine);
+        let sink=wf::new_node(&w,"image_output");let output=sink.id.clone();w.nodes.push(sink);
+        wf::connect_in_document(&doc,&mut w,&output,0,Some(wf::Link{node:node.clone(),port:"Layer".into()})).unwrap();
+        wf::store(&mut doc,&wf::Book{version:1,workflows:vec![w.clone()]}).unwrap();
+        let compiled=wf::build(&doc,&w,&output).unwrap().0;
+        let driven=compiled.composition().layers.iter().find(|l|!l.animation_nodes.is_empty()).unwrap();
+        assert_eq!(driven.animation_nodes.len(),1);
+        assert!(driven.animation_nodes[0].owner.is_none(),"Viewer's materialized copy cannot pose as direct authored target");
+        assert!(!gpu(&compiled).is_empty());
+        // New explicit Project Item source can't accidentally accept composition.
+        let mut raw=wf::new_node(&w,"project_source");
+        assert!(wf::bind(&doc,&mut raw,&parent).is_err());
+        wf::bind(&doc,&mut raw,&source).unwrap();
+        assert!(wf::inputs(&raw).is_empty());
+        let mut direct=wf::new_node(&w,"object_layer");
+        assert!(wf::bind(&doc,&mut direct,&source).is_err());
+        // Reusable visual chain combines motions without duplicating geometry.
+        let mut chain=wf::new_workflow("chain","Motion chain");
+        let mut item=wf::new_node(&chain,"project_source");wf::bind(&doc,&mut item,&source).unwrap();
+        let base=item.id.clone();chain.nodes.push(item);
+        let a=motion(&mut chain,"animation_sine",a::Mode::Relative);
+        let b=motion(&mut chain,"animation_linear",a::Mode::Relative);
+        for (from,to) in [(&base,&a),(&a,&b)] {
+            wf::connect_in_document(&doc,&mut chain,to,0,Some(wf::Link{node:from.clone(),port:"Layer".into()})).unwrap();
+        }
+        let output_node=wf::new_node(&chain,"image_output");let sink=output_node.id.clone();chain.nodes.push(output_node);
+        wf::connect_in_document(&doc,&mut chain,&sink,0,Some(wf::Link{node:b.clone(),port:"Layer".into()})).unwrap();
+        let built=wf::build(&doc,&chain,&sink).unwrap().0;
+        assert_eq!(built.composition().layers.len(),1);
+        assert_eq!(built.composition().layers[0].animation_nodes.len(),2);
+        assert!(!gpu(&built).is_empty());
+        // Actual workflow canvas paints typed channels on the Object Layer;
+        // unbound raw source never advertises direct transform inputs.
+        let (tx,_)=mpsc::sync_channel(1);let (_,rx)=mpsc::sync_channel(1);
+        let mut studio=Studio::from_parts(tx,rx,std::env::temp_dir());
+        studio.session=Session::new(doc).unwrap();
+        let ctx=egui::Context::default();
+        let mut out=ctx.run_ui(egui::RawInput{screen_rect:Some(egui::Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1400.,900.))),..Default::default()},|ui|{
+            let rect=ui.available_rect_before_wrap();
+            let mut add=None;let mut action=None;let mut select=None;
+            studio.workflow_canvas(ui,&mut w,rect,&mut add,&mut action,&mut select);
+        });
+        fn collect(shape:&egui::Shape,labels:&mut Vec<String>){match shape{egui::Shape::Text(t)=>labels.push(t.galley.text().to_owned()),egui::Shape::Vec(children)=>children.iter().for_each(|x|collect(x,labels)),_=>()}}
+        let mut labels=Vec::new();for s in &out.shapes{collect(&s.shape,&mut labels);}out.textures_delta.clear();
+        for label in ["Position X","Position Y","Rotation Z","Scale X","Scale Y","Opacity","Motion"]{
+            assert!(labels.iter().any(|s|s==label),"node canvas omitted {label}");
+        }
+    }
+    #[test]
+    fn animation_node_waveforms_determinism_and_native_inspector_controls(){
+        let mut sine=a::Motion::new(a::Kind::Sine);sine.start=1.;sine.end=3.;sine.frequency=1.;sine.amplitude=20.;
+        assert_eq!(sine.signal(0.),None);assert_eq!(sine.signal(1.),Some(0.));
+        assert!((sine.signal(1.25).unwrap()-20.).abs()<1e-9);
+        assert_eq!(sine.signal(3.),Some(0.));assert_eq!(sine.signal(4.),None);
+        sine.curve.custom=true;sine.curve.handles[0][0][1]=4.;sine.curve.handles[0][1][1]=4.;
+        assert!(sine.curve.evaluate(0.125)>1.);assert_eq!(sine.curve.evaluate(0.),sine.curve.evaluate(1.));
+        let mut noise=a::Motion::new(a::Kind::Noise);noise.seed=17;let value=noise.signal(0.4);
+        assert_eq!(value,noise.signal(0.4));noise.seed=18;assert_ne!(value,noise.signal(0.4));
+        let mut linear=a::Motion::new(a::Kind::Linear);linear.start=1.;linear.end=1.;assert_eq!(linear.signal(1.),Some(linear.to));
+        let ctx=egui::Context::default();
+        let mut out=ctx.run_ui(egui::RawInput{screen_rect:Some(egui::Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(500.,650.))),..Default::default()},|ui|motion_node_editor(ui,&mut sine));
+        let labels:Vec<_>=out.shapes.iter().filter_map(|s|match &s.shape{egui::Shape::Text(t)=>Some(t.galley.text().to_owned()),_=>None}).collect();
+        out.textures_delta.clear();
+        for label in ["Amplitude","Frequency Hz","Phase °","Custom Bézier waveform","Absolute","Relative"]{assert!(labels.iter().any(|v|v==label),"missing {label}");}
+    }
 }
-fn wire_distance(points: &[egui::Pos2], p: egui::Pos2) -> f32 {
-    points
-        .windows(2)
-        .map(|s| {
-            let d = s[1] - s[0];
-            let t = ((p - s[0]).dot(d) / d.length_sq().max(0.0001)).clamp(0., 1.);
-            p.distance(s[0] + d * t)
-        })
-        .fold(f32::INFINITY, f32::min)
+
+#[cfg(test)]
+mod light_linking_native_ui_tests{
+    use super::*;
+    #[test]
+    fn actual_node_inspector_assign_light_and_receiver_then_undo(){
+        let (tx,_)=mpsc::sync_channel(1);let (_,rx)=mpsc::sync_channel(1);
+        let mut s=Studio::from_parts(tx,rx,std::env::temp_dir());
+        let (d,receiver)=aetherflow_headless::primitives::add(&editor::blank(),"cube").unwrap();
+        let (mut d,light)=aetherflow_headless::scene_lights::create(&d,aetherflow_headless::scene_lights::Kind::Spot).unwrap();
+        d.composition_mut().layers.iter_mut().find(|l|l.id==receiver).unwrap().name="QA Receiver".into();
+        d.composition_mut().layers.iter_mut().find(|l|l.id==light).unwrap().name="QA Key Light".into();
+        let mut w=wf::new_workflow("qa-light-link","QA Light Linking");let mut n=wf::new_node(&w,"light_link");
+        n.light_link=Some(aetherflow_headless::light_linking::Settings{composition:Some(d.composition().id.clone()),..Default::default()});
+        let node=n.id.clone();w.nodes.push(n);
+        wf::store(&mut d,&wf::Book{version:1,workflows:vec![w.clone()]}).unwrap();
+        s.replace_project(d);s.authoring.nodes.workflows.active=w.id.clone();s.authoring.nodes.workflows.context=w.id;
+        s.authoring.nodes.workflows.selected=Some(node);s.authoring.nodes.workflows.session=s.session.snapshot().session_id;
+        let ctx=egui::Context::default();ctx.all_styles_mut(|style|style.animation_time=0.);
+        let run=|s:&mut Studio,events|{
+            let mut out=ctx.run_ui(egui::RawInput{screen_rect:Some(Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1250.,800.))),events,..Default::default()},|ui|s.node_editor(ui));out.textures_delta.clear();out
+        };
+        // Native graph first-open may insert its ordinary Viewer; take
+        // the baseline after that existing workflow initialization.
+        run(&mut s,vec![]);run(&mut s,vec![]);let before=s.session.snapshot();
+        for label in ["QA Key Light","QA Receiver"]{
+            let out=run(&mut s,vec![]);
+            let p=out.shapes.iter().find_map(|shape|if let egui::Shape::Text(t)=&shape.shape{
+                (t.galley.text()==label&&t.pos.x>1000.).then_some(t.pos+t.galley.size()*0.5)
+            }else{None}).expect("actual Light Linking inspector checkbox");
+            for pressed in [true,false]{run(&mut s,vec![egui::Event::PointerMoved(p),egui::Event::PointerButton{pos:p,button:egui::PointerButton::Primary,pressed,modifiers:egui::Modifiers::NONE}]);}
+        }
+        let after=s.session.snapshot();let group=aetherflow_headless::light_linking::membership(&after.document,&receiver).unwrap();
+        assert_eq!(group["lightIds"],serde_json::json!([light]));
+        assert_eq!(aetherflow_headless::storage::parse_project(&after.document.serialize().unwrap()).unwrap(),after.document);
+        s.history(false);s.history(false);assert_eq!(s.session.snapshot().document,before.document);
+    }
+}
+
+#[cfg(test)]
+mod holdout_node_native_ui_tests {
+    use super::*;
+    #[test]
+    fn native_node_inspector_holdout_model_menu_and_shared_assignment(){
+        use aetherflow_headless::{lighting,text3d::materials};
+        let (mut d,target)=aetherflow_headless::primitives::add(&editor::blank(),"cube").unwrap();
+        let mut w=wf::new_workflow("qa-holdout-provider","QA Geometry Matte");
+        let mut n=wf::new_node(&w,"material");n.material.as_mut().unwrap().smooth=false;
+        let node=n.id.clone();n.name="QA Native Matte".into();w.nodes.push(n);
+        wf::store(&mut d,&wf::Book{version:1,workflows:vec![w.clone()]}).unwrap();
+        d=materials::set(&d,"qa-native-holdout",Some(materials::Material{name:"QA Native Matte".into(),surface:lighting::Surface::default(),graph:Some(materials::GraphSource{workflow:w.id.clone(),node:node.clone()})})).unwrap();
+        d=materials::assign(&d,&[target.clone()],None,"qa-native-holdout").unwrap();
+        let (tx,_)=mpsc::sync_channel(1);let (_,rx)=mpsc::sync_channel(1);let mut s=Studio::from_parts(tx,rx,std::env::temp_dir());
+        s.replace_project(d);s.authoring.nodes.workflows.active=w.id.clone();s.authoring.nodes.workflows.context=w.id;
+        s.authoring.nodes.workflows.selected=Some(node.clone());s.authoring.nodes.workflows.session=s.session.snapshot().session_id;
+        let ctx=egui::Context::default();ctx.all_styles_mut(|style|style.animation_time=0.);
+        let run=|s:&mut Studio,events:Vec<egui::Event>|{
+            let mut out=ctx.run_ui(egui::RawInput{screen_rect:Some(Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1250.,800.))),events,..Default::default()},|ui|s.node_editor(ui));out.textures_delta.clear();out
+        };
+        fn point(shape:&egui::Shape,label:&str)->Option<egui::Pos2>{match shape{egui::Shape::Text(t) if t.galley.text()==label&&t.pos.x>970.=>Some(t.pos+t.galley.size()*0.5),egui::Shape::Vec(v)=>v.iter().find_map(|x|point(x,label)),_=>None}}
+        let _=run(&mut s,vec![]);let out=run(&mut s,vec![]);let before=s.session.snapshot().document;
+        let p=out.shapes.iter().find_map(|x|point(&x.shape,"Conventional").or_else(||point(&x.shape,"Metallic / Roughness"))).expect("actual native Node inspector model dropdown");
+        let click=|s:&mut Studio,p:egui::Pos2|{
+            for pressed in [true,false]{let _=run(s,vec![egui::Event::PointerMoved(p),egui::Event::PointerButton{pos:p,button:egui::PointerButton::Primary,pressed,modifiers:egui::Modifiers::NONE}]);}run(s,vec![])
+        };
+        let out=click(&mut s,p);
+        let p=out.shapes.iter().find_map(|x|point(&x.shape,"Alpha / Holdout")).expect("actual native Node inspector Holdout option");
+        let _=click(&mut s,p);let after=s.session.snapshot().document;
+        assert_eq!(lighting::surface(&after,&target).unwrap().model,lighting::Model::Holdout);
+        assert_eq!(aetherflow_headless::storage::parse_project(&after.serialize().unwrap()).unwrap(),after);
+        s.history(false);assert_eq!(s.session.snapshot().document,before);
+        s.history(true);assert_eq!(s.session.snapshot().document,after);
+    }
+}
+
+#[cfg(test)]
+mod compact_workflow_selector_tests {
+    use super::*;
+    fn selector_frame(ctx:&egui::Context,workflows:&[wf::Workflow],active:&mut String,width:f32,events:Vec<egui::Event>)->(Rect,Vec<(String,Rect)>){
+        let key=egui::Id::new("active-workflow-selector-test-rows");
+        ctx.data_mut(|data|data.insert_temp(key,Vec::<(String,Rect)>::new()));
+        let mut button=Rect::NOTHING;
+        let _=ctx.run_ui(egui::RawInput{screen_rect:Some(Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(800.,640.))),events,..Default::default()},|ui|{
+            ui.allocate_ui_with_layout(egui::vec2(width,28.),egui::Layout::left_to_right(egui::Align::Center),|ui|{
+                ui.set_max_width(width);
+                button=Studio::active_workflow_selector(ui,workflows,active).rect;
+                assert!(button.right()<=ui.max_rect().right()+2.,"Closed selector exceeded narrow dock: {:?} vs {:?}",button,ui.max_rect());
+            });
+        });
+        (button,ctx.data(|data|data.get_temp::<Vec<(String,Rect)>>(key).unwrap_or_default()))
+    }
+    fn click_events(point:egui::Pos2,pressed:bool)->Vec<egui::Event>{
+        vec![egui::Event::PointerMoved(point),egui::Event::PointerButton{pos:point,button:egui::PointerButton::Primary,pressed,modifiers:egui::Modifiers::NONE}]
+    }
+    #[test]
+    fn compact_workflow_dropdown_narrow_long_names_and_duplicate_stable_ids(){
+        let duplicate="Shared Stone Shader — very long editable workflow 名称 with granular procedural texture maps and independent roughness";
+        let mut workflows=vec![wf::new_workflow("material-first",duplicate),wf::new_workflow("modeling-second",duplicate)];
+        for i in 2..42{workflows.push(wf::new_workflow(&format!("workflow-{i}"),&format!("Workflow {i} — extra long name for vertical native menu scrolling")));}
+        let before=workflows.clone();let mut active="material-first".to_owned();let ctx=egui::Context::default();
+        let (button,rows)=selector_frame(&ctx,&workflows,&mut active,176.,vec![]);
+        assert!(button.width()<=178.&&rows.is_empty(),"Only the closed current-name control should be present before opening");
+        selector_frame(&ctx,&workflows,&mut active,176.,click_events(button.center(),true));
+        selector_frame(&ctx,&workflows,&mut active,176.,click_events(button.center(),false));
+        let (_,rows)=selector_frame(&ctx,&workflows,&mut active,176.,vec![]);
+        let second=rows.iter().find(|(id,_)|id=="modeling-second").expect("Vertical dropdown exposes the second same-name workflow").1;
+        selector_frame(&ctx,&workflows,&mut active,176.,click_events(second.center(),true));
+        selector_frame(&ctx,&workflows,&mut active,176.,click_events(second.center(),false));
+        assert_eq!(active,"modeling-second","Selection is by stable ID, not duplicate visible name");
+        assert_eq!(workflows,before,"Selector never edits authored workflow nodes or names");
+        let (button,rows)=selector_frame(&ctx,&workflows,&mut active,176.,vec![]);
+        assert!(button.width()<=178.&&rows.is_empty(),"Dropdown closes after selection; no persistent list or horizontal scrollbar");
+        let (wide,_)=selector_frame(&ctx,&workflows,&mut active,620.,vec![]);
+        assert!(wide.width()<=282.,"Large panels retain the compact width");
+    }
+    #[test]
+    fn compact_selector_native_material_and_linked_modeling_route_is_view_only(){
+        use aetherflow_headless::{geometry,modeling_nodes,stone_modifiers::{Source,Stack,Step},text3d::materials};
+        let (d,shape,_)=aetherflow_headless::shape_contents::create_item_layer_at(&editor::blank(),false,[0.,0.],[220.,150.]).unwrap();
+        let (mut d,layer)=geometry::add_recipe(&d,geometry::Geometry::StoneModifiers(Stack{source:Source::Profile{shape,depth:65.},steps:vec![Step::chip(),Step::bevel()]})).unwrap();
+        editor::materialize_sources(&mut d).unwrap();
+        let asset=d.composition().layers.iter().find(|l|l.id==layer).unwrap().source.clone().unwrap();
+        let (mut d,modeling)=modeling_nodes::attach_source_graph(&d,&asset).unwrap();
+        let mut w=wf::new_workflow("qa-selector-material","Native Material with a long authored name for a real shared procedural graph");
+        let n=wf::new_node(&w,"material");let mat=n.id.clone();let surface=n.material.clone().unwrap();w.nodes.push(n);
+        let mut book=wf::read(&d).unwrap();book.workflows.push(w.clone());wf::store(&mut d,&book).unwrap();
+        d=materials::set(&d,"selector-shared-material",Some(materials::Material{name:"Shared Material".into(),surface,graph:Some(materials::GraphSource{workflow:w.id.clone(),node:mat})})).unwrap();
+        d=materials::assign(&d,&[layer],None,"selector-shared-material").unwrap();
+        assert!(node_output_preview::material_provider(&d,&w.id));assert!(modeling_nodes::linked_workflow(&d,&modeling));
+        let (tx,_)=mpsc::sync_channel(1);let (_,rx)=mpsc::sync_channel(1);
+        let mut studio=Studio::from_parts(tx,rx,std::env::temp_dir());studio.session=Session::new(d.clone()).unwrap();
+        let revision=studio.session.revision();let session=studio.session.session_id();
+        studio.authoring.nodes.workflows.session=session;studio.authoring.nodes.workflows.active=w.id.clone();studio.authoring.nodes.workflows.context=w.id.clone();
+        let ctx=egui::Context::default();
+        let frame=|studio:&mut Studio,events:Vec<egui::Event>|{
+            ctx.data_mut(|data|data.insert_temp(egui::Id::new("active-workflow-selector-test-rows"),Vec::<(String,Rect)>::new()));
+            let _=ctx.run_ui(egui::RawInput{screen_rect:Some(Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1100.,760.))),events,..Default::default()},|ui|studio.node_editor(ui));
+            ctx.data(|data|(data.get_temp::<Rect>(egui::Id::new("active-workflow-selector-test-button")).unwrap(),data.get_temp::<Vec<(String,Rect)>>(egui::Id::new("active-workflow-selector-test-rows")).unwrap_or_default()))
+        };
+        let (button,_)=frame(&mut studio,vec![]);
+        frame(&mut studio,click_events(button.center(),true));frame(&mut studio,click_events(button.center(),false));
+        let (_,rows)=frame(&mut studio,vec![]);
+        let target=rows.iter().find(|(id,_)|id==&modeling).expect("Existing linked Modeling graph is listed by its actual ID").1;
+        frame(&mut studio,click_events(target.center(),true));frame(&mut studio,click_events(target.center(),false));
+        frame(&mut studio,vec![]);
+        assert_eq!(studio.authoring.nodes.workflows.active,modeling);
+        assert_eq!(studio.authoring.nodes.workflows.context,modeling);
+        assert_eq!(studio.session.revision(),revision,"Switching graphs is editor navigation, not an authored operation or Undo entry");
+        assert_eq!(studio.session.document(),&d,"No generated Viewer, material reassignment or geometry replacement");
+    }
+
+}
+
+#[cfg(test)]
+mod scoped_node_palette_tests {
+    use super::*;
+    fn key(key:egui::Key,modifiers:egui::Modifiers)->egui::Event{
+        egui::Event::Key{key,physical_key:None,pressed:true,repeat:false,modifiers}
+    }
+    #[test]
+    fn node_palette_native_shortcut_search_add_undo_cancel_and_layer_context(){
+        let mut d=editor::blank();
+        let mut w=wf::new_workflow("qa-quick-node","QA Quick Nodes");
+        ensure_viewer(&mut w);
+        wf::store(&mut d,&wf::Book{version:1,workflows:vec![w.clone()]}).unwrap();
+        let (tx,_)=mpsc::sync_channel(1);let (_,rx)=mpsc::sync_channel(1);
+        let mut s=Studio::from_parts(tx,rx,std::env::temp_dir());
+        s.session=Session::new(d.clone()).unwrap();
+        s.show_splash=false;
+        s.authoring.nodes.workflows.session=s.session.session_id();
+        s.authoring.nodes.workflows.active=w.id.clone();
+        s.authoring.nodes.workflows.context=w.id.clone();
+        let ctx=egui::Context::default();
+        let frame=|s:&mut Studio,events:Vec<egui::Event>|{
+            let _=ctx.run_ui(egui::RawInput{screen_rect:Some(Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1100.,760.))),events,..Default::default()},|ui|{
+                s.app_shortcuts(&ctx);
+                s.node_editor(ui);
+                s.effect_picker_ui(&ctx);
+                s.node_palette_ui(&ctx);
+            });
+        };
+        frame(&mut s,vec![]);
+        let (canvas,layer)=s.authoring.nodes.workflows.canvas_drop.unwrap();
+        s.ux.panel_regions.insert("Node Editor".into(),(canvas,layer));
+        let p=canvas.center();
+        for pressed in [true,false]{
+            frame(&mut s,vec![egui::Event::PointerMoved(p),egui::Event::PointerButton{pos:p,button:egui::PointerButton::Primary,pressed,modifiers:egui::Modifiers::NONE}]);
+        }
+        assert_eq!(s.ux.selected_panel,"Node Editor");
+        assert!(s.authoring.nodes.workflows.canvas_keyboard_focus);
+        let prior=s.session.snapshot();
+        let ctrl=egui::Modifiers{ctrl:true,command:!cfg!(target_os="macos"),..Default::default()};
+        frame(&mut s,vec![key(egui::Key::Space,ctrl)]);
+        frame(&mut s,vec![egui::Event::Key{key:egui::Key::Space,physical_key:None,pressed:false,repeat:false,modifiers:ctrl}]);
+        assert!(s.node_palette_open());assert!(s.ux.effect_picker.is_none());
+        frame(&mut s,vec![egui::Event::Text("material".into())]);
+        let entries=node_palette_entries(&prior.document,&w,"material");
+        assert!(entries.len()>1);
+        frame(&mut s,vec![key(egui::Key::ArrowDown,egui::Modifiers::NONE)]);
+        frame(&mut s,vec![egui::Event::Key{key:egui::Key::ArrowDown,physical_key:None,pressed:false,repeat:false,modifiers:egui::Modifiers::NONE}]);
+        frame(&mut s,vec![key(egui::Key::Enter,egui::Modifiers::NONE)]);
+        frame(&mut s,vec![egui::Event::Key{key:egui::Key::Enter,physical_key:None,pressed:false,repeat:false,modifiers:egui::Modifiers::NONE}]);
+        frame(&mut s,vec![]);
+        let after=s.session.snapshot();
+        let book=wf::read(&after.document).unwrap();
+        assert_eq!(book.workflows[0].nodes.len(),w.nodes.len()+1);
+        assert_eq!(book.workflows[0].nodes.last().unwrap().kind,entries[1].0);
+        assert_eq!(after.revision,prior.revision+1);
+        s.session.undo(after.revision).unwrap();
+        assert_eq!(s.session.document(),&prior.document);
+        frame(&mut s,vec![]);
+        let before=s.session.revision();
+        // The prior modal focus may be retiring; click actual canvas again.
+        for pressed in [true,false]{frame(&mut s,vec![egui::Event::PointerMoved(p),egui::Event::PointerButton{pos:p,button:egui::PointerButton::Primary,pressed,modifiers:egui::Modifiers::NONE}]);}
+        frame(&mut s,vec![key(egui::Key::Space,ctrl)]);
+        frame(&mut s,vec![egui::Event::Key{key:egui::Key::Space,physical_key:None,pressed:false,repeat:false,modifiers:ctrl}]);
+        assert!(s.node_palette_open());
+        frame(&mut s,vec![key(egui::Key::Escape,egui::Modifiers::NONE)]);
+        frame(&mut s,vec![egui::Event::Key{key:egui::Key::Escape,physical_key:None,pressed:false,repeat:false,modifiers:egui::Modifiers::NONE}]);
+        frame(&mut s,vec![]);
+        assert!(!s.node_palette_open());assert_eq!(s.session.revision(),before);
+        s.ux.selected_panel="Timeline".into();s.authoring.nodes.workflows.canvas_keyboard_focus=false;
+        frame(&mut s,vec![key(egui::Key::Space,ctrl)]);
+        frame(&mut s,vec![egui::Event::Key{key:egui::Key::Space,physical_key:None,pressed:false,repeat:false,modifiers:ctrl}]);
+        assert!(s.ux.effect_picker.is_some());assert!(!s.node_palette_open());
+    }
+}
+
+#[cfg(test)]
+mod object_layer_geometry_native_ui_tests{
+    use super::*;
+    #[test]
+    fn actual_object_output_wire_auto_attaches_existing_layer_one_undo(){
+        use aetherflow_headless::modeling_nodes as m;
+        let(tx,_)=mpsc::sync_channel(1);let(_,rx)=mpsc::sync_channel(1);
+        let mut s=Studio::from_parts(tx,rx,std::env::temp_dir());
+        let(mut d,l)=aetherflow_headless::starter::default_cube().unwrap();
+        let c=d.composition().id.clone();let original=d.composition().layers.iter().find(|x|x.id==l).unwrap().clone();
+        let mut w=wf::new_workflow("qa-auto-object-output","Normal graph auto Geometry");
+        let mut o=wf::new_node(&w,"object_layer");wf::bind(&d,&mut o,&c).unwrap();wf::bind_object_layer(&d,&mut o,Some(&l)).unwrap();o.position=[30.,40.];let object=o.id.clone();w.nodes.push(o);
+        let mut n=wf::new_node(&w,"smooth_subdivision");n.position=[320.,40.];let smooth=n.id.clone();w.nodes.push(n);
+        let mut n=wf::new_node(&w,"geometry_output");n.position=[610.,40.];let output=n.id.clone();w.nodes.push(n);
+        wf::connect_in_document(&d,&mut w,&smooth,0,Some(wf::Link{node:object,port:"Geometry".into()})).unwrap();
+        wf::store(&mut d,&wf::Book{version:1,workflows:vec![w.clone()]}).unwrap();
+        s.replace_project(d);s.authoring.nodes.workflows.active=w.id.clone();s.authoring.nodes.workflows.context=w.id.clone();s.authoring.nodes.workflows.session=s.session.session_id();s.authoring.nodes.workflows.selected=Some(output.clone());
+        let ctx=egui::Context::default();ctx.all_styles_mut(|style|style.animation_time=0.);
+        let run=|s:&mut Studio,events:Vec<egui::Event>|{let mut out=ctx.run_ui(egui::RawInput{screen_rect:Some(Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1500.,1000.))),events,..Default::default()},|ui|s.node_editor(ui));out.textures_delta.clear();out};
+        let port=|id:&str,ty:&str,left:bool|ctx.data(|d|d.get_temp::<egui::Pos2>(egui::Id::new(("workflow-port-test",id,ty,left)))).expect("actual Geometry socket");
+        run(&mut s,vec![]);run(&mut s,vec![]);
+        let before=s.session.snapshot();let from=port(&smooth,"Geometry",false);let to=port(&output,"Geometry",true);
+        let button=|pos,pressed|egui::Event::PointerButton{pos,pressed,button:egui::PointerButton::Primary,modifiers:egui::Modifiers::NONE};
+        run(&mut s,vec![egui::Event::PointerMoved(from)]);run(&mut s,vec![button(from,true)]);run(&mut s,vec![egui::Event::PointerMoved(from+(to-from)*0.5)]);run(&mut s,vec![egui::Event::PointerMoved(to)]);run(&mut s,vec![button(to,false)]);run(&mut s,vec![]);
+        let applied=s.session.snapshot();
+        assert!(m::object_geometry_applied(&applied.document,&w.id,&output),"native wire automatically attaches: {}",s.status);
+        assert_eq!(applied.revision,before.revision+1);
+        assert_eq!(applied.document.composition().layers.len(),before.document.composition().layers.len());
+        assert_eq!(applied.document.assets.len(),before.document.assets.len()+1);
+        let actual=applied.document.composition().layers.iter().find(|x|x.id==l).unwrap();let mut expected=original.clone();expected.source=actual.source.clone();assert_eq!(actual,&expected);
+        assert_eq!(applied.document.composition().id,c);assert_eq!(Document::parse(&applied.document.serialize().unwrap()).unwrap(),applied.document);
+        s.history(false);assert_eq!(s.session.document(),&before.document);s.history(true);assert_eq!(s.session.document(),&applied.document);
+        // A numeric/position edit or selection never creates another asset.
+        let mut next=applied.document.clone();let b=wf::read(&next).unwrap();let mut changed=b.clone();changed.workflows[0].nodes.iter_mut().find(|n|n.id==smooth).unwrap().position[1]+=15.;
+        wf::store(&mut next,&changed).unwrap();Studio::auto_attach_object_outputs(&mut next,&b,&changed,&w.id).unwrap();assert_eq!(next.assets.len(),applied.document.assets.len());
+        // Explicit detach restores original source; unrelated edit stays detached.
+        let mut detached=m::detach_object_layer_geometry(&next,&w.id,&output).unwrap();
+        assert_eq!(detached.composition().layers.iter().find(|x|x.id==l).unwrap(),&original);
+        let b=wf::read(&detached).unwrap();let mut changed=b.clone();changed.workflows[0].nodes.iter_mut().find(|n|n.id==smooth).unwrap().position[1]+=5.;
+        wf::store(&mut detached,&changed).unwrap();Studio::auto_attach_object_outputs(&mut detached,&b,&changed,&w.id).unwrap();assert!(!m::object_geometry_applied(&detached,&w.id,&output));
+        assert_eq!(Document::parse(&detached.serialize().unwrap()).unwrap(),detached);
+    }
+    #[test]
+    fn automatic_output_refuses_competing_claims_without_modifying_layer(){
+        use aetherflow_headless::modeling_nodes as m;
+        let(mut d,l)=aetherflow_headless::starter::default_cube().unwrap();let c=d.composition().id.clone();let original=d.composition().layers.clone();
+        let mut w=wf::new_workflow("qa-auto-ambiguous","Two outputs");
+        let mut o=wf::new_node(&w,"object_layer");wf::bind(&d,&mut o,&c).unwrap();wf::bind_object_layer(&d,&mut o,Some(&l)).unwrap();let object=o.id.clone();w.nodes.push(o);
+        let n=wf::new_node(&w,"smooth_subdivision");let smooth=n.id.clone();w.nodes.push(n);let n=wf::new_node(&w,"geometry_output");let a=n.id.clone();w.nodes.push(n);let n=wf::new_node(&w,"geometry_output");let b=n.id.clone();w.nodes.push(n);
+        wf::connect_in_document(&d,&mut w,&smooth,0,Some(wf::Link{node:object,port:"Geometry".into()})).unwrap();
+        let before=wf::Book{version:1,workflows:vec![w.clone()]};wf::store(&mut d,&before).unwrap();
+        for out in [&a,&b]{wf::connect_in_document(&d,&mut w,out,0,Some(wf::Link{node:smooth.clone(),port:"Geometry".into()})).unwrap();}
+        let after=wf::Book{version:1,workflows:vec![w.clone()]};wf::store(&mut d,&after).unwrap();
+        let unchanged=d.clone();Studio::auto_attach_object_outputs(&mut d,&before,&after,&w.id).unwrap();assert_eq!(d,unchanged);assert_eq!(d.composition().layers,original);
+        assert!(!m::object_geometry_applied(&d,&w.id,&a));assert!(!m::object_geometry_applied(&d,&w.id,&b));
+    }
+    #[test]
+    fn actual_normal_node_editor_object_geometry_apply_and_detach_one_undo(){
+        use aetherflow_headless::modeling_nodes as m;
+        let(tx,_)=mpsc::sync_channel(1);let(_,rx)=mpsc::sync_channel(1);
+        let mut s=Studio::from_parts(tx,rx,std::env::temp_dir());
+        let(mut d,l)=aetherflow_headless::starter::default_cube().unwrap();
+        let c=d.composition().id.clone();let original=d.composition().layers.iter().find(|x|x.id==l).unwrap().clone();
+        let mut w=wf::new_workflow("qa-object-geometry","Normal graph Geometry");
+        let mut o=wf::new_node(&w,"object_layer");wf::bind(&d,&mut o,&c).unwrap();wf::bind_object_layer(&d,&mut o,Some(&l)).unwrap();o.position=[30.,40.];let object=o.id.clone();w.nodes.push(o);
+        let mut n=wf::new_node(&w,"smooth_subdivision");n.position=[390.,40.];let smooth=n.id.clone();w.nodes.push(n);
+        let mut n=wf::new_node(&w,"geometry_output");n.position=[670.,40.];let output=n.id.clone();w.nodes.push(n);
+        for (to,from) in [(&smooth,&object),(&output,&smooth)]{
+            wf::connect_in_document(&d,&mut w,to,0,Some(wf::Link{node:from.clone(),port:"Geometry".into()})).unwrap();
+        }
+        wf::store(&mut d,&wf::Book{version:1,workflows:vec![w.clone()]}).unwrap();
+        s.replace_project(d);s.authoring.nodes.workflows.active=w.id.clone();s.authoring.nodes.workflows.context=w.id.clone();
+        s.authoring.nodes.workflows.selected=Some(output.clone());s.authoring.nodes.workflows.session=s.session.snapshot().session_id;
+        let ctx=egui::Context::default();ctx.all_styles_mut(|style|style.animation_time=0.);
+        let run=|s:&mut Studio,events|{
+            let mut out=ctx.run_ui(egui::RawInput{screen_rect:Some(Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1500.,1000.))),events,..Default::default()},|ui|s.node_editor(ui));out.textures_delta.clear();out
+        };
+        fn text_position(out:&egui::FullOutput,label:&str,x:f32)->Option<egui::Pos2>{
+            fn hit(sh:&egui::Shape,label:&str,x:f32)->Option<egui::Pos2>{match sh{
+                egui::Shape::Text(t) if t.galley.text()==label&&t.pos.x>x=>Some(t.pos+t.galley.size()*0.5),
+                egui::Shape::Vec(v)=>v.iter().find_map(|s|hit(s,label,x)),_=>None
+            }}
+            out.shapes.iter().find_map(|s|hit(&s.shape,label,x))
+        }
+        run(&mut s,vec![]);let out=run(&mut s,vec![]);
+        assert!(text_position(&out,"Geometry",0.).is_some(),"native graph actually paints the typed socket");
+        let before=s.session.snapshot();
+        let click=|s:&mut Studio,label:&str|{
+            let out=run(s,vec![]);let p=text_position(&out,label,1000.).expect("visible native inspector action");
+            for pressed in [true,false]{run(s,vec![egui::Event::PointerMoved(p),egui::Event::PointerButton{pos:p,button:egui::PointerButton::Primary,pressed,modifiers:egui::Modifiers::NONE}]);}
+        };
+        click(&mut s,"Apply to existing Object Layer");let applied=s.session.snapshot();
+        assert!(m::object_geometry_applied(&applied.document,&w.id,&output),"actual inspector click commits native application");
+        assert_eq!(applied.revision,before.revision+1);let mut expected=original.clone();
+        let actual=applied.document.composition().layers.iter().find(|x|x.id==l).unwrap();expected.source=actual.source.clone();assert_eq!(actual,&expected);
+        assert_eq!(applied.document.composition().id,c);
+        s.ux.prefs.smart_viewer_mode=super::super::ux::SmartViewerMode::Auto;
+        s.ux.viewer_focus="Node Editor".into();assert!(!s.smart_viewer_is_node(),"live geometry Follow Focus shows actual composition");
+        s.ux.prefs.smart_viewer_mode=super::super::ux::SmartViewerMode::NodeEditor;assert!(s.smart_viewer_is_node(),"explicit Node viewer remains available");
+        s.ux.prefs.smart_viewer_mode=super::super::ux::SmartViewerMode::Auto;
+        s.history(false);assert_eq!(s.session.document(),&before.document);
+        s.history(true);assert_eq!(s.session.document(),&applied.document);
+        s.authoring.nodes.workflows.active=w.id.clone();s.authoring.nodes.workflows.selected=Some(output.clone());
+        click(&mut s,"Detach geometry and restore original");
+        let detached=s.session.snapshot();assert!(!m::object_geometry_applied(&detached.document,&w.id,&output));assert_eq!(detached.document.composition().layers.iter().find(|x|x.id==l).unwrap(),&original);
+        s.history(false);assert_eq!(s.session.document(),&applied.document);
+        s.history(true);assert_eq!(s.session.document(),&detached.document);
+        // Rewire a different valid modeling branch into the same 3D Output,
+        // then exercise the real inspector button rather than calling Apply.
+        let mut next=s.session.snapshot().document;
+        let mut book=wf::read(&next).unwrap();
+        let graph=book.workflows.iter_mut().find(|g|g.id==w.id).unwrap();
+        let bevel=wf::new_node(graph,"edge_bevel");let id=bevel.id.clone();graph.nodes.push(bevel);
+        wf::connect_in_document(&next,graph,&id,0,Some(wf::Link{node:object.clone(),port:"Geometry".into()})).unwrap();
+        wf::connect_in_document(&next,graph,&output,0,Some(wf::Link{node:id,port:"Geometry".into()})).unwrap();
+        wf::store(&mut next,&book).unwrap();s.replace_project(next);
+        s.authoring.nodes.workflows.active=w.id.clone();s.authoring.nodes.workflows.selected=Some(output.clone());
+        let before=s.session.snapshot();
+        click(&mut s,"Apply to existing Object Layer");
+        let reapplied=s.session.snapshot();assert_eq!(reapplied.revision,before.revision+1);
+        assert!(m::object_geometry_applied(&reapplied.document,&w.id,&output));
+        let src=reapplied.document.composition().layers.iter().find(|a|a.id==l).unwrap().source.as_deref().unwrap();
+        let item=reapplied.document.assets.iter().find(|a|a.id==src).unwrap();
+        assert!(matches!(aetherflow_headless::geometry::recipe(item),Some(aetherflow_headless::geometry::Geometry::StoneModifiers(_))));
+        click(&mut s,"Detach geometry and restore original");
+        let mut next=s.session.snapshot().document;
+        let mut book=wf::read(&next).unwrap();let graph=book.workflows.iter_mut().find(|g|g.id==w.id).unwrap();
+        let extrude=wf::new_node(graph,"extrude_face");let ext=extrude.id.clone();
+        assert_eq!(wf::inputs(&extrude),vec!["Geometry","Face Selection"]);graph.nodes.push(extrude);
+        wf::connect_in_document(&next,graph,&ext,0,Some(wf::Link{node:object.clone(),port:"Geometry".into()})).unwrap();
+        wf::connect_in_document(&next,graph,&smooth,0,Some(wf::Link{node:ext.clone(),port:"Geometry".into()})).unwrap();
+        wf::connect_in_document(&next,graph,&output,0,Some(wf::Link{node:smooth.clone(),port:"Geometry".into()})).unwrap();
+        wf::store(&mut next,&book).unwrap();s.replace_project(next);
+        s.authoring.nodes.workflows.active=w.id.clone();s.authoring.nodes.workflows.selected=Some(ext.clone());
+        let out=run(&mut s,vec![]);
+        assert!(text_position(&out,"Face Selection",1000.).is_some(),"embedded face controls actually paint in Extrude Inspector");
+        click(&mut s,"Front");
+        let book=wf::read(s.session.document()).unwrap();let actual=book.workflows.iter().find(|g|g.id==w.id).unwrap().nodes.iter().find(|n|n.id==ext).unwrap();
+        assert!(matches!(&actual.modeling,Some(m::Settings::ExtrudeFace{faces:Some(faces),..})if faces.contains(&aetherflow_headless::quad_model::Face::Top)&&faces.contains(&aetherflow_headless::quad_model::Face::Front)));
+        s.authoring.nodes.workflows.selected=Some(output.clone());
+        let before=s.session.snapshot();click(&mut s,"Apply to existing Object Layer");
+        let applied=s.session.snapshot();assert_eq!(applied.revision,before.revision+1);
+        let src=applied.document.composition().layers.iter().find(|a|a.id==l).unwrap().source.as_deref().unwrap();
+        let item=applied.document.assets.iter().find(|a|a.id==src).unwrap();
+        assert!(matches!(aetherflow_headless::geometry::recipe(item),Some(aetherflow_headless::geometry::Geometry::Cube{steps,..})if steps.len()==2));
+        click(&mut s,"Detach geometry and restore original");
+        // Real selected node Inspector: deselect the adjacent Front cap
+        // to certify one convex full-face extrusion, then insert Bevel.
+        s.authoring.nodes.workflows.selected=Some(ext.clone());click(&mut s,"Front");
+        let mut next=s.session.snapshot().document;
+        let mut book=wf::read(&next).unwrap();let graph=book.workflows.iter_mut().find(|g|g.id==w.id).unwrap();
+        let bevel=graph.nodes.iter().find(|n|n.kind=="edge_bevel").unwrap().id.clone();
+        wf::connect_in_document(&next,graph,&bevel,0,Some(wf::Link{node:ext.clone(),port:"Geometry".into()})).unwrap();
+        wf::connect_in_document(&next,graph,&smooth,0,Some(wf::Link{node:bevel,port:"Geometry".into()})).unwrap();
+        wf::store(&mut next,&book).unwrap();s.replace_project(next);
+        s.authoring.nodes.workflows.active=w.id.clone();s.authoring.nodes.workflows.selected=Some(output.clone());
+        let before=s.session.snapshot();click(&mut s,"Apply to existing Object Layer");
+        let applied=s.session.snapshot();assert_eq!(applied.revision,before.revision+1);
+        let src=applied.document.composition().layers.iter().find(|a|a.id==l).unwrap().source.as_deref().unwrap();
+        let item=applied.document.assets.iter().find(|a|a.id==src).unwrap();
+        assert!(matches!(aetherflow_headless::geometry::recipe(item),Some(aetherflow_headless::geometry::Geometry::Cube{steps,..})if steps.len()==3&&matches!(steps[1].op,aetherflow_headless::quad_model::Operation::Bevel{..})));
+        s.history(false);assert_eq!(s.session.document(),&before.document);s.history(true);assert_eq!(s.session.document(),&applied.document);
+        s.authoring.nodes.workflows.active=w.id.clone();s.authoring.nodes.workflows.selected=Some(output.clone());
+        click(&mut s,"Detach geometry and restore original");
+        let mut next=s.session.snapshot().document;
+        let mut book=wf::read(&next).unwrap();let graph=book.workflows.iter_mut().find(|g|g.id==w.id).unwrap();
+        let twist=wf::new_node(graph,"twist_geometry");let twist_id=twist.id.clone();graph.nodes.push(twist);
+        wf::connect_in_document(&next,graph,&twist_id,0,Some(wf::Link{node:object.clone(),port:"Geometry".into()})).unwrap();
+        wf::connect_in_document(&next,graph,&output,0,Some(wf::Link{node:twist_id,port:"Geometry".into()})).unwrap();
+        wf::store(&mut next,&book).unwrap();s.replace_project(next);
+        s.authoring.nodes.workflows.active=w.id.clone();s.authoring.nodes.workflows.selected=Some(output.clone());
+        let before=s.session.snapshot();click(&mut s,"Apply to existing Object Layer");
+        let applied=s.session.snapshot();assert_eq!(applied.revision,before.revision+1);
+        let src=applied.document.composition().layers.iter().find(|a|a.id==l).unwrap().source.as_deref().unwrap();
+        let item=applied.document.assets.iter().find(|a|a.id==src).unwrap();
+        assert!(matches!(aetherflow_headless::geometry::recipe(item),Some(aetherflow_headless::geometry::Geometry::Deform(_))));
+        click(&mut s,"Detach geometry and restore original");
+        let mut next=s.session.snapshot().document;
+        let mut book=wf::read(&next).unwrap();let graph=book.workflows.iter_mut().find(|g|g.id==w.id).unwrap();
+        let unsupported=wf::new_node(graph,"fracture_chip");let id=unsupported.id.clone();graph.nodes.push(unsupported);
+        wf::connect_in_document(&next,graph,&id,0,Some(wf::Link{node:object,port:"Geometry".into()})).unwrap();
+        wf::connect_in_document(&next,graph,&output,0,Some(wf::Link{node:id,port:"Geometry".into()})).unwrap();
+        wf::store(&mut next,&book).unwrap();s.replace_project(next);
+        s.authoring.nodes.workflows.active=w.id.clone();s.authoring.nodes.workflows.selected=Some(output);
+        let out=run(&mut s,vec![]);
+        let reason="Cannot apply: Live Object Layer application supports native Cube Inset/Extrude, convex Edge Bevel, Smooth Subdivision and terminal Twist/Bend";
+        assert!(text_position(&out,reason,1000.).is_some(),"visible native inspector explains unsupported chain");
+        let before=s.session.snapshot();click(&mut s,"Apply to existing Object Layer");
+        assert_eq!(s.session.snapshot().revision,before.revision,"disabled unsupported action never mutates");
+    }
+    #[test]
+    fn actual_3d_output_creates_same_comp_native_layer_once_and_detaches(){
+        let(tx,_)=mpsc::sync_channel(1);let(_,rx)=mpsc::sync_channel(1);
+        let mut s=Studio::from_parts(tx,rx,std::env::temp_dir());
+        let(mut d,shape,_)=aetherflow_headless::shape_contents::create_item_layer_at(&editor::blank(),false,[0.,0.],[40.,24.]).unwrap();
+        let mut w=wf::new_workflow("qa-live-profile-output","Live Profile");
+        let mut n=wf::new_node(&w,"project_source");wf::bind(&d,&mut n,&shape).unwrap();let input=n.id.clone();w.nodes.push(n);
+        let n=wf::new_node(&w,"profile_extrude");let ext=n.id.clone();w.nodes.push(n);
+        let n=wf::new_node(&w,"geometry_output");let output=n.id.clone();w.nodes.push(n);
+        wf::connect_in_document(&d,&mut w,&ext,0,Some(wf::Link{node:input,port:"Profile".into()})).unwrap();
+        wf::connect_in_document(&d,&mut w,&output,0,Some(wf::Link{node:ext,port:"Geometry".into()})).unwrap();
+        wf::store(&mut d,&wf::Book{version:1,workflows:vec![w.clone()]}).unwrap();
+        s.replace_project(d);s.authoring.nodes.workflows.active=w.id.clone();s.authoring.nodes.workflows.context=w.id.clone();
+        s.authoring.nodes.workflows.selected=Some(output.clone());s.authoring.nodes.workflows.session=s.session.snapshot().session_id;
+        let ctx=egui::Context::default();ctx.all_styles_mut(|style|style.animation_time=0.);
+        let run=|s:&mut Studio,events|{let mut out=ctx.run_ui(egui::RawInput{screen_rect:Some(Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1500.,1000.))),events,..Default::default()},|ui|s.node_editor(ui));out.textures_delta.clear();out};
+        fn text(out:&egui::FullOutput,label:&str)->Option<egui::Pos2>{
+            fn hit(sh:&egui::Shape,label:&str)->Option<egui::Pos2>{match sh{
+                egui::Shape::Text(t)if t.galley.text()==label&&t.pos.x>1000.=>Some(t.pos+t.galley.size()*0.5),
+                egui::Shape::Vec(v)=>v.iter().find_map(|s|hit(s,label)),_=>None
+            }}
+            out.shapes.iter().find_map(|s|hit(&s.shape,label))
+        }
+        let click=|s:&mut Studio,label:&str|{let out=run(s,vec![]);let p=text(&out,label).unwrap_or_else(||panic!("missing {label}"));
+            for pressed in [true,false]{run(s,vec![egui::Event::PointerMoved(p),egui::Event::PointerButton{pos:p,button:egui::PointerButton::Primary,pressed,modifiers:egui::Modifiers::NONE}]);}};
+        run(&mut s,vec![]);let out=run(&mut s,vec![]);
+        assert!(text(&out,"Create composition").is_none(),"3D Output must not create another comp");
+        let before=s.session.snapshot();click(&mut s,"Create live geometry layer");
+        let done=s.session.snapshot();let owner=aetherflow_headless::live_geometry_output::owner(&done.document,&w.id,&output).expect("actual native output owner");
+        assert_eq!(done.revision,before.revision+1);assert_eq!(done.document.compositions.len(),before.document.compositions.len());
+        assert_eq!(done.document.composition().layers.len(),before.document.composition().layers.len()+1);
+        assert_eq!(s.selected,owner.layer);
+        s.ux.prefs.smart_viewer_mode=super::super::ux::SmartViewerMode::Auto;s.ux.viewer_focus="Node Editor".into();assert!(s.smart_viewer_is_node(),"selected native 3D Output routes to its independent orbit Viewer");
+        let out=run(&mut s,vec![]);assert!(text(&out,"Create live geometry layer").is_none());
+        click(&mut s,"Detach live geometry layer");
+        let detached=s.session.snapshot();assert!(aetherflow_headless::live_geometry_output::owner(&detached.document,&w.id,&output).is_none());
+        assert_eq!(detached.document.compositions,done.document.compositions);
+        s.history(false);assert_eq!(s.session.document(),&done.document);
+    }
+
+    #[test]
+    fn actual_set_material_catalog_pointer_wires_and_native_output_one_undo(){
+        let(tx,_)=mpsc::sync_channel(1);let(_,rx)=mpsc::sync_channel(1);let mut s=Studio::from_parts(tx,rx,std::env::temp_dir());
+        let(mut d,_)=aetherflow_headless::starter::default_cube().unwrap();
+        let mut w=wf::new_workflow("actual-set-material","Native Set Material");
+        let mut n=wf::new_node(&w,"primitive_source");n.position=[40.,100.];let src=n.id.clone();w.nodes.push(n);
+        let mut n=wf::new_node(&w,"material");n.material.as_mut().unwrap().color=[0.25,0.65,0.15];n.position=[40.,270.];let mat=n.id.clone();w.nodes.push(n);
+        let mut n=wf::new_node(&w,"geometry_output");n.position=[810.,180.];let out=n.id.clone();w.nodes.push(n);
+        wf::store(&mut d,&wf::Book{version:1,workflows:vec![w.clone()]}).unwrap();
+        s.replace_project(d);s.authoring.nodes.workflows.active=w.id.clone();s.authoring.nodes.workflows.context=w.id.clone();
+        s.authoring.nodes.workflows.session=s.session.snapshot().session_id;s.authoring.nodes.workflows.legacy=false;
+        let ctx=egui::Context::default();ctx.all_styles_mut(|style|style.animation_time=0.);
+        let run=|s:&mut Studio,events|{let mut out=ctx.run_ui(egui::RawInput{screen_rect:Some(Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1600.,1000.))),events,..Default::default()},|ui|s.node_editor(ui));out.textures_delta.clear();out};
+        let button=|p,pressed|egui::Event::PointerButton{pos:p,button:egui::PointerButton::Primary,pressed,modifiers:Default::default()};
+        let drag=|s:&mut Studio,from:egui::Pos2,to:egui::Pos2|{
+            run(s,vec![egui::Event::PointerMoved(from),button(from,true)]);
+            run(s,vec![egui::Event::PointerMoved(from+(to-from)*0.5)]);
+            run(s,vec![egui::Event::PointerMoved(to)]);run(s,vec![button(to,false)]);run(s,vec![]);
+        };
+        s.authoring.nodes.workflows.search="Set Material".into();run(&mut s,vec![]);
+        let from=ctx.data(|d|d.get_temp::<(Rect,Rect)>(egui::Id::new(("workflow-library-entry-hit-test","set_material")))).unwrap().0.center();
+        let canvas=s.authoring.nodes.workflows.canvas_drop.unwrap().0;
+        let before=s.session.revision();drag(&mut s,from,canvas.min+egui::vec2(425.,175.));
+        let book=wf::read(s.session.document()).unwrap();let set=book.workflows[0].nodes.iter().find(|n|n.kind=="set_material").unwrap().id.clone();
+        assert_eq!(s.session.revision(),before+1);
+        s.authoring.nodes.workflows.search.clear();run(&mut s,vec![]);
+        let port=|id:&str,ty:&str,left:bool|ctx.data(|d|d.get_temp::<egui::Pos2>(egui::Id::new(("workflow-port-test",id,ty,left)))).unwrap();
+        drag(&mut s,port(&src,"Geometry",false),port(&set,"Geometry",true));
+        drag(&mut s,port(&mat,"Material",false),port(&set,"Material",true));
+        drag(&mut s,port(&set,"Geometry",false),port(&out,"Geometry",true));
+        let book=wf::read(s.session.document()).unwrap();let n=book.workflows[0].nodes.iter().find(|n|n.id==set).unwrap();
+        assert_eq!(n.inputs[0].as_ref().unwrap().node,src);assert_eq!(n.inputs[1].as_ref().unwrap().node,mat);
+        assert_eq!(book.workflows[0].nodes.iter().find(|n|n.id==out).unwrap().inputs[0].as_ref().unwrap().node,set);
+        s.authoring.nodes.workflows.selected=Some(out.clone());
+        let output=run(&mut s,vec![]);
+        fn hit(sh:&egui::Shape)->Option<egui::Pos2>{match sh{
+            egui::Shape::Text(t)if t.galley.text()=="Create live geometry layer"&&t.pos.x>1000.=>Some(t.pos+t.galley.size()*0.5),
+            egui::Shape::Vec(v)=>v.iter().find_map(hit),_=>None
+        }}
+        let p=output.shapes.iter().find_map(|s|hit(&s.shape)).expect("native output Inspector button");
+        let before=s.session.snapshot();
+        run(&mut s,vec![egui::Event::PointerMoved(p),button(p,true)]);run(&mut s,vec![button(p,false)]);
+        let after=s.session.snapshot();let owner=aetherflow_headless::live_geometry_output::owner(&after.document,&w.id,&out).unwrap();
+        assert_eq!(after.revision,before.revision+1);assert_eq!(after.document.compositions.len(),before.document.compositions.len());
+        assert_eq!(aetherflow_headless::lighting::surface(&after.document,&owner.layer).unwrap().color,[0.25,0.65,0.15]);
+        let material=after.document.composition().layers.iter().find(|l|l.id==owner.layer).unwrap().material.as_ref().unwrap();
+        assert_eq!(aetherflow_headless::text3d::materials::graph_bindings(&after.document,&w.id,&mat),vec![material.clone()]);
+        s.history(false);assert_eq!(s.session.document(),&before.document);
+    }
+
+    #[test]
+    fn actual_select_faces_range_material_target_and_typed_native_output(){
+        let(tx,_)=mpsc::sync_channel(1);let(_,rx)=mpsc::sync_channel(1);let mut s=Studio::from_parts(tx,rx,std::env::temp_dir());
+        let(mut d,_)=aetherflow_headless::starter::default_cube().unwrap();
+        let mut w=wf::new_workflow("actual-face-material","Native Root Face Material");
+        let mut n=wf::new_node(&w,"primitive_source");n.position=[40.,100.];let src=n.id.clone();w.nodes.push(n);
+        let mut n=wf::new_node(&w,"material");n.material.as_mut().unwrap().color=[0.75,0.15,0.25];n.position=[40.,270.];let mat=n.id.clone();w.nodes.push(n);
+        let mut n=wf::new_node(&w,"set_material");n.position=[580.,180.];let set=n.id.clone();w.nodes.push(n);
+        let mut n=wf::new_node(&w,"geometry_output");n.position=[830.,180.];let out=n.id.clone();w.nodes.push(n);
+        wf::store(&mut d,&wf::Book{version:1,workflows:vec![w.clone()]}).unwrap();
+        s.replace_project(d);s.authoring.nodes.workflows.active=w.id.clone();s.authoring.nodes.workflows.context=w.id.clone();
+        s.authoring.nodes.workflows.session=s.session.snapshot().session_id;s.authoring.nodes.workflows.legacy=false;
+        let ctx=egui::Context::default();ctx.all_styles_mut(|style|style.animation_time=0.);
+        let run=|s:&mut Studio,events|{let mut out=ctx.run_ui(egui::RawInput{screen_rect:Some(Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1700.,1000.))),events,..Default::default()},|ui|s.node_editor(ui));out.textures_delta.clear();out};
+        let button=|p,pressed|egui::Event::PointerButton{pos:p,button:egui::PointerButton::Primary,pressed,modifiers:Default::default()};
+        let click=|s:&mut Studio,p:egui::Pos2|{run(s,vec![egui::Event::PointerMoved(p),button(p,true)]);run(s,vec![button(p,false)]);run(s,vec![]);};
+        let drag=|s:&mut Studio,from:egui::Pos2,to:egui::Pos2|{
+            run(s,vec![egui::Event::PointerMoved(from),button(from,true)]);
+            run(s,vec![egui::Event::PointerMoved(from+(to-from)*0.5)]);
+            run(s,vec![egui::Event::PointerMoved(to)]);run(s,vec![button(to,false)]);run(s,vec![]);
+        };
+        s.authoring.nodes.workflows.search="Select Faces".into();run(&mut s,vec![]);
+        let entry=ctx.data(|d|d.get_temp::<(Rect,Rect)>(egui::Id::new(("workflow-library-entry-hit-test","select_faces")))).unwrap().0.center();
+        let canvas=s.authoring.nodes.workflows.canvas_drop.unwrap().0;
+        drag(&mut s,entry,canvas.min+egui::vec2(315.,175.));
+        let book=wf::read(s.session.document()).unwrap();let selection=book.workflows[0].nodes.iter().find(|n|n.name=="Select Faces").unwrap().id.clone();
+        s.authoring.nodes.workflows.search.clear();run(&mut s,vec![]);
+        let port=|id:&str,ty:&str,left:bool|ctx.data(|d|d.get_temp::<egui::Pos2>(egui::Id::new(("workflow-port-test",id,ty,left)))).unwrap();
+        drag(&mut s,port(&src,"Geometry",false),port(&selection,"Geometry",true));
+        s.authoring.nodes.workflows.selected=Some(selection.clone());
+        let output=run(&mut s,vec![]);
+        fn text_prefix(sh:&egui::Shape,prefix:&str)->bool{match sh{egui::Shape::Text(t)=>t.galley.text().starts_with(prefix),egui::Shape::Vec(v)=>v.iter().any(|s|text_prefix(s,prefix)),_=>false}}
+        assert!(output.shapes.iter().any(|s|text_prefix(&s.shape,"Face count: 6")),"actual native face count");
+        let end=ctx.data(|d|d.get_temp::<Rect>(egui::Id::new("select-faces-end-test"))).unwrap().center();
+        drag(&mut s,end,end+egui::vec2(20.,0.));
+        let book=wf::read(s.session.document()).unwrap();let n=book.workflows[0].nodes.iter().find(|n|n.id==selection).unwrap();
+        let Some(aetherflow_headless::modeling_nodes::Settings::FaceSelection{faces})=&n.modeling else{panic!()};
+        let (a,b)=aetherflow_headless::geometry_material::face_range(faces).unwrap();
+        assert!(b>a,"actual integer End drag changes inclusive range [{a},{b}]");
+        let selected_faces=faces.clone();
+        s.authoring.nodes.workflows.selected=Some(set.clone());run(&mut s,vec![]);
+        let menu=ctx.data(|d|d.get_temp::<Rect>(egui::Id::new("set-material-target-test"))).unwrap().center();click(&mut s,menu);
+        let item=ctx.data(|d|d.get_temp::<Rect>(egui::Id::new("set-material-selected-faces-test"))).unwrap().center();click(&mut s,item);
+        let book=wf::read(s.session.document()).unwrap();let n=book.workflows[0].nodes.iter().find(|n|n.id==set).unwrap();
+        assert!(n.material_face_selection);assert_eq!(wf::inputs(n),vec!["Geometry","Material","Face Selection"]);
+        run(&mut s,vec![]);
+        drag(&mut s,port(&src,"Geometry",false),port(&set,"Geometry",true));
+        drag(&mut s,port(&mat,"Material",false),port(&set,"Material",true));
+        drag(&mut s,port(&selection,"Face Selection",false),port(&set,"Face Selection",true));
+        drag(&mut s,port(&set,"Geometry",false),port(&out,"Geometry",true));
+        s.authoring.nodes.workflows.selected=Some(out.clone());let output=run(&mut s,vec![]);
+        fn hit(sh:&egui::Shape)->Option<egui::Pos2>{match sh{
+            egui::Shape::Text(t)if t.galley.text()=="Create live geometry layer"&&t.pos.x>1000.=>Some(t.pos+t.galley.size()*0.5),
+            egui::Shape::Vec(v)=>v.iter().find_map(hit),_=>None
+        }}
+        let p=output.shapes.iter().find_map(|s|hit(&s.shape)).expect("native geometry output button");
+        let before=s.session.snapshot();click(&mut s,p);
+        let after=s.session.snapshot();
+        let owner=aetherflow_headless::live_geometry_output::owner(&after.document,&w.id,&out).unwrap();
+        assert_eq!(after.revision,before.revision+1);
+        assert_eq!(aetherflow_headless::face_materials::slots(&after.document,&owner.layer).iter().map(|s|s.face).collect::<Vec<_>>(),selected_faces);
+        s.history(false);assert_eq!(s.session.document(),&before.document);
+    }
+
+
+    #[test]
+    fn actual_profile_region_range_material_target_and_typed_native_output(){
+        let(tx,_)=mpsc::sync_channel(1);let(_,rx)=mpsc::sync_channel(1);let mut s=Studio::from_parts(tx,rx,std::env::temp_dir());
+        let(mut d,shape,construction)=aetherflow_headless::shape_contents::create_item_layer_at(&editor::blank(),false,[0.,0.],[160.,100.]).unwrap();
+        d.composition_mut().layers.iter_mut().find(|l|l.id==construction).unwrap().visible=false;
+        let mut w=wf::new_workflow("actual-profile-region-material","Native Profile Region Material");
+        let mut n=wf::new_node(&w,"project_source");wf::bind(&d,&mut n,&shape).unwrap();n.position=[40.,15.];let profile=n.id.clone();w.nodes.push(n);
+        let mut n=wf::new_node(&w,"profile_extrude");n.position=[40.,155.];let src=n.id.clone();w.nodes.push(n);
+        wf::connect_in_document(&d,&mut w,&src,0,Some(wf::Link{node:profile,port:"Profile".into()})).unwrap();
+        let mut n=wf::new_node(&w,"material");n.material.as_mut().unwrap().color=[0.75,0.15,0.25];n.position=[40.,330.];let mat=n.id.clone();w.nodes.push(n);
+        let mut n=wf::new_node(&w,"set_material");n.position=[580.,180.];let set=n.id.clone();w.nodes.push(n);
+        let mut n=wf::new_node(&w,"geometry_output");n.position=[830.,180.];let out=n.id.clone();w.nodes.push(n);
+        wf::store(&mut d,&wf::Book{version:1,workflows:vec![w.clone()]}).unwrap();
+        s.replace_project(d);s.authoring.nodes.workflows.active=w.id.clone();s.authoring.nodes.workflows.context=w.id.clone();
+        s.authoring.nodes.workflows.session=s.session.snapshot().session_id;s.authoring.nodes.workflows.legacy=false;
+        let ctx=egui::Context::default();ctx.all_styles_mut(|style|style.animation_time=0.);
+        let run=|s:&mut Studio,events|{let mut out=ctx.run_ui(egui::RawInput{screen_rect:Some(Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1700.,1000.))),events,..Default::default()},|ui|s.node_editor(ui));out.textures_delta.clear();out};
+        let button=|p,pressed|egui::Event::PointerButton{pos:p,button:egui::PointerButton::Primary,pressed,modifiers:Default::default()};
+        let click=|s:&mut Studio,p:egui::Pos2|{run(s,vec![egui::Event::PointerMoved(p),button(p,true)]);run(s,vec![button(p,false)]);run(s,vec![]);};
+        let drag=|s:&mut Studio,from:egui::Pos2,to:egui::Pos2|{
+            run(s,vec![egui::Event::PointerMoved(from),button(from,true)]);
+            run(s,vec![egui::Event::PointerMoved(from+(to-from)*0.5)]);
+            run(s,vec![egui::Event::PointerMoved(to)]);run(s,vec![button(to,false)]);run(s,vec![]);
+        };
+        s.authoring.nodes.workflows.search="Select Profile Regions".into();run(&mut s,vec![]);
+        let entry=ctx.data(|d|d.get_temp::<(Rect,Rect)>(egui::Id::new(("workflow-library-entry-hit-test","select_profile_regions")))).unwrap().0.center();
+        let canvas=s.authoring.nodes.workflows.canvas_drop.unwrap().0;
+        drag(&mut s,entry,canvas.min+egui::vec2(315.,175.));
+        let book=wf::read(s.session.document()).unwrap();let selection=book.workflows[0].nodes.iter().find(|n|n.name=="Select Profile Regions").unwrap().id.clone();
+        s.authoring.nodes.workflows.search.clear();run(&mut s,vec![]);
+        let port=|id:&str,ty:&str,left:bool|ctx.data(|d|d.get_temp::<egui::Pos2>(egui::Id::new(("workflow-port-test",id,ty,left)))).unwrap();
+        drag(&mut s,port(&src,"Geometry",false),port(&selection,"Geometry",true));
+        s.authoring.nodes.workflows.selected=Some(selection.clone());
+        let output=run(&mut s,vec![]);
+        fn text_prefix(sh:&egui::Shape,prefix:&str)->bool{match sh{egui::Shape::Text(t)=>t.galley.text().starts_with(prefix),egui::Shape::Vec(v)=>v.iter().any(|s|text_prefix(s,prefix)),_=>false}}
+        assert!(output.shapes.iter().any(|s|text_prefix(&s.shape,"Region count: 3")),"actual native face count");
+        let end=ctx.data(|d|d.get_temp::<Rect>(egui::Id::new("select-profile-regions-end-test"))).unwrap().center();
+        drag(&mut s,end,end+egui::vec2(20.,0.));
+        let book=wf::read(s.session.document()).unwrap();let n=book.workflows[0].nodes.iter().find(|n|n.id==selection).unwrap();
+        let Some(aetherflow_headless::modeling_nodes::Settings::ProfileRegions{regions})=&n.modeling else{panic!()};
+        let (a,b)=aetherflow_headless::geometry_material::profile_range(regions).unwrap();
+        assert!(b>a,"actual integer End drag changes inclusive range [{a},{b}]");
+        let selected_regions=regions.clone();
+        s.authoring.nodes.workflows.selected=Some(set.clone());run(&mut s,vec![]);
+        let menu=ctx.data(|d|d.get_temp::<Rect>(egui::Id::new("set-material-target-test"))).unwrap().center();click(&mut s,menu);
+        let item=ctx.data(|d|d.get_temp::<Rect>(egui::Id::new("set-material-selected-faces-test"))).unwrap().center();click(&mut s,item);
+        let book=wf::read(s.session.document()).unwrap();let n=book.workflows[0].nodes.iter().find(|n|n.id==set).unwrap();
+        assert!(n.material_face_selection);assert_eq!(wf::inputs(n),vec!["Geometry","Material","Face Selection"]);
+        run(&mut s,vec![]);
+        drag(&mut s,port(&src,"Geometry",false),port(&set,"Geometry",true));
+        drag(&mut s,port(&mat,"Material",false),port(&set,"Material",true));
+        drag(&mut s,port(&selection,"Face Selection",false),port(&set,"Face Selection",true));
+        drag(&mut s,port(&set,"Geometry",false),port(&out,"Geometry",true));
+        s.authoring.nodes.workflows.selected=Some(out.clone());let output=run(&mut s,vec![]);
+        fn hit(sh:&egui::Shape)->Option<egui::Pos2>{match sh{
+            egui::Shape::Text(t)if t.galley.text()=="Create live geometry layer"&&t.pos.x>1000.=>Some(t.pos+t.galley.size()*0.5),
+            egui::Shape::Vec(v)=>v.iter().find_map(hit),_=>None
+        }}
+        let p=output.shapes.iter().find_map(|s|hit(&s.shape)).expect("native geometry output button");
+        let before=s.session.snapshot();click(&mut s,p);
+        let after=s.session.snapshot();
+        let owner=aetherflow_headless::live_geometry_output::owner(&after.document,&w.id,&out).unwrap();
+        assert_eq!(after.revision,before.revision+1);
+        assert_eq!(aetherflow_headless::face_materials::profile_slots(&after.document,&owner.layer).iter().map(|s|s.region).collect::<Vec<_>>(),selected_regions);
+        assert_eq!(Document::parse(&after.document.serialize().unwrap()).unwrap(),after.document);s.history(false);assert_eq!(s.session.document(),&before.document);
+    }
+
+}
+
+#[cfg(test)]
+mod unified_workflow_route_tests{
+    use super::*;
+    #[test]
+    fn unified_native_mograph_template_opens_regular_canvas_and_undo_restores(){
+        let(tx,_)=mpsc::sync_channel(1);let(_,rx)=mpsc::sync_channel(1);
+        let mut s=Studio::from_parts(tx,rx,std::env::temp_dir());
+        let mut d=editor::blank();let owner=aetherflow_headless::mograph::create(&mut d,aetherflow_headless::mograph::Source::Layer("solid-blue".into())).unwrap();
+        editor::materialize_sources(&mut d).unwrap();
+        s.session=Session::new(d.clone()).unwrap();let rev=s.session.revision();
+        s.open_mograph_workflow_template(&owner);
+        assert_eq!(s.session.revision(),rev+1);let state=&s.authoring.nodes.workflows;
+        assert!(!state.legacy&&state.attached_mograph.is_none());
+        let b=wf::read(s.session.document()).unwrap();let w=b.workflows.iter().find(|w|w.id==state.active).unwrap();
+        assert_eq!(w.nodes.len(),4);assert!(wf::outputs(&w.nodes[0]).contains(&"Instances"));
+        assert_eq!(s.session.document().compositions,d.compositions);
+        let ctx=egui::Context::default();let _=ctx.run_ui(egui::RawInput{screen_rect:Some(Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1100.,760.))),..Default::default()},|ui|s.node_editor(ui));
+        assert!(s.authoring.nodes.workflows.canvas_drop.is_some());
+        s.session.undo(s.session.revision()).unwrap();assert_eq!(s.session.document(),&d);
+    }
+    #[test]
+    fn new_composition_opens_native_graph_without_extra_book_or_undo(){
+        let(tx,_)=mpsc::sync_channel(1);let(_,rx)=mpsc::sync_channel(1);
+        let mut s=Studio::from_parts(tx,rx,std::env::temp_dir());let before=s.session.snapshot();
+        s.new_composition();
+        let after=s.session.snapshot();
+        assert_eq!(after.revision,before.revision+1);assert_eq!(after.document.compositions.len(),before.document.compositions.len()+1);
+        assert_eq!(wf::read(&before.document).unwrap(),wf::read(&after.document).unwrap());
+        assert_eq!(before.document.assets,after.document.assets);
+        assert!(s.authoring.nodes.workflows.legacy&&s.authoring.nodes.composition);
+        let ctx=egui::Context::default();let _=ctx.run_ui(egui::RawInput{screen_rect:Some(Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1100.,760.))),..Default::default()},|ui|s.node_editor(ui));
+        assert_eq!(s.session.revision(),after.revision,"opening native composition graph must not add an Undo");
+        s.session.undo(s.session.revision()).unwrap();assert_eq!(s.session.document(),&before.document);
+    }
+    #[test]
+    fn workflow_modal_confirm_cancel_one_undo_and_owned_graph_refusal(){
+        let(tx,_)=mpsc::sync_channel(1);let(_,rx)=mpsc::sync_channel(1);
+        let mut s=Studio::from_parts(tx,rx,std::env::temp_dir());
+        let ctx=egui::Context::default();let frame=|s:&mut Studio,events:Vec<egui::Event>|{let _=ctx.run_ui(egui::RawInput{screen_rect:Some(Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1100.,760.))),events,..Default::default()},|ui|s.node_editor(ui));};
+        frame(&mut s,vec![]);let before=s.session.snapshot();
+        let click=|s:&mut Studio,id:&str|{
+            frame(s,vec![]);frame(s,vec![]);
+            let p=ctx.data(|d|d.get_temp::<Rect>(egui::Id::new(id))).unwrap().center();
+            frame(s,vec![egui::Event::PointerMoved(p),egui::Event::PointerButton{pos:p,button:egui::PointerButton::Primary,pressed:true,modifiers:Default::default()}]);
+            frame(s,vec![egui::Event::PointerButton{pos:p,button:egui::PointerButton::Primary,pressed:false,modifiers:Default::default()}]);
+        };
+        s.authoring.nodes.workflows.workflow_name_dialog=Some("Cancelled".into());click(&mut s,"workflow-create-cancel");
+        assert_eq!(s.session.revision(),before.revision);
+        s.authoring.nodes.workflows.workflow_name_dialog=Some("QA Named Workflow".into());click(&mut s,"workflow-create-ok");
+        let created=s.session.snapshot();assert_eq!(created.revision,before.revision+1);
+        let id=s.authoring.nodes.workflows.active.clone();assert!(wf::read(&created.document).unwrap().workflows.iter().any(|w|w.id==id&&w.name=="QA Named Workflow"));
+        s.authoring.nodes.workflows.workflow_remove_dialog=Some(id.clone());click(&mut s,"workflow-delete-no");assert_eq!(s.session.revision(),created.revision);
+        s.authoring.nodes.workflows.workflow_remove_dialog=Some(id.clone());click(&mut s,"workflow-delete-yes");assert_eq!(s.session.revision(),created.revision+1);
+        s.session.undo(s.session.revision()).unwrap();assert_eq!(s.session.document(),&created.document);
+        let mut d=editor::blank();let owner=aetherflow_headless::mograph::create(&mut d,aetherflow_headless::mograph::Source::Layer("solid-blue".into())).unwrap();
+        s.session=Session::new(d).unwrap();s.open_mograph_workflow_template(&owner);let held=s.session.snapshot();
+        s.authoring.nodes.workflows.workflow_remove_dialog=Some(s.authoring.nodes.workflows.active.clone());click(&mut s,"workflow-delete-yes");
+        assert_eq!(s.session.document(),&held.document);assert!(s.status.contains("native attachment"));
+    }
+
+}
+
+#[cfg(test)]
+pub(super) mod unified_catalog_route_tests{
+    use super::*;
+    use std::collections::HashMap;
+    /// Rasterize the actual native egui draw list including the font atlas,
+    /// entirely on CPU. No app/window or GPU submission is involved.
+    pub(crate) fn capture_cpu(ctx:&egui::Context,output:egui::FullOutput,textures:&mut HashMap<egui::TextureId,egui::ColorImage>,path:Option<&std::path::Path>){
+        for (id,deltas) in &output.textures_delta.set{
+            for delta in deltas{let egui::ImageData::Color(img)=&delta.image;
+            if let Some(p)=delta.pos{
+                if let Some(target)=textures.get_mut(id){
+                    for y in 0..img.size[1]{for x in 0..img.size[0]{if p[0]+x<target.size[0]&&p[1]+y<target.size[1]{target.pixels[(p[1]+y)*target.size[0]+p[0]+x]=img.pixels[y*img.size[0]+x];}}}
+                }
+            }else{textures.insert(*id,(**img).clone());}
+            }
+        }
+        let Some(path)=path else{return;};
+        let extent=ctx.content_rect().size();let width=extent.x.ceil().max(1.)as u32;let height=extent.y.ceil().max(1.)as u32;
+        let mut pixels=image::RgbaImage::from_pixel(width,height,image::Rgba([24,26,31,255]));
+        let jobs=ctx.tessellate(output.shapes,output.pixels_per_point);
+        for job in jobs{
+            let egui::epaint::Primitive::Mesh(mesh)=job.primitive else{continue};
+            for idx in mesh.indices.chunks_exact(3){
+                let vs=[mesh.vertices[idx[0]as usize],mesh.vertices[idx[1]as usize],mesh.vertices[idx[2]as usize]];
+                let [a,b,c]=vs.map(|v|v.pos);
+                let cross=|u:egui::Vec2,v:egui::Vec2|u.x*v.y-u.y*v.x;
+                let det=cross(b-a,c-a);if det.abs()<1e-6{continue;}
+                let minx=a.x.min(b.x).min(c.x).max(job.clip_rect.min.x).max(0.).floor()as u32;
+                let miny=a.y.min(b.y).min(c.y).max(job.clip_rect.min.y).max(0.).floor()as u32;
+                let maxx=a.x.max(b.x).max(c.x).min(job.clip_rect.max.x).min(width as f32).ceil()as u32;
+                let maxy=a.y.max(b.y).max(c.y).min(job.clip_rect.max.y).min(height as f32).ceil()as u32;
+                for y in miny..maxy{for x in minx..maxx{
+                    let p=egui::pos2(x as f32+0.5,y as f32+0.5);
+                    let u=cross(p-a,c-a)/det;let v=cross(b-a,p-a)/det;let w=1.-u-v;
+                    if u<0.||v<0.||w<0.{continue;}
+                    let uv=vs[0].uv.to_vec2()*w+vs[1].uv.to_vec2()*u+vs[2].uv.to_vec2()*v;
+                    let tex=textures.get(&mesh.texture_id).map(|im|{
+                        let ix=(uv.x*im.size[0]as f32).floor().clamp(0.,(im.size[0]-1)as f32)as usize;
+                        let iy=(uv.y*im.size[1]as f32).floor().clamp(0.,(im.size[1]-1)as f32)as usize;
+                        im.pixels[iy*im.size[0]+ix].to_array()
+                    }).unwrap_or([255;4]);
+                    let color=vs.map(|v|v.color.to_array());
+                    let src:[f32;4]=std::array::from_fn(|k|(color[0][k]as f32*w+color[1][k]as f32*u+color[2][k]as f32*v)*tex[k]as f32/255.);
+                    let dst=pixels.get_pixel_mut(x,y);let f=1.-src[3]/255.;
+                    for k in 0..3{dst.0[k]=(src[k]+dst.0[k]as f32*f).clamp(0.,255.)as u8;}
+                }}
+            }
+        }
+        pixels.save(path).unwrap();
+    }
+    #[test]
+    fn same_native_catalog_in_cube_and_mograph_pointer_routes_and_flat_selector(){
+        let(mut d,cube)=aetherflow_headless::starter::default_cube().unwrap();
+        let (next,owner)=aetherflow_headless::mograph3d::create(&d,&cube).unwrap();d=next;
+        editor::materialize_sources(&mut d).unwrap();
+        let(tx,_)=mpsc::sync_channel(1);let(_,rx)=mpsc::sync_channel(1);
+        let mut s=Studio::from_parts(tx,rx,std::env::temp_dir());s.session=Session::new(d.clone()).unwrap();
+        s.ensure_selection();s.sync_fields();s.reveal_composition_workflow(&d.composition().id);
+        let ctx=egui::Context::default();ctx.all_styles_mut(|style|style.animation_time=0.);
+        let mut textures=HashMap::new();
+        let mut draw=|s:&mut Studio,events:Vec<egui::Event>,capture:Option<&str>|{
+            let output=ctx.run_ui(egui::RawInput{screen_rect:Some(Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1200.,760.))),events,..Default::default()},|ui|s.node_editor(ui));
+            fn collect(shape:&egui::Shape,out:&mut Vec<String>){match shape{egui::Shape::Text(t)=>out.push(t.galley.text().into()),egui::Shape::Vec(v)=>for s in v{collect(s,out)},_=>()}}
+            let mut text=vec![];for s in &output.shapes{collect(&s.shape,&mut text);}
+            let path=capture.and_then(|n|std::env::var_os("AF_UNIFIED_LIBRARY_CAPTURE_DIR").map(|p|std::path::PathBuf::from(p).join(n)));
+            capture_cpu(&ctx,output,&mut textures,path.as_deref());text
+        };
+        let button=|p,pressed|egui::Event::PointerButton{pos:p,button:egui::PointerButton::Primary,pressed,modifiers:Default::default()};
+        let headings=["3D","Inputs & Outputs","Text","Motion & Compositing","AI","Effects","MoGraph"];
+        let before=s.session.snapshot();
+        draw(&mut s,vec![],None);let composition=draw(&mut s,vec![],Some("composition-library.png"));
+        for h in headings{assert!(composition.iter().any(|t|t==h),"missing composition heading {h}");}
+        let group=ctx.data(|d|d.get_temp::<Rect>(egui::Id::new(("workflow-library-group-test","Inputs & Outputs")))).unwrap().center();
+        draw(&mut s,vec![egui::Event::PointerMoved(group),button(group,true)],None);draw(&mut s,vec![button(group,false)],None);
+        let expanded=draw(&mut s,vec![],Some("composition-expanded-inputs-outputs.png"));
+        assert!(expanded.iter().any(|t|t=="Inputs"));assert!(expanded.iter().any(|t|t=="Outputs"));
+        assert!(!s.authoring.nodes.workflows.library_open_categories.contains("Inputs")&&!s.authoring.nodes.workflows.library_open_categories.contains("Outputs"),"static subpanels are not collapsibles");
+        draw(&mut s,vec![egui::Event::PointerMoved(group),button(group,true)],None);draw(&mut s,vec![button(group,false)],None);draw(&mut s,vec![],None);
+        let selector=ctx.data(|d|d.get_temp::<Rect>(egui::Id::new("active-workflow-selector-test-button"))).unwrap().center();
+        draw(&mut s,vec![egui::Event::PointerMoved(selector),button(selector,true)],None);draw(&mut s,vec![button(selector,false)],None);
+        let list=draw(&mut s,vec![],Some("flat-workflows-selector.png"));
+        assert!(!list.iter().any(|t|t=="Compositions"||t.contains("· layers"))&&list.iter().any(|t|t=="Cube Instances"),"unwanted selector hierarchy {list:?}");
+        // The composition canvas still shows its actual authored timeline layer names; the flat popup uses the human workflow name.
+        assert_eq!(Studio::native_workflow_name(&d,d.composition(),&owner),"Cube Instances");
+        let native=ctx.data(|d|d.get_temp::<Rect>(egui::Id::new(("unified-native-row",owner.as_str())))).unwrap().center();
+        draw(&mut s,vec![egui::Event::PointerMoved(native),button(native,true)],None);draw(&mut s,vec![button(native,false)],None);
+        let instances=draw(&mut s,vec![],Some("instances-library.png"));
+        for h in headings{assert!(instances.iter().any(|t|t==h),"missing instance heading {h}");}
+        assert_eq!(s.active_mograph_owner(),Some(owner.as_str()));assert!(s.session.current(&before),"graph navigation must not author duplicate data");
+        let group=ctx.data(|d|d.get_temp::<Rect>(egui::Id::new(("workflow-library-group-test","MoGraph")))).unwrap().center();
+        draw(&mut s,vec![egui::Event::PointerMoved(group),button(group,true)],None);draw(&mut s,vec![button(group,false)],None);
+        let expanded=draw(&mut s,vec![],Some("instances-expanded-mograph.png"));
+        assert!(expanded.iter().any(|t|t=="Instances"));assert!(expanded.iter().any(|t|t=="Fields"));
+        assert!(!s.authoring.nodes.workflows.library_open_categories.contains("Instances")&&!s.authoring.nodes.workflows.library_open_categories.contains("Fields"));
+        s.authoring.nodes.workflows.search="Object Layer".into();draw(&mut s,vec![],None);
+        assert_eq!(ctx.data(|d|d.get_temp::<bool>(egui::Id::new(("combined-library-enabled","object_layer")))),Some(false));
+        s.authoring.nodes.workflows.search="Randomize".into();draw(&mut s,vec![],None);
+        assert_eq!(ctx.data(|d|d.get_temp::<bool>(egui::Id::new(("combined-library-enabled","randomize")))),Some(true));
+        let r=ctx.data(|d|d.get_temp::<(Rect,Rect)>(egui::Id::new(("workflow-library-entry-hit-test","randomize")))).unwrap().0.center();
+        let target=s.authoring.nodes.workflows.canvas_drop.unwrap().0.center();
+        draw(&mut s,vec![egui::Event::PointerMoved(r),button(r,true)],None);draw(&mut s,vec![egui::Event::PointerMoved(target)],None);draw(&mut s,vec![button(target,false)],None);
+        assert!(s.session.document().composition().layers.iter().find(|l|l.id==owner).unwrap().modifiers.iter().any(|m|m.kind=="randomize"));
+        assert_eq!(wf::read(s.session.document()).unwrap(),wf::read(&before.document).unwrap());
+        assert_eq!(s.session.revision(),before.revision+1);s.session.undo(s.session.revision()).unwrap();assert_eq!(s.session.document(),&before.document);
+    }
+    #[test]
+    fn native_panel_resize_both_boundaries_across_workflows_and_narrow_window(){
+        let(d,cube)=aetherflow_headless::starter::default_cube().unwrap();
+        let(mut d,owner)=aetherflow_headless::mograph3d::create(&d,&cube).unwrap();editor::materialize_sources(&mut d).unwrap();
+        let(tx,_)=mpsc::sync_channel(1);let(_,rx)=mpsc::sync_channel(1);
+        let mut s=Studio::from_parts(tx,rx,std::env::temp_dir());s.session=Session::new(d.clone()).unwrap();s.ensure_selection();
+        let ctx=egui::Context::default();ctx.all_styles_mut(|style|style.animation_time=0.);
+        let mut textures=HashMap::new();
+        let mut frame=|s:&mut Studio,width:f32,events:Vec<egui::Event>,capture:Option<&str>|{
+            let output=ctx.run_ui(egui::RawInput{screen_rect:Some(Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(width,760.))),events,..Default::default()},|ui|s.node_editor(ui));
+            let path=capture.and_then(|n|std::env::var_os("AF_UNIFIED_LIBRARY_CAPTURE_DIR").map(|p|std::path::PathBuf::from(p).join(n)));
+            capture_cpu(&ctx,output,&mut textures,path.as_deref());
+            ctx.data(|d|d.get_temp::<(Rect,Rect,Rect)>(egui::Id::new("node-panel-rects-test"))).unwrap()
+        };
+        let button=|p,pressed|egui::Event::PointerButton{pos:p,button:egui::PointerButton::Primary,pressed,modifiers:Default::default()};
+        let mut drag=|s:&mut Studio,left:bool,delta:f32|{
+            let before=frame(s,1200.,vec![],None);
+            let p=ctx.data(|d|d.get_temp::<Rect>(egui::Id::new(("node-panel-resize-test",left)))).unwrap().center();
+            frame(s,1200.,vec![egui::Event::PointerMoved(p),button(p,true)],None);
+            let target=p+egui::vec2(delta,0.);
+            frame(s,1200.,vec![egui::Event::PointerMoved(p+egui::vec2(delta*0.35,0.))],None);
+            frame(s,1200.,vec![egui::Event::PointerMoved(p+egui::vec2(delta*0.7,0.))],None);
+            frame(s,1200.,vec![egui::Event::PointerMoved(target)],None);
+            frame(s,1200.,vec![button(target,false)],None);
+            let after=frame(s,1200.,vec![],None);
+            if left{assert!((after.0.width()-before.0.width()-delta).abs()<1.0,"left resize {:?}→{:?}",before.0,after.0);assert!((after.2.width()-before.2.width()).abs()<1.);}
+            else{assert!((after.2.width()-before.2.width()+delta).abs()<1.0,"right resize {:?}→{:?}",before.2,after.2);assert!((after.0.width()-before.0.width()).abs()<1.);}
+        };
+        drag(&mut s,true,70.);drag(&mut s,false,-80.);
+        let held=s.session.snapshot();
+        assert!(s.open_mograph_controller(&owner));
+        drag(&mut s,true,-25.);drag(&mut s,false,35.);
+        s.reveal_composition_workflow(&d.composition().id);
+        drag(&mut s,true,35.);drag(&mut s,false,-25.);
+        drop(drag);
+        assert_eq!(s.session.document(),&held.document);assert_eq!(s.session.revision(),held.revision,"panel resizing must never create undo or project edits");
+        let wide=frame(&mut s,1200.,vec![],Some("resized-composition-panels.png"));
+        let prefs=(s.ux.prefs.node_library_width,s.ux.prefs.node_inspector_width);
+        let start=ctx.data(|d|d.get_temp::<Rect>(egui::Id::new(("node-panel-resize-test",true)))).unwrap().center();
+        frame(&mut s,1200.,vec![egui::Event::PointerMoved(start),button(start,true)],None);
+        frame(&mut s,1200.,vec![egui::Event::PointerMoved(start+egui::vec2(30.,0.))],None);
+        frame(&mut s,1200.,vec![egui::Event::PointerMoved(start)],None);
+        frame(&mut s,1200.,vec![button(start,false)],None);
+        assert_eq!((s.ux.prefs.node_library_width,s.ux.prefs.node_inspector_width),prefs,"returning to press origin must restore saved width");
+        let narrow=frame(&mut s,320.,vec![],None);
+        assert!(narrow.1.width()>=140.-1.0,"narrow canvas floor: {:?}",narrow.1);
+        assert!(narrow.0.right()<=narrow.1.left()&&narrow.1.right()<=narrow.2.left());
+        assert_eq!((s.ux.prefs.node_library_width,s.ux.prefs.node_inspector_width),prefs);
+        let p=ctx.data(|d|d.get_temp::<Rect>(egui::Id::new(("node-panel-resize-test",true)))).unwrap().center();
+        frame(&mut s,320.,vec![egui::Event::PointerMoved(p),button(p,true)],None);
+        let end=p+egui::vec2(25.,0.);
+        frame(&mut s,320.,vec![egui::Event::PointerMoved(end)],None);
+        frame(&mut s,320.,vec![button(end,false)],None);
+        let capped=frame(&mut s,320.,vec![],None);
+        assert!((capped.0.width()-narrow.0.width()).abs()<0.5&&(capped.2.width()-narrow.2.width()).abs()<0.5,"narrow drag cannot steal opposite width or canvas");
+        assert_eq!((s.ux.prefs.node_library_width,s.ux.prefs.node_inspector_width),prefs);
+        let restored=frame(&mut s,1200.,vec![],None);
+        assert!((restored.0.width()-wide.0.width()).abs()<1.&&(restored.2.width()-wide.2.width()).abs()<1.);
+        s.authoring.nodes.workflows.library_hidden=true;s.authoring.nodes.workflows.inspector_hidden=true;
+        let collapsed=frame(&mut s,1200.,vec![],None);
+        assert!(collapsed.0.width()<=18.1&&collapsed.2.width()<=18.1);
+        s.authoring.nodes.workflows.library_hidden=false;s.authoring.nodes.workflows.inspector_hidden=false;
+        let reopened=frame(&mut s,1200.,vec![],None);
+        assert!((reopened.0.width()-wide.0.width()).abs()<1.&&(reopened.2.width()-wide.2.width()).abs()<1.);
+        let serialized=serde_json::to_vec(&s.ux.prefs).unwrap();let restored:super::super::ux::Preferences=serde_json::from_slice(&serialized).unwrap();
+        assert_eq!((restored.node_library_width,restored.node_inspector_width),prefs);
+    }
+
+    #[test]
+    fn end_to_end_workflow_routes_chevrons_primitive_and_native_connections(){
+        let(d,cube)=aetherflow_headless::starter::default_cube().unwrap();let(mut d,owner)=aetherflow_headless::mograph3d::create(&d,&cube).unwrap();
+        editor::materialize_sources(&mut d).unwrap();let cid=d.composition().id.clone();
+        let(tx,_)=mpsc::sync_channel(1);let(_,rx)=mpsc::sync_channel(1);let mut s=Studio::from_parts(tx,rx,std::env::temp_dir());
+        s.session=Session::new(d).unwrap();s.select_layer(&cube);s.reveal_composition_workflow(&cid);
+        let ctx=egui::Context::default();ctx.all_styles_mut(|style|style.animation_time=0.);
+        let textures=std::cell::RefCell::new(HashMap::new());
+        let draw=|s:&mut Studio,events:Vec<egui::Event>,capture:Option<&str>|{
+            let output=ctx.run_ui(egui::RawInput{screen_rect:Some(Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1400.,760.))),events,..Default::default()},|ui|s.node_editor(ui));
+            fn collect(shape:&egui::Shape,out:&mut Vec<String>){match shape{egui::Shape::Text(t)=>out.push(t.galley.text().into()),egui::Shape::Vec(v)=>for s in v{collect(s,out)},_=>()}}
+            let mut text=vec![];for s in &output.shapes{collect(&s.shape,&mut text);}
+            let path=capture.and_then(|n|std::env::var_os("AF_UNIFIED_LIBRARY_CAPTURE_DIR").map(|p|std::path::PathBuf::from(p).join(n)));
+            capture_cpu(&ctx,output,&mut textures.borrow_mut(),path.as_deref());text
+        };
+        let button=|p,pressed|egui::Event::PointerButton{pos:p,button:egui::PointerButton::Primary,pressed,modifiers:Default::default()};
+        let click=|s:&mut Studio,p:egui::Pos2|{draw(s,vec![egui::Event::PointerMoved(p),button(p,true)],None);draw(s,vec![button(p,false)],None);draw(s,vec![],None);};
+        let drag=|s:&mut Studio,from:egui::Pos2,to:egui::Pos2|{
+            draw(s,vec![egui::Event::PointerMoved(from),button(from,true)],None);
+            draw(s,vec![egui::Event::PointerMoved(from+(to-from)*0.5)],None);
+            draw(s,vec![egui::Event::PointerMoved(to)],None);draw(s,vec![button(to,false)],None);draw(s,vec![],None);
+        };
+        let catalog=|s:&mut Studio|{
+            let text=draw(s,vec![],None);for group in ["3D","Inputs & Outputs","Text","Motion & Compositing","AI","Effects","MoGraph"]{assert!(text.iter().any(|t|t==group),"missing {group} {text:?}");}
+            assert!(!text.iter().any(|t|t=="Open in Workflow"||t=="Library"||t=="Frame All"));
+            let before=s.session.snapshot();
+            let route=if s.active_mograph_owner().is_some(){"mograph"}else if s.authoring.nodes.workflows.legacy{"composition"}else{"workflow"};
+            let group=ctx.data(|d|d.get_temp::<Rect>(egui::Id::new(("workflow-library-group-test","Inputs & Outputs")))).unwrap().center();
+            click(s,group);
+            let expanded=draw(s,vec![],Some(&format!("{route}-expanded-catalog.png")));
+            for name in ["Inputs","Outputs"]{assert!(expanded.iter().any(|t|t==name),"missing static subcategory {name}");}
+            click(s,group);
+            for left in [true,false]{
+                let original=ctx.data(|d|d.get_temp::<(Rect,Rect,Rect)>(egui::Id::new("node-panel-rects-test"))).unwrap();
+                let handle=ctx.data(|d|d.get_temp::<Rect>(egui::Id::new(("node-panel-resize-test",left)))).unwrap().center();
+                let delta=if left{30.}else{-30.};
+                drag(s,handle,handle+egui::vec2(delta,0.));
+                let after=ctx.data(|d|d.get_temp::<(Rect,Rect,Rect)>(egui::Id::new("node-panel-rects-test"))).unwrap();
+                if left{assert!((after.0.width()-original.0.width()-30.).abs()<1.);assert!((after.2.width()-original.2.width()).abs()<1.);}
+                else{assert!((after.2.width()-original.2.width()-30.).abs()<1.);assert!((after.0.width()-original.0.width()).abs()<1.);}
+                let handle=ctx.data(|d|d.get_temp::<Rect>(egui::Id::new(("node-panel-resize-test",left)))).unwrap().center();
+                drag(s,handle,handle-egui::vec2(delta,0.));
+                let restored=ctx.data(|d|d.get_temp::<(Rect,Rect,Rect)>(egui::Id::new("node-panel-rects-test"))).unwrap();
+                assert!((restored.0.width()-original.0.width()).abs()<1.&&(restored.2.width()-original.2.width()).abs()<1.);
+            }
+            for left in [true,false]{
+                let key=if left{"workflow-library-toggle-test"}else{"workflow-inspector-toggle-test"};
+                let p=ctx.data(|d|d.get_temp::<Rect>(egui::Id::new(key))).unwrap().center();
+                let original=ctx.data(|d|d.get_temp::<(Rect,Rect,Rect)>(egui::Id::new("node-panel-rects-test"))).unwrap();
+                click(s,p);
+                let collapsed=ctx.data(|d|d.get_temp::<(Rect,Rect,Rect)>(egui::Id::new("node-panel-rects-test"))).unwrap();
+                assert!((if left{collapsed.0.width()}else{collapsed.2.width()})<=18.1);
+                if left{draw(s,vec![],Some("library-collapsed-rail.png"));}
+                else{draw(s,vec![],Some("inspector-collapsed-rail.png"));}
+                let reopen=ctx.data(|d|d.get_temp::<Rect>(egui::Id::new(key))).unwrap().center();click(s,reopen);
+                let restored=ctx.data(|d|d.get_temp::<(Rect,Rect,Rect)>(egui::Id::new("node-panel-rects-test"))).unwrap();
+                assert!((original.0.width()-restored.0.width()).abs()<1.&&(original.2.width()-restored.2.width()).abs()<1.);
+            }
+            let icon=ctx.data(|d|d.get_temp::<Rect>(egui::Id::new("node-frame-all-icon-test"))).expect("standard Fit icon").center();click(s,icon);
+            assert!(s.session.current(&before),"panel or Frame All navigation must not author");
+        };
+        let library_drag=|s:&mut Studio,query:&str,kind:&str,dest:egui::Pos2|{
+            s.authoring.nodes.workflows.search=query.into();draw(s,vec![],None);
+            let from=ctx.data(|d|d.get_temp::<(Rect,Rect)>(egui::Id::new(("workflow-library-entry-hit-test",kind)))).unwrap().0.center();
+            assert_eq!(ctx.data(|d|d.get_temp::<bool>(egui::Id::new(("combined-library-enabled",kind)))),Some(true));
+            drag(s,from,dest);
+            s.authoring.nodes.workflows.search.clear();draw(s,vec![],None);
+        };
+        let selector_pick=|s:&mut Studio,key:egui::Id|{
+            let p=ctx.data(|d|d.get_temp::<Rect>(egui::Id::new("active-workflow-selector-test-button"))).unwrap().center();
+            click(s,p);
+            let row=ctx.data(|d|d.get_temp::<Rect>(key)).unwrap().center();click(s,row);
+        };
+        draw(&mut s,vec![],None);catalog(&mut s);
+        // True native composition graph authoring, via its same library.
+        let graph_before=s.session.snapshot();
+        let graph_point=|s:&Studio,offset:f32|{
+            let key=egui::Id::new(("composition-graph-scene",s.session.session_id(),&cid));
+            let view=ctx.data(|d|d.get_temp::<super::super::composition_nodes::GraphSceneView>(key)).unwrap();
+            view.to_global*(view.rect.center()+egui::vec2(offset,0.))
+        };
+        let dest=graph_point(&s,-100.);library_drag(&mut s,"Object Layer","object_layer",dest);
+        let g=aetherflow_headless::node_graph::get(s.session.document()).expect("native composition graph");
+        let source=g.nodes.iter().find(|n|n.kind=="source").expect("actual native Object input").id.clone();
+        let dest=graph_point(&s,120.);library_drag(&mut s,"Viewer","image_output",dest);
+        let g=aetherflow_headless::node_graph::get(s.session.document()).unwrap();let output=g.nodes.iter().find(|n|n.kind=="output").unwrap().id.clone();
+        let socket=|id:&str,left:bool|ctx.data(|d|d.get_temp::<egui::Pos2>(egui::Id::new(("native-comp-port-test",id,left)))).unwrap();
+        let from=socket(&source,false);let to=socket(&output,true);drag(&mut s,from,to);
+        assert_eq!(aetherflow_headless::node_graph::get(s.session.document()).unwrap().nodes.iter().find(|n|n.id==output).unwrap().source.as_deref(),Some(source.as_str()));
+        assert_eq!(s.session.document().assets,graph_before.document.assets);
+        // Ordinary workflow: actual primitive source creation, stable native
+        // mesh, typed Geometry wire to native output.
+        let active=wf::read(s.session.document()).unwrap().workflows[0].id.clone();
+        click(&mut s,ctx.data(|d|d.get_temp::<Rect>(egui::Id::new("active-workflow-selector-test-button"))).unwrap().center());
+        let row=ctx.data(|d|d.get_temp::<Vec<(String,Rect)>>(egui::Id::new("active-workflow-selector-test-rows"))).unwrap().into_iter().find(|(id,_)|id==&active).unwrap().1.center();click(&mut s,row);
+        assert!(!s.authoring.nodes.workflows.legacy&&s.authoring.nodes.workflows.attached_mograph.is_none());catalog(&mut s);
+        let before=s.session.snapshot();let canvas=s.authoring.nodes.workflows.canvas_drop.unwrap().0;
+        library_drag(&mut s,"3D Primitive","primitive_source",egui::pos2(canvas.left()+100.,canvas.top()+160.));
+        let book=wf::read(s.session.document()).unwrap();let w=book.workflows.iter().find(|w|w.id==active).unwrap();let primitive=w.nodes.iter().find(|n|n.primitive_source.is_some()).unwrap();let node=primitive.id.clone();let asset=primitive.item.clone().unwrap();assert_eq!(s.session.document().assets.len(),before.document.assets.len()+1);assert_eq!(s.session.revision(),before.revision+1,"viewing the native source must not write a second edit");
+        let selector=ctx.data(|d|d.get_temp::<Rect>(egui::Id::new("native-primitive-kind-selector-test"))).unwrap().center();click(&mut s,selector);
+        let sphere=ctx.data(|d|d.get_temp::<Rect>(egui::Id::new(("native-primitive-kind-test","Sphere")))).unwrap().center();click(&mut s,sphere);
+        assert_eq!(s.session.document().assets.iter().find(|a|a.id==asset).unwrap().primitive.as_ref().unwrap().kind,"sphere");
+        let canvas=s.authoring.nodes.workflows.canvas_drop.unwrap().0;
+        library_drag(&mut s,"3D Output","geometry_output",egui::pos2(canvas.right()-175.,canvas.top()+220.));
+        let b=wf::read(s.session.document()).unwrap();let out=b.workflows.iter().find(|w|w.id==active).unwrap().nodes.iter().find(|n|n.kind=="geometry_output").unwrap().id.clone();
+        let port=|id:&str,ty:&str,left:bool|ctx.data(|d|d.get_temp::<egui::Pos2>(egui::Id::new(("workflow-port-test",id,ty,left)))).unwrap();
+        drag(&mut s,port(&node,"Geometry",false),port(&out,"Geometry",true));
+        let book=wf::read(s.session.document()).unwrap();let w=book.workflows.iter().find(|w|w.id==active).unwrap();
+        assert_eq!(w.nodes.iter().find(|n|n.id==out).unwrap().inputs[0].as_ref().unwrap().node,node);
+        draw(&mut s,vec![],Some("primitive-workflow-connected.png"));
+        // Direct native MoGraph selector route. Actual existing native
+        // controller output is connected, disconnect/reconnect by pointer.
+        selector_pick(&mut s,egui::Id::new(("unified-native-row",owner.as_str())));
+        assert_eq!(s.active_mograph_owner(),Some(owner.as_str()));assert!(!s.smart_viewer_is_node());catalog(&mut s);
+        let canvas=s.authoring.nodes.workflows.canvas_drop.unwrap().0;
+        library_drag(&mut s,"Randomize","randomize",egui::pos2(canvas.center().x,canvas.bottom()-180.));
+        let layer=s.session.document().composition().layers.iter().find(|l|l.id==owner).unwrap();let last=layer.modifiers.iter().find(|m|m.kind=="randomize").unwrap().id.clone();
+        let card=format!("modifier:{last}");
+        let fit=ctx.data(|d|d.get_temp::<Rect>(egui::Id::new("node-frame-all-icon-test"))).unwrap().center();click(&mut s,fit);
+        let ip=|id:&str,left:bool|ctx.data(|d|d.get_temp::<egui::Pos2>(egui::Id::new(("native-instance-port-test",id,"Instances",left)))).unwrap();
+        let end=ip("output",true);drag(&mut s,end,end+egui::vec2(0.,100.));
+        let layer=s.session.document().composition().layers.iter().find(|l|l.id==owner).unwrap();
+        assert!(aetherflow_headless::mograph::explicit_chain(layer).is_some_and(|c|c.output.is_none()));
+        drag(&mut s,ip(&card,false),ip("output",true));
+        let layer=s.session.document().composition().layers.iter().find(|l|l.id==owner).unwrap();
+        assert_eq!(aetherflow_headless::mograph::explicit_chain(layer).unwrap().output.as_deref(),Some(last.as_str()));
+        draw(&mut s,vec![],Some("native-mograph-connected.png"));
+    }
+
+}
+
+#[cfg(test)]
+mod native_mograph_geometry_pointer_tests{
+    use super::*;
+    #[test]
+    fn actual_extrude_face_selection_override_wire_and_disconnect(){
+        let(tx,_)=mpsc::sync_channel(1);let(_,rx)=mpsc::sync_channel(1);let mut s=Studio::from_parts(tx,rx,std::env::temp_dir());
+        let(mut d,_)=aetherflow_headless::starter::default_cube().unwrap();
+        let mut w=wf::new_workflow("actual-face-override","Native Face Override");
+        let mut src=wf::new_node(&w,"primitive_source");src.position=[40.,45.];let source=src.id.clone();w.nodes.push(src);
+        let mut sel=wf::new_node(&w,"select_faces");sel.position=[310.,245.];sel.modeling=Some(aetherflow_headless::modeling_nodes::Settings::FaceSelection{faces:aetherflow_headless::quad_model::FACES[0..=1].to_vec()});let selection=sel.id.clone();w.nodes.push(sel);
+        let mut ext=wf::new_node(&w,"extrude_face");ext.position=[590.,125.];let edit=ext.id.clone();let embedded=ext.modeling.clone();w.nodes.push(ext);
+        let mut output=wf::new_node(&w,"geometry_output");output.position=[870.,125.];let sink=output.id.clone();w.nodes.push(output);
+        for(to,from,index)in [(&selection,&source,0),(&edit,&source,0),(&sink,&edit,0)]{wf::connect_in_document(&d,&mut w,to,index,Some(wf::Link{node:from.clone(),port:"Geometry".into()})).unwrap();}
+        wf::store(&mut d,&wf::Book{version:1,workflows:vec![w.clone()]}).unwrap();let(d,b)=aetherflow_headless::live_geometry_output::create(&d,&w.id,&sink).unwrap();
+        s.replace_project(d);s.authoring.nodes.workflows.active=w.id.clone();
+        let ctx=egui::Context::default();ctx.all_styles_mut(|style|style.animation_time=0.);let canvas=Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1350.,700.));
+        let draw=|s:&mut Studio,w:&mut wf::Workflow,events|{let mut out=ctx.run_ui(egui::RawInput{screen_rect:Some(canvas),events,..Default::default()},|ui|s.workflow_canvas(ui,w,canvas,&mut None,&mut None,&mut None));out.textures_delta.clear();out};
+        let button=|p,button,pressed|egui::Event::PointerButton{pos:p,button,pressed,modifiers:egui::Modifiers::NONE};
+        let port=|id:&str,ty:&str,left:bool|ctx.data(|d|d.get_temp::<egui::Pos2>(egui::Id::new(("workflow-port-test",id,ty,left)))).expect("actual typed native socket");
+        draw(&mut s,&mut w,vec![]);let from=port(&selection,"Face Selection",false);let to=port(&edit,"Face Selection",true);
+        let before=s.session.snapshot();
+        draw(&mut s,&mut w,vec![egui::Event::PointerMoved(from),button(from,egui::PointerButton::Primary,true)]);
+        draw(&mut s,&mut w,vec![egui::Event::PointerMoved(to)]);
+        draw(&mut s,&mut w,vec![button(to,egui::PointerButton::Primary,false)]);
+        assert_eq!(w.nodes.iter().find(|n|n.id==edit).unwrap().inputs[1],Some(wf::Link{node:selection.clone(),port:"Face Selection".into()}),"{}",s.status);
+        s.save_workflows(&wf::Book{version:1,workflows:vec![w.clone()]});let connected=s.session.snapshot();assert_eq!(connected.revision,before.revision+1);
+        assert_eq!(aetherflow_headless::live_geometry_output::owner(&connected.document,&w.id,&sink),Some(b.clone()));
+        let asset=connected.document.assets.iter().find(|a|a.id==b.asset).unwrap();
+        assert!(matches!(aetherflow_headless::geometry::recipe(asset),Some(aetherflow_headless::geometry::Geometry::Cube{steps,..})if matches!(&steps[0].op,aetherflow_headless::quad_model::Operation::Extrude{faces,..}if faces==&aetherflow_headless::quad_model::FACES[0..=1])));
+        assert_eq!(w.nodes.iter().find(|n|n.id==edit).unwrap().modeling,embedded);
+        // Actual socket context menu Disconnect.
+        let out=draw(&mut s,&mut w,vec![egui::Event::PointerMoved(to),button(to,egui::PointerButton::Secondary,true)]);
+        let _=out;draw(&mut s,&mut w,vec![button(to,egui::PointerButton::Secondary,false)]);
+        let out=draw(&mut s,&mut w,vec![]);
+        fn find_text(shape:&egui::Shape,label:&str)->Option<egui::Pos2>{match shape{egui::Shape::Text(t) if t.galley.text()==label=>Some(t.pos+t.galley.rect.center().to_vec2()),egui::Shape::Vec(v)=>v.iter().find_map(|s|find_text(s,label)),_=>None}}
+        let p=out.shapes.iter().find_map(|s|find_text(&s.shape,"Disconnect")).expect("actual socket context menu");
+        draw(&mut s,&mut w,vec![egui::Event::PointerMoved(p),button(p,egui::PointerButton::Primary,true)]);
+        draw(&mut s,&mut w,vec![button(p,egui::PointerButton::Primary,false)]);
+        assert!(w.nodes.iter().find(|n|n.id==edit).unwrap().inputs[1].is_none());
+        s.save_workflows(&wf::Book{version:1,workflows:vec![w.clone()]});let restored=s.session.snapshot();assert_eq!(restored.revision,connected.revision+1);
+        assert_eq!(restored.document,before.document);assert_eq!(aetherflow_headless::document::Document::parse(&restored.document.serialize().unwrap()).unwrap(),restored.document);
+        s.session.undo(s.session.revision()).unwrap();assert_eq!(s.session.snapshot().document,connected.document);
+    }
+    #[test]
+    fn actual_native_density_image_wire_preserves_owner_and_reopens(){
+        let(tx,_)=mpsc::sync_channel(1);let(_,rx)=mpsc::sync_channel(1);
+        let mut s=Studio::from_parts(tx,rx,std::env::temp_dir());
+        let(d,cube)=aetherflow_headless::starter::default_cube().unwrap();
+        let(d,target)=aetherflow_headless::primitives::add(&d,"cube").unwrap();
+        let(mut d,owner)=aetherflow_headless::mograph3d::create(&d,&cube).unwrap();
+        editor::feature(&mut d,aetherflow_headless::mograph::UNIFIED_INSTANCE_FEATURE);
+        let l=d.composition_mut().layers.iter_mut().find(|l|l.id==owner).unwrap();
+        l.modifiers[1].kind="surface".into();l.modifiers[1].node=Some(aetherflow_headless::mograph::Node::Surface{layer:target});
+        d.validate().unwrap();s.replace_project(d);s.open_mograph_workflow_template(&owner);
+        let attached=s.session.snapshot();let id=s.authoring.nodes.workflows.active.clone();
+        let mut book=wf::read(&attached.document).unwrap();let w=book.workflows.iter_mut().find(|w|w.id==id).unwrap();
+        let native=w.nodes.iter_mut().find(|n|n.object_mesh_instances).unwrap();let target=native.id.clone();native.position=[620.,35.];
+        aetherflow_headless::mograph_graph_density::set_target(&attached.document,native,Some("array-1")).unwrap();
+        let input=wf::inputs(native).iter().position(|v|*v=="Density").unwrap();assert_eq!(input,11);
+        let mut noise=wf::new_node(w,"effect:voronoi");noise.position=[340.,35.];let noise_id=noise.id.clone();w.nodes.push(noise);
+        let ctx=egui::Context::default();let canvas=Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1350.,700.));
+        let mut draw=|events|{let mut out=ctx.run_ui(egui::RawInput{screen_rect:Some(canvas),events,..Default::default()},|ui|s.workflow_canvas(ui,w,canvas,&mut None,&mut None,&mut None));out.textures_delta.clear();out};
+        draw(vec![]);
+        let port=|id:&str,ty:&str,left:bool|ctx.data(|d|d.get_temp::<egui::Pos2>(egui::Id::new(("workflow-port-test",id,ty,left)))).expect("actual Density or Image socket");
+        let from=port(&noise_id,"Image",false);let to=port(&target,"Density",true);
+        let button=|pos,pressed|egui::Event::PointerButton{pos,button:egui::PointerButton::Primary,pressed,modifiers:Default::default()};
+        draw(vec![egui::Event::PointerMoved(from),button(from,true)]);draw(vec![egui::Event::PointerMoved(to)]);draw(vec![button(to,false)]);drop(draw);
+        assert_eq!(w.nodes.iter().find(|n|n.id==target).unwrap().inputs[input],Some(wf::Link{node:noise_id.clone(),port:"Image".into()}),"{}",s.status);
+        let mut next=attached.document.clone();wf::store(&mut next,&book).unwrap();next.validate().unwrap();
+        let layer=next.composition().layers.iter().find(|l|l.id==owner).unwrap();
+        assert_eq!(layer.modifiers[1].surface_density_workflow.as_ref(),Some(&wf::image_reference(&id,&noise_id,"Image")));
+        assert_eq!(aetherflow_headless::document::Document::parse(&next.serialize().unwrap()).unwrap(),next);
+        s.apply(vec![Command::ReplaceDocument{document:next}]);s.session.undo(s.session.revision()).unwrap();assert_eq!(s.session.snapshot().document,attached.document);
+    }
+    #[test]
+    fn actual_native_3d_template_and_geometry_wire_uses_existing_composition(){
+        let(tx,_)=mpsc::sync_channel(1);let(_,rx)=mpsc::sync_channel(1);
+        let mut s=Studio::from_parts(tx,rx,std::env::temp_dir());
+        let(d,cube)=aetherflow_headless::starter::default_cube().unwrap();
+        let(d,owner)=aetherflow_headless::mograph3d::create(&d,&cube).unwrap();
+        s.replace_project(d.clone());s.open_mograph_workflow_template(&owner);
+        let attached=s.session.snapshot();assert_eq!(attached.document.compositions,d.compositions);
+        let id=s.authoring.nodes.workflows.active.clone();
+        let mut book=wf::read(&attached.document).unwrap();let w=book.workflows.iter_mut().find(|w|w.id==id).unwrap();
+        let raw=w.nodes.iter().find(|n|n.object_geometry).unwrap().id.clone();
+        let native=w.nodes.iter().find(|n|n.object_mesh_instances).unwrap().id.clone();
+        let sink=w.nodes.iter().find(|n|n.kind=="image_output").unwrap().id.clone();
+        let mut smooth=wf::new_node(w,"smooth_subdivision");let smooth_id=smooth.id.clone();smooth.position=[340.,35.];
+        smooth.inputs[0]=Some(wf::Link{node:raw.clone(),port:"Geometry".into()});
+        w.nodes.push(smooth);w.nodes.iter_mut().find(|n|n.id==native).unwrap().position=[620.,35.];
+        let input=wf::inputs(w.nodes.iter().find(|n|n.id==native).unwrap()).iter().position(|v|*v=="Geometry").unwrap();
+        assert_eq!(input,10);
+        let ctx=egui::Context::default();let canvas=Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1350.,700.));
+        let mut draw=|events|{
+            let mut out=ctx.run_ui(egui::RawInput{screen_rect:Some(canvas),events,..Default::default()},|ui|s.workflow_canvas(ui,w,canvas,&mut None,&mut None,&mut None));
+            out.textures_delta.clear();out
+        };
+        fn has(shape:&egui::Shape,label:&str)->bool{match shape{
+            egui::Shape::Text(t)=>t.galley.text()==label,egui::Shape::Vec(v)=>v.iter().any(|s|has(s,label)),_=>false
+        }}
+        let out=draw(vec![]);assert!(out.shapes.iter().any(|s|has(&s.shape,"Geometry")));assert!(out.shapes.iter().any(|s|has(&s.shape,"Instances")));
+        // Native ordinary canvas uses 180-wide cards; sockets are at
+        // y=top+40+row*22. Drag the actual Smooth Geometry output to
+        // the controller's real Geometry input to replace the raw wire.
+        let from=egui::pos2(520.,75.);let to=egui::pos2(620.,295.);
+        let button=|pos,pressed|egui::Event::PointerButton{pos,pressed,button:egui::PointerButton::Primary,modifiers:egui::Modifiers::NONE};
+        draw(vec![egui::Event::PointerMoved(from),button(from,true)]);
+        draw(vec![egui::Event::PointerMoved(to)]);
+        draw(vec![button(to,false)]);
+        drop(draw);
+        assert_eq!(w.nodes.iter().find(|n|n.id==native).unwrap().inputs[input],Some(wf::Link{node:smooth_id,port:"Geometry".into()}));
+        s.save_workflows(&book);
+        let after=s.session.snapshot();assert_eq!(after.document.compositions,d.compositions);
+        assert!(aetherflow_headless::mograph_geometry::override_item(&after.document,&owner).is_some());
+        assert_eq!(after.revision,attached.revision+1);
+        s.ux.prefs.smart_viewer_mode=super::super::ux::SmartViewerMode::Auto;s.ux.viewer_focus="Node Editor".into();
+        assert!(!s.smart_viewer_is_node(),"Follow Focus views existing native 3D composition");
+        let w=wf::read(&after.document).unwrap().workflows.into_iter().find(|w|w.id==id).unwrap();
+        let (preview,cid)=wf::build_preview(&after.document,&w,&sink).unwrap();assert_eq!(cid,d.composition().id);assert_eq!(preview.compositions,d.compositions);
+        s.session.undo(s.session.revision()).unwrap();assert_eq!(s.session.document(),&attached.document);
+    }
+}
+
+#[cfg(test)]
+mod native_remesh_pointer_tests{
+ use super::*;
+ #[test]
+ fn actual_remesh_native_node_inspector_apply_pointer_and_undo(){
+  let(tx,_)=mpsc::sync_channel(1);let(_,rx)=mpsc::sync_channel(1);let mut s=Studio::from_parts(tx,rx,std::env::temp_dir());let(mut d,l)=aetherflow_headless::starter::default_cube().unwrap();let c=d.composition().id.clone();let original=d.composition().layers.iter().find(|x|x.id==l).unwrap().clone();let mut w=wf::new_workflow("qa-remesh","Remesh native");
+  assert!(node_palette_entries(&d,&w,"Remesh").iter().any(|entry|entry.0=="remesh"));
+  let mut o=wf::new_node(&w,"object_layer");wf::bind(&d,&mut o,&c).unwrap();wf::bind_object_layer(&d,&mut o,Some(&l)).unwrap();o.position=[30.,40.];let object=o.id.clone();w.nodes.push(o);let mut n=wf::new_node(&w,"remesh");n.modeling=Some(aetherflow_headless::modeling_nodes::Settings::Remesh{resolution:8});n.position=[390.,40.];let op=n.id.clone();w.nodes.push(n);let mut n=wf::new_node(&w,"geometry_output");n.position=[670.,40.];let output=n.id.clone();w.nodes.push(n);for(to,from)in[(&op,&object),(&output,&op)]{wf::connect_in_document(&d,&mut w,to,0,Some(wf::Link{node:from.clone(),port:"Geometry".into()})).unwrap();}
+  wf::store(&mut d,&wf::Book{version:1,workflows:vec![w.clone()]}).unwrap();s.replace_project(d);s.authoring.nodes.workflows.active=w.id.clone();s.authoring.nodes.workflows.context=w.id.clone();s.authoring.nodes.workflows.selected=Some(op);s.authoring.nodes.workflows.session=s.session.snapshot().session_id;
+  let ctx=egui::Context::default();ctx.all_styles_mut(|style|style.animation_time=0.);let run=|s:&mut Studio,events|{let mut out=ctx.run_ui(egui::RawInput{screen_rect:Some(Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1500.,1000.))),events,..Default::default()},|ui|s.node_editor(ui));out.textures_delta.clear();out};
+  fn hit(sh:&egui::Shape,label:&str,x:f32)->Option<egui::Pos2>{match sh{egui::Shape::Text(t)if t.galley.text()==label&&t.pos.x>x=>Some(t.pos+t.galley.size()*0.5),egui::Shape::Vec(v)=>v.iter().find_map(|s|hit(s,label,x)),_=>None}}
+  run(&mut s,vec![]);let out=run(&mut s,vec![]);assert!(out.shapes.iter().any(|e|hit(&e.shape,"Resolution",1000.).is_some()),"native Remesh inspector actually paints resolution");assert!(out.shapes.iter().any(|e|hit(&e.shape,"Remesh",0.).is_some()));
+  s.authoring.nodes.workflows.selected=Some(output.clone());let before=s.session.snapshot();let click=|s:&mut Studio,label:&str|{let out=run(s,vec![]);let p=out.shapes.iter().find_map(|e|hit(&e.shape,label,1000.)).expect("native visible inspector action");for pressed in [true,false]{run(s,vec![egui::Event::PointerMoved(p),egui::Event::PointerButton{pos:p,button:egui::PointerButton::Primary,pressed,modifiers:egui::Modifiers::NONE}]);}};
+  click(&mut s,"Apply to existing Object Layer");let applied=s.session.snapshot();assert_eq!(applied.revision,before.revision+1);let actual=applied.document.composition().layers.iter().find(|x|x.id==l).unwrap();let asset=applied.document.assets.iter().find(|a|Some(&a.id)==actual.source.as_ref()).unwrap();assert!(matches!(aetherflow_headless::geometry::recipe(asset),Some(aetherflow_headless::geometry::Geometry::Remesh(_))));assert_eq!(aetherflow_headless::primitives::source_geometry_at(&applied.document,asset,aetherflow_headless::document::Time::new(0,1).unwrap()).unwrap().1.len(),2880);s.history(false);assert_eq!(s.session.document(),&before.document);s.history(true);assert_eq!(s.session.document(),&applied.document);
+  s.authoring.nodes.workflows.active=w.id.clone();s.authoring.nodes.workflows.selected=Some(output);click(&mut s,"Detach geometry and restore original");assert_eq!(s.session.document().composition().layers.iter().find(|x|x.id==l).unwrap(),&original);
+ }
+}
+
+#[cfg(test)]
+mod curve_profile_pointer_tests{
+ use super::*;
+ #[test]
+ #[ignore="explicit CPU capture of actual native 2D Curve Profile Node Editor and Inspector"]
+ fn capture_actual_curve_profile_node_editor(){
+    let path=std::path::PathBuf::from(std::env::var_os("AF_CURVE_PROFILE_CAPTURE").expect("absolute disposable capture path"));
+    assert!(path.is_absolute()&&!path.exists());
+    let(tx,_)=mpsc::sync_channel(1);let(_,rx)=mpsc::sync_channel(1);let mut s=Studio::from_parts(tx,rx,std::env::temp_dir());
+    let(mut d,profile,wid)={
+       let mut d=aetherflow_headless::editor::blank();let mut w=wf::new_workflow("curve-profile-capture","Editable 2D Profile");
+       let mut n=wf::new_node(&w,"curve_profile_2d");n.position=[35.,100.];let profile=n.id.clone();w.nodes.push(n);
+       let mut n=wf::new_node(&w,"fill_profile");n.position=[300.,100.];let fill=n.id.clone();w.nodes.push(n);
+       let mut n=wf::new_node(&w,"geometry_output");n.position=[550.,100.];let out=n.id.clone();w.nodes.push(n);
+       wf::connect_in_document(&d,&mut w,&fill,0,Some(wf::Link{node:profile.clone(),port:"Profile".into()})).unwrap();
+       wf::connect_in_document(&d,&mut w,&out,0,Some(wf::Link{node:fill,port:"Geometry".into()})).unwrap();
+       wf::store(&mut d,&wf::Book{version:1,workflows:vec![w.clone()]}).unwrap();let(next,_)=aetherflow_headless::live_geometry_output::create(&d,&w.id,&out).unwrap();(next,profile,w.id)
+    };
+    d.validate().unwrap();s.replace_project(d);s.authoring.nodes.workflows.active=wid.clone();s.authoring.nodes.workflows.context=wid.clone();s.authoring.nodes.workflows.selected=Some(profile.clone());s.authoring.nodes.workflows.session=s.session.snapshot().session_id;s.authoring.nodes.workflows.legacy=false;
+    let ctx=egui::Context::default();ctx.set_theme(egui::ThemePreference::Dark);ctx.all_styles_mut(|style|style.animation_time=0.);
+    let mut textures=std::collections::HashMap::new();let native=|s:&mut Studio,events|ctx.run_ui(egui::RawInput{screen_rect:Some(Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1500.,850.))),events,..Default::default()},|ui|s.node_editor(ui));
+    for _ in 0..3{let output=native(&mut s,vec![]);super::unified_catalog_route_tests::capture_cpu(&ctx,output,&mut textures,None);}
+    let hook=egui::Id::new(("native-2d-profile",s.session.snapshot().session_id,&wid,&profile)).with("curve-profile-test");
+    let p=ctx.data(|d|d.get_temp::<(Rect,Vec<[egui::Pos2;3]>)>(hook)).unwrap().1[0][0];
+    let button=|pressed|egui::Event::PointerButton{pos:p,button:egui::PointerButton::Primary,pressed,modifiers:Default::default()};
+    for events in [vec![egui::Event::PointerMoved(p),button(true)],vec![button(false)]]{let output=native(&mut s,events);super::unified_catalog_route_tests::capture_cpu(&ctx,output,&mut textures,None);}
+    let output=native(&mut s,vec![]);super::unified_catalog_route_tests::capture_cpu(&ctx,output,&mut textures,Some(&path));
+    assert!(path.is_file());
+ }
+
+ #[test]
+ fn actual_curve_profile_inspector_pointer_geometry_undo_and_split(){
+    let(tx,_)=mpsc::sync_channel(1);let(_,rx)=mpsc::sync_channel(1);let mut s=Studio::from_parts(tx,rx,std::env::temp_dir());
+    let mut d=aetherflow_headless::editor::blank();let initial=d.composition().layers.len();let mut w=wf::new_workflow("native-curve-profile-ui","Native 2D Profile");
+    let mut n=wf::new_node(&w,"fill_profile");n.position=[340.,100.];let fill=n.id.clone();w.nodes.push(n);
+    let mut n=wf::new_node(&w,"geometry_output");n.position=[580.,100.];let out=n.id.clone();w.nodes.push(n);
+    wf::store(&mut d,&wf::Book{version:1,workflows:vec![w.clone()]}).unwrap();
+    s.replace_project(d);s.authoring.nodes.workflows.active=w.id.clone();s.authoring.nodes.workflows.context=w.id.clone();s.authoring.nodes.workflows.session=s.session.snapshot().session_id;s.authoring.nodes.workflows.legacy=false;
+    let ctx=egui::Context::default();ctx.all_styles_mut(|style|style.animation_time=0.);
+    let run=|s:&mut Studio,events|{let mut out=ctx.run_ui(egui::RawInput{screen_rect:Some(Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1700.,1000.))),events,..Default::default()},|ui|s.node_editor(ui));out.textures_delta.clear();out};
+    let button=|p,pressed|egui::Event::PointerButton{pos:p,button:egui::PointerButton::Primary,pressed,modifiers:Default::default()};
+    let click=|s:&mut Studio,p:egui::Pos2|{run(s,vec![egui::Event::PointerMoved(p),button(p,true)]);run(s,vec![button(p,false)]);run(s,vec![]);};
+    let drag=|s:&mut Studio,from:egui::Pos2,to:egui::Pos2|{run(s,vec![egui::Event::PointerMoved(from),button(from,true)]);run(s,vec![egui::Event::PointerMoved(from+(to-from)*0.5)]);run(s,vec![egui::Event::PointerMoved(to)]);run(s,vec![button(to,false)]);run(s,vec![]);};
+    s.authoring.nodes.workflows.search="2D Curve Profile".into();run(&mut s,vec![]);run(&mut s,vec![]);
+    let entry=ctx.data(|d|d.get_temp::<(Rect,Rect)>(egui::Id::new(("workflow-library-entry-hit-test","curve_profile_2d")))).unwrap().0.center();
+    let canvas=s.authoring.nodes.workflows.canvas_drop.unwrap().0;
+    drag(&mut s,entry,canvas.min+egui::vec2(100.,120.));
+    let b=wf::read(s.session.document()).unwrap();let profile=b.workflows[0].nodes.iter().find(|n|n.curve_profile.is_some()).unwrap().id.clone();
+    assert_eq!(s.session.document().composition().layers.len(),initial,"adding Curve Profile creates no timeline guide");
+    s.authoring.nodes.workflows.search.clear();run(&mut s,vec![]);
+    let port=|id:&str,ty:&str,left:bool|ctx.data(|d|d.get_temp::<egui::Pos2>(egui::Id::new(("workflow-port-test",id,ty,left)))).unwrap();
+    drag(&mut s,port(&profile,"Profile",false),port(&fill,"Profile",true));drag(&mut s,port(&fill,"Geometry",false),port(&out,"Geometry",true));
+    s.authoring.nodes.workflows.selected=Some(out.clone());let output=run(&mut s,vec![]);
+    fn hit(sh:&egui::Shape,label:&str)->Option<egui::Pos2>{match sh{egui::Shape::Text(t)if t.galley.text()==label=>Some(t.pos+t.galley.size()*0.5),egui::Shape::Vec(v)=>v.iter().find_map(|s|hit(s,label)),_=>None}}
+    let create=output.shapes.iter().find_map(|sh|hit(&sh.shape,"Create live geometry layer")).unwrap();click(&mut s,create);
+    let owner=aetherflow_headless::live_geometry_output::owner(s.session.document(),&w.id,&out).unwrap();
+    s.authoring.nodes.workflows.selected=Some(profile.clone());run(&mut s,vec![]);run(&mut s,vec![]);
+    let hook=egui::Id::new(("native-2d-profile",s.session.snapshot().session_id,&w.id,&profile)).with("curve-profile-test");
+    let points=||ctx.data(|d|d.get_temp::<(Rect,Vec<[egui::Pos2;3]>)>(hook)).unwrap();
+    let get=|s:&Studio|wf::read(s.session.document()).unwrap().workflows[0].nodes.iter().find(|n|n.id==profile).unwrap().curve_profile.clone().unwrap();
+    let before=s.session.snapshot();let old=get(&s);let p=points().1[0][0];let to=p+egui::vec2(12.,-7.);
+    run(&mut s,vec![egui::Event::PointerMoved(p),button(p,true)]);run(&mut s,vec![egui::Event::PointerMoved(p+(to-p)*0.5)]);run(&mut s,vec![egui::Event::PointerMoved(to)]);
+    assert_eq!(s.session.revision(),before.revision,"drag is transient, no history until actual release");
+    run(&mut s,vec![button(to,false)]);run(&mut s,vec![]);
+    assert_eq!(s.session.revision(),before.revision+1);let anchor=get(&s);assert_ne!(anchor.knots[0].anchor,old.knots[0].anchor);assert_eq!(anchor.knots[0].incoming,old.knots[0].incoming);
+    assert_eq!(aetherflow_headless::live_geometry_output::owner(s.session.document(),&w.id,&out).unwrap(),owner);
+    let p=points().1[0][2];drag(&mut s,p,p+egui::vec2(8.,-8.));let tangent=get(&s);assert_ne!(tangent.knots[0].outgoing,anchor.knots[0].outgoing);assert_eq!(tangent.knots[0].incoming,anchor.knots[0].incoming);assert_eq!(tangent.knots[0].anchor,anchor.knots[0].anchor);
+    let changed=s.session.snapshot();s.session.undo(s.session.revision()).unwrap();assert_eq!(get(&s),anchor);s.session.redo(s.session.revision()).unwrap();assert_eq!(s.session.document(),&changed.document);
+    let output=run(&mut s,vec![]);let add=output.shapes.iter().find_map(|sh|hit(&sh.shape,"Add point")).unwrap();click(&mut s,add);
+    let split=get(&s);assert_eq!(split.knots.len(),tangent.knots.len()+1);assert_eq!(aetherflow_headless::live_geometry_output::owner(s.session.document(),&w.id,&out).unwrap(),owner);
+    let output=run(&mut s,vec![]);let delete=output.shapes.iter().find_map(|sh|hit(&sh.shape,"Delete point")).unwrap();click(&mut s,delete);assert_eq!(get(&s).knots.len(),tangent.knots.len());
+    assert_eq!(aetherflow_headless::document::Document::parse(&s.session.document().serialize().unwrap()).unwrap(),*s.session.document());
+ }
+ #[test]
+ fn actual_inward_bevel_profile_handle_pointer_keeps_live_object_and_undo(){
+    use aetherflow_headless::{curve_profile_workflow::{Spec,Knot},modeling_nodes::Settings,stone_modifiers::Step};
+    let(tx,_)=mpsc::sync_channel(1);let(_,rx)=mpsc::sync_channel(1);let mut s=Studio::from_parts(tx,rx,std::env::temp_dir());
+    let mut d=aetherflow_headless::editor::blank();let mut w=wf::new_workflow("decorative-profile-pointer","Native inward Profile");
+    let mut n=wf::new_node(&w,"primitive_source");n.position=[35.,75.];let cube=n.id.clone();w.nodes.push(n);
+    let mut n=wf::new_node(&w,"curve_profile_2d");n.position=[35.,330.];let profile=n.id.clone();n.curve_profile=Some(Spec{closed:false,knots:vec![Knot{anchor:[100.,0.],incoming:[0.;2],outgoing:[0.,55.]},Knot{anchor:[0.,100.],incoming:[55.,0.],outgoing:[0.;2]}]});w.nodes.push(n);
+    let mut n=wf::new_node(&w,"edge_bevel");n.position=[320.,75.];let bevel=n.id.clone();n.mode="customBevelProfile".into();n.inputs.resize(2,None);n.modeling=Some(Settings::StoneModifier{step:Step::EdgeBevel{id:bevel.clone(),width:24.,segments:4,profile:None,bypass:false}});w.nodes.push(n);
+    let mut n=wf::new_node(&w,"geometry_output");n.position=[600.,75.];let out=n.id.clone();w.nodes.push(n);
+    for(to,i,from,port)in[(&bevel,0,&cube,"Geometry"),(&bevel,1,&profile,"Profile"),(&out,0,&bevel,"Geometry")]{wf::connect_in_document(&d,&mut w,to,i,Some(wf::Link{node:from.clone(),port:port.into()})).unwrap();}
+    wf::store(&mut d,&wf::Book{version:1,workflows:vec![w.clone()]}).unwrap();let(next,_)=aetherflow_headless::live_geometry_output::create(&d,&w.id,&out).unwrap();d=next;
+    let owner=aetherflow_headless::live_geometry_output::owner(&d,&w.id,&out).unwrap();
+    s.replace_project(d);s.authoring.nodes.workflows.active=w.id.clone();s.authoring.nodes.workflows.context=w.id.clone();s.authoring.nodes.workflows.session=s.session.session_id();s.authoring.nodes.workflows.selected=Some(profile.clone());s.authoring.nodes.workflows.legacy=false;
+    let ctx=egui::Context::default();ctx.all_styles_mut(|style|style.animation_time=0.);
+    let run=|s:&mut Studio,events|ctx.run_ui(egui::RawInput{screen_rect:Some(Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1700.,1000.))),events,focused:true,..Default::default()},|ui|s.node_editor(ui));
+    let button=|p,pressed|egui::Event::PointerButton{pos:p,button:egui::PointerButton::Primary,pressed,modifiers:Default::default()};
+    let drag=|s:&mut Studio,from:egui::Pos2,to:egui::Pos2|{run(s,vec![egui::Event::PointerMoved(from),button(from,true)]);run(s,vec![egui::Event::PointerMoved(from+(to-from)*0.5)]);run(s,vec![egui::Event::PointerMoved(to)]);run(s,vec![button(to,false)]);run(s,vec![]);};
+    run(&mut s,vec![]);run(&mut s,vec![]);
+    let hook=egui::Id::new(("native-2d-profile",s.session.session_id(),&w.id,&profile)).with("curve-profile-test");
+    let points=||ctx.data(|d|d.get_temp::<(Rect,Vec<[egui::Pos2;3]>)>(hook)).unwrap();
+    let mesh=|doc:&Document|aetherflow_headless::primitives::source_geometry_at(doc,doc.assets.iter().find(|a|a.id==owner.asset).unwrap(),Time::new(0,1).unwrap()).unwrap();
+    let before=s.session.snapshot();let old=mesh(&before.document);let p=points().1;let scale=(p[0][0].x-p[1][0].x)/100.;
+    drag(&mut s,p[0][2],p[0][2]+egui::vec2(-10.*scale,50.*scale));let first=s.session.snapshot();assert_eq!(first.revision,before.revision+1,"actual monotone handle edit, {}",s.status);
+    let p=points().1;drag(&mut s,p[1][1],p[1][1]+egui::vec2(-40.*scale,90.*scale));let changed=s.session.snapshot();assert_eq!(changed.revision,first.revision+1,"actual inward handle edit, {}",s.status);
+    let now=mesh(&changed.document);assert_ne!(old,now);assert!(changed.document.required_features.iter().any(|f|f==aetherflow_headless::stone_modifiers::DECORATIVE_BEVEL_PROFILE_FEATURE));
+    assert_eq!(aetherflow_headless::live_geometry_output::owner(&changed.document,&w.id,&out),Some(owner));
+    assert_eq!(Document::parse(&changed.document.serialize().unwrap()).unwrap(),changed.document);
+    s.history(false);assert_eq!(s.session.snapshot().document,first.document);s.history(false);assert_eq!(s.session.snapshot().document,before.document);
+    s.history(true);s.history(true);assert_eq!(s.session.snapshot().document,changed.document);
+ }
+
+}
+
+#[cfg(test)]
+mod direct_instance_pointer_tests{
+    use super::*;
+    #[test]
+    #[ignore="requires immutable copied R72 Surface recovery fixture"]
+    fn actual_recovered_primitive_target_pointer_wire_creates_hidden_native_surface(){
+        let path=std::env::var_os("AF_R72_SURFACE_RECOVERY").expect("copied R72 recovery");
+        let mut doc=aetherflow_headless::storage::open(std::path::Path::new(&path)).unwrap();
+        let mut book=wf::read(&doc).unwrap();let w=&mut book.workflows[0];
+        let instance=w.nodes.iter().find(|n|n.mode=="nativeInstance").unwrap().id.clone();
+        let primitive=w.nodes.iter().find(|n|n.primitive_source.is_some()).unwrap();
+        let target=primitive.id.clone();let asset=primitive.item.clone().unwrap();let workflow=w.id.clone();
+        // Arrange only the copied graph for a deterministic actual pointer
+        // fixture; native source/instance settings and user keys are unchanged.
+        for (i,n) in w.nodes.iter_mut().enumerate(){
+            n.position=if n.id==target{[60.,130.]}else if n.id==instance{[460.,180.]}else{[-2400.-i as f32*250.,-1800.]};
+        }
+        wf::store(&mut doc,&book).unwrap();doc.validate().unwrap();
+        let(tx,_)=mpsc::sync_channel(1);let(_,rx)=mpsc::sync_channel(1);let mut studio=Studio::from_parts(tx,rx,std::env::temp_dir());
+        studio.replace_project(doc);studio.authoring.nodes.workflows.active=workflow.clone();studio.authoring.nodes.workflows.context=workflow.clone();studio.authoring.nodes.workflows.legacy=false;studio.authoring.nodes.workflows.session=studio.session.session_id();studio.authoring.nodes.workflows.selected=Some(instance.clone());
+        let ctx=egui::Context::default();ctx.all_styles_mut(|style|style.animation_time=0.);
+        let rect=Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1660.,1250.));
+        let run=|s:&mut Studio,events|ctx.run_ui(egui::RawInput{screen_rect:Some(rect),events,focused:true,..Default::default()},|root|{egui::CentralPanel::default().show(root,|ui|s.node_editor(ui));});
+        let event=|p,pressed|egui::Event::PointerButton{pos:p,button:egui::PointerButton::Primary,pressed,modifiers:Default::default()};
+        run(&mut studio,vec![]);run(&mut studio,vec![]);
+        let before=studio.session.snapshot();
+        let port=|id:&str,ty:&str,left:bool|ctx.data(|d|d.get_temp::<egui::Pos2>(egui::Id::new(("workflow-port-test",id,ty,left)))).unwrap();
+        let from=port(&target,"Geometry",false);let to=port(&instance,"Target Geometry",true);
+        run(&mut studio,vec![egui::Event::PointerMoved(from)]);run(&mut studio,vec![egui::Event::PointerMoved(from),event(from,true)]);
+        run(&mut studio,vec![egui::Event::PointerMoved(to)]);run(&mut studio,vec![event(to,false)]);run(&mut studio,vec![]);
+        let after=studio.session.snapshot();assert_eq!(after.revision,before.revision+1,"actual direct target socket commit: {}",studio.status);
+        let target_layer=after.document.composition().layers.iter().find(|l|l.source.as_deref()==Some(asset.as_str())).unwrap();
+        assert!(target_layer.scene_3d&&!target_layer.visible);
+        assert_eq!(after.document.assets.len(),before.document.assets.len());assert_eq!(after.document.composition().layers.len(),before.document.composition().layers.len()+1);
+        let b=wf::read(&after.document).unwrap();let i=b.workflows[0].nodes.iter().find(|n|n.id==instance).unwrap();
+        let owner=i.object_layer.as_ref().unwrap();let l=after.document.composition().layers.iter().find(|l|&l.id==owner).unwrap();
+        assert!(l.modifiers.iter().any(|m|matches!(&m.node,Some(aetherflow_headless::mograph::Node::Surface{layer}) if layer==&target_layer.id)));
+        assert!(!aetherflow_headless::mograph3d::plan(&after.document,owner,studio.time(),aetherflow_headless::parenting3d::IDENTITY).unwrap().placements.is_empty());
+        assert_eq!(Document::parse(&after.document.serialize().unwrap()).unwrap(),after.document);
+        studio.history(false);assert_eq!(studio.session.snapshot().document,before.document);
+        studio.history(true);assert_eq!(studio.session.snapshot().document,after.document);
+    }
+    #[test]
+    fn normal_instance_actual_target_geometry_socket_and_visible_surface_placement(){
+        for with_target in [false,true] {
+            let(tx,_)=mpsc::sync_channel(1);let(_,rx)=mpsc::sync_channel(1);let mut studio=Studio::from_parts(tx,rx,std::env::temp_dir());
+            let(mut doc,src)=aetherflow_headless::starter::default_cube().unwrap();
+            let target=if with_target{let(next,target)=aetherflow_headless::primitives::add(&doc,"cube").unwrap();doc=next;Some(target)}else{None};
+            let mut w=wf::new_workflow("instance-target-ui","Normal geometry placement");
+            let mut source=wf::new_node(&w,"object_layer");source.position=[60.,60.];wf::bind(&doc,&mut source,&doc.composition().id).unwrap();wf::bind_object_layer(&doc,&mut source,Some(&src)).unwrap();let source_id=source.id.clone();w.nodes.push(source);
+            let target_node=target.as_ref().map(|target|{let mut n=wf::new_node(&w,"object_layer");n.position=[60.,300.];wf::bind(&doc,&mut n,&doc.composition().id).unwrap();wf::bind_object_layer(&doc,&mut n,Some(target)).unwrap();let id=n.id.clone();w.nodes.push(n);id});
+            let mut n=wf::new_node(&w,"instance_source");n.position=[460.,180.];let instance=n.id.clone();w.nodes.push(n);
+            wf::connect_in_document(&doc,&mut w,&instance,0,Some(wf::Link{node:source_id,port:"Geometry".into()})).unwrap();
+            wf::store(&mut doc,&wf::Book{version:1,workflows:vec![w.clone()]}).unwrap();doc.validate().unwrap();studio.replace_project(doc);
+            studio.authoring.nodes.workflows.active=w.id.clone();studio.authoring.nodes.workflows.context=w.id.clone();studio.authoring.nodes.workflows.legacy=false;studio.authoring.nodes.workflows.session=studio.session.session_id();studio.authoring.nodes.workflows.selected=Some(instance.clone());
+            let ctx=egui::Context::default();for theme in [egui::Theme::Dark,egui::Theme::Light]{ctx.style_mut_of(theme,|style|style.animation_time=0.);}
+            let rect=Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1660.,1250.));
+            let run=|s:&mut Studio,events|ctx.run_ui(egui::RawInput{screen_rect:Some(rect),events,focused:true,..Default::default()},|root|{egui::CentralPanel::default().show(root,|ui|s.node_editor(ui));});
+            let event=|p,pressed|egui::Event::PointerButton{pos:p,button:egui::PointerButton::Primary,pressed,modifiers:Default::default()};
+            let click=|s:&mut Studio,p|{run(s,vec![egui::Event::PointerMoved(p),event(p,true)]);run(s,vec![event(p,false)]);run(s,vec![]);};
+            let drag=|s:&mut Studio,a,b|{run(s,vec![egui::Event::PointerMoved(a)]);run(s,vec![egui::Event::PointerMoved(a),event(a,true)]);run(s,vec![egui::Event::PointerMoved(b)]);run(s,vec![event(b,false)]);run(s,vec![]);};
+            let port=|id:&str,ty:&str,left:bool|ctx.data(|d|d.get_temp::<egui::Pos2>(egui::Id::new(("workflow-port-test",id,ty,left)))).unwrap();
+            run(&mut studio,vec![]);run(&mut studio,vec![]);
+            let before=studio.session.snapshot();
+            let combo=ctx.data(|d|d.get_temp::<Rect>(egui::Id::new("instance-mode-combo-test"))).expect("actual selected normal Instance Inspector Placement").center();click(&mut studio,combo);
+            let (surface,enabled)=ctx.data(|d|d.get_temp::<(Rect,bool)>(egui::Id::new("instance-mode-surface-test"))).expect("Surface must always be listed");assert!(enabled,"Surface choice stays available while waiting for target geometry");
+            let (_,path_enabled)=ctx.data(|d|d.get_temp::<(Rect,bool)>(egui::Id::new("instance-mode-path-test"))).expect("Path must always be listed");assert!(!path_enabled);
+            if !with_target {click(&mut studio,surface.center());assert_eq!(studio.session.snapshot().document,before.document);continue;}
+            // Close menu without changing settings, then wire actual graph ports.
+            click(&mut studio,egui::pos2(900.,1000.));run(&mut studio,vec![]);
+            drag(&mut studio,port(target_node.as_ref().unwrap(),"Geometry",false),port(&instance,"Target Geometry",true));
+            let wired=studio.session.snapshot();assert_eq!(wired.revision,before.revision+1);
+            let b=wf::read(&wired.document).unwrap();let n=b.workflows[0].nodes.iter().find(|n|n.id==instance).unwrap();let owner=n.object_layer.as_ref().unwrap();let l=wired.document.composition().layers.iter().find(|l|&l.id==owner).unwrap();
+            assert!(matches!(&l.modifiers[1].node,Some(aetherflow_headless::mograph::Node::Surface{layer})if Some(layer)==target.as_ref()));assert_eq!(wired.document.composition().layers.len(),before.document.composition().layers.len());
+            let plan=aetherflow_headless::mograph3d::plan(&wired.document,owner,studio.time(),aetherflow_headless::parenting3d::IDENTITY).unwrap();assert!(!plan.placements.is_empty());
+            assert_eq!(Document::parse(&wired.document.serialize().unwrap()).unwrap(),wired.document);studio.history(false);assert_eq!(studio.session.snapshot().document,before.document);studio.history(true);assert_eq!(studio.session.snapshot().document,wired.document);
+        }
+    }
+    #[test]
+    fn normal_instance_selected_node_with_other_timeline_selection_has_real_draft_and_retains_graph(){
+        let(tx,_)=mpsc::sync_channel(1);let(_,rx)=mpsc::sync_channel(1);let mut s=Studio::from_parts(tx,rx,std::env::temp_dir());
+        let(mut doc,src)=aetherflow_headless::starter::default_cube().unwrap();
+        let mut w=wf::new_workflow("instance-numeric-normal","Native placement");
+        let mut source=wf::new_node(&w,"object_layer");wf::bind(&doc,&mut source,&doc.composition().id).unwrap();wf::bind_object_layer(&doc,&mut source,Some(&src)).unwrap();let source_id=source.id.clone();w.nodes.push(source);
+        let n=wf::new_node(&w,"instance_source");let instance=n.id.clone();w.nodes.push(n);wf::connect_in_document(&doc,&mut w,&instance,0,Some(wf::Link{node:source_id,port:"Geometry".into()})).unwrap();
+        wf::store(&mut doc,&wf::Book{version:1,workflows:vec![w.clone()]}).unwrap();doc.validate().unwrap();s.replace_project(doc);
+        let b=wf::read(s.session.document()).unwrap();let owner=b.workflows[0].nodes.iter().find(|n|n.id==instance).unwrap().object_layer.clone().unwrap();
+        s.select_layer(&src);assert_ne!(s.selected,owner);
+        s.authoring.nodes.workflows.active=w.id.clone();s.authoring.nodes.workflows.context=w.id.clone();s.authoring.nodes.workflows.legacy=false;s.authoring.nodes.workflows.session=s.session.session_id();s.authoring.nodes.workflows.selected=Some(instance.clone());
+        let ctx=egui::Context::default();ctx.all_styles_mut(|style|style.animation_time=0.);
+        let rect=Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1660.,1500.));
+        let draw=|s:&mut Studio,events|ctx.run_ui(egui::RawInput{screen_rect:Some(rect),events,focused:true,..Default::default()},|root|egui::CentralPanel::default().show(root,|ui|s.node_editor(ui)).inner);
+        draw(&mut s,vec![]);draw(&mut s,vec![]);
+        let before=s.session.snapshot();let p=ctx.data(|d|d.get_temp::<Rect>(egui::Id::new(("instance-numeric-draft-test","array-1","$copies")))).expect("actual normal Instance Copy field").center();
+        let button=|pos,pressed|egui::Event::PointerButton{pos,pressed,button:egui::PointerButton::Primary,modifiers:Default::default()};
+        draw(&mut s,vec![egui::Event::PointerMoved(p)]);draw(&mut s,vec![button(p,true)]);
+        let mut current=p;let mut shown=vec![];
+        for i in 1..=6{
+            current=p+egui::vec2(i as f32*15.,0.);draw(&mut s,vec![egui::Event::PointerMoved(current)]);
+            assert_eq!(s.session.revision(),before.revision);
+            assert_eq!(s.authoring.nodes.workflows.active,w.id);assert_eq!(s.authoring.nodes.workflows.selected.as_deref(),Some(instance.as_str()));
+            if let Some(value)=s.instance_array_draft_value(&owner,"array-1","$copies"){shown.push(value);}
+        }
+        assert_eq!(s.selected,owner);assert!(shown.len()>2&&shown.first()!=shown.last(),"{shown:?}");assert!(s.gizmo_active());
+        let layer=s.layer().unwrap();let mut candidate=before.document.clone();*candidate.composition_mut().layers.iter_mut().find(|l|l.id==owner).unwrap()=s.gizmo_candidate(&layer,&ctx);
+        candidate.validate().unwrap();
+        assert_ne!(aetherflow_headless::mograph3d::plan(&before.document,&owner,s.time(),aetherflow_headless::parenting3d::IDENTITY).unwrap().placements.len(),aetherflow_headless::mograph3d::plan(&candidate,&owner,s.time(),aetherflow_headless::parenting3d::IDENTITY).unwrap().placements.len());
+        draw(&mut s,vec![button(current,false)]);s.reconcile_inspector_object_drag(&ctx,true);let after=s.session.snapshot();
+        assert_eq!(after.revision,before.revision+1);assert_eq!(after.document,candidate);assert_eq!(s.authoring.nodes.workflows.active,w.id);assert_eq!(s.authoring.nodes.workflows.selected.as_deref(),Some(instance.as_str()));
+        s.history(false);assert_eq!(s.session.document(),&before.document);s.history(true);assert_eq!(s.session.document(),&after.document);
+        assert_eq!(Document::parse(&after.document.serialize().unwrap()).unwrap(),after.document);
+    }
+    #[test]
+    fn normal_modeling_instance_library_and_geometry_wire_create_actual_controller(){
+        let(tx,_)=mpsc::sync_channel(1);let(_,rx)=mpsc::sync_channel(1);
+        let mut s=Studio::from_parts(tx,rx,std::env::temp_dir());
+        let(mut d,cube)=aetherflow_headless::starter::default_cube().unwrap();
+        let mut w=wf::new_workflow("direct-instance-ui","Modeling");
+        let mut n=wf::new_node(&w,"object_layer");wf::bind(&d,&mut n,&d.composition().id).unwrap();wf::bind_object_layer(&d,&mut n,Some(&cube)).unwrap();let src=n.id.clone();w.nodes.push(n);
+        let n=wf::new_node(&w,"smooth_subdivision");let smooth=n.id.clone();w.nodes.push(n);
+        let n=wf::new_node(&w,"mograph_layer");let out=n.id.clone();w.nodes.push(n);
+        let n=wf::new_node(&w,"image_output");let viewer=n.id.clone();w.nodes.push(n);
+        wf::connect_in_document(&d,&mut w,&smooth,0,Some(wf::Link{node:src,port:"Geometry".into()})).unwrap();
+        wf::connect_in_document(&d,&mut w,&viewer,0,Some(wf::Link{node:out.clone(),port:"Layer".into()})).unwrap();
+        wf::store(&mut d,&wf::Book{version:1,workflows:vec![w.clone()]}).unwrap();s.replace_project(d);
+        s.authoring.nodes.workflows.active=w.id.clone();s.authoring.nodes.workflows.context=w.id.clone();s.authoring.nodes.workflows.legacy=false;s.authoring.nodes.workflows.session=s.session.session_id();
+        let ctx=egui::Context::default();let rect=Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1660.,900.));
+        let run=|s:&mut Studio,events|ctx.run_ui(egui::RawInput{screen_rect:Some(rect),events,focused:true,..Default::default()},|root|{egui::CentralPanel::default().show(root,|ui|s.node_editor(ui));});
+        let event=|p,pressed|egui::Event::PointerButton{pos:p,button:egui::PointerButton::Primary,pressed,modifiers:Default::default()};
+        let drag=|s:&mut Studio,a:egui::Pos2,b:egui::Pos2|{run(s,vec![egui::Event::PointerMoved(a)]);run(s,vec![egui::Event::PointerMoved(a),event(a,true)]);run(s,vec![egui::Event::PointerMoved(b)]);run(s,vec![event(b,false)]);};
+        s.authoring.nodes.workflows.search="Instance".into();run(&mut s,vec![]);run(&mut s,vec![]);
+        let entries=combined_library_catalog(s.session.document(),LibraryRoute::Workflow(&w),"Instance",&cube);assert!(entries.iter().any(|e|e.kind=="instance_source"&&e.available));assert!(!entries.iter().any(|e|e.kind=="instance"));
+        let hit=ctx.data(|d|d.get_temp::<(Rect,Rect)>(egui::Id::new(("workflow-library-entry-hit-test","instance_source")))).unwrap().0.center();
+        let canvas=s.authoring.nodes.workflows.canvas_drop.unwrap().0;
+        let before=s.session.snapshot();drag(&mut s,hit,canvas.min+egui::vec2(460.,260.));let pending=s.session.snapshot();assert_eq!(pending.revision,before.revision+1);
+        let b=wf::read(&pending.document).unwrap();let n=b.workflows[0].nodes.iter().find(|n|aetherflow_headless::mograph_instance_source::is_node(n)).unwrap();let instance=n.id.clone();assert!(n.object_layer.is_none());
+        assert_eq!(wf::inputs(n),vec!["Geometry","Target Geometry"]);assert_eq!(wf::outputs(n),vec!["Instances"]);
+        s.authoring.nodes.workflows.search.clear();run(&mut s,vec![]);
+        let port=|id:&str,ty:&str,left:bool|ctx.data(|d|d.get_temp::<egui::Pos2>(egui::Id::new(("workflow-port-test",id,ty,left)))).unwrap();
+        drag(&mut s,port(&smooth,"Geometry",false),port(&instance,"Geometry",true));
+        let bound=s.session.snapshot();assert_eq!(bound.revision,pending.revision+1);
+        let b=wf::read(&bound.document).unwrap();let n=b.workflows[0].nodes.iter().find(|n|n.id==instance).unwrap();let owner=n.object_layer.clone().unwrap();
+        assert!(n.object_mesh_instances);assert_eq!(bound.document.composition().layers.len(),pending.document.composition().layers.len()+1);
+        assert!(aetherflow_headless::mograph_geometry::override_item(&bound.document,&owner).is_some());
+        run(&mut s,vec![]);drag(&mut s,port(&instance,"Instances",false),port(&out,"Instances",true));
+        let wired=s.session.snapshot();assert_eq!(wired.revision,bound.revision+1);
+        let book=wf::read(&wired.document).unwrap();let(built,comp)=wf::build_preview(&wired.document,&book.workflows[0],&viewer).unwrap();assert_eq!(comp,wired.document.composition().id);assert_eq!(built.composition().layers.len(),wired.document.composition().layers.len());
+        s.authoring.nodes.workflows.selected=Some(instance.clone());run(&mut s,vec![]);assert_eq!(s.session.revision(),wired.revision);
+        assert_eq!(Document::parse(&wired.document.serialize().unwrap()).unwrap(),wired.document);
+        s.history(false);assert_eq!(s.session.snapshot().document,bound.document);s.history(false);assert_eq!(s.session.snapshot().document,pending.document);s.history(true);assert_eq!(s.session.snapshot().document,bound.document);
+    }
+}
+#[cfg(test)]
+mod shared_instance_material_pointer_tests{
+ use super::*;
+ #[test]
+ fn raw_cube_independent_height_actual_material_inspector_pointer_undo(){
+    use aetherflow_headless as af;
+    let path=std::env::var_os("AF_RELIEF_UI_FIXTURE").expect("actual saved independent raw Cube relief fixture");let d=af::storage::open(std::path::Path::new(&path)).unwrap();
+    let book=wf::read(&d).unwrap();let w=&book.workflows[0];let mat=w.nodes.iter().find(|n|n.kind=="material").unwrap().id.clone();let owner=w.nodes.iter().find(|n|n.mode=="nativeInstance").unwrap().object_layer.clone().unwrap();
+    let(tx,_)=mpsc::sync_channel(1);let(_,rx)=mpsc::sync_channel(1);let mut s=Studio::from_parts(tx,rx,std::env::temp_dir());s.replace_project(d);
+    s.authoring.nodes.workflows.active=w.id.clone();s.authoring.nodes.workflows.context=w.id.clone();s.authoring.nodes.workflows.selected=Some(mat.clone());s.authoring.nodes.workflows.legacy=false;s.authoring.nodes.workflows.session=s.session.session_id();
+    let ctx=egui::Context::default();ctx.all_styles_mut(|v|v.animation_time=0.);
+    let run=|s:&mut Studio,events|ctx.run_ui(egui::RawInput{screen_rect:Some(Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1660.,1200.))),events,focused:true,..Default::default()},|root|{egui::CentralPanel::default().show(root,|ui|s.node_editor(ui));});
+    run(&mut s,vec![]);run(&mut s,vec![]);
+    let before=s.session.snapshot();let p=ctx.data(|d|d.get_temp::<Rect>(egui::Id::new("workflow-material-displacement-control"))).expect("visible real Material Height displacement control").center();
+    let button=|pos,pressed|egui::Event::PointerButton{pos,button:egui::PointerButton::Primary,pressed,modifiers:Default::default()};
+    run(&mut s,vec![egui::Event::PointerMoved(p),button(p,true)]);let q=p+egui::vec2(16.,0.);run(&mut s,vec![egui::Event::PointerMoved(q)]);run(&mut s,vec![button(q,false)]);run(&mut s,vec![]);
+    let after=s.session.snapshot();assert_eq!(after.revision,before.revision+1,"{}",s.status);
+    let surface=|d:&Document|{let m=af::geometry_material::instance_material_ids(d,&owner).unwrap().0.unwrap();af::text3d::materials::get(d,&m).unwrap().resolved(d).unwrap()};
+    assert_ne!(surface(&after.document).maps.displacement,surface(&before.document).maps.displacement);assert!(surface(&after.document).maps.has_height_displacement());
+    assert_eq!(before.document.assets,after.document.assets);assert_eq!(before.document.composition().layers,after.document.composition().layers);
+    assert_eq!(Document::parse(&after.document.serialize().unwrap()).unwrap(),after.document);
+    s.history(false);assert_eq!(s.session.snapshot().document,before.document);s.history(true);assert_eq!(s.session.snapshot().document,after.document);
+ }
+ #[test]
+ fn neutral_height_connected_after_projection_actual_amount_enrolls_direction_undo(){
+    use aetherflow_headless as af;
+    let path=std::env::var_os("AF_RELIEF_UI_FIXTURE").expect("actual saved independent raw Cube relief fixture");let mut d=af::storage::open(std::path::Path::new(&path)).unwrap();
+    let book=wf::read(&d).unwrap();let w=&book.workflows[0];let mat=w.nodes.iter().find(|n|n.kind=="material").unwrap().id.clone();let owner=w.nodes.iter().find(|n|n.mode=="nativeInstance").unwrap().object_layer.clone().unwrap();
+    let mut b=book.clone();let node=b.workflows[0].nodes.iter_mut().find(|n|n.id==mat).unwrap();
+    assert!(node.inputs[5].is_some()&&node.material.as_ref().unwrap().mapping.triplanar());
+    let m=node.material.as_mut().unwrap();m.maps.displacement=0.;m.maps.displacement_direction=af::lighting::DisplacementDirection::WorldZ;
+    wf::store(&mut d,&b).unwrap();d.validate().unwrap();
+    let(tx,_)=mpsc::sync_channel(1);let(_,rx)=mpsc::sync_channel(1);let mut s=Studio::from_parts(tx,rx,std::env::temp_dir());s.replace_project(d);
+    s.authoring.nodes.workflows.active=w.id.clone();s.authoring.nodes.workflows.context=w.id.clone();s.authoring.nodes.workflows.selected=Some(mat.clone());s.authoring.nodes.workflows.legacy=false;s.authoring.nodes.workflows.session=s.session.session_id();
+    let ctx=egui::Context::default();ctx.all_styles_mut(|v|v.animation_time=0.);
+    let run=|s:&mut Studio,events|ctx.run_ui(egui::RawInput{screen_rect:Some(Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1660.,1200.))),events,focused:true,..Default::default()},|root|{egui::CentralPanel::default().show(root,|ui|s.node_editor(ui));});
+    run(&mut s,vec![]);run(&mut s,vec![]);
+    let before=s.session.snapshot();let p=ctx.data(|d|d.get_temp::<Rect>(egui::Id::new("workflow-material-displacement-control"))).expect("visible real Material Height displacement control").center();
+    let button=|pos,pressed|egui::Event::PointerButton{pos,button:egui::PointerButton::Primary,pressed,modifiers:Default::default()};
+    run(&mut s,vec![egui::Event::PointerMoved(p),button(p,true)]);let q=p+egui::vec2(16.,0.);run(&mut s,vec![egui::Event::PointerMoved(q)]);run(&mut s,vec![button(q,false)]);run(&mut s,vec![]);
+    let after=s.session.snapshot();assert_eq!(after.revision,before.revision+1,"{}",s.status);
+    let surface=|d:&Document|{let m=af::geometry_material::instance_material_ids(d,&owner).unwrap().0.unwrap();af::text3d::materials::get(d,&m).unwrap().resolved(d).unwrap()};
+    assert_ne!(surface(&after.document).maps.displacement,surface(&before.document).maps.displacement);assert_eq!(surface(&after.document).maps.displacement_direction,af::lighting::DisplacementDirection::ClosedSurfaceNormal);
+    let read=|d:&Document|wf::read(d).unwrap().workflows[0].nodes.iter().find(|n|n.id==mat).unwrap().material.clone().unwrap();
+    assert_eq!(read(&before.document).maps.displacement_direction,af::lighting::DisplacementDirection::WorldZ);assert_eq!(read(&after.document).maps.displacement_direction,af::lighting::DisplacementDirection::ClosedSurfaceNormal);assert!(surface(&after.document).maps.has_height_displacement());
+    assert_eq!(before.document.assets,after.document.assets);assert_eq!(before.document.composition().layers,after.document.composition().layers);
+    assert_eq!(Document::parse(&after.document.serialize().unwrap()).unwrap(),after.document);
+    s.history(false);assert_eq!(s.session.snapshot().document,before.document);s.history(true);assert_eq!(s.session.snapshot().document,after.document);
+ }
+ #[test]
+ fn recovered_direct_instance_material_projection_actual_inspector_pointer_undo(){
+    use aetherflow_headless as af;
+    let path=std::env::var_os("MAPPED_MATERIAL_RECOVERY").expect("exact recovered FLUX map fixture");
+    let bytes=std::fs::read(&path).unwrap();let mut d=af::storage::open(std::path::Path::new(&path)).unwrap();
+    let mut b=wf::read(&d).unwrap();let w=&mut b.workflows[0];
+    let mat=w.nodes.iter().find(|n|n.kind=="material").unwrap().id.clone();
+    let set=w.nodes.iter().find(|n|n.kind=="set_material").unwrap().id.clone();
+    let instance=w.nodes.iter().find(|n|n.mode=="nativeInstance").unwrap().id.clone();
+    let owner=w.nodes.iter().find(|n|n.id==instance).unwrap().object_layer.clone().unwrap();
+    let source=w.nodes.iter().find(|n|n.object_geometry).unwrap().object_layer.clone().unwrap();
+    // User intentionally turns off incompatible Local Cavity; retain all five
+    // native maps and leave zero physical Height. The projection toggle is
+    // the actual Material Inspector pointer action.
+    w.nodes.iter_mut().find(|n|n.id==mat).unwrap().material.as_mut().unwrap().maps.cavity_strength=None;
+    wf::connect_in_document(&d,w,&instance,0,Some(wf::Link{node:set,port:"Geometry".into()})).unwrap();
+    wf::store(&mut d,&b).unwrap();let wid=b.workflows[0].id.clone();
+    let(tx,_)=mpsc::sync_channel(1);let(_,rx)=mpsc::sync_channel(1);let mut s=Studio::from_parts(tx,rx,std::env::temp_dir());s.replace_project(d);
+    s.authoring.nodes.workflows.active=wid.clone();s.authoring.nodes.workflows.context=wid;s.authoring.nodes.workflows.selected=Some(mat.clone());s.authoring.nodes.workflows.legacy=false;s.authoring.nodes.workflows.session=s.session.session_id();
+    let ctx=egui::Context::default();ctx.all_styles_mut(|v|v.animation_time=0.);
+    let run=|s:&mut Studio,events|ctx.run_ui(egui::RawInput{screen_rect:Some(Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1660.,1150.))),events,focused:true,..Default::default()},|root|{egui::CentralPanel::default().show(root,|ui|s.node_editor(ui));});
+    run(&mut s,vec![]);run(&mut s,vec![]);
+    let before=s.session.snapshot();let p=ctx.data(|d|d.get_temp::<Rect>(egui::Id::new("workflow-material-triplanar-control"))).expect("visible native Material projection checkbox").center();
+    for pressed in [true,false]{run(&mut s,vec![egui::Event::PointerMoved(p),egui::Event::PointerButton{pos:p,button:egui::PointerButton::Primary,pressed,modifiers:Default::default()}]);}run(&mut s,vec![]);
+    let after=s.session.snapshot();assert_eq!(after.revision,before.revision+1,"{}",s.status);
+    let m=af::geometry_material::instance_material_ids(&after.document,&owner).unwrap().0.unwrap();let surface=af::text3d::materials::get(&after.document,&m).unwrap().resolved(&after.document).unwrap();assert!(surface.mapping.triplanar());assert_eq!(surface.maps.recipes.len(),5);
+    assert_eq!(before.document.composition().layers,after.document.composition().layers);assert_eq!(before.document.assets,after.document.assets);
+    assert!(after.document.composition().layers.iter().any(|l|l.id==source));
+    assert_eq!(Document::parse(&after.document.serialize().unwrap()).unwrap(),after.document);
+    s.history(false);assert_eq!(s.session.snapshot().document,before.document);s.history(true);assert_eq!(s.session.snapshot().document,after.document);assert_eq!(std::fs::read(path).unwrap(),bytes);
+ }
+ #[test]
+ fn actual_set_material_geometry_wire_to_normal_instance_shares_native_output(){
+    let(tx,_)=mpsc::sync_channel(1);let(_,rx)=mpsc::sync_channel(1);let mut s=Studio::from_parts(tx,rx,std::env::temp_dir());
+    let(mut d,cube)=aetherflow_headless::starter::default_cube().unwrap();
+    let mut w=wf::new_workflow("material-instance-ui","Shared Material + Instance");
+    let mut n=wf::new_node(&w,"object_layer");wf::bind(&d,&mut n,&d.composition().id).unwrap();wf::bind_object_layer(&d,&mut n,Some(&cube)).unwrap();n.position=[20.,60.];let src=n.id.clone();w.nodes.push(n);
+    let mut n=wf::new_node(&w,"extrude_face");n.position=[240.,60.];let edit=n.id.clone();w.nodes.push(n);
+    let mut n=wf::new_node(&w,"material");n.position=[240.,320.];n.material.as_mut().unwrap().color=[0.8,0.2,0.1];let mat=n.id.clone();w.nodes.push(n);
+    let mut n=wf::new_node(&w,"set_material");n.position=[460.,60.];let set=n.id.clone();w.nodes.push(n);
+    let mut n=wf::new_node(&w,"geometry_output");n.position=[680.,60.];let out=n.id.clone();w.nodes.push(n);
+    let mut n=wf::new_node(&w,"instance_source");n.position=[680.,340.];let instance=n.id.clone();w.nodes.push(n);
+    for(to,i,from,port)in[(&edit,0,&src,"Geometry"),(&set,0,&edit,"Geometry"),(&set,1,&mat,"Material")]{wf::connect_in_document(&d,&mut w,to,i,Some(wf::Link{node:from.clone(),port:port.into()})).unwrap();}
+    wf::store(&mut d,&wf::Book{version:1,workflows:vec![w.clone()]}).unwrap();s.replace_project(d);
+    s.authoring.nodes.workflows.active=w.id.clone();s.authoring.nodes.workflows.context=w.id.clone();s.authoring.nodes.workflows.legacy=false;s.authoring.nodes.workflows.session=s.session.session_id();
+    let ctx=egui::Context::default();let rect=Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1660.,1000.));
+    let run=|s:&mut Studio,events|ctx.run_ui(egui::RawInput{screen_rect:Some(rect),events,focused:true,..Default::default()},|root|{egui::CentralPanel::default().show(root,|ui|s.node_editor(ui));});
+    let event=|p,pressed|egui::Event::PointerButton{pos:p,button:egui::PointerButton::Primary,pressed,modifiers:Default::default()};
+    let drag=|s:&mut Studio,a:egui::Pos2,b:egui::Pos2|{run(s,vec![egui::Event::PointerMoved(a)]);run(s,vec![egui::Event::PointerMoved(a),event(a,true)]);run(s,vec![egui::Event::PointerMoved(b)]);run(s,vec![event(b,false)]);run(s,vec![]);};
+    let port=|id:&str,ty:&str,left:bool|ctx.data(|d|d.get_temp::<egui::Pos2>(egui::Id::new(("workflow-port-test",id,ty,left)))).unwrap();
+    run(&mut s,vec![]);run(&mut s,vec![]);
+    let raw=s.session.snapshot();drag(&mut s,port(&set,"Geometry",false),port(&out,"Geometry",true));
+    let applied=s.session.snapshot();assert_eq!(applied.revision,raw.revision+1);assert!(aetherflow_headless::modeling_nodes::object_geometry_applied(&applied.document,&w.id,&out),"actual native 3D Output applies existing object on wire");
+    let source=applied.document.composition().layers.iter().find(|l|l.id==cube).unwrap();let item=source.source.clone();let material=source.material.clone();assert!(material.is_some());run(&mut s,vec![]);
+    drag(&mut s,port(&set,"Geometry",false),port(&instance,"Geometry",true));let bound=s.session.snapshot();assert_eq!(bound.revision,applied.revision+1);
+    let b=wf::read(&bound.document).unwrap();let id=b.workflows[0].nodes.iter().find(|n|n.id==instance).unwrap().object_layer.clone().unwrap();
+    let plan=aetherflow_headless::mograph3d::plan(&bound.document,&id,Time::new(0,1).unwrap(),aetherflow_headless::parenting3d::IDENTITY).unwrap();
+    assert_eq!(Some(plan.source_item),item.as_deref());assert_eq!(plan.source_layer.material,material);
+    assert_eq!(bound.document.composition().layers.len(),applied.document.composition().layers.len()+1);assert_eq!(bound.document.assets.iter().filter(|a|a.kind=="mesh").count(),applied.document.assets.iter().filter(|a|a.kind=="mesh").count());
+    assert_eq!(Document::parse(&bound.document.serialize().unwrap()).unwrap(),bound.document);
+    s.history(false);assert_eq!(s.session.snapshot().document,applied.document);s.history(true);assert_eq!(s.session.snapshot().document,bound.document);
+ }
+ #[test]
+ fn actual_direct_set_material_wire_to_native_instance_no_output_and_undo(){
+    let(tx,_)=mpsc::sync_channel(1);let(_,rx)=mpsc::sync_channel(1);let mut s=Studio::from_parts(tx,rx,std::env::temp_dir());
+    let(mut d,cube)=aetherflow_headless::starter::default_cube().unwrap();
+    let mut w=wf::new_workflow("material-instance-ui","Shared Material + Instance");
+    let mut n=wf::new_node(&w,"object_layer");wf::bind(&d,&mut n,&d.composition().id).unwrap();wf::bind_object_layer(&d,&mut n,Some(&cube)).unwrap();n.position=[20.,60.];let src=n.id.clone();w.nodes.push(n);
+    let mut n=wf::new_node(&w,"extrude_face");n.position=[240.,60.];let edit=n.id.clone();w.nodes.push(n);
+    let mut n=wf::new_node(&w,"material");n.position=[240.,320.];n.material.as_mut().unwrap().color=[0.8,0.2,0.1];let mat=n.id.clone();w.nodes.push(n);
+    let mut n=wf::new_node(&w,"set_material");n.position=[460.,60.];let set=n.id.clone();w.nodes.push(n);
+    
+    let mut n=wf::new_node(&w,"instance_source");n.position=[680.,340.];let instance=n.id.clone();w.nodes.push(n);
+    for(to,i,from,port)in[(&edit,0,&src,"Geometry"),(&set,0,&edit,"Geometry"),(&set,1,&mat,"Material")]{wf::connect_in_document(&d,&mut w,to,i,Some(wf::Link{node:from.clone(),port:port.into()})).unwrap();}
+    wf::store(&mut d,&wf::Book{version:1,workflows:vec![w.clone()]}).unwrap();s.replace_project(d);
+    s.authoring.nodes.workflows.active=w.id.clone();s.authoring.nodes.workflows.context=w.id.clone();s.authoring.nodes.workflows.legacy=false;s.authoring.nodes.workflows.session=s.session.session_id();
+    let ctx=egui::Context::default();let rect=Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1660.,1000.));
+    let run=|s:&mut Studio,events|ctx.run_ui(egui::RawInput{screen_rect:Some(rect),events,focused:true,..Default::default()},|root|{egui::CentralPanel::default().show(root,|ui|s.node_editor(ui));});
+    let event=|p,pressed|egui::Event::PointerButton{pos:p,button:egui::PointerButton::Primary,pressed,modifiers:Default::default()};
+    let drag=|s:&mut Studio,a:egui::Pos2,b:egui::Pos2|{run(s,vec![egui::Event::PointerMoved(a)]);run(s,vec![egui::Event::PointerMoved(a),event(a,true)]);run(s,vec![egui::Event::PointerMoved(b)]);run(s,vec![event(b,false)]);run(s,vec![]);};
+    let port=|id:&str,ty:&str,left:bool|ctx.data(|d|d.get_temp::<egui::Pos2>(egui::Id::new(("workflow-port-test",id,ty,left)))).unwrap();
+    run(&mut s,vec![]);run(&mut s,vec![]);
+    let raw=s.session.snapshot();let source=raw.document.composition().layers.iter().find(|l|l.id==cube).unwrap().clone();
+    drag(&mut s,port(&set,"Geometry",false),port(&instance,"Geometry",true));let bound=s.session.snapshot();assert_eq!(bound.revision,raw.revision+1,"{}",s.status);
+    let b=wf::read(&bound.document).unwrap();assert!(!b.workflows[0].nodes.iter().any(|n|n.kind=="geometry_output"));
+    let id=b.workflows[0].nodes.iter().find(|n|n.id==instance).unwrap().object_layer.clone().unwrap();
+    let plan=aetherflow_headless::mograph3d::plan(&bound.document,&id,Time::new(0,1).unwrap(),aetherflow_headless::parenting3d::IDENTITY).unwrap();
+    assert_eq!(plan.source_layer,&source);assert!(aetherflow_headless::geometry_material::instance_material_ids(&bound.document,&id).unwrap().0.is_some());
+    assert_eq!(bound.document.composition().layers.len(),raw.document.composition().layers.len()+1);
+    assert_eq!(Document::parse(&bound.document.serialize().unwrap()).unwrap(),bound.document);
+    s.history(false);assert_eq!(s.session.snapshot().document,raw.document);s.history(true);assert_eq!(s.session.snapshot().document,bound.document);
+ }
+}
+#[cfg(test)]
+mod native_mesh_chip_pointer_tests{
+ use super::*;
+ #[test]
+ fn actual_fracture_library_insert_after_smooth_native_same_layer_and_undo(){
+    let(tx,_)=mpsc::sync_channel(1);let(_,rx)=mpsc::sync_channel(1);let mut s=Studio::from_parts(tx,rx,std::env::temp_dir());
+    let(mut d,cube)=aetherflow_headless::starter::default_cube().unwrap();let mut w=wf::new_workflow("mesh-chip-pointer","Native ordered Chip");
+    let mut n=wf::new_node(&w,"object_layer");wf::bind(&d,&mut n,&d.composition().id).unwrap();wf::bind_object_layer(&d,&mut n,Some(&cube)).unwrap();n.position=[15.,75.];let source=n.id.clone();w.nodes.push(n);
+    let mut n=wf::new_node(&w,"extrude_face");n.position=[210.,75.];let ext=n.id.clone();w.nodes.push(n);
+    let mut n=wf::new_node(&w,"smooth_subdivision");n.position=[405.,75.];n.modeling=Some(aetherflow_headless::modeling_nodes::Settings::SmoothSubdivision{levels:2,smoothing:1.,crease:0.});let sm=n.id.clone();w.nodes.push(n);
+    let mut n=wf::new_node(&w,"geometry_output");n.position=[680.,75.];let out=n.id.clone();w.nodes.push(n);
+    for(to,from)in[(&ext,&source),(&sm,&ext),(&out,&sm)]{wf::connect_in_document(&d,&mut w,to,0,Some(wf::Link{node:from.clone(),port:"Geometry".into()})).unwrap();}
+    wf::store(&mut d,&wf::Book{version:1,workflows:vec![w.clone()]}).unwrap();d=aetherflow_headless::modeling_nodes::apply_object_layer_geometry(&d,&w.id,&out).unwrap();s.replace_project(d);
+    s.authoring.nodes.workflows.active=w.id.clone();s.authoring.nodes.workflows.context=w.id.clone();s.authoring.nodes.workflows.legacy=false;s.authoring.nodes.workflows.session=s.session.session_id();
+    let ctx=egui::Context::default();let rect=Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1660.,1000.));
+    let run=|s:&mut Studio,events|ctx.run_ui(egui::RawInput{screen_rect:Some(rect),events,focused:true,..Default::default()},|root|{egui::CentralPanel::default().show(root,|ui|s.node_editor(ui));});
+    let event=|p,pressed|egui::Event::PointerButton{pos:p,button:egui::PointerButton::Primary,pressed,modifiers:Default::default()};
+    let drag=|s:&mut Studio,a:egui::Pos2,b:egui::Pos2|{run(s,vec![egui::Event::PointerMoved(a)]);run(s,vec![egui::Event::PointerMoved(a),event(a,true)]);run(s,vec![egui::Event::PointerMoved(b)]);run(s,vec![event(b,false)]);run(s,vec![]);};
+    let port=|id:&str,ty:&str,left:bool|ctx.data(|d|d.get_temp::<egui::Pos2>(egui::Id::new(("workflow-port-test",id,ty,left)))).unwrap();
+    s.authoring.nodes.workflows.search="Fracture".into();run(&mut s,vec![]);run(&mut s,vec![]);
+    let hit=ctx.data(|d|d.get_temp::<(Rect,Rect)>(egui::Id::new(("workflow-library-entry-hit-test","fracture_chip")))).unwrap().0.center();
+    let canvas=s.authoring.nodes.workflows.canvas_drop.unwrap().0;drag(&mut s,hit,canvas.min+egui::vec2(550.,330.));
+    let b=wf::read(s.session.document()).unwrap();let chip=b.workflows[0].nodes.iter().find(|n|n.kind=="fracture_chip").unwrap().id.clone();
+    s.authoring.nodes.workflows.search.clear();run(&mut s,vec![]);
+    drag(&mut s,port(&sm,"Geometry",false),port(&chip,"Geometry",true));let previous=s.session.snapshot();
+    let asset=previous.document.composition().layers.iter().find(|l|l.id==cube).unwrap().source.clone().unwrap();
+    let mesh=|doc:&Document|aetherflow_headless::primitives::source_geometry_at(doc,doc.assets.iter().find(|a|a.id==asset).unwrap(),Time::new(0,1).unwrap()).unwrap();
+    let old=mesh(&previous.document);drag(&mut s,port(&chip,"Geometry",false),port(&out,"Geometry",true));
+    let changed=s.session.snapshot();assert_eq!(changed.revision,previous.revision+1,"actual wire must apply native modifier, {}",s.status);
+    assert_eq!(changed.document.composition().layers.iter().find(|l|l.id==cube).unwrap().source.as_deref(),Some(asset.as_str()));assert_ne!(mesh(&changed.document),old);
+    assert_eq!(Document::parse(&changed.document.serialize().unwrap()).unwrap(),changed.document);
+    s.history(false);assert_eq!(s.session.snapshot().document,previous.document);s.history(true);assert_eq!(s.session.snapshot().document,changed.document);
+ }
+ #[test]
+ fn actual_r67_post_chip_bevel_wire_same_layer_and_undo(){
+    use aetherflow_headless::{quad_model::{Face,CapTransform},modeling_nodes::Settings,stone_modifiers::Step};
+    let(tx,_)=mpsc::sync_channel(1);let(_,rx)=mpsc::sync_channel(1);let mut s=Studio::from_parts(tx,rx,std::env::temp_dir());
+    let(mut d,cube)=aetherflow_headless::starter::default_cube().unwrap();let mut w=wf::new_workflow("post-chip-pointer","Native post Chip Edge Bevel");
+    let mut n=wf::new_node(&w,"object_layer");wf::bind(&d,&mut n,&d.composition().id).unwrap();wf::bind_object_layer(&d,&mut n,Some(&cube)).unwrap();n.position=[15.,75.];let source=n.id.clone();w.nodes.push(n);
+    let mut n=wf::new_node(&w,"extrude_face");n.position=[210.,75.];let ext=n.id.clone();n.modeling=Some(Settings::ExtrudeCaps{amount:48.,faces:Some(vec![Face::Top,Face::Left]),caps:vec![CapTransform{face:Face::Top,distance:96.73854064941406,scale:0.7090341001749039,roll:0.},CapTransform::identity(Face::Left,113.74275207519531)]});w.nodes.push(n);
+    let mut n=wf::new_node(&w,"fracture_chip");n.position=[405.,75.];let chip=n.id.clone();n.modeling=Some(Settings::StoneModifier{step:Step::FractureChip{id:chip.clone(),seed:22,count:1,depth:12.,scale:1.,irregularity:0.6,front_only:true,focus:None,bypass:false}});w.nodes.push(n);
+    let mut n=wf::new_node(&w,"edge_bevel");n.position=[595.,330.];let bevel=n.id.clone();n.modeling=Some(Settings::StoneModifier{step:Step::EdgeBevel{id:bevel.clone(),width:1.5,segments:4,profile:None,bypass:false}});w.nodes.push(n);
+    let mut n=wf::new_node(&w,"geometry_output");n.position=[820.,75.];let out=n.id.clone();w.nodes.push(n);
+    for(to,from)in[(&ext,&source),(&chip,&ext),(&out,&chip)]{wf::connect_in_document(&d,&mut w,to,0,Some(wf::Link{node:from.clone(),port:"Geometry".into()})).unwrap();}
+    wf::store(&mut d,&wf::Book{version:1,workflows:vec![w.clone()]}).unwrap();d=aetherflow_headless::modeling_nodes::apply_object_layer_geometry(&d,&w.id,&out).unwrap();s.replace_project(d);
+    s.authoring.nodes.workflows.active=w.id.clone();s.authoring.nodes.workflows.context=w.id.clone();s.authoring.nodes.workflows.legacy=false;s.authoring.nodes.workflows.session=s.session.session_id();
+    let ctx=egui::Context::default();let rect=Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1850.,1050.));
+    let run=|s:&mut Studio,events|ctx.run_ui(egui::RawInput{screen_rect:Some(rect),events,focused:true,..Default::default()},|root|{egui::CentralPanel::default().show(root,|ui|s.node_editor(ui));});
+    let event=|p,pressed|egui::Event::PointerButton{pos:p,button:egui::PointerButton::Primary,pressed,modifiers:Default::default()};
+    let drag=|s:&mut Studio,a:egui::Pos2,b:egui::Pos2|{run(s,vec![egui::Event::PointerMoved(a)]);run(s,vec![egui::Event::PointerMoved(a),event(a,true)]);run(s,vec![egui::Event::PointerMoved(a+(b-a)*0.5)]);run(s,vec![egui::Event::PointerMoved(b)]);run(s,vec![event(b,false)]);run(s,vec![]);};
+    let port=|id:&str,ty:&str,left:bool|ctx.data(|d|d.get_temp::<egui::Pos2>(egui::Id::new(("workflow-port-test",id,ty,left)))).unwrap();
+    run(&mut s,vec![]);run(&mut s,vec![]);drag(&mut s,port(&chip,"Geometry",false),port(&bevel,"Geometry",true));let previous=s.session.snapshot();
+    let asset=previous.document.composition().layers.iter().find(|l|l.id==cube).unwrap().source.clone().unwrap();
+    let mesh=|doc:&Document|aetherflow_headless::primitives::source_geometry_at(doc,doc.assets.iter().find(|a|a.id==asset).unwrap(),Time::new(0,1).unwrap()).unwrap();
+    let old=mesh(&previous.document);drag(&mut s,port(&bevel,"Geometry",false),port(&out,"Geometry",true));
+    let changed=s.session.snapshot();assert_eq!(changed.revision,previous.revision+1,"native Edge Bevel wire must apply, {}",s.status);
+    assert_eq!(changed.document.composition().layers.iter().find(|l|l.id==cube).unwrap().source.as_deref(),Some(asset.as_str()));assert_ne!(mesh(&changed.document),old);
+    assert!(changed.document.required_features.iter().any(|f|f==aetherflow_headless::mesh_modifiers::BEVEL_FEATURE));
+    assert_eq!(Document::parse(&changed.document.serialize().unwrap()).unwrap(),changed.document);
+    s.history(false);assert_eq!(s.session.snapshot().document,previous.document);s.history(true);assert_eq!(s.session.snapshot().document,changed.document);
+ }
+
+}
+
+#[cfg(test)]
+mod native_motion_math_editor_tests{
+    use super::*;
+    #[test]
+    fn actual_motion_math_inspector_operator_and_vector_output_pointer(){
+        use aetherflow_headless::motion_math::{Dimension,Operator,Settings,Value};
+        let mut w=wf::new_workflow("motion-math-ui","Motion Math UI");let n=wf::new_node(&w,"motion_math");let id=n.id.clone();let mut motion=n.motion.clone().unwrap();w.nodes.push(n);
+        let ctx=egui::Context::default();ctx.all_styles_mut(|style|style.animation_time=0.);let screen=egui::Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(650.,700.));
+        let draw=|m:&mut aetherflow_headless::animation_nodes::Motion,events|ctx.run_ui(egui::RawInput{screen_rect:Some(screen),events,focused:true,..Default::default()},|root|{egui::CentralPanel::default().show(root,|ui|motion_math_node_editor(ui,m,&w,&id,0.5));});
+        let click=|m:&mut aetherflow_headless::animation_nodes::Motion,p:egui::Pos2|{
+            let button=|pressed|egui::Event::PointerButton{pos:p,button:egui::PointerButton::Primary,pressed,modifiers:Default::default()};
+            draw(m,vec![egui::Event::PointerMoved(p),button(true)]);draw(m,vec![button(false)]);
+        };
+        draw(&mut motion,vec![]);
+        let p=ctx.data(|d|d.get_temp::<egui::Rect>(egui::Id::new("motion-math-combo-test"))).unwrap().center();click(&mut motion,p);draw(&mut motion,vec![]);
+        let p=ctx.data(|d|d.get_temp::<egui::Rect>(egui::Id::new(("motion-math-op-test",Operator::Divide as u8)))).unwrap().center();click(&mut motion,p);
+        assert!(matches!(motion.math_settings,Some(Settings::Math{operator:Operator::Divide,..})));
+        draw(&mut motion,vec![]);let p=ctx.data(|d|d.get_temp::<egui::Rect>(egui::Id::new(("motion-math-type-test",Dimension::Vector as u8)))).unwrap().center();click(&mut motion,p);
+        assert!(matches!(motion.math_settings,Some(Settings::Math{operator:Operator::Divide,output:Dimension::Vector,a:Value::Vector(_),..})));
+        let n=&mut w.nodes[0];n.motion=Some(motion);
+        assert_eq!(wf::outputs(n),vec!["Motion Vector","Motion X","Motion Y","Motion Z"]);
+        let d=aetherflow_headless::editor::blank();let mut d=d;wf::store(&mut d,&wf::Book{version:1,workflows:vec![w]}).unwrap();d.validate().unwrap();
+    }
+}
+
+#[cfg(test)]
+mod native_render3d_live_pointer_tests{
+ use super::*;
+ #[test]
+ fn actual_render3d_library_geometry_instances_blur_live_layer_pointer_undo(){
+  for instance in [false,true]{
+   let(tx,_)=mpsc::sync_channel(1);let(_,rx)=mpsc::sync_channel(1);let mut s=Studio::from_parts(tx,rx,std::env::temp_dir());
+   let(mut d,cube)=aetherflow_headless::starter::default_cube().unwrap();let mut w=wf::new_workflow("render3d-live-ui","Native Render3D to Image");
+   let c=d.composition();w.width=c.width;w.height=c.height;w.fps=c.fps.num as u32;w.frames=(c.duration.seconds()*c.fps.seconds()).round()as u32;
+   let mut n=wf::new_node(&w,"object_layer");wf::bind(&d,&mut n,&d.composition().id).unwrap();wf::bind_object_layer(&d,&mut n,Some(&cube)).unwrap();n.position=[25.,60.];let src=n.id.clone();w.nodes.push(n);
+   let source=if instance{let mut n=wf::new_node(&w,"instance_source");n.position=[25.,310.];let id=n.id.clone();w.nodes.push(n);wf::connect_in_document(&d,&mut w,&id,0,Some(wf::Link{node:src.clone(),port:"Geometry".into()})).unwrap();id}else{src};
+   let mut n=wf::new_node(&w,"effect:blur");n.position=[530.,200.];let blur=n.id.clone();w.nodes.push(n);
+   let mut n=wf::new_node(&w,"image_output");n.position=[770.,200.];let viewer=n.id.clone();w.nodes.push(n);
+   wf::store(&mut d,&wf::Book{version:1,workflows:vec![w.clone()]}).unwrap();s.replace_project(d);s.show_splash=false;
+   s.authoring.nodes.workflows.active=w.id.clone();s.authoring.nodes.workflows.context=w.id.clone();s.authoring.nodes.workflows.legacy=false;s.authoring.nodes.workflows.session=s.session.session_id();
+   let ctx=egui::Context::default();ctx.all_styles_mut(|style|style.animation_time=0.);
+   let rect=Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1800.,1000.));let draw=|s:&mut Studio,events|{let _=ctx.run_ui(egui::RawInput{screen_rect:Some(rect),events,focused:true,..Default::default()},|root|{egui::CentralPanel::default().show(root,|ui|s.node_editor(ui));});};
+   let button=|pos,pressed|egui::Event::PointerButton{pos,button:egui::PointerButton::Primary,pressed,modifiers:Default::default()};
+   let drag=|s:&mut Studio,a:egui::Pos2,b:egui::Pos2|{draw(s,vec![egui::Event::PointerMoved(a)]);draw(s,vec![egui::Event::PointerMoved(a),button(a,true)]);draw(s,vec![egui::Event::PointerMoved(b)]);draw(s,vec![button(b,false)]);draw(s,vec![]);};
+   let click=|s:&mut Studio,p|{draw(s,vec![egui::Event::PointerMoved(p),button(p,true)]);draw(s,vec![button(p,false)]);draw(s,vec![]);};
+   s.authoring.nodes.workflows.search="Render 3D to Image".into();draw(&mut s,vec![]);draw(&mut s,vec![]);
+   let card=ctx.data(|d|d.get_temp::<(Rect,Rect)>(egui::Id::new(("workflow-library-entry-hit-test","render_3d_image")))).unwrap();
+   assert!(card.1.is_positive());assert_eq!(ctx.data(|d|d.get_temp::<bool>(egui::Id::new(("combined-library-enabled","render_3d_image")))),Some(true));
+   let canvas=s.authoring.nodes.workflows.canvas_drop.unwrap().0;let before=s.session.revision();drag(&mut s,card.1.center(),canvas.min+egui::vec2(310.,200.));assert_eq!(s.session.revision(),before+1);
+   let book=wf::read(s.session.document()).unwrap();let render=book.workflows[0].nodes.iter().find(|n|n.kind=="render_3d_image").unwrap().id.clone();s.authoring.nodes.workflows.search.clear();draw(&mut s,vec![]);
+   let port=|id:&str,ty:&str,left:bool|ctx.data(|d|d.get_temp::<egui::Pos2>(egui::Id::new(("workflow-port-test",id,ty,left)))).unwrap();
+   drag(&mut s,port(&source,if instance{"Instances"}else{"Geometry"},false),port(&render,"Geometry or Instances",true));
+   drag(&mut s,port(&render,"Image",false),port(&blur,"Image",true));drag(&mut s,port(&blur,"Image",false),port(&viewer,"Image",true));
+   let book=wf::read(s.session.document()).unwrap();assert_eq!(book.workflows[0].nodes.iter().find(|n|n.id==viewer).unwrap().inputs[0].as_ref().unwrap().node,blur);
+   s.authoring.nodes.workflows.selected=Some(viewer.clone());draw(&mut s,vec![]);draw(&mut s,vec![]);
+   let id="live-render3d-create-pointer";let p=ctx.data(|d|d.get_temp::<Rect>(egui::Id::new(id))).unwrap().center();let before=s.session.snapshot();click(&mut s,p);
+   let authored=s.session.snapshot();assert_eq!(authored.revision,before.revision+1,"{}",s.status);assert_eq!(authored.document.compositions.len(),before.document.compositions.len());
+   let binding=aetherflow_headless::render_3d_image::live_owner(&authored.document,&w.id,&viewer).unwrap();assert_eq!(authored.document.composition().layers.len(),before.document.composition().layers.len()+1);assert!(!authored.document.composition().layers.iter().find(|l|l.id==binding.source).unwrap().visible);
+   assert_eq!(Document::parse(&authored.document.serialize().unwrap()).unwrap(),authored.document);
+   s.history(false);assert_eq!(s.session.document(),&before.document);s.history(true);assert_eq!(s.session.document(),&authored.document);
+   s.authoring.nodes.workflows.selected=Some(viewer.clone());draw(&mut s,vec![]);draw(&mut s,vec![]);
+   let p=ctx.data(|d|d.get_temp::<Rect>(egui::Id::new("live-render3d-detach-pointer"))).unwrap().center();click(&mut s,p);assert_eq!(s.session.document(),&before.document);
+  }
+ }
+}
+
+#[cfg(test)]
+mod compact_bevel_inspector_tests{
+ use super::*;
+ #[test]
+ fn edge_bevel_and_curve_profile_show_compact_controls_and_real_wire_errors(){
+    use aetherflow_headless::{curve_profile_workflow::Spec,modeling_nodes::Settings,stone_modifiers::Step};
+    let(tx,_)=mpsc::sync_channel(1);let(_,rx)=mpsc::sync_channel(1);let mut s=Studio::from_parts(tx,rx,std::env::temp_dir());
+    let mut d=editor::blank();let mut w=wf::new_workflow("compact-bevel-inspector","Compact Bevel Inspector");
+    let mut p=wf::new_node(&w,"primitive_source");p.position=[35.,75.];let source=p.id.clone();w.nodes.push(p);
+    let mut profile=wf::new_node(&w,"curve_profile_2d");profile.position=[35.,330.];let mut spec=Spec::default();spec.closed=false;profile.curve_profile=Some(spec);
+    let pid=profile.id.clone();w.nodes.push(profile);
+    let mut bevel=wf::new_node(&w,"edge_bevel");bevel.position=[360.,75.];let bid=bevel.id.clone();bevel.modeling=Some(Settings::StoneModifier{step:Step::EdgeBevel{id:"bevel".into(),width:24.,segments:4,profile:None,bypass:false}});w.nodes.push(bevel);
+    wf::connect_in_document(&d,&mut w,&bid,0,Some(wf::Link{node:source,port:"Geometry".into()})).unwrap();
+    wf::store(&mut d,&wf::Book{version:1,workflows:vec![w.clone()]}).unwrap();s.replace_project(d);
+    s.authoring.nodes.workflows.session=s.session.session_id();s.authoring.nodes.workflows.active=w.id.clone();s.authoring.nodes.workflows.context=w.id.clone();s.authoring.nodes.workflows.selected=Some(bid.clone());
+    let ctx=egui::Context::default();ctx.all_styles_mut(|style|style.animation_time=0.);
+    let draw=|s:&mut Studio,events|ctx.run_ui(egui::RawInput{screen_rect:Some(Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1850.,1050.))),events,focused:true,..Default::default()},|ui|s.node_editor(ui));
+    let button=|pos,pressed|egui::Event::PointerButton{pos,pressed,button:egui::PointerButton::Primary,modifiers:Default::default()};
+    fn hits(shape:&egui::Shape,labels:&mut Vec<(String,egui::Pos2)>){match shape{
+        egui::Shape::Text(t) if t.pos.x>1300.=>labels.push((t.galley.text().to_string(),t.pos+t.galley.size()*0.5)),
+        egui::Shape::Vec(v)=>for x in v{hits(x,labels)},_=>{}
+    }}
+    let labels=|s:&mut Studio|{let out=draw(s,vec![]);let mut labels=vec![];for x in &out.shapes{hits(&x.shape,&mut labels);}labels};
+    let click=|s:&mut Studio,label:&str|{let p=labels(s).into_iter().find(|(t,_)|t==label).unwrap_or_else(||panic!("missing actual {label}")).1;draw(s,vec![egui::Event::PointerMoved(p),button(p,true)]);draw(s,vec![button(p,false)]);draw(s,vec![]);};
+    let drag=|s:&mut Studio|{let port=|id:&str,ty:&str,left:bool|ctx.data(|d|d.get_temp::<egui::Pos2>(egui::Id::new(("workflow-port-test",id,ty,left)))).unwrap();let a=port(&pid,"Profile",false);let b=port(&bid,"Bevel Profile",true);draw(s,vec![egui::Event::PointerMoved(a),button(a,true)]);draw(s,vec![egui::Event::PointerMoved(a+(b-a)*0.5)]);draw(s,vec![egui::Event::PointerMoved(b)]);draw(s,vec![button(b,false)]);draw(s,vec![]);};
+    draw(&mut s,vec![]);draw(&mut s,vec![]);let before=s.session.snapshot();
+    let ls=labels(&mut s);for title in ["Amount","Resolution","Custom Profile","Options"]{assert!(ls.iter().any(|(v,_)|v==title),"missing {title}: {ls:?}");}
+    assert!(!ls.iter().any(|(t,_)|t.contains("For ordered Cube")||t.contains("Convex cuts")||t.contains("Rounded geometry")||t=="Bypass Edge Bevel"));
+    click(&mut s,"Options");assert!(labels(&mut s).iter().any(|(t,_)|t=="Bypass Edge Bevel"));assert!(s.session.current(&before));
+    click(&mut s,"Options");click(&mut s,"Custom Profile");assert_eq!(s.session.revision(),before.revision+1);
+    assert!(labels(&mut s).iter().any(|(t,_)|t=="Connect Profile"));let connect=s.session.snapshot();
+    drag(&mut s);assert_eq!(s.session.revision(),connect.revision);assert!(labels(&mut s).iter().any(|(t,_)|t.contains("Profile invalid")&&(t.contains("open monotone curve")||t.contains("as many authored cubic spans"))));
+    s.authoring.nodes.workflows.selected=Some(pid.clone());draw(&mut s,vec![]);
+    let ls=labels(&mut s);for title in ["Fit","Closed","Bevel cross-section","Add point","Delete point"]{assert!(ls.iter().any(|(v,_)|v==title),"missing Profile control {title}: {ls:?}");}
+    assert!(!ls.iter().any(|(t,_)|t.contains("Drag square anchors")||t.contains("Closed simple Profile required")));
+    click(&mut s,"Bevel cross-section");assert_eq!(s.session.revision(),connect.revision+1);
+    s.authoring.nodes.workflows.selected=Some(bid.clone());draw(&mut s,vec![]);draw(&mut s,vec![]);drag(&mut s);
+    assert!(labels(&mut s).iter().any(|(t,_)|t=="Profile connected"));assert_eq!(s.session.revision(),connect.revision+2);
+    s.history(false);assert!(wf::read(s.session.document()).unwrap().workflows[0].nodes.iter().find(|n|n.id==bid).unwrap().inputs[1].is_none());
+ }
+}
+
+#[cfg(test)]
+mod mixed_material_catalog_tests{
+    use super::*;
+    fn recovered()->Option<Document>{
+        let file=std::env::var_os("AF_MIXED_MATERIAL_RECOVERY")?;
+        let d=aetherflow_headless::storage::open(std::path::Path::new(&file)).unwrap();
+        assert!(node_output_preview::material_provider(&d,"workflow-1"));
+        Some(d)
+    }
+    fn pure_shader(d:&mut Document)->String{
+        use aetherflow_headless::text3d::materials;
+        let mut w=wf::new_workflow("shader-only-test","Genuine shader-only");
+        let n=wf::new_node(&w,"material");let mat=n.id.clone();let surface=n.material.clone().unwrap();w.nodes.push(n);
+        let mut book=wf::read(d).unwrap();book.workflows.push(w.clone());wf::store(d,&book).unwrap();
+        *d=materials::set(d,"shader-only-test-material",Some(materials::Material{name:"Shader-only test".into(),surface,graph:Some(materials::GraphSource{workflow:w.id.clone(),node:mat})})).unwrap();
+        w.id
+    }
+    #[test]
+    fn actual_mixed_material_catalog_drag_generation_switch_and_reopen(){
+        let Some(mut d)=recovered() else {return;}; let pure=pure_shader(&mut d);
+        let b=wf::read(&d).unwrap();let mixed=b.workflows.iter().find(|w|w.id=="workflow-1").unwrap();
+        assert!(mixed.nodes.iter().any(|n|n.kind=="set_material")&&mixed.nodes.iter().any(|n|n.mode=="nativeInstance"));
+        assert!(!shader_only_material_workflow(&d,mixed));
+        let purew=b.workflows.iter().find(|w|w.id==pure).unwrap();assert!(shader_only_material_workflow(&d,purew));
+        let entries=|doc:&Document,w:&wf::Workflow|combined_library_catalog(doc,LibraryRoute::Workflow(w),"","");
+        let assert_mixed=|doc:&Document,w:&wf::Workflow|{
+            let e=entries(doc,w);for kind in ["image_generate","video_generate","hdri_generate","primitive_source","extrude_face","smooth_subdivision","instance_source","animation_sine","motion_math","composite","text_input","material","texture_maps","project_source","geometry_output","agent","caption_style","sequence"]{assert!(e.iter().any(|n|n.kind==kind&&n.available),"{kind} unavailable in mixed");}
+        };
+        assert_mixed(&d,mixed);
+        let e=entries(&d,purew);
+        for k in ["image_generate","primitive_source","instance_source","animation_sine","geometry_output"]{assert!(e.iter().any(|n|n.kind==k&&!n.available),"{k} wrongly enabled in pure shader");}
+        for k in ["material","texture_maps","project_source","composite","text_input"]{assert!(e.iter().any(|n|n.kind==k&&n.available),"{k} wrongly disabled in pure shader");}
+        let(tx,_)=mpsc::sync_channel(1);let(_,rx)=mpsc::sync_channel(1);let mut s=Studio::from_parts(tx,rx,std::env::temp_dir());s.session=Session::new(d.clone()).unwrap();s.show_splash=false;
+        s.authoring.nodes.workflows.active=mixed.id.clone();s.authoring.nodes.workflows.context=mixed.id.clone();s.authoring.nodes.workflows.legacy=false;s.authoring.nodes.workflows.session=s.session.session_id();
+        let ctx=egui::Context::default();ctx.all_styles_mut(|style|style.animation_time=0.);
+        let rect=Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1660.,1000.));
+        let draw=|s:&mut Studio,events|{let _=ctx.run_ui(egui::RawInput{screen_rect:Some(rect),events,focused:true,..Default::default()},|root|{egui::CentralPanel::default().show(root,|ui|s.node_editor(ui));});};
+        let button=|pos,pressed|egui::Event::PointerButton{pos,button:egui::PointerButton::Primary,pressed,modifiers:Default::default()};
+        let click=|s:&mut Studio,p|{draw(s,vec![egui::Event::PointerMoved(p),button(p,true)]);draw(s,vec![button(p,false)]);draw(s,vec![]);};
+        let switch=|s:&mut Studio,id:&str|{let p=ctx.data(|d|d.get_temp::<Rect>(egui::Id::new("active-workflow-selector-test-button"))).unwrap().center();click(s,p);let rows=ctx.data(|d|d.get_temp::<Vec<(String,Rect)>>(egui::Id::new("active-workflow-selector-test-rows"))).unwrap();let row=rows.iter().find(|(i,_)|i==id).unwrap().1.center();click(s,row);};
+        s.authoring.nodes.workflows.search="Image Generator".into();draw(&mut s,vec![]);draw(&mut s,vec![]);
+        let snapshot=s.session.snapshot();
+        switch(&mut s,&pure);draw(&mut s,vec![]);assert_eq!(s.authoring.nodes.workflows.active,pure);
+        s.authoring.nodes.workflows.search="Image Generator".into();draw(&mut s,vec![]);
+        assert_eq!(ctx.data(|d|d.get_temp::<bool>(egui::Id::new(("combined-library-enabled","image_generate")))),Some(false));
+        switch(&mut s,"workflow-1");draw(&mut s,vec![]);assert_eq!(s.authoring.nodes.workflows.active,"workflow-1");
+        assert!(s.session.current(&snapshot),"switching should never edit project");
+        s.authoring.nodes.workflows.search="Image Generator".into();draw(&mut s,vec![]);draw(&mut s,vec![]);
+        assert_eq!(ctx.data(|d|d.get_temp::<bool>(egui::Id::new(("combined-library-enabled","image_generate")))),Some(true));
+        let hit=ctx.data(|d|d.get_temp::<(Rect,Rect)>(egui::Id::new(("workflow-library-entry-hit-test","image_generate")))).unwrap();assert!(hit.1.is_positive());
+        let from=hit.1.center();let canvas=s.authoring.nodes.workflows.canvas_drop.unwrap().0;let to=canvas.min+egui::vec2(275.,125.);
+        draw(&mut s,vec![egui::Event::PointerMoved(from)]);draw(&mut s,vec![egui::Event::PointerMoved(from),button(from,true)]);draw(&mut s,vec![egui::Event::PointerMoved(to)]);draw(&mut s,vec![button(to,false)]);draw(&mut s,vec![]);
+        let after=s.session.snapshot();assert_eq!(after.revision,snapshot.revision+1);let book=wf::read(&after.document).unwrap();let mixed=book.workflows.iter().find(|w|w.id=="workflow-1").unwrap();
+        assert_eq!(mixed.nodes.iter().filter(|n|n.kind=="image_generate").count(),1);assert!(node_output_preview::material_provider(&after.document,"workflow-1"));assert_mixed(&after.document,mixed);
+        assert_eq!(after.document.composition().layer_order,snapshot.document.composition().layer_order);
+        let parsed=Document::parse(&after.document.serialize().unwrap()).unwrap();assert_eq!(parsed,after.document);assert_mixed(&parsed,&wf::read(&parsed).unwrap().workflows.iter().find(|w|w.id=="workflow-1").unwrap());
+        s.history(false);assert_eq!(s.session.document(),&snapshot.document);
+        println!("Actual recovered mixed Material workflow, all native catalog domains, pure shader switch and physical Image Generator drag/one Undo/reopen PASS");
+    }
+}
+
+#[cfg(test)]
+mod native_full_material_inspector_tests{
+ use super::*;
+ #[test]
+ fn actual_recovered_triplanar_local_cavity_checkbox_pointer_with_sss(){
+  use aetherflow_headless as af;
+  let path=std::env::var_os("AF_R70_SCATTER_RECOVERY").expect("actual copied R69 recovery");
+  let mut d=af::storage::open(std::path::Path::new(&path)).unwrap();let mut w=wf::read(&d).unwrap().workflows.remove(0);let mat=w.nodes.iter().find(|n|n.kind=="material").unwrap().id.clone();let owner=w.nodes.iter().find(|n|n.mode=="nativeInstance").unwrap().object_layer.clone().unwrap();
+  w.nodes.iter_mut().find(|n|n.id==mat).unwrap().material.as_mut().unwrap().subsurface=0.8;wf::store(&mut d,&wf::Book{version:1,workflows:vec![w.clone()]}).unwrap();
+  let(tx,_)=mpsc::sync_channel(1);let(_,rx)=mpsc::sync_channel(1);let mut s=Studio::from_parts(tx,rx,std::env::temp_dir());s.replace_project(d);s.authoring.nodes.workflows.active=w.id.clone();s.authoring.nodes.workflows.context=w.id.clone();s.authoring.nodes.workflows.selected=Some(mat.clone());s.authoring.nodes.workflows.session=s.session.session_id();s.ux.prefs.node_inspector_width=460.;
+  let ctx=egui::Context::default();ctx.all_styles_mut(|style|style.animation_time=0.);
+  let draw=|s:&mut Studio,events:Vec<egui::Event>|{let _=ctx.run_ui(egui::RawInput{screen_rect:Some(Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1900.,1500.))),events,focused:true,..Default::default()},|ui|s.node_editor(ui));};
+  let button=|pos,pressed|egui::Event::PointerButton{pos,button:egui::PointerButton::Primary,pressed,modifiers:Default::default()};
+  let click=|s:&mut Studio|{draw(s,vec![]);draw(s,vec![]);let p=ctx.data(|d|d.get_temp::<Rect>(egui::Id::new("workflow-local-cavity-check-test"))).unwrap().center();draw(s,vec![egui::Event::PointerMoved(p),button(p,true)]);draw(s,vec![button(p,false)]);draw(s,vec![]);};
+  let before=s.session.snapshot();click(&mut s);let enabled=s.session.snapshot();let id=af::geometry_material::instance_material_ids(&enabled.document,&owner).unwrap().0.unwrap();let m=af::text3d::materials::get(&enabled.document,&id).unwrap().resolved(&enabled.document).unwrap();
+  assert_eq!(m.maps.cavity_strength,Some(1.),"actual pointer Local Cavity: {}",s.status);assert_eq!(m.subsurface,0.8);assert!(m.mapping.triplanar());assert_eq!(enabled.revision,before.revision+1);assert_eq!(enabled.document.composition().layers,before.document.composition().layers);assert_eq!(Document::parse(&enabled.document.serialize().unwrap()).unwrap(),enabled.document);
+  click(&mut s);let disabled=s.session.snapshot();assert_eq!(af::text3d::materials::get(&disabled.document,&id).unwrap().resolved(&disabled.document).unwrap().maps.cavity_strength,None);
+  s.history(false);assert_eq!(s.session.document(),&enabled.document);s.history(false);assert_eq!(s.session.document(),&before.document);
+ }
+
+ #[test]
+ fn actual_recovered_mapped_processed_instance_subsurface_pointer_with_occlusion(){
+  use aetherflow_headless as af;
+  let path=std::env::var_os("AF_R70_SCATTER_RECOVERY").expect("actual copied R69 recovery");
+  let d=af::storage::open(std::path::Path::new(&path)).unwrap();let w=wf::read(&d).unwrap().workflows.remove(0);let mat=w.nodes.iter().find(|n|n.kind=="material").unwrap().id.clone();let owner=w.nodes.iter().find(|n|n.mode=="nativeInstance").unwrap().object_layer.clone().unwrap();
+  let(tx,_)=mpsc::sync_channel(1);let(_,rx)=mpsc::sync_channel(1);let mut s=Studio::from_parts(tx,rx,std::env::temp_dir());s.replace_project(d);s.authoring.nodes.workflows.active=w.id.clone();s.authoring.nodes.workflows.context=w.id.clone();s.authoring.nodes.workflows.selected=Some(mat.clone());s.authoring.nodes.workflows.session=s.session.session_id();s.ux.prefs.node_inspector_width=460.;
+  let ctx=egui::Context::default();ctx.all_styles_mut(|style|style.animation_time=0.);
+  let draw=|s:&mut Studio,events:Vec<egui::Event>|{let _=ctx.run_ui(egui::RawInput{screen_rect:Some(Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1900.,1500.))),events,focused:true,..Default::default()},|ui|s.node_editor(ui));};
+  let button=|pos,pressed|egui::Event::PointerButton{pos,button:egui::PointerButton::Primary,pressed,modifiers:Default::default()};
+  draw(&mut s,vec![]);draw(&mut s,vec![]);let before=s.session.snapshot();
+  let p=ctx.data(|d|d.get_temp::<Rect>(egui::Id::new(("shader-live-field-test","Subsurface")))).unwrap().center();let to=p+egui::vec2(35.,0.);
+  draw(&mut s,vec![egui::Event::PointerMoved(p)]);draw(&mut s,vec![button(p,true)]);draw(&mut s,vec![egui::Event::PointerMoved(to)]);draw(&mut s,vec![button(to,false)]);draw(&mut s,vec![]);let after=s.session.snapshot();
+  let id=af::geometry_material::instance_material_ids(&after.document,&owner).unwrap().0.unwrap();let m=af::text3d::materials::get(&after.document,&id).unwrap().resolved(&after.document).unwrap();assert!(m.subsurface>0.,"actual pointer SSS: {}",s.status);assert!(m.maps.occlusion.is_some()||m.maps.workflow.contains_key("Occlusion"));assert_eq!(after.revision,before.revision+1);
+  assert_eq!(after.document.composition().layers,before.document.composition().layers);assert_eq!(Document::parse(&after.document.serialize().unwrap()).unwrap(),after.document);
+  s.history(false);assert_eq!(s.session.document(),&before.document);s.history(true);assert_eq!(s.session.document(),&after.document);
+ }
+
+ #[test]
+ fn actual_node_material_subsurface_rgb_and_transmission_pointer_live_owner(){
+  use aetherflow_headless::{geometry_material as gm,lighting,text3d::materials};
+  let(mut d,cube)=aetherflow_headless::starter::default_cube().unwrap();
+  let mut w=wf::new_workflow("native-full-material-ui","Native full Material");
+  let mut n=wf::new_node(&w,"object_layer");wf::bind(&d,&mut n,&d.composition().id).unwrap();wf::bind_object_layer(&d,&mut n,Some(&cube)).unwrap();let source=n.id.clone();w.nodes.push(n);
+  let n=wf::new_node(&w,"material");let mat=n.id.clone();w.nodes.push(n);
+  let n=wf::new_node(&w,"set_material");let set=n.id.clone();w.nodes.push(n);
+  let n=wf::new_node(&w,"geometry_output");let output=n.id.clone();w.nodes.push(n);
+  for(to,i,from,port)in[(&set,0,&source,"Geometry"),(&set,1,&mat,"Material"),(&output,0,&set,"Geometry")]{wf::connect_in_document(&d,&mut w,to,i,Some(wf::Link{node:from.clone(),port:port.into()})).unwrap();}
+  wf::store(&mut d,&wf::Book{version:1,workflows:vec![w.clone()]}).unwrap();d=gm::apply_direct(&d,&w.id,&output).unwrap();
+  let material=d.composition().layers.iter().find(|l|l.id==cube).unwrap().material.clone().unwrap();let original_mesh=d.composition().layers.iter().find(|l|l.id==cube).unwrap().source.clone();
+  let(tx,_)=mpsc::sync_channel(1);let(_,rx)=mpsc::sync_channel(1);let mut s=Studio::from_parts(tx,rx,std::env::temp_dir());s.replace_project(d);
+  s.authoring.nodes.workflows.active=w.id.clone();s.authoring.nodes.workflows.context=w.id.clone();s.authoring.nodes.workflows.selected=Some(mat.clone());s.authoring.nodes.workflows.session=s.session.session_id();s.ux.prefs.node_inspector_width=460.;
+  let ctx=egui::Context::default();ctx.all_styles_mut(|style|style.animation_time=0.);
+  let draw=|s:&mut Studio,events:Vec<egui::Event>|{let _=ctx.run_ui(egui::RawInput{screen_rect:Some(Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1900.,1500.))),events,focused:true,..Default::default()},|ui|s.node_editor(ui));};
+  let button=|pos,pressed|egui::Event::PointerButton{pos,pressed,button:egui::PointerButton::Primary,modifiers:Default::default()};
+  let drag=|s:&mut Studio,field:&str,delta:f32|{draw(s,vec![]);draw(s,vec![]);let p=ctx.data(|d|d.get_temp::<Rect>(egui::Id::new(("shader-live-field-test",field)))).unwrap().center();let to=p+egui::vec2(delta,0.);draw(s,vec![egui::Event::PointerMoved(p)]);draw(s,vec![button(p,true)]);draw(s,vec![egui::Event::PointerMoved(to)]);draw(s,vec![button(to,false)]);draw(s,vec![]);};
+  draw(&mut s,vec![]);draw(&mut s,vec![]);let before=s.session.snapshot();
+  drag(&mut s,"Subsurface",32.);let after=s.session.snapshot();let scatter=lighting::surface(&after.document,&cube).unwrap();
+  assert!(scatter.subsurface>0., "actual authored Subsurface: {}",s.status);assert_eq!(after.document.composition().layers.iter().find(|l|l.id==cube).unwrap().source,original_mesh);
+  assert_eq!(materials::graph_bindings(&after.document,&w.id,&mat),vec![material.clone()]);
+  drag(&mut s,"Red path",32.);let radius=s.session.snapshot();assert_ne!(lighting::surface(&radius.document,&cube).unwrap().scatter_radius[0],scatter.scatter_radius[0]);
+  assert_eq!(Document::parse(&radius.document.serialize().unwrap()).unwrap(),radius.document);
+  s.history(false);assert_eq!(s.session.document(),&after.document);s.history(false);assert_eq!(s.session.document(),&before.document);
+  drag(&mut s,"Transmission",32.);let transmit=s.session.snapshot();assert!(lighting::surface(&transmit.document,&cube).unwrap().transmission>0.,"actual Transmission: {}",s.status);
+  drag(&mut s,"Rough entry",24.);let rough=s.session.snapshot();assert!(lighting::surface(&rough.document,&cube).unwrap().transmission_roughness>0.,"actual Rough entry: {}",s.status);
+  assert_eq!(materials::graph_bindings(&rough.document,&w.id,&mat),vec![material]);assert_eq!(Document::parse(&rough.document.serialize().unwrap()).unwrap(),rough.document);
+  s.history(false);assert_eq!(s.session.document(),&transmit.document);s.history(false);assert_eq!(s.session.document(),&before.document);
+ }
+}
+
+#[cfg(test)]
+mod native_shared_branch_rewire_pointer_tests{
+ use super::*;
+ #[test]
+ fn actual_recovered_set_material_to_unapplied_3d_output_pointer_keeps_instance_owner(){
+  use aetherflow_headless as af;
+  let path=std::env::var_os("AF_R68_SHARED_RECOVERY").expect("actual recovered native user graph");
+  let mut d=af::storage::open(std::path::Path::new(&path)).unwrap();let mut book=wf::read(&d).unwrap();let w=&mut book.workflows[0];
+  let set=w.nodes.iter().find(|n|n.kind=="set_material").unwrap().id.clone();let owner=w.nodes.iter().find(|n|af::mograph_instance_source::is_node(n)).unwrap().object_layer.clone().unwrap();
+  for(i,n)in w.nodes.iter_mut().enumerate(){n.position=if n.id==set{[280.,160.]}else{[20.+(i%3)as f32*240.,430.+(i/3)as f32*210.]};}
+  let workflow=w.id.clone();wf::store(&mut d,&book).unwrap();
+  let(tx,_)=mpsc::sync_channel(1);let(_,rx)=mpsc::sync_channel(1);let mut s=Studio::from_parts(tx,rx,std::env::temp_dir());s.replace_project(d);
+  s.authoring.nodes.workflows.active=workflow.clone();s.authoring.nodes.workflows.context=workflow.clone();s.authoring.nodes.workflows.session=s.session.session_id();s.authoring.nodes.workflows.search="3D Output".into();
+  let ctx=egui::Context::default();ctx.all_styles_mut(|style|style.animation_time=0.);
+  let draw=|s:&mut Studio,events:Vec<egui::Event>|{let _=ctx.run_ui(egui::RawInput{screen_rect:Some(Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1800.,1100.))),events,focused:true,..Default::default()},|ui|s.node_editor(ui));};
+  let button=|pos,pressed|egui::Event::PointerButton{pos,pressed,button:egui::PointerButton::Primary,modifiers:Default::default()};
+  let drag=|s:&mut Studio,a:egui::Pos2,b:egui::Pos2|{draw(s,vec![egui::Event::PointerMoved(a)]);draw(s,vec![egui::Event::PointerMoved(a),button(a,true)]);draw(s,vec![egui::Event::PointerMoved(b)]);draw(s,vec![button(b,false)]);draw(s,vec![]);};
+  draw(&mut s,vec![]);draw(&mut s,vec![]);let card=ctx.data(|d|d.get_temp::<(Rect,Rect)>(egui::Id::new(("workflow-library-entry-hit-test","geometry_output")))).unwrap();let canvas=s.authoring.nodes.workflows.canvas_drop.unwrap().0;
+  drag(&mut s,card.1.center(),canvas.min+egui::vec2(630.,160.));
+  let read=|s:&Studio|wf::read(s.session.document()).unwrap().workflows.remove(0);
+  let out=read(&s).nodes.iter().find(|n|n.kind=="geometry_output").unwrap().id.clone();
+  s.authoring.nodes.workflows.search.clear();draw(&mut s,vec![]);draw(&mut s,vec![]);
+  let port=|id:&str,left:bool|ctx.data(|d|d.get_temp::<egui::Pos2>(egui::Id::new(("workflow-port-test",id,"Geometry",left)))).unwrap();
+  let before=s.session.snapshot();drag(&mut s,port(&set,false),port(&out,true));let after=s.session.snapshot();
+  assert_eq!(after.revision,before.revision+1,"{}",s.status);assert_eq!(read(&s).nodes.iter().find(|n|n.id==out).unwrap().inputs[0].as_ref().unwrap().node,set);
+  assert_eq!(before.document.composition().layers,after.document.composition().layers);assert_eq!(before.document.assets,after.document.assets);
+  assert_eq!(af::geometry_material::instance_material_ids(&before.document,&owner),af::geometry_material::instance_material_ids(&after.document,&owner));
+  assert_eq!(af::mograph_geometry::override_item(&before.document,&owner),af::mograph_geometry::override_item(&after.document,&owner));
+  assert_eq!(Document::parse(&after.document.serialize().unwrap()).unwrap(),after.document);
+  s.history(false);assert_eq!(s.session.document(),&before.document);s.history(true);assert_eq!(s.session.document(),&after.document);
+ }
+}
+
+#[cfg(test)]
+mod ordinary_material_wire_disconnect_pointer_tests{
+ use super::*;
+ #[test]
+ fn actual_normal_material_map_socket_drag_disconnect_and_cancel_one_undo(){
+    use aetherflow_headless::{geometry_material as gm,lighting};
+    let(mut d,cube)=aetherflow_headless::starter::default_cube().unwrap();let mut w=wf::new_workflow("material-disconnect-ui","Native map input drag");
+    let mut n=wf::new_node(&w,"object_layer");n.position=[30.,430.];wf::bind(&d,&mut n,&d.composition().id).unwrap();wf::bind_object_layer(&d,&mut n,Some(&cube)).unwrap();let geo=n.id.clone();w.nodes.push(n);
+    let mut n=wf::new_node(&w,"image_generate");n.position=[30.,40.];n.generation.as_mut().unwrap().image_workflow=Some(aetherflow_headless::generation::ImageWorkflow::Flux2Klein);let image=n.id.clone();w.nodes.push(n);
+    let mut n=wf::new_node(&w,"texture_maps");n.position=[280.,40.];let maps=n.id.clone();w.nodes.push(n);
+    let mut n=wf::new_node(&w,"material");n.position=[530.,40.];let mat=n.id.clone();let m=n.material.as_mut().unwrap();m.mapping.projection=aetherflow_headless::mesh_texture::Projection::Triplanar;m.maps.displacement=0.003;m.maps.displacement_direction=lighting::DisplacementDirection::ClosedSurfaceNormal;w.nodes.push(n);
+    let mut n=wf::new_node(&w,"set_material");n.position=[280.,430.];let set=n.id.clone();w.nodes.push(n);let mut n=wf::new_node(&w,"geometry_output");n.position=[530.,430.];let out=n.id.clone();w.nodes.push(n);
+    for(to,i,from,port)in[(&maps,0,&image,"Image"),(&mat,0,&image,"Image"),(&mat,1,&maps,"Normal"),(&mat,2,&maps,"Roughness"),(&mat,3,&maps,"Metallic"),(&mat,4,&maps,"Occlusion"),(&mat,5,&maps,"Height"),(&set,0,&geo,"Geometry"),(&set,1,&mat,"Material"),(&out,0,&set,"Geometry")]{
+        wf::connect_in_document(&d,&mut w,to,i,Some(wf::Link{node:from.clone(),port:port.into()})).unwrap();
+    }
+    wf::store(&mut d,&wf::Book{version:1,workflows:vec![w.clone()]}).unwrap();d=gm::apply_direct(&d,&w.id,&out).unwrap();d.validate().unwrap();
+    let(tx,_)=mpsc::sync_channel(1);let(_,rx)=mpsc::sync_channel(1);let mut s=Studio::from_parts(tx,rx,std::env::temp_dir());s.replace_project(d);s.open_linked_workflow(&w.id,Some(&mat)).unwrap();
+    let ctx=egui::Context::default();ctx.all_styles_mut(|style|style.animation_time=0.);
+    let screen=Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(2100.,1500.));
+    let draw=|s:&mut Studio,events:Vec<egui::Event>|{let output=ctx.run_ui(egui::RawInput{screen_rect:Some(screen),focused:true,events,..Default::default()},|root|{egui::CentralPanel::default().show(root,|ui|s.node_editor(ui));});if output.shapes.iter().any(|p|matches!(&p.shape,egui::Shape::Text(t)if t.galley.text()=="Displacement Map")){ctx.data_mut(|d|d.insert_temp(egui::Id::new("actual-displacement-map-label"),true));}};
+    let button=|pos,pressed|egui::Event::PointerButton{pos,pressed,button:egui::PointerButton::Primary,modifiers:Default::default()};
+    let port=|label:&str|ctx.data(|d|d.get_temp::<egui::Pos2>(egui::Id::new(("workflow-port-test",mat.as_str(),label,true)))).unwrap();
+    let material=|s:&Studio|wf::read(s.session.document()).unwrap().workflows[0].nodes.iter().find(|n|n.id==mat).unwrap().clone();
+    draw(&mut s,vec![]);draw(&mut s,vec![]);
+    assert!(ctx.data(|d|d.get_temp::<bool>(egui::Id::new("actual-displacement-map-label"))).unwrap_or(false));assert_eq!(port("Height"),port("Displacement Map"));
+    for(label,index)in[("Normal",1usize),("Occlusion",4),("Displacement Map",5)]{
+        let before=s.session.snapshot();let node=material(&s);let p=port(label);let canvas=s.authoring.nodes.workflows.canvas_drop.unwrap().0;let to=egui::pos2(canvas.center().x,canvas.bottom()-70.);
+        draw(&mut s,vec![egui::Event::PointerMoved(p)]);draw(&mut s,vec![button(p,true)]);
+        draw(&mut s,vec![egui::Event::PointerMoved(to)]);assert_eq!(s.session.revision(),before.revision);assert!(s.authoring.nodes.workflows.ordinary_wire_drag.is_some(),"{label} actual occupied wire captured");
+        draw(&mut s,vec![button(to,false)]);draw(&mut s,vec![]);
+        let after=s.session.snapshot();let actual=material(&s);assert_eq!(after.revision,before.revision+1,"{label}: {}",s.status);assert!(actual.inputs[index].is_none());assert_eq!(actual.material,node.material);
+        for(j,(a,b))in node.inputs.iter().zip(&actual.inputs).enumerate(){if j!=index{assert_eq!(a,b);}}
+        assert_eq!(Document::parse(&after.document.serialize().unwrap()).unwrap(),after.document);s.history(false);assert_eq!(s.session.document(),&before.document);s.history(true);assert_eq!(s.session.document(),&after.document);
+        eprintln!("Actual pointer disconnected {label} only, one Undo and same Material controls.");
+    }
+    draw(&mut s,vec![]);let before_rewire=s.session.snapshot();
+    let src=ctx.data(|d|d.get_temp::<egui::Pos2>(egui::Id::new(("workflow-port-test",maps.as_str(),"Height",false)))).unwrap();let dst=port("Displacement Map");
+    draw(&mut s,vec![egui::Event::PointerMoved(src)]);draw(&mut s,vec![button(src,true)]);draw(&mut s,vec![egui::Event::PointerMoved(dst)]);draw(&mut s,vec![button(dst,false)]);draw(&mut s,vec![]);
+    assert_eq!(material(&s).inputs[5].as_ref().unwrap().port,"Height");assert_eq!(s.session.revision(),before_rewire.revision+1);s.history(false);assert_eq!(s.session.document(),&before_rewire.document);
+    draw(&mut s,vec![]);let before=s.session.snapshot();let p=port("Metallic");let canvas=s.authoring.nodes.workflows.canvas_drop.unwrap().0;let to=egui::pos2(canvas.center().x,canvas.bottom()-70.);
+    draw(&mut s,vec![egui::Event::PointerMoved(p)]);draw(&mut s,vec![button(p,true)]);draw(&mut s,vec![egui::Event::PointerMoved(to)]);assert!(s.authoring.nodes.workflows.ordinary_wire_drag.is_some());
+    draw(&mut s,vec![egui::Event::Key{key:egui::Key::Escape,physical_key:None,pressed:true,repeat:false,modifiers:Default::default()}]);draw(&mut s,vec![button(to,false)]);assert!(s.session.current(&before));
+ }
+}
+
+#[cfg(test)]
+mod sss_image_roles_pointer_tests {
+ use super::*;
+ #[test]
+ fn actual_native_material_sss_image_socket_pointer_connections_and_independent_undo(){
+    use aetherflow_headless::{geometry_material as gm,lighting};
+    let(mut d,cube)=aetherflow_headless::starter::default_cube().unwrap();let mut w=wf::new_workflow("sss-role-ui","Subsurface image roles");
+    let mut n=wf::new_node(&w,"object_layer");n.position=[30.,430.];wf::bind(&d,&mut n,&d.composition().id).unwrap();wf::bind_object_layer(&d,&mut n,Some(&cube)).unwrap();let geo=n.id.clone();w.nodes.push(n);
+    let path=std::env::temp_dir().join(format!("sss-role-ui-{}.png",std::process::id()));
+    std::fs::write(&path,[137,80,78,71,13,10,26,10,0,0,0,13,73,72,68,82,0,0,0,8,0,0,0,8,8,2,0,0,0,75,109,41,220,0,0,0,15,73,68,65,84,120,156,99,248,143,3,48,12,45,9,0,186,30,191,65,48,147,10,252,0,0,0,0,73,69,78,68,174,66,96,130]).unwrap();
+    d.assets.push(aetherflow_headless::document::ProjectItem{path_geometry:None,primitive:None,shape:None,path:Some(path.to_string_lossy().into_owned()),duration:None,id:"sss-ui-white".into(),name:"Optical image".into(),kind:"image".into(),size:[8.;2],color_linear:[1.;4]});
+    for f in ["project-items.v1","media-sources.v1","primitive-textures.v1"]{aetherflow_headless::editor::feature(&mut d,f);}
+    let mut n=wf::new_node(&w,"project_source");n.position=[30.,40.];wf::bind(&d,&mut n,"sss-ui-white").unwrap();let image=n.id.clone();w.nodes.push(n);
+    let mut n=wf::new_node(&w,"material");n.position=[310.,40.];let mat=n.id.clone();let m=n.material.as_mut().unwrap();m.model=lighting::Model::MetallicRoughness;m.subsurface=0.6;w.nodes.push(n);
+    let mut n=wf::new_node(&w,"set_material");n.position=[310.,430.];let set=n.id.clone();w.nodes.push(n);let mut n=wf::new_node(&w,"geometry_output");n.position=[570.,430.];let out=n.id.clone();w.nodes.push(n);
+    for(to,i,from,port)in[(&mat,0,&image,"Image"),(&set,0,&geo,"Geometry"),(&set,1,&mat,"Material"),(&out,0,&set,"Geometry")]{wf::connect_in_document(&d,&mut w,to,i,Some(wf::Link{node:from.clone(),port:port.into()})).unwrap();}
+    wf::store(&mut d,&wf::Book{version:1,workflows:vec![w.clone()]}).unwrap();d=gm::apply_direct(&d,&w.id,&out).unwrap();d.validate().unwrap();
+    let(tx,_)=mpsc::sync_channel(1);let(_,rx)=mpsc::sync_channel(1);let mut s=Studio::from_parts(tx,rx,std::env::temp_dir());s.replace_project(d);s.open_linked_workflow(&w.id,Some(&mat)).unwrap();
+    let ctx=egui::Context::default();ctx.all_styles_mut(|style|style.animation_time=0.);let screen=Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(2100.,1500.));
+    let draw=|s:&mut Studio,events:Vec<egui::Event>|{let _=ctx.run_ui(egui::RawInput{screen_rect:Some(screen),focused:true,events,..Default::default()},|root|{egui::CentralPanel::default().show(root,|ui|s.node_editor(ui));});};
+    let button=|pos,pressed|egui::Event::PointerButton{pos,pressed,button:egui::PointerButton::Primary,modifiers:Default::default()};
+    let drag=|s:&mut Studio,a:egui::Pos2,b:egui::Pos2|{draw(s,vec![egui::Event::PointerMoved(a)]);draw(s,vec![button(a,true)]);draw(s,vec![egui::Event::PointerMoved(b)]);draw(s,vec![button(b,false)]);draw(s,vec![]);};
+    let port=|id:&str,label:&str,left:bool|ctx.data(|d|d.get_temp::<egui::Pos2>(egui::Id::new(("workflow-port-test",id,label,left)))).unwrap();
+    draw(&mut s,vec![]);draw(&mut s,vec![]);
+    for(role,index)in[(lighting::SSS_STRENGTH_ROLE,6),(lighting::SSS_TINT_ROLE,7)]{
+        let before=s.session.snapshot();let pin=port(&mat,role,true);let pout=port(&image,"Layer",false);
+        drag(&mut s,pout,pin);let after=s.session.snapshot();assert_eq!(after.revision,before.revision+1,"{role}: {}",s.status);
+        let book=wf::read(&after.document).unwrap();let native=book.workflows[0].nodes.iter().find(|n|n.id==mat).unwrap();assert_eq!(native.inputs[index].as_ref().unwrap().node,image);assert!(lighting::surface(&after.document,&cube).unwrap().maps.workflow.contains_key(role));
+        s.history(false);assert_eq!(s.session.document(),&before.document);s.history(true);assert_eq!(s.session.document(),&after.document);draw(&mut s,vec![]);
+    }
+    let both=s.session.snapshot();let p=port(&mat,lighting::SSS_STRENGTH_ROLE,true);let canvas=s.authoring.nodes.workflows.canvas_drop.unwrap().0;let to=egui::pos2(canvas.center().x,canvas.bottom()-70.);drag(&mut s,p,to);
+    let after=s.session.snapshot();assert_eq!(after.revision,both.revision+1,"{}",s.status);let surf=lighting::surface(&after.document,&cube).unwrap();assert!(!surf.maps.workflow.contains_key(lighting::SSS_STRENGTH_ROLE));assert!(surf.maps.workflow.contains_key(lighting::SSS_TINT_ROLE));
+    assert_eq!(Document::parse(&after.document.serialize().unwrap()).unwrap(),after.document);s.history(false);assert_eq!(s.session.document(),&both.document);
+ }
+}
+
+#[cfg(test)]
+mod native_collection_pointer_tests{
+    use super::*;
+    #[test]
+    fn actual_collection_wires_create_one_native_owner_and_undo(){
+        use aetherflow_headless as af;
+        let(tx,_)=mpsc::sync_channel(1);let(_,rx)=mpsc::sync_channel(1);let mut s=Studio::from_parts(tx,rx,std::env::temp_dir());
+        let(d,a)=af::starter::default_cube().unwrap();let(mut d,b)=af::primitives::add(&d,"sphere").unwrap();
+        let mut w=wf::new_workflow("real-collection-sockets","Actual Collection authoring");
+        let mut sources=vec![];
+        for (i,id) in [&a,&b].into_iter().enumerate(){let mut n=wf::new_node(&w,"object_layer");n.position=[30.,40.+200.*i as f32];wf::bind(&d,&mut n,&d.composition().id).unwrap();wf::bind_object_layer(&d,&mut n,Some(id)).unwrap();sources.push(n.id.clone());w.nodes.push(n);}
+        let mut n=wf::new_node(&w,"geometry_collection");n.position=[290.,120.];let bucket=n.id.clone();w.nodes.push(n);
+        let mut n=wf::new_node(&w,"instance_source");n.position=[560.,120.];let instance=n.id.clone();w.nodes.push(n);
+        wf::store(&mut d,&wf::Book{version:1,workflows:vec![w.clone()]}).unwrap();
+        let initial=d.composition().layers.len();s.replace_project(d);
+        s.authoring.nodes.workflows.active=w.id.clone();s.authoring.nodes.workflows.context=w.id.clone();s.authoring.nodes.workflows.session=s.session.session_id();s.authoring.nodes.workflows.legacy=false;s.authoring.nodes.workflows.selected=Some(instance.clone());
+        let ctx=egui::Context::default();ctx.all_styles_mut(|style|style.animation_time=0.);
+        let native=|s:&mut Studio,events|ctx.run_ui(egui::RawInput{screen_rect:Some(Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1760.,1000.))),events,focused:true,..Default::default()},|ui|s.node_editor(ui));
+        let event=|p,pressed|egui::Event::PointerButton{pos:p,button:egui::PointerButton::Primary,pressed,modifiers:Default::default()};
+        let drag=|s:&mut Studio,a,b|{native(s,vec![egui::Event::PointerMoved(a),event(a,true)]);native(s,vec![egui::Event::PointerMoved(a+(b-a)*0.5)]);native(s,vec![egui::Event::PointerMoved(b)]);native(s,vec![event(b,false)]);native(s,vec![]);};
+        let click=|s:&mut Studio,p|{native(s,vec![egui::Event::PointerMoved(p),event(p,true)]);native(s,vec![event(p,false)]);native(s,vec![]);};
+        fn hit(sh:&egui::Shape,label:&str)->Option<egui::Pos2>{match sh{egui::Shape::Text(t)if t.galley.text()==label=>Some(t.pos+t.galley.size()*0.5),egui::Shape::Vec(v)=>v.iter().find_map(|s|hit(s,label)),_=>None}}
+        native(&mut s,vec![]);let out=native(&mut s,vec![]);
+        let check=out.shapes.iter().find_map(|sh|hit(&sh.shape,"Collections")).expect("actual Instance Collections checkbox");click(&mut s,check);
+        let port=|id:&str,ty:&str,left:bool|ctx.data(|d|d.get_temp::<egui::Pos2>(egui::Id::new(("workflow-port-test",id,ty,left)))).unwrap_or_else(||panic!("missing socket {id}: {ty}"));
+        drag(&mut s,port(&sources[0],"Geometry",false),port(&bucket,"Geometry A",true));
+        drag(&mut s,port(&sources[1],"Geometry",false),port(&bucket,"Geometry B",true));
+        let before=s.session.snapshot();assert_eq!(before.document.composition().layers.len(),initial);
+        drag(&mut s,port(&bucket,"Geometry Collection",false),port(&instance,"Geometry Collection",true));
+        let after=s.session.snapshot();assert_eq!(after.revision,before.revision+1,"collection wire creates one controller: {}",s.status);
+        assert_eq!(after.document.composition().layers.len(),initial+1);
+        let book=wf::read(&after.document).unwrap();let n=book.workflows[0].nodes.iter().find(|n|n.id==instance).unwrap();assert!(n.inputs[0].is_none());let owner=n.object_layer.as_ref().unwrap();let l=after.document.composition().layers.iter().find(|l|l.id==*owner).unwrap();assert!(af::mograph3d::generator(l));
+        assert_eq!(af::document::Document::parse(&after.document.serialize().unwrap()).unwrap(),after.document);
+        s.session.undo(s.session.revision()).unwrap();assert_eq!(s.session.document(),&before.document);
+        s.session.redo(s.session.revision()).unwrap();assert_eq!(s.session.document(),&after.document);
+    }
+}
+
+#[cfg(test)]
+mod direct_2d_instance_preview_pointer_tests {
+    use super::*;
+    #[test]
+    fn actual_direct_2d_instances_to_layer_output_to_viewer_native_pointer(){
+        use aetherflow_headless as af;
+        let(tx,_)=mpsc::sync_channel(1);let(_,rx)=mpsc::sync_channel(1);let mut s=Studio::from_parts(tx,rx,std::env::temp_dir());
+        let mut d=editor::demo();let mut w=wf::new_workflow("direct-2d-preview-ui","Native 2D Instance Viewer");
+        let mut source=wf::new_node(&w,"object_layer");source.position=[15.,80.];wf::bind(&d,&mut source,&d.composition().id).unwrap();wf::bind_object_layer(&d,&mut source,Some("solid-blue")).unwrap();let source_id=source.id.clone();w.nodes.push(source);
+        let mut bucket=wf::new_node(&w,"object_collection");bucket.position=[250.,80.];let bucket_id=bucket.id.clone();w.nodes.push(bucket);
+        let mut instance=wf::new_node(&w,"instance_source");instance.position=[480.,80.];af::mograph_instance_2d::set_domain(&mut instance,false).unwrap();af::mograph_collections::expose(&mut instance,true).unwrap();let instance_id=instance.id.clone();w.nodes.push(instance);
+        let mut out=wf::new_node(&w,"mograph_layer");out.position=[710.,80.];let out_id=out.id.clone();w.nodes.push(out);
+        let mut sink=wf::new_node(&w,"image_output");sink.position=[710.,340.];let sink_id=sink.id.clone();w.nodes.push(sink);
+        for (to,i,from,port) in [(&bucket_id,0,&source_id,"Layer"),(&instance_id,1,&bucket_id,"Object Collection"),(&sink_id,0,&out_id,"Layer")]{wf::connect_in_document(&d,&mut w,to,i,Some(wf::Link{node:from.clone(),port:port.into()})).unwrap();}
+        wf::store(&mut d,&wf::Book{version:1,workflows:vec![w.clone()]}).unwrap();s.replace_project(d);
+        s.authoring.nodes.workflows.active=w.id.clone();s.authoring.nodes.workflows.context=w.id.clone();s.authoring.nodes.workflows.session=s.session.session_id();s.authoring.nodes.workflows.legacy=false;
+        let ctx=egui::Context::default();ctx.all_styles_mut(|style|style.animation_time=0.);
+        let native=|s:&mut Studio,events|ctx.run_ui(egui::RawInput{screen_rect:Some(Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1960.,1160.))),events,focused:true,..Default::default()},|ui|s.node_editor(ui));
+        let event=|p,pressed|egui::Event::PointerButton{pos:p,button:egui::PointerButton::Primary,pressed,modifiers:Default::default()};
+        let port=|id:&str,ty:&str,left:bool|ctx.data(|d|d.get_temp::<egui::Pos2>(egui::Id::new(("workflow-port-test",id,ty,left)))).unwrap();
+        native(&mut s,vec![]);native(&mut s,vec![]);let before=s.session.snapshot();let a=port(&instance_id,"Instances",false);let b=port(&out_id,"Instances",true);
+        native(&mut s,vec![egui::Event::PointerMoved(a),event(a,true)]);native(&mut s,vec![egui::Event::PointerMoved(a+(b-a)*0.5)]);native(&mut s,vec![egui::Event::PointerMoved(b)]);native(&mut s,vec![event(b,false)]);native(&mut s,vec![]);
+        let after=s.session.snapshot();assert_eq!(after.revision,before.revision+1,"{}",s.status);assert_eq!(after.document.composition().layers,before.document.composition().layers);
+        let w=wf::read(&after.document).unwrap().workflows.remove(0);let(n,cid)=wf::build_preview(&after.document,&w,&sink_id).unwrap();assert_eq!(cid,after.document.composition().id);assert_eq!(n.composition().layers,after.document.composition().layers);
+        assert_eq!(Document::parse(&after.document.serialize().unwrap()).unwrap(),after.document);s.session.undo(s.session.revision()).unwrap();assert_eq!(s.session.document(),&before.document);
+    }
+}
+
+#[cfg(test)]
+mod mapped_collection_pointer_tests{
+    use super::*;
+    #[test]
+    fn actual_mapped_material_collection_wire_retains_native_owner_and_undo(){
+        use aetherflow_headless as af;
+        let path=std::env::var_os("MAPPED_COLLECTION_UI_FIXTURE").expect("actual mapped collection native CPU fixture");
+        let mut d=af::storage::open(std::path::Path::new(&path)).unwrap();
+        let mut w=wf::read(&d).unwrap().workflows.remove(0);
+        let bucket=w.nodes.iter().find(|n|n.kind=="material_collection").unwrap().id.clone();
+        let instance=w.nodes.iter().find(|n|af::mograph_instance_source::is_node(n)).unwrap().id.clone();
+        let owner=w.nodes.iter().find(|n|n.id==instance).unwrap().object_layer.clone().unwrap();
+        let i=wf::inputs(w.nodes.iter().find(|n|n.id==instance).unwrap()).iter().position(|p|*p=="Material Collection").unwrap();
+        wf::connect_in_document(&d,&mut w,&instance,i,None).unwrap();
+        // A clean canvas witness; preserve every actual authored source and wire.
+        for (index,n) in w.nodes.iter_mut().enumerate(){n.position=[20.+(index%4)as f32*180.,330.+(index/4)as f32*125.];if n.id==bucket{n.position=[290.,30.];}if n.id==instance{n.position=[600.,30.];}}
+        wf::store(&mut d,&wf::Book{version:1,workflows:vec![w.clone()]}).unwrap();
+        let(tx,_)=mpsc::sync_channel(1);let(_,rx)=mpsc::sync_channel(1);let mut s=Studio::from_parts(tx,rx,std::env::temp_dir());
+        s.replace_project(d);s.authoring.nodes.workflows.active=w.id.clone();s.authoring.nodes.workflows.context=w.id.clone();s.authoring.nodes.workflows.session=s.session.session_id();s.authoring.nodes.workflows.legacy=false;
+        let ctx=egui::Context::default();ctx.all_styles_mut(|style|style.animation_time=0.);
+        let native=|s:&mut Studio,events|ctx.run_ui(egui::RawInput{screen_rect:Some(Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1840.,1160.))),events,focused:true,..Default::default()},|ui|s.node_editor(ui));
+        let event=|p,pressed|egui::Event::PointerButton{pos:p,button:egui::PointerButton::Primary,pressed,modifiers:Default::default()};
+        let port=|id:&str,ty:&str,left:bool|ctx.data(|d|d.get_temp::<egui::Pos2>(egui::Id::new(("workflow-port-test",id,ty,left)))).unwrap();
+        native(&mut s,vec![]);native(&mut s,vec![]);
+        let before=s.session.snapshot();let a=port(&bucket,"Material Collection",false);let b=port(&instance,"Material Collection",true);
+        native(&mut s,vec![egui::Event::PointerMoved(a),event(a,true)]);native(&mut s,vec![egui::Event::PointerMoved(a+(b-a)*0.5)]);native(&mut s,vec![egui::Event::PointerMoved(b)]);native(&mut s,vec![event(b,false)]);native(&mut s,vec![]);
+        let after=s.session.snapshot();assert_eq!(after.revision,before.revision+1,"{}",s.status);
+        assert_eq!(before.document.composition().layers.len(),after.document.composition().layers.len());
+        let book=wf::read(&after.document).unwrap();let node=book.workflows[0].nodes.iter().find(|n|n.id==instance).unwrap();assert_eq!(node.object_layer.as_deref(),Some(owner.as_str()));
+        let resolved=af::mograph_collections::owner(&after.document,&owner,Time::new(0,1).unwrap()).unwrap().unwrap();assert_eq!(resolved.materials.len(),2);assert_ne!(resolved.materials[0].1.texture,resolved.materials[1].1.texture);
+        s.session.undo(s.session.revision()).unwrap();assert_eq!(s.session.document(),&before.document);
+        assert_eq!(af::document::Document::parse(&after.document.serialize().unwrap()).unwrap(),after.document);
+    }
+}
+
+#[cfg(test)]
+mod modeled_collection_pointer_tests{
+    use super::*;
+    #[test]
+    fn actual_modeled_geometry_output_wire_creates_shared_native_provider_cache(){
+        use aetherflow_headless as af;
+        let(tx,_)=mpsc::sync_channel(1);let(_,rx)=mpsc::sync_channel(1);let mut s=Studio::from_parts(tx,rx,std::env::temp_dir());
+        let(d,a)=af::starter::default_cube().unwrap();let(mut d,b)=af::primitives::add(&d,"cube").unwrap();
+        let mut w=wf::new_workflow("real-modeled-collection-sockets","Modeled Geometry Collection authoring");
+        let mut sources=vec![];
+        for (i,id) in [&a,&b].into_iter().enumerate(){let mut n=wf::new_node(&w,"object_layer");n.position=[10.,25.+200.*i as f32];wf::bind(&d,&mut n,&d.composition().id).unwrap();wf::bind_object_layer(&d,&mut n,Some(id)).unwrap();sources.push(n.id.clone());w.nodes.push(n);}
+        let mut n=wf::new_node(&w,"extrude_face");n.position=[220.,230.];let extrude=n.id.clone();w.nodes.push(n);
+        let mut n=wf::new_node(&w,"smooth_subdivision");n.position=[420.,230.];let smooth=n.id.clone();w.nodes.push(n);
+        let mut n=wf::new_node(&w,"geometry_collection");n.position=[650.,120.];let bucket=n.id.clone();w.nodes.push(n);
+        let mut n=wf::new_node(&w,"instance_source");n.position=[865.,120.];let instance=n.id.clone();af::mograph_collections::expose(&mut n,true).unwrap();w.nodes.push(n);
+        for(to,i,from,port)in[(&extrude,0,&sources[1],"Geometry"),(&smooth,0,&extrude,"Geometry"),(&bucket,0,&sources[0],"Geometry"),(&instance,2,&bucket,"Geometry Collection")]{wf::connect_in_document(&d,&mut w,to,i,Some(wf::Link{node:from.clone(),port:port.into()})).unwrap();}
+        wf::store(&mut d,&wf::Book{version:1,workflows:vec![w.clone()]}).unwrap();let book=wf::read(&d).unwrap();let owner=book.workflows[0].nodes.iter().find(|n|n.id==instance).unwrap().object_layer.clone().unwrap();
+        let initial=d.composition().layers.len();s.replace_project(d);
+        s.authoring.nodes.workflows.active=w.id.clone();s.authoring.nodes.workflows.context=w.id.clone();s.authoring.nodes.workflows.session=s.session.session_id();s.authoring.nodes.workflows.legacy=false;
+        let ctx=egui::Context::default();ctx.all_styles_mut(|style|style.animation_time=0.);
+        let native=|s:&mut Studio,events|ctx.run_ui(egui::RawInput{screen_rect:Some(Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1900.,1000.))),events,focused:true,..Default::default()},|ui|s.node_editor(ui));
+        let event=|p,pressed|egui::Event::PointerButton{pos:p,button:egui::PointerButton::Primary,pressed,modifiers:Default::default()};
+        let port=|id:&str,ty:&str,left:bool|ctx.data(|d|d.get_temp::<egui::Pos2>(egui::Id::new(("workflow-port-test",id,ty,left)))).unwrap();
+        native(&mut s,vec![]);native(&mut s,vec![]);
+        let before=s.session.snapshot();let a=port(&smooth,"Geometry",false);let b=port(&bucket,"Geometry B",true);
+        native(&mut s,vec![egui::Event::PointerMoved(a),event(a,true)]);native(&mut s,vec![egui::Event::PointerMoved(a+(b-a)*0.5)]);native(&mut s,vec![egui::Event::PointerMoved(b)]);native(&mut s,vec![event(b,false)]);native(&mut s,vec![]);
+        let after=s.session.snapshot();assert_eq!(after.revision,before.revision+1,"modeled cable should be one transaction: {}",s.status);
+        assert_eq!(after.document.composition().layers.len(),initial);
+        let c=af::mograph_collections::owner(&after.document,&owner,Time::new(0,1).unwrap()).unwrap().unwrap();
+        assert_eq!(c.geometry.len(),2);let asset=c.geometry_assets[1].expect("actual modeled native asset");
+        assert_eq!(after.document.assets.iter().filter(|a|a.name.ends_with("Collection Geometry")).count(),1);
+        let mesh=af::primitives::source_geometry_at(&after.document,after.document.assets.iter().find(|a|a.id==asset).unwrap(),Time::new(0,1).unwrap()).unwrap();assert_eq!(mesh.1.len(),320);
+        s.session.undo(s.session.revision()).unwrap();assert_eq!(s.session.document(),&before.document);
+        s.session.redo(s.session.revision()).unwrap();assert_eq!(s.session.document(),&after.document);
+        assert_eq!(af::document::Document::parse(&after.document.serialize().unwrap()).unwrap(),after.document);
+    }
+}
+
+#[cfg(test)]
+mod dynamic_collection_socket_pointer_tests{
+    use super::*;
+    #[test]
+    fn native_material_bucket_adds_fifth_socket_and_refuses_occupied_shrink(){
+        use aetherflow_headless as af;
+        let(tx,_)=mpsc::sync_channel(1);let(_,rx)=mpsc::sync_channel(1);let mut s=Studio::from_parts(tx,rx,std::env::temp_dir());
+        let mut d=editor::blank();let mut w=wf::new_workflow("five-material-sockets-ui","Native Material Collection");
+        let mut v=wf::new_node(&w,"material");v.position=[35.,80.];let material=v.id.clone();w.nodes.push(v);
+        let mut v=wf::new_node(&w,"material_collection");v.position=[380.,80.];let bucket=v.id.clone();w.nodes.push(v);
+        wf::store(&mut d,&wf::Book{version:1,workflows:vec![w.clone()]}).unwrap();s.replace_project(d);
+        s.authoring.nodes.workflows.active=w.id.clone();s.authoring.nodes.workflows.context=w.id.clone();s.authoring.nodes.workflows.session=s.session.session_id();s.authoring.nodes.workflows.legacy=false;s.authoring.nodes.workflows.selected=Some(bucket.clone());
+        let ctx=egui::Context::default();ctx.all_styles_mut(|style|style.animation_time=0.);
+        let native=|s:&mut Studio,events|ctx.run_ui(egui::RawInput{screen_rect:Some(Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1660.,960.))),events,focused:true,..Default::default()},|ui|s.node_editor(ui));
+        let event=|p,pressed|egui::Event::PointerButton{pos:p,button:egui::PointerButton::Primary,pressed,modifiers:Default::default()};
+        let click=|s:&mut Studio,p|{native(s,vec![egui::Event::PointerMoved(p),event(p,true)]);native(s,vec![event(p,false)]);native(s,vec![]);};
+        let combo=||ctx.data(|d|d.get_temp::<Rect>(egui::Id::new("collection-socket-combo-test"))).unwrap().center();
+        let row=|count:usize|ctx.data(|d|d.get_temp::<(Rect,bool)>(egui::Id::new(("collection-socket-count-test",count)))).unwrap();
+        native(&mut s,vec![]);native(&mut s,vec![]);let before=s.session.snapshot();click(&mut s,combo());native(&mut s,vec![]);let(five,enabled)=row(5);assert!(enabled);click(&mut s,five.center());
+        let expanded=s.session.snapshot();assert_eq!(expanded.revision,before.revision+1);assert!(expanded.document.required_features.iter().any(|f|f==af::mograph_collections::EXPANDED_FEATURE));
+        let port=|id:&str,ty:&str,left:bool|ctx.data(|d|d.get_temp::<egui::Pos2>(egui::Id::new(("workflow-port-test",id,ty,left)))).unwrap();
+        let a=port(&material,"Material",false);let b=port(&bucket,"Material E",true);
+        native(&mut s,vec![egui::Event::PointerMoved(a),event(a,true)]);native(&mut s,vec![egui::Event::PointerMoved(a+(b-a)*0.5)]);native(&mut s,vec![egui::Event::PointerMoved(b)]);native(&mut s,vec![event(b,false)]);native(&mut s,vec![]);
+        let linked=s.session.snapshot();assert_eq!(linked.revision,expanded.revision+1);
+        s.authoring.nodes.workflows.selected=Some(bucket.clone());native(&mut s,vec![]);click(&mut s,combo());native(&mut s,vec![]);let(_,enabled)=row(4);assert!(!enabled,"occupied fifth socket must disable shrink");
+        assert_eq!(af::document::Document::parse(&linked.document.serialize().unwrap()).unwrap(),linked.document);
+        s.session.undo(s.session.revision()).unwrap();assert_eq!(s.session.document(),&expanded.document);
+        s.session.undo(s.session.revision()).unwrap();assert_eq!(s.session.document(),&before.document);
+    }
+}
+
+#[cfg(test)]
+mod native_direct_spatial_publication_pointer_tests{
+    use super::*;
+    #[test]
+    fn actual_2d_and_3d_collection_transform_cable_retains_members_one_undo(){
+        use aetherflow_headless as af;
+        for spatial in [false,true]{
+            let(tx,_)=mpsc::sync_channel(1);let(_,rx)=mpsc::sync_channel(1);let mut s=Studio::from_parts(tx,rx,std::env::temp_dir());
+            let(mut d,ids)=if spatial{let(d,a)=af::starter::default_cube().unwrap();let(d,b)=af::primitives::add(&d,"sphere").unwrap();(d,vec![a,b])}
+                else{(af::editor::demo(),vec!["solid-blue".to_owned(),"solid-red".to_owned()])};
+            let mut w=wf::new_workflow("direct-collection-pointer","Actual native Collection publication");
+            let mut sources=vec![];
+            for(i,id)in ids.iter().enumerate(){let mut n=wf::new_node(&w,"object_layer");n.position=[20.,40.+200.*i as f32];wf::bind(&d,&mut n,&d.composition().id).unwrap();wf::bind_object_layer(&d,&mut n,Some(id)).unwrap();sources.push(n.id.clone());w.nodes.push(n);}
+            let bucket_kind=if spatial{"geometry_collection"}else{"object_collection"};let port=if spatial{"Geometry Collection"}else{"Object Collection"};
+            let leaf=if spatial{"Geometry"}else{"Layer"};let socket_a=if spatial{"Geometry A"}else{"Layer A"};let socket_b=if spatial{"Geometry B"}else{"Layer B"};
+            let mut n=wf::new_node(&w,bucket_kind);n.position=[260.,120.];let bucket=n.id.clone();w.nodes.push(n);
+            let mut n=wf::new_node(&w,if spatial{af::mograph_collection_transform::THREE}else{af::mograph_collection_transform::TWO});n.position=[495.,120.];let group=n.id.clone();n.collection_spatial_transform.as_mut().unwrap().rigid.translation=[30.,20.,0.];w.nodes.push(n);
+            let mut n=wf::new_node(&w,"composition");n.position=[760.,100.];wf::bind(&d,&mut n,&d.composition().id).unwrap();let target=n.id.clone();w.nodes.push(n);
+            wf::store(&mut d,&wf::Book{version:1,workflows:vec![w.clone()]}).unwrap();s.replace_project(d);
+            s.authoring.nodes.workflows.active=w.id.clone();s.authoring.nodes.workflows.context=w.id.clone();s.authoring.nodes.workflows.session=s.session.session_id();s.authoring.nodes.workflows.legacy=false;s.authoring.nodes.workflows.selected=Some(group.clone());
+            let ctx=egui::Context::default();ctx.all_styles_mut(|style|style.animation_time=0.);
+            let native=|s:&mut Studio,events|ctx.run_ui(egui::RawInput{screen_rect:Some(Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(2110.,1100.))),events,focused:true,..Default::default()},|ui|s.node_editor(ui));
+            let event=|p,pressed|egui::Event::PointerButton{pos:p,button:egui::PointerButton::Primary,pressed,modifiers:Default::default()};
+            let drag=|s:&mut Studio,a,b|{native(s,vec![egui::Event::PointerMoved(a),event(a,true)]);native(s,vec![egui::Event::PointerMoved(a+(b-a)*0.5)]);native(s,vec![egui::Event::PointerMoved(b)]);native(s,vec![event(b,false)]);native(s,vec![]);};
+            let pin=|id:&str,ty:&str,left:bool|ctx.data(|d|d.get_temp::<egui::Pos2>(egui::Id::new(("workflow-port-test",id,ty,left)))).unwrap_or_else(||panic!("missing socket {id}:{ty}"));
+            native(&mut s,vec![]);native(&mut s,vec![]);
+            drag(&mut s,pin(&sources[0],leaf,false),pin(&bucket,socket_a,true));
+            drag(&mut s,pin(&sources[1],leaf,false),pin(&bucket,socket_b,true));
+            drag(&mut s,pin(&bucket,port,false),pin(&group,port,true));
+            let before=s.session.snapshot();let dst=ctx.data(|d|d.get_temp::<egui::Pos2>(egui::Id::new(("native-spatial-timeline-socket",target.as_str(),0usize)))).expect("real Composition Input timeline socket");
+            drag(&mut s,pin(&group,port,false),dst);
+            let after=s.session.snapshot();assert_eq!(after.revision,before.revision+1,"actual native cable failed: {}",s.status);
+            assert_eq!(after.document.compositions,before.document.compositions);
+            let bridge=wf::timeline_bridges(&after.document).unwrap().bridges.remove(0);
+            assert_eq!(bridge.native_spatial_members.iter().map(|x|x.layer.clone()).collect::<Vec<_>>(),ids);
+            assert!(bridge.generated_composition.is_empty());
+            let t=af::document::Time{num:0,den:1};let a=af::mograph_spatial_publication::correction(&after.document,&ids[0],t).unwrap();
+            assert_eq!([a[3],a[7]],[30.,20.]);
+            assert_eq!(af::document::Document::parse(&after.document.serialize().unwrap()).unwrap(),after.document);
+            s.authoring.nodes.workflows.selected=Some(group.clone());s.ux.viewer_focus="Node Editor".into();s.ux.prefs.smart_viewer_mode=super::super::ux::SmartViewerMode::Auto;
+            assert!(!s.smart_viewer_is_node(),"attached native group Follow Focus displays actual composition");
+            s.ux.prefs.smart_viewer_mode=super::super::ux::SmartViewerMode::NodeEditor;
+            assert!(s.smart_viewer_is_node(),"explicit independent viewer mode preserved");
+            s.session.undo(s.session.revision()).unwrap();assert_eq!(s.session.document(),&before.document);
+            s.session.redo(s.session.revision()).unwrap();assert_eq!(s.session.document(),&after.document);
+        }
+    }
+}
+
+#[cfg(test)]
+mod native_volume_graph_pointer_tests{
+ use super::*;
+ #[test]
+ fn actual_typed_volume_wire_publish_edit_owner_undo_detach(){
+  use aetherflow_headless::volume_graph as vg;
+  let(tx,_)=mpsc::sync_channel(1);let(_,rx)=mpsc::sync_channel(1);let mut s=Studio::from_parts(tx,rx,std::env::temp_dir());
+  let mut d=aetherflow_headless::editor::blank();let mut w=wf::new_workflow("volume-native-ui","Native Volume graph");
+  let mut f=wf::new_node(&w,vg::FIELD);f.position=[70.,120.];let field=f.id.clone();w.nodes.push(f);
+  let mut r=wf::new_node(&w,vg::RENDER);r.position=[390.,120.];let render=r.id.clone();w.nodes.push(r);
+  let mut o=wf::new_node(&w,"image_output");o.position=[680.,120.];w.nodes.push(o);
+  wf::store(&mut d,&wf::Book{version:1,workflows:vec![w.clone()]}).unwrap();s.replace_project(d);s.show_splash=false;
+  s.authoring.nodes.workflows.active=w.id.clone();s.authoring.nodes.workflows.context=w.id.clone();s.authoring.nodes.workflows.legacy=false;s.authoring.nodes.workflows.session=s.session.session_id();
+  let ctx=egui::Context::default();ctx.all_styles_mut(|style|style.animation_time=0.);
+  let rect=Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1800.,1000.));
+  let draw=|s:&mut Studio,events|{let _=ctx.run_ui(egui::RawInput{screen_rect:Some(rect),events,focused:true,..Default::default()},|root|{egui::CentralPanel::default().show(root,|ui|s.node_editor(ui));});};
+  let button=|pos,pressed|egui::Event::PointerButton{pos,button:egui::PointerButton::Primary,pressed,modifiers:Default::default()};
+  let click=|s:&mut Studio,p|{draw(s,vec![egui::Event::PointerMoved(p),button(p,true)]);draw(s,vec![button(p,false)]);draw(s,vec![]);};
+  draw(&mut s,vec![]);draw(&mut s,vec![]);
+  let port=|id:&str,ty:&str,left:bool|ctx.data(|d|d.get_temp::<egui::Pos2>(egui::Id::new(("workflow-port-test",id,ty,left)))).unwrap();
+  let a=port(&field,"Volume",false);let b=port(&render,"Volume",true);
+  draw(&mut s,vec![egui::Event::PointerMoved(a)]);draw(&mut s,vec![egui::Event::PointerMoved(a),button(a,true)]);draw(&mut s,vec![egui::Event::PointerMoved(b)]);draw(&mut s,vec![button(b,false)]);draw(&mut s,vec![]);
+  let book=wf::read(s.session.document()).unwrap();assert_eq!(book.workflows[0].nodes[1].inputs[0].as_ref().unwrap().port,"Volume");
+  s.authoring.nodes.workflows.selected=Some(render.clone());draw(&mut s,vec![]);draw(&mut s,vec![]);
+  let p=ctx.data(|d|d.get_temp::<Rect>(egui::Id::new("live-volume-create-pointer"))).unwrap().center();let before=s.session.snapshot();click(&mut s,p);
+  let authored=s.session.snapshot();assert_eq!(authored.revision,before.revision+1,"{}",s.status);assert_eq!(authored.document.compositions.len(),before.document.compositions.len());
+  let binding=vg::owner(&authored.document,&w.id,&render).unwrap();assert_eq!(authored.document.composition().layers.len(),before.document.composition().layers.len()+1);
+  assert_eq!(Document::parse(&authored.document.serialize().unwrap()).unwrap(),authored.document);
+  s.history(false);assert_eq!(s.session.document(),&before.document);s.history(true);assert_eq!(s.session.document(),&authored.document);
+  s.authoring.nodes.workflows.selected=Some(render.clone());draw(&mut s,vec![]);draw(&mut s,vec![]);
+  let p=ctx.data(|d|d.get_temp::<Rect>(egui::Id::new("live-volume-detach-pointer"))).unwrap().center();click(&mut s,p);
+  assert!(vg::owner(s.session.document(),&w.id,&render).is_none());assert!(s.session.document().composition().layers.iter().any(|l|l.id==binding.layer&&l.effects[0].kind=="density3d"));
+ }
+}
+
+#[cfg(test)]
+mod texture_map_relief_pointer_tests {
+    use super::*;
+    #[test]
+    fn actual_texture_map_method_select_one_undo_reopen(){
+        let(tx,_)=mpsc::sync_channel(1);let(_,rx)=mpsc::sync_channel(1);let mut s=Studio::from_parts(tx,rx,std::env::temp_dir());let mut d=editor::blank();
+        let mut w=wf::new_workflow("texture-map-method-ui","Editable native Texture Maps");let mut n=wf::new_node(&w,"texture_maps");n.position=[180.,100.];let mid=n.id.clone();w.nodes.push(n);wf::store(&mut d,&wf::Book{version:1,workflows:vec![w.clone()]}).unwrap();s.replace_project(d);s.open_linked_workflow(&w.id,Some(&mid)).unwrap();
+        let ctx=egui::Context::default();ctx.all_styles_mut(|style|style.animation_time=0.);let draw=|s:&mut Studio,events|ctx.run_ui(egui::RawInput{screen_rect:Some(Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1680.,1020.))),events,focused:true,..Default::default()},|root|s.node_editor(root));
+        let click=|s:&mut Studio,p|{let event=|pressed|egui::Event::PointerButton{pos:p,button:egui::PointerButton::Primary,pressed,modifiers:Default::default()};draw(s,vec![egui::Event::PointerMoved(p),event(true)]);draw(s,vec![event(false)]);draw(s,vec![]);};let rect=|name:&str|ctx.data(|d|d.get_temp::<Rect>(egui::Id::new(name))).unwrap();
+        draw(&mut s,vec![]);draw(&mut s,vec![]);let before=s.session.snapshot();click(&mut s,rect("relief-method-combo-test").center());draw(&mut s,vec![]);click(&mut s,rect("relief-method-improved-test").center());let after=s.session.snapshot();assert_eq!(after.revision,before.revision+1,"{}",s.status);let n=&wf::read(&after.document).unwrap().workflows[0].nodes[0];assert_eq!(n.maps.as_ref().unwrap().relief,Some(aetherflow_headless::texture_maps::Relief::default()));assert_eq!(Document::parse(&after.document.serialize().unwrap()).unwrap(),after.document);s.history(false);assert_eq!(s.session.document(),&before.document);s.history(true);assert_eq!(s.session.document(),&after.document);
+    }
+}
+
+#[cfg(test)]
+mod native_fractal_material_pointer_tests {
+    use super::*;
+    #[test]
+    fn graph_fractal_aliases_resolve_same_canonical_effect_not_duplicate(){
+        let d=editor::blank();let w=wf::new_workflow("fractal-alias-parity","Native effect search");
+        let id=format!("effect:{}",aetherflow_headless::effects::FRACTAL_NOISE_ID);
+        for query in ["Fractal Noise","Marble","Pitting","mineral veins"]{
+            assert_eq!(node_palette_entries(&d,&w,query).iter().filter(|(k,_,_)|k==&id).count(),1);
+            assert_eq!(combined_library_catalog(&d,LibraryRoute::Effects,query,"selected-native-layer").iter().filter(|e|e.kind==id&&e.available).count(),1);
+        }
+    }
+
+    #[test]
+    fn actual_fractal_family_dropdown_and_source_free_graph_one_undo(){
+        let stock=std::path::PathBuf::from(std::env::var_os("AF_FRACTAL_STOCK_EFFECTS").expect("exact native Fractal Noise package fixture"));
+        let id=aetherflow_headless::effects::FRACTAL_NOISE_ID;aetherflow_headless::plugin_api::configure_external_effects(&stock,std::collections::BTreeSet::from([id.to_owned()])).unwrap();
+        let(tx,_)=mpsc::sync_channel(1);let(_,rx)=mpsc::sync_channel(1);let mut s=Studio::from_parts(tx,rx,std::env::temp_dir());let mut d=editor::blank();let mut w=wf::new_workflow("fractal-material-ui","Native material Fractal Noise");let mut n=wf::new_node(&w,&format!("effect:{id}"));n.position=[180.,100.];let nid=n.id.clone();w.nodes.push(n);wf::store(&mut d,&wf::Book{version:1,workflows:vec![w.clone()]}).unwrap();s.replace_project(d);s.open_linked_workflow(&w.id,Some(&nid)).unwrap();
+        let ctx=egui::Context::default();ctx.all_styles_mut(|style|style.animation_time=0.);let draw=|s:&mut Studio,events|ctx.run_ui(egui::RawInput{screen_rect:Some(Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1960.,1360.))),events,focused:true,..Default::default()},|root|s.node_editor(root));
+        let click=|s:&mut Studio,p|{let event=|pressed|egui::Event::PointerButton{pos:p,button:egui::PointerButton::Primary,pressed,modifiers:Default::default()};draw(s,vec![egui::Event::PointerMoved(p),event(true)]);draw(s,vec![event(false)]);draw(s,vec![]);};
+        draw(&mut s,vec![]);draw(&mut s,vec![]);let before=s.session.snapshot();let dropdown=ctx.data(|d|d.get_temp::<Rect>(egui::Id::new("fractal-family-combo-test"))).unwrap();click(&mut s,dropdown.center());draw(&mut s,vec![]);let regular=ctx.data(|d|d.get_temp::<Rect>(egui::Id::new(("fractal-family-option-test",9usize)))).unwrap();click(&mut s,regular.center());let after=s.session.snapshot();assert_eq!(after.revision,before.revision+1,"{}",s.status);let n=&wf::read(&after.document).unwrap().workflows[0].nodes[0];assert_eq!(aetherflow_headless::effects::parameter(n.effect.as_ref().unwrap(),"fractal_type"),9.);assert_eq!(Document::parse(&after.document.serialize().unwrap()).unwrap(),after.document);s.history(false);assert_eq!(s.session.document(),&before.document);
+    }
+    #[test]
+    fn actual_pitting_dropdown_and_source_free_graph_one_undo(){
+        let stock=std::path::PathBuf::from(std::env::var_os("AF_FRACTAL_STOCK_EFFECTS").expect("exact native Fractal Noise package fixture"));
+        let id=aetherflow_headless::effects::FRACTAL_NOISE_ID;aetherflow_headless::plugin_api::configure_external_effects(&stock,std::collections::BTreeSet::from([id.to_owned()])).unwrap();
+        let(tx,_)=mpsc::sync_channel(1);let(_,rx)=mpsc::sync_channel(1);let mut s=Studio::from_parts(tx,rx,std::env::temp_dir());let mut d=editor::blank();let mut w=wf::new_workflow("fractal-material-ui","Native material Fractal Noise");let mut n=wf::new_node(&w,&format!("effect:{id}"));n.position=[180.,100.];let nid=n.id.clone();w.nodes.push(n);wf::store(&mut d,&wf::Book{version:1,workflows:vec![w.clone()]}).unwrap();s.replace_project(d);s.open_linked_workflow(&w.id,Some(&nid)).unwrap();
+        let ctx=egui::Context::default();ctx.all_styles_mut(|style|style.animation_time=0.);let draw=|s:&mut Studio,events|ctx.run_ui(egui::RawInput{screen_rect:Some(Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1960.,1360.))),events,focused:true,..Default::default()},|root|s.node_editor(root));
+        let click=|s:&mut Studio,p|{let event=|pressed|egui::Event::PointerButton{pos:p,button:egui::PointerButton::Primary,pressed,modifiers:Default::default()};draw(s,vec![egui::Event::PointerMoved(p),event(true)]);draw(s,vec![event(false)]);draw(s,vec![]);};
+        draw(&mut s,vec![]);draw(&mut s,vec![]);let before=s.session.snapshot();let dropdown=ctx.data(|d|d.get_temp::<Rect>(egui::Id::new("fractal-family-combo-test"))).unwrap();click(&mut s,dropdown.center());draw(&mut s,vec![]);let regular=ctx.data(|d|d.get_temp::<Rect>(egui::Id::new(("fractal-family-option-test",13usize)))).unwrap();eprintln!("Pitting choice native pointer rect {:?}",regular);click(&mut s,regular.center());let after=s.session.snapshot();assert_eq!(after.revision,before.revision+1,"{}",s.status);let n=&wf::read(&after.document).unwrap().workflows[0].nodes[0];assert_eq!(aetherflow_headless::effects::parameter(n.effect.as_ref().unwrap(),"fractal_type"),13.);assert_eq!(Document::parse(&after.document.serialize().unwrap()).unwrap(),after.document);s.history(false);assert_eq!(s.session.document(),&before.document);
+    }
+    #[test]
+    fn actual_marble_dropdown_and_source_free_graph_one_undo(){
+        let stock=std::path::PathBuf::from(std::env::var_os("AF_FRACTAL_STOCK_EFFECTS").expect("exact native Fractal Noise package fixture"));
+        let id=aetherflow_headless::effects::FRACTAL_NOISE_ID;aetherflow_headless::plugin_api::configure_external_effects(&stock,std::collections::BTreeSet::from([id.to_owned()])).unwrap();
+        let(tx,_)=mpsc::sync_channel(1);let(_,rx)=mpsc::sync_channel(1);let mut s=Studio::from_parts(tx,rx,std::env::temp_dir());let mut d=editor::blank();let mut w=wf::new_workflow("fractal-material-ui","Native material Fractal Noise");let mut n=wf::new_node(&w,&format!("effect:{id}"));n.position=[180.,100.];let nid=n.id.clone();w.nodes.push(n);wf::store(&mut d,&wf::Book{version:1,workflows:vec![w.clone()]}).unwrap();s.replace_project(d);s.open_linked_workflow(&w.id,Some(&nid)).unwrap();
+        let ctx=egui::Context::default();ctx.all_styles_mut(|style|style.animation_time=0.);let draw=|s:&mut Studio,events|ctx.run_ui(egui::RawInput{screen_rect:Some(Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1960.,1360.))),events,focused:true,..Default::default()},|root|s.node_editor(root));
+        let click=|s:&mut Studio,p|{let event=|pressed|egui::Event::PointerButton{pos:p,button:egui::PointerButton::Primary,pressed,modifiers:Default::default()};draw(s,vec![egui::Event::PointerMoved(p),event(true)]);draw(s,vec![event(false)]);draw(s,vec![]);};
+        draw(&mut s,vec![]);draw(&mut s,vec![]);let before=s.session.snapshot();let dropdown=ctx.data(|d|d.get_temp::<Rect>(egui::Id::new("fractal-family-combo-test"))).unwrap();click(&mut s,dropdown.center());draw(&mut s,vec![]);let regular=ctx.data(|d|d.get_temp::<Rect>(egui::Id::new(("fractal-family-option-test",14usize)))).unwrap();eprintln!("Marble choice native pointer rect {:?}",regular);click(&mut s,regular.center());let after=s.session.snapshot();assert_eq!(after.revision,before.revision+1,"{}",s.status);let n=&wf::read(&after.document).unwrap().workflows[0].nodes[0];assert_eq!(aetherflow_headless::effects::parameter(n.effect.as_ref().unwrap(),"fractal_type"),14.);assert_eq!(Document::parse(&after.document.serialize().unwrap()).unwrap(),after.document);s.history(false);assert_eq!(s.session.document(),&before.document);
+    }
+}
+
+#[cfg(test)]
+mod native_shader_bump_pointer_tests {
+    use super::*;
+    #[test]
+    fn actual_shader_bump_toggle_retains_material_controls_and_undo() {
+        use aetherflow_headless as af;
+        let (tx,_)=mpsc::sync_channel(1);let(_,rx)=mpsc::sync_channel(1);
+        let mut s=Studio::from_parts(tx,rx,std::env::temp_dir());
+        let mut d=editor::blank();let mut w=wf::new_workflow("shader-bump-pointer","Shader Bump controls");
+        let mut src=wf::new_node(&w,&format!("effect:{}",af::effects::FRACTAL_NOISE_ID));
+        src.effect.as_mut().unwrap().params.insert("fractal_type".into(),13.);let sid=src.id.clone();w.nodes.push(src);
+        let mut m=wf::new_node(&w,"material");m.position=[300.,100.];let surface=m.material.as_mut().unwrap();surface.model=af::lighting::Model::MetallicRoughness;
+        let settings=af::surface_bump::Settings{enabled:false,distance:6.25,strength:0.42,filter_width:2.,invert:true};surface.maps.bump=Some(settings);
+        let mid=m.id.clone();w.nodes.push(m);wf::connect_in_document(&d,&mut w,&mid,5,Some(wf::Link{node:sid,port:"Image".into()})).unwrap();
+        wf::store(&mut d,&wf::Book{version:1,workflows:vec![w.clone()]}).unwrap();s.replace_project(d);s.open_linked_workflow(&w.id,Some(&mid)).unwrap();
+        let ctx=egui::Context::default();ctx.all_styles_mut(|style|style.animation_time=0.);
+        let draw=|s:&mut Studio,events|ctx.run_ui(egui::RawInput{screen_rect:Some(Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1960.,1360.))),events,focused:true,..Default::default()},|root|s.node_editor(root));
+        let click=|s:&mut Studio|{
+            let p=ctx.data(|d|d.get_temp::<Rect>(egui::Id::new("workflow-shader-bump-test"))).unwrap().center();
+            let event=|pressed|egui::Event::PointerButton{pos:p,button:egui::PointerButton::Primary,pressed,modifiers:Default::default()};
+            draw(s,vec![egui::Event::PointerMoved(p),event(true)]);draw(s,vec![event(false)]);draw(s,vec![]);
+        };
+        let setting=|d:&Document|wf::read(d).unwrap().workflows[0].nodes.iter().find(|n|n.id==mid).unwrap().material.as_ref().unwrap().maps.bump.unwrap();
+        draw(&mut s,vec![]);draw(&mut s,vec![]);let before=s.session.snapshot();
+        click(&mut s);let enabled=s.session.snapshot();assert_eq!(enabled.revision,before.revision+1,"{}",s.status);assert_eq!(setting(&enabled.document),af::surface_bump::Settings{enabled:true,..settings});
+        assert_eq!(Document::parse(&enabled.document.serialize().unwrap()).unwrap(),enabled.document);
+        click(&mut s);let disabled=s.session.snapshot();assert_eq!(disabled.revision,enabled.revision+1,"{}",s.status);assert_eq!(setting(&disabled.document),settings);
+        s.history(false);assert_eq!(s.session.document(),&enabled.document);s.history(false);assert_eq!(s.session.document(),&before.document);
+    }
+}
+
+#[cfg(test)]
+mod live_texture_composition_pointer_tests {
+    use super::*;
+    #[test]
+    fn actual_live_texture_composition_picker_and_material_wire_same_owner_undo(){
+        let (mut d,cube)=aetherflow_headless::starter::default_cube().unwrap();
+        let mut tex=editor::blank().compositions.remove(0);tex.id="texture-comp-pointer".into();tex.name="Live texture · editable source".into();tex.width=64;tex.height=64;tex.layers.clear();tex.layer_order.clear();let layer=aetherflow_headless::creative::solid("texture-pointer-solid".into(),"Texture".into(),[64.,64.],[0.,0.],[0.4,0.4,0.4,1.],None);tex.layer_order.push(layer.id.clone());tex.layers.push(layer);d.compositions.push(tex);editor::feature(&mut d,"composition-instances.v1");editor::feature(&mut d,"transform-2d.v1");
+        let mut w=wf::new_workflow("live-texture-pointer","Native texture input");w.width=64;w.height=64;
+        let mut n=wf::new_node(&w,"composition");n.position=[30.,40.];let source=n.id.clone();w.nodes.push(n);
+        let mut n=wf::new_node(&w,"material");n.position=[320.,40.];let mat=n.id.clone();w.nodes.push(n);
+        let mut n=wf::new_node(&w,"object_layer");n.position=[30.,420.];wf::bind(&d,&mut n,&d.composition().id).unwrap();wf::bind_object_layer(&d,&mut n,Some(&cube)).unwrap();let geo=n.id.clone();w.nodes.push(n);
+        let mut n=wf::new_node(&w,"set_material");n.position=[320.,420.];let set=n.id.clone();w.nodes.push(n);
+        let mut n=wf::new_node(&w,"geometry_output");n.position=[560.,420.];let out=n.id.clone();w.nodes.push(n);
+        for(to,i,from,port)in[(&set,0,&geo,"Geometry"),(&set,1,&mat,"Material"),(&out,0,&set,"Geometry")]{wf::connect_in_document(&d,&mut w,to,i,Some(wf::Link{node:from.clone(),port:port.into()})).unwrap();}
+        wf::store(&mut d,&wf::Book{version:1,workflows:vec![w.clone()]}).unwrap();d=aetherflow_headless::geometry_material::apply_direct(&d,&w.id,&out).unwrap();d.validate().unwrap();
+        let(tx,_)=mpsc::sync_channel(1);let(_,rx)=mpsc::sync_channel(1);let mut s=Studio::from_parts(tx,rx,std::env::temp_dir());s.replace_project(d.clone());s.open_linked_workflow(&w.id,Some(&source)).unwrap();
+        let ctx=egui::Context::default();ctx.all_styles_mut(|style|style.animation_time=0.);let screen=Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(2100.,1500.));
+        let draw=|s:&mut Studio,events:Vec<egui::Event>|{ctx.run_ui(egui::RawInput{screen_rect:Some(screen),focused:true,events,..Default::default()},|root|{egui::CentralPanel::default().show(root,|ui|s.node_editor(ui));});};
+        let button=|pos,pressed|egui::Event::PointerButton{pos,pressed,button:egui::PointerButton::Primary,modifiers:Default::default()};let click=|s:&mut Studio,pos|{draw(s,vec![egui::Event::PointerMoved(pos),button(pos,true)]);draw(s,vec![button(pos,false)]);draw(s,vec![]);};
+        draw(&mut s,vec![]);draw(&mut s,vec![]);let start=s.session.snapshot();let picker=ctx.data(|d|d.get_temp::<Rect>(egui::Id::new(("live-texture-comp-picker",source.as_str())))).expect("native composition selector");click(&mut s,picker.center());draw(&mut s,vec![]);let option=ctx.data(|d|d.get_temp::<Rect>(egui::Id::new(("live-texture-comp-option",source.as_str(),"texture-comp-pointer")))).expect("actual editable texture option");click(&mut s,option.center());
+        let bound=s.session.snapshot();assert_eq!(bound.revision,start.revision+1,"{}",s.status);let graph=|doc:&Document|wf::read(doc).unwrap().workflows.into_iter().find(|w|w.id=="live-texture-pointer").unwrap();assert_eq!(graph(&bound.document).nodes.iter().find(|n|n.id==source).unwrap().item.as_deref(),Some("texture-comp-pointer"));
+        draw(&mut s,vec![]);let src=ctx.data(|d|d.get_temp::<egui::Pos2>(egui::Id::new(("workflow-port-test",source.as_str(),"Layer",false)))).expect("real texture Layer output");let dst=ctx.data(|d|d.get_temp::<egui::Pos2>(egui::Id::new(("workflow-port-test",mat.as_str(),"Roughness",true)))).expect("real Material Roughness input");
+        draw(&mut s,vec![egui::Event::PointerMoved(src),button(src,true)]);draw(&mut s,vec![egui::Event::PointerMoved(dst)]);draw(&mut s,vec![button(dst,false)]);draw(&mut s,vec![]);
+        let linked=s.session.snapshot();assert_eq!(linked.revision,bound.revision+1,"{}",s.status);assert_eq!(graph(&linked.document).nodes.iter().find(|n|n.id==mat).unwrap().inputs[2].as_ref().unwrap().node,source);assert_eq!(linked.document.compositions.iter().find(|c|c.id=="texture-comp-pointer"),start.document.compositions.iter().find(|c|c.id=="texture-comp-pointer"));assert_eq!(linked.document.compositions.len(),start.document.compositions.len());
+        assert_eq!(Document::parse(&linked.document.serialize().unwrap()).unwrap(),linked.document);s.history(false);assert_eq!(s.session.document(),&bound.document);s.history(false);assert_eq!(s.session.document(),&start.document);
+    }
+}
+
+#[cfg(test)]
+mod native_residual_bump_pointer{
+ use super::*;
+ #[test]fn actual_shader_bump_uv_displacement_amount_enrolls_closed_native_geometry_and_undo(){
+  use aetherflow_headless as af;
+  let p=std::path::PathBuf::from(std::env::var_os("AF_RESIDUAL_BUMP_UI_FIXTURE").expect("actual native Cube shader fixture"));let d=Document::parse(&std::fs::read(p).unwrap()).unwrap();
+  let w=wf::read(&d).unwrap().workflows[0].clone();let mid=w.nodes.iter().find(|n|n.kind=="material").unwrap().id.clone();
+  let cube=w.nodes.iter().find(|n|n.mode=="objectLayer").unwrap().object_layer.clone().unwrap();let before_surface=af::lighting::surface(&d,&cube).unwrap();assert!(before_surface.maps.active_bump().is_some()&&!before_surface.mapping.triplanar()&&before_surface.maps.displacement==0.);
+  let(tx,_)=mpsc::sync_channel(1);let(_,rx)=mpsc::sync_channel(1);let mut s=Studio::from_parts(tx,rx,std::env::temp_dir());s.replace_project(d);s.open_linked_workflow(&w.id,Some(&mid)).unwrap();
+  let ctx=egui::Context::default();ctx.all_styles_mut(|style|style.animation_time=0.);
+  let draw=|s:&mut Studio,events|ctx.run_ui(egui::RawInput{screen_rect:Some(Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1960.,1360.))),events,focused:true,..Default::default()},|root|s.node_editor(root));
+  draw(&mut s,vec![]);draw(&mut s,vec![]);let before=s.session.snapshot();
+  let p=ctx.data(|d|d.get_temp::<Rect>(egui::Id::new("workflow-material-displacement-control"))).expect("actual material displacement strength field").center();
+  let btn=|pos,pressed|egui::Event::PointerButton{pos,button:egui::PointerButton::Primary,pressed,modifiers:Default::default()};
+  draw(&mut s,vec![egui::Event::PointerMoved(p),btn(p,true)]);let q=p+egui::vec2(8.,0.);draw(&mut s,vec![egui::Event::PointerMoved(q)]);draw(&mut s,vec![btn(q,false)]);draw(&mut s,vec![]);
+  let after=s.session.snapshot();assert_eq!(after.revision,before.revision+1,"{}",s.status);
+  let actual=af::lighting::surface(&after.document,&cube).unwrap();assert!(actual.maps.active_bump().is_some()&&actual.maps.has_height_displacement());assert_eq!(actual.maps.displacement_direction,af::lighting::DisplacementDirection::ClosedSurfaceNormal);
+  assert!(after.document.required_features.iter().any(|f|f==af::surface_bump::RESIDUAL_FEATURE));
+  assert_eq!(Document::parse(&after.document.serialize().unwrap()).unwrap(),after.document);
+  s.history(false);assert_eq!(s.session.document(),&before.document);
+ }
+}
+
+#[cfg(test)]
+mod pbr_batch_wire_tests {
+ use super::*;
+ #[test]
+ fn actual_texture_maps_control_drop_all_five_roles_one_undo(){
+    use aetherflow_headless::geometry_material as gm;
+    let(mut d,cube)=aetherflow_headless::starter::default_cube().unwrap();
+    let mut w=wf::new_workflow("pbr-batch-ui","Native Texture Maps batch");
+    let mut n=wf::new_node(&w,"object_layer");n.position=[30.,430.];wf::bind(&d,&mut n,&d.composition().id).unwrap();wf::bind_object_layer(&d,&mut n,Some(&cube)).unwrap();let geo=n.id.clone();w.nodes.push(n);
+    let mut n=wf::new_node(&w,"image_generate");n.position=[30.,40.];n.generation.as_mut().unwrap().image_workflow=Some(aetherflow_headless::generation::ImageWorkflow::Flux2Klein);let image=n.id.clone();w.nodes.push(n);
+    let mut n=wf::new_node(&w,"texture_maps");n.position=[280.,40.];let maps=n.id.clone();w.nodes.push(n);
+    let mut n=wf::new_node(&w,"material");n.position=[530.,40.];let mat=n.id.clone();w.nodes.push(n);
+    let mut n=wf::new_node(&w,"set_material");n.position=[280.,430.];let set=n.id.clone();w.nodes.push(n);
+    let mut n=wf::new_node(&w,"geometry_output");n.position=[530.,430.];let out=n.id.clone();w.nodes.push(n);
+    for(to,i,from,port)in[(&maps,0,&image,"Image"),(&mat,0,&image,"Image"),(&set,0,&geo,"Geometry"),(&set,1,&mat,"Material"),(&out,0,&set,"Geometry")]{
+        wf::connect_in_document(&d,&mut w,to,i,Some(wf::Link{node:from.clone(),port:port.into()})).unwrap();
+    }
+    let mut expected=w.clone();
+    for(index,role)in MATCHING_PBR_ROLES.into_iter().enumerate(){
+        wf::connect_in_document(&d,&mut expected,&mat,index+1,Some(wf::Link{node:maps.clone(),port:role.into()})).unwrap();
+    }
+    let source=wf::Link{node:maps.clone(),port:"Metallic".into()};
+    let mut conflict=w.clone();
+    wf::connect_in_document(&d,&mut conflict,&mat,4,Some(wf::Link{node:image.clone(),port:"Image".into()})).unwrap();
+    let original=conflict.clone();assert!(connect_matching_texture_maps(&d,&mut conflict,&mat,&source).unwrap_err().contains("already has a different connection"));assert_eq!(conflict,original);
+    let mut identical=expected.clone();assert_eq!(connect_matching_texture_maps(&d,&mut identical,&mat,&source).unwrap(),0);assert_eq!(identical,expected);
+    wf::store(&mut d,&wf::Book{version:1,workflows:vec![w.clone()]}).unwrap();d=gm::apply_direct(&d,&w.id,&out).unwrap();
+    let(tx,_)=mpsc::sync_channel(1);let(_,rx)=mpsc::sync_channel(1);let mut s=Studio::from_parts(tx,rx,std::env::temp_dir());s.replace_project(d);s.open_linked_workflow(&w.id,Some(&mat)).unwrap();
+    let ctx=egui::Context::default();ctx.all_styles_mut(|style|style.animation_time=0.);
+    let screen=Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(2100.,1500.));
+    let draw=|s:&mut Studio,mut events:Vec<egui::Event>,ctrl:bool|{let modifiers=egui::Modifiers{ctrl,..Default::default()};events.insert(0,egui::Event::ModifiersChanged(modifiers));ctx.run_ui(egui::RawInput{screen_rect:Some(screen),focused:true,events,..Default::default()},|root|{egui::CentralPanel::default().show(root,|ui|s.node_editor(ui));})};
+    let button=|pos,pressed|egui::Event::PointerButton{pos,pressed,button:egui::PointerButton::Primary,modifiers:egui::Modifiers{ctrl:true,..Default::default()}};
+    let socket=|node:&str,role:&str,left:bool|ctx.data(|d|d.get_temp::<egui::Pos2>(egui::Id::new(("workflow-port-test",node,role,left)))).unwrap();
+    draw(&mut s,vec![],false);draw(&mut s,vec![],false);
+    for pair in MATCHING_PBR_ROLES.windows(2){assert!(socket(&maps,pair[0],false).y<socket(&maps,pair[1],false).y);}
+    let before=s.session.snapshot();let from=socket(&maps,"Metallic",false);let to=socket(&mat,"Metallic",true);
+    draw(&mut s,vec![egui::Event::PointerMoved(from)],true);draw(&mut s,vec![button(from,true)],true);
+    draw(&mut s,vec![egui::Event::PointerMoved(to)],true);draw(&mut s,vec![button(to,false)],true);draw(&mut s,vec![],false);
+    let actual=wf::read(s.session.document()).unwrap().workflows.into_iter().find(|v|v.id==w.id).unwrap();
+    let n=actual.nodes.iter().find(|n|n.id==mat).unwrap();let reference=expected.nodes.iter().find(|n|n.id==mat).unwrap();
+    assert_eq!(n.inputs,reference.inputs,"{}",s.status);assert_eq!(s.session.revision(),before.revision+1);
+    s.session.document().validate().unwrap();
+    // The native editor automatically reapplies the existing Set Material
+    // graph as part of the same revision; applying it again correctly refuses.
+    assert!(gm::direct_applied(s.session.document(),&w.id,&out));
+    let owner=gm::direct_inspection_owner(s.session.document(),&w.id,&out).unwrap();
+    assert_eq!(owner,gm::direct_inspection_owner(&before.document,&w.id,&out).unwrap());
+    assert_eq!(owner.1,cube);
+    let surface=aetherflow_headless::lighting::surface(s.session.document(),&owner.1).expect("actual assigned native material");
+    for role in MATCHING_PBR_ROLES{
+        assert_eq!(surface.maps.workflow.get(role),Some(&wf::image_reference(&w.id,&maps,role)));
+    }
+    assert_eq!(surface.maps.workflow.get("Image"),Some(&wf::image_reference(&w.id,&image,"Image")));
+    let after=s.session.snapshot();assert_eq!(Document::parse(&after.document.serialize().unwrap()).unwrap(),after.document);
+    s.history(false);assert_eq!(s.session.document(),&before.document);s.history(true);assert_eq!(s.session.document(),&after.document);
+ }
 }

@@ -1,10 +1,10 @@
 {
   "apiVersion": 1,
   "id": "com.aetherflow.builtin.voronoi-noise",
-  "version": "1.1.0",
+  "version": "1.4.0",
   "name": "Voronoi Noise",
   "category": "Generate",
-  "description": "External persistent-worker replacement preserving the legacy project effect ID.",
+  "description": "Deterministic Voronoi nearest-point noise, irregular cell-edge distance and opt-in stable cell-fill terraces. Default emits exact legacy nearest-point noise.",
   "inputs": [
     {
       "id": "image",
@@ -115,6 +115,76 @@
       "default": 1,
       "minimum": 0,
       "maximum": 65535
+    },
+    {
+      "id": "mode",
+      "name": "Cell Mode (0 Noise / 1 Edges / 2 Fill)",
+      "valueType": "integer",
+      "description": "0 preserves original nearest-point distance; 1 emits a dark boundary distance field; 2 emits deterministic flat cell values with optional narrow bevel blending.",
+      "units": "integer",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 2
+    },
+    {
+      "id": "edge_width",
+      "name": "Crack Width",
+      "valueType": "number",
+      "description": "Half-width of the dark groove core in texture pixels; edge mode only.",
+      "units": "pixels",
+      "default": 1.0,
+      "minimum": 0.1,
+      "maximum": 40.0
+    },
+    {
+      "id": "edge_feather",
+      "name": "Crack Shoulder",
+      "valueType": "number",
+      "description": "Width of the smooth physical transition from crack core to plate in texture pixels.",
+      "units": "pixels",
+      "default": 2.0,
+      "minimum": 0.1,
+      "maximum": 40.0
+    },
+    {
+      "id": "edge_warp",
+      "name": "Fracture Distortion",
+      "valueType": "number",
+      "description": "Smooth irregular displacement of shared cell boundaries in texture pixels, modes 1 and 2. 0 preserves straight Voronoi edges.",
+      "units": "pixels",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 80.0
+    },
+    {
+      "id": "cell_bevel",
+      "name": "Cell Fill Bevel",
+      "valueType": "number",
+      "description": "Near-border interpolation in site-distance pixels, mode 2 only. Capped to 0.2 cell units; exact cell interiors remain flat. Not a groove radius.",
+      "units": "pixels",
+      "default": 4.0,
+      "minimum": 0.1,
+      "maximum": 40.0
+    },
+    {
+      "id": "cell_levels",
+      "name": "Cell Height Levels",
+      "valueType": "integer",
+      "description": "1 uses continuous deterministic cell values; 2\u201316 quantizes them to a bounded height palette. Mode 2 only.",
+      "units": "integer",
+      "default": 1,
+      "minimum": 1,
+      "maximum": 16
+    },
+    {
+      "id": "edge_raggedness",
+      "name": "Jagged Edge Detail",
+      "valueType": "number",
+      "description": "Secondary deterministic high-frequency irregularity shared by edge and fill modes. Zero preserves existing patterns.",
+      "units": "pixels",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 6
     }
   ],
   "preconditions": [

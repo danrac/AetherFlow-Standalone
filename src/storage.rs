@@ -6,9 +6,16 @@ use std::{
     fs::{self, File, OpenOptions},
     io::{Read, Write},
     path::{Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering},
+    sync::{atomic::{AtomicU64, Ordering}, Mutex, OnceLock},
 };
 static TEMP: AtomicU64 = AtomicU64::new(0);
+// Generated text outlines are immutable and unreferenced until a successful
+// editor transaction. Keep their completed publication non-blocking on the
+// live key route, then force their durability before serializing a project
+// or an automatic recovery checkpoint that refers to them.
+const MAX_PENDING_GENERATED_TEXT: usize = 4096;
+type PendingGeneratedText = std::collections::BTreeMap<PathBuf, (u64, String)>;
+static PENDING_GENERATED_TEXT: OnceLock<Mutex<PendingGeneratedText>> = OnceLock::new();
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ParticleBakeRelocation {
@@ -48,7 +55,7 @@ pub(crate) fn open_with_base(path: &Path, base: &Path) -> Result<Document> {
     let base = base.canonicalize().map_err(ioerr)?;
     open_with_base_bytes(&bytes, &base)
 }
-fn open_with_base_bytes(bytes: &[u8], base: &Path) -> Result<Document> {
+pub(crate) fn open_with_base_bytes(bytes: &[u8], base: &Path) -> Result<Document> {
     let mut doc = parse_project(bytes)?;
     crate::roto::migrate_effects(&mut doc);
     doc.validate()?;
@@ -89,6 +96,7 @@ pub fn parse_project(bytes: &[u8]) -> Result<Document> {
 }
 pub fn project_bytes(document: &Document, path: &Path) -> Result<Vec<u8>> {
     let json = portable(document, path).serialize()?;
+    flush_referenced_generated_text(document)?;
     if path
         .extension()
         .is_some_and(|s| s.eq_ignore_ascii_case("aetherflow") || s.eq_ignore_ascii_case("afp"))
@@ -112,8 +120,111 @@ pub enum Fault {
     DuringWrite,
     BeforeReplace,
 }
+/// Publish an already complete same-volume export without replacing a destination.
+pub fn publish_new_output(source: &Path, destination: &Path) -> Result<()> {
+    #[cfg(unix)]
+    {
+        crate::model_library::rename_directory_noreplace(source, destination).map_err(ioerr)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (source, destination);
+        Err(error(
+            "UNSUPPORTED_OUTPUT",
+            "final export",
+            "Exclusive final-output publication is not enrolled on this platform",
+        ))
+    }
+}
 /// Controlled fault boundary for deterministic filesystem failure tests.
 pub fn atomic_write(path: &Path, bytes: &[u8], fault: Fault) -> Result<()> {
+    atomic_write_impl(path, bytes, fault, true, true)
+}
+
+/// Publish a complete file at a new path. A competing writer keeps its file.
+pub fn atomic_write_new(path: &Path, bytes: &[u8]) -> Result<()> {
+    atomic_write_impl(path, bytes, Fault::None, false, true)
+}
+
+/// Complete an immutable generated outline before the project can reference
+/// it. No overwrite, partial-file exposure, or suppression of write errors.
+/// An explicitly saved project/checkpoint still forces the file and directory
+/// to durable storage through project_bytes. At the bounded registry limit,
+/// use the ordinary synchronous durable publication instead.
+pub fn publish_generated_text(path: &Path, bytes: &[u8]) -> Result<()> {
+    let parent = path.parent().ok_or_else(|| error("INVALID_PATH", "text", "managed folder required"))?;
+    let name = path.file_name().ok_or_else(|| error("INVALID_PATH", "text", "managed file name required"))?;
+    let absolute = parent.canonicalize().map_err(ioerr)?.join(name);
+    let registry = PENDING_GENERATED_TEXT.get_or_init(Default::default);
+    let defer = registry.lock().map(|pending| pending.len() < MAX_PENDING_GENERATED_TEXT).unwrap_or(false);
+    atomic_write_impl(&absolute, bytes, Fault::None, false, !defer)?;
+    if defer {
+        // Publication is complete and the caller hasn't yet adopted this
+        // path. Do not hold a lock during any disk synchronization.
+        let mut registered = false;
+        if let Ok(mut pending) = registry.lock() {
+            if pending.len() < MAX_PENDING_GENERATED_TEXT {
+                pending.insert(absolute.clone(), (bytes.len() as u64, crate::creative_knowledge::content_sha256(bytes)));
+                registered = true;
+            }
+        }
+        // Concurrent publishers can fill the bounded registry between the
+        // initial check and insertion. Preserve durability on that fallback.
+        if !registered {
+            File::open(&absolute).and_then(|f| f.sync_all()).map_err(ioerr)?;
+            #[cfg(unix)]
+            sync_parent_directory(&absolute)?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn sync_parent_directory(path: &Path) -> Result<()> {
+    let parent = path.parent().ok_or_else(|| error("INVALID_PATH", "directory", "parent required"))?;
+    File::open(parent).and_then(|d| d.sync_all())
+        .map_err(|e| error("DURABILITY_UNCERTAIN", "directory", &e.to_string()))
+}
+
+fn flush_referenced_generated_text(document: &Document) -> Result<()> {
+    let Some(registry) = PENDING_GENERATED_TEXT.get() else { return Ok(()); };
+    let paths = {
+        let pending = registry.lock().map_err(|_| error("DURABILITY_UNCERTAIN", "text", "generated text state unavailable"))?;
+        document.assets.iter().filter(|a| a.kind == "text")
+            .filter_map(|a| a.path.as_ref().map(PathBuf::from))
+            .filter_map(|path| pending.get(&path).cloned().map(|receipt| (path, receipt)))
+            .collect::<PendingGeneratedText>()
+    };
+    if paths.is_empty() { return Ok(()); }
+    for (path,(length,digest)) in &paths {
+        // Never return serializable project bytes pointing at an unflushed
+        // newly generated asset if its actual backing file disappeared,
+        // was replaced, or was altered after publication.
+        let meta = fs::symlink_metadata(path).map_err(ioerr)?;
+        if !meta.file_type().is_file() || meta.len() != *length {
+            return Err(error("SOURCE_CHANGED", "text", "generated outline changed before save"));
+        }
+        let mut file = File::open(path).map_err(ioerr)?;
+        let mut bytes = Vec::new();
+        (&mut file).take(length.saturating_add(1)).read_to_end(&mut bytes).map_err(ioerr)?;
+        if bytes.len() as u64 != *length || crate::creative_knowledge::content_sha256(&bytes) != *digest {
+            return Err(error("SOURCE_CHANGED", "text", "generated outline changed before save"));
+        }
+        file.sync_all().map_err(ioerr)?;
+    }
+    #[cfg(unix)]
+    {
+        let mut parents = std::collections::BTreeSet::new();
+        for path in paths.keys() {
+            if parents.insert(path.parent()) { sync_parent_directory(path)?; }
+        }
+    }
+    let mut pending = registry.lock().map_err(|_| error("DURABILITY_UNCERTAIN", "text", "generated text state unavailable"))?;
+    for path in paths.keys() { pending.remove(path); }
+    Ok(())
+}
+
+fn atomic_write_impl(path: &Path, bytes: &[u8], fault: Fault, replace: bool, durable: bool) -> Result<()> {
     let parent = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -142,16 +253,23 @@ pub fn atomic_write(path: &Path, bytes: &[u8], fault: Fault) -> Result<()> {
             ));
         }
         file.write_all(bytes).map_err(ioerr)?;
-        file.sync_all().map_err(ioerr)?;
+        if durable { file.sync_all().map_err(ioerr)?; }
         drop(file);
         if fault == Fault::BeforeReplace {
             return Err(error("IO_ERROR", "replace", "injected replacement failure"));
         }
-        fs::rename(&temp, path).map_err(ioerr)?;
+        if replace {
+            fs::rename(&temp, path).map_err(ioerr)?;
+        } else {
+            fs::hard_link(&temp, path).map_err(ioerr)?;
+            let _ = fs::remove_file(&temp);
+        }
         #[cfg(unix)]
-        File::open(parent)
-            .and_then(|d| d.sync_all())
-            .map_err(|e| error("DURABILITY_UNCERTAIN", "directory", &e.to_string()))?;
+        if durable {
+            File::open(parent)
+                .and_then(|d| d.sync_all())
+                .map_err(|e| error("DURABILITY_UNCERTAIN", "directory", &e.to_string()))?;
+        }
         Ok(())
     })();
     if result.is_err() {
@@ -161,11 +279,17 @@ pub fn atomic_write(path: &Path, bytes: &[u8], fault: Fault) -> Result<()> {
 }
 /// Single-owner save target detects observed external changes before replacement.
 /// This is not an interprocess filesystem lock; race-free multi-writer saves are deferred.
+#[derive(Clone)]
 pub struct SaveTarget {
     path: PathBuf,
     expected: Option<Vec<u8>>,
 }
 impl SaveTarget {
+    /// Bind an already verified open to the exact bytes it read. Subsequent
+    /// writes still use the standard external-change guard.
+    pub(crate) fn from_opened_bytes(path:PathBuf,bytes:Vec<u8>)->Self {
+        Self {path,expected:Some(bytes)}
+    }
     pub fn new(path: PathBuf) -> Result<Self> {
         let expected = match read_bounded(&path) {
             Ok(b) => Some(b),
@@ -174,6 +298,15 @@ impl SaveTarget {
         };
         Ok(Self { path, expected })
     }
+    /// Recheck the exact file opened or written by this save target.
+    pub fn verify_saved(&self) -> Result<()> {
+        let current = read_bounded(&self.path)?;
+        if self.expected.as_deref() != Some(current.as_slice()) {
+            return Err(error("EXTERNAL_CHANGE", "delivery", "The saved project changed. Open and review the current saved cut before delivering."));
+        }
+        Ok(())
+    }
+
     pub fn save(&mut self, document: &Document, fault: Fault) -> Result<()> {
         self.save_with_particle_bake_relocations(document, fault)
             .map(|_| ())
@@ -339,6 +472,8 @@ pub fn stage_media(
     directory: &Path,
     cancel: &std::sync::atomic::AtomicBool,
 ) -> Result<Document> {
+    let missing=crate::media_relink::offline_items(document);
+    if !missing.is_empty(){return Err(error("MISSING_MEDIA","Collect Project",&crate::media_relink::offline_summary(&missing)));}
     let mut doc = document.clone();
     let mut total = 0u64;
     for item in &mut doc.assets {
@@ -405,4 +540,48 @@ pub fn stage_media(
     }
     doc = stage_particle_bakes(&doc, directory)?;
     Ok(doc)
+}
+
+#[cfg(test)]
+mod generated_text_durability_tests {
+    use super::*;
+    use crate::{document::ProjectItem, editor, text};
+    #[test]
+    fn generated_outline_publication_and_save_recovery_durability_barrier() {
+        let root=std::env::temp_dir().join(format!("afs-text-durable-{}-{}",std::process::id(),TEMP.fetch_add(1,Ordering::Relaxed)));
+        fs::create_dir_all(&root).unwrap();
+        let root=root.canonicalize().unwrap();
+        let dst=root.join("Project.afp");
+        let mut save=SaveTarget::new(dst.clone()).unwrap();
+        let mut doc=editor::blank();
+        save.save(&doc,Fault::None).unwrap();
+        let saved=fs::read(&dst).unwrap();
+        let source=text::TextSource{content:"Durable".into(),..Default::default()};
+        let (svg,size)=text::outlined_text_with_size(&source,doc.composition().width,doc.composition().height).unwrap();
+        let path=root.join("text-first.svg");
+        publish_generated_text(&path,svg.as_bytes()).unwrap();
+        assert_eq!(fs::read(&path).unwrap(),svg.as_bytes());
+        assert!(publish_generated_text(&path,b"not allowed to replace").is_err());
+        assert_eq!(fs::read(&path).unwrap(),svg.as_bytes());
+        assert!(PENDING_GENERATED_TEXT.get().unwrap().lock().unwrap().contains_key(&path));
+        doc.assets.push(ProjectItem{id:"durable-text".into(),name:"Durable".into(),kind:"text".into(),size,color_linear:[1.;4],path:Some(path.display().to_string()),duration:None,path_geometry:None,shape:None,primitive:None});
+        doc.extensions.insert(text::EXT.into(),serde_json::json!({"durable-text":source}));
+        for feature in ["project-items.v1","media-sources.v1","live-text.v1"]{editor::feature(&mut doc,feature);}
+        doc.validate().unwrap();
+        let mut changed=svg.as_bytes().to_vec(); changed[0]^=1;fs::write(&path,&changed).unwrap();
+        assert!(save.save(&doc,Fault::None).is_err(),"changed unsynced outline must refuse save");
+        assert_eq!(saved,fs::read(&dst).unwrap(),"previous saved project is exact");
+        fs::write(&path,svg.as_bytes()).unwrap();
+        save.save(&doc,Fault::None).unwrap();
+        assert!(!PENDING_GENERATED_TEXT.get().unwrap().lock().unwrap().contains_key(&path));
+        assert_eq!(open(&dst).unwrap(),doc);
+        let next=root.join("text-second.svg");
+        publish_generated_text(&next,svg.as_bytes()).unwrap();
+        doc.assets[0].path=Some(next.display().to_string());
+        let recovery=root.join("recovery");
+        let checkpoint=crate::recovery::checkpoint(&recovery,"generated-text",1,&doc,Fault::None).unwrap();
+        assert!(!PENDING_GENERATED_TEXT.get().unwrap().lock().unwrap().contains_key(&next));
+        assert_eq!(open(&checkpoint).unwrap(),doc);
+        let _=fs::remove_dir_all(root);
+    }
 }

@@ -4,6 +4,7 @@
 //! use explicit upload/readback wrappers; compositor callers pass a
 //! `GpuFrame` directly and can continue downstream without mapping pixels.
 
+pub(crate) const MAX_NATIVE_EFFECT_BATCH:usize=64;
 use crate::{
     document::Effect,
     error,
@@ -1162,6 +1163,7 @@ struct PreparedEffect {
     fusion_fixed_q34_turbulence: bool,
     fusion_exact_hue: bool,
     fusion_exact_wave: bool,
+    exact_working_color: bool,
     terminal_wave_pipeline: Option<std::sync::Arc<wgpu::ComputePipeline>>,
 }
 
@@ -2422,7 +2424,7 @@ impl Runtime {
                 "working precision must be 8, 16, or 32 bpc",
             ));
         }
-        if effects.is_empty() || effects.len() > 64 {
+        if effects.is_empty() || effects.len() > MAX_NATIVE_EFFECT_BATCH {
             return Err(error(
                 "INVALID_VALUE",
                 "gpu-effects",
@@ -2544,8 +2546,35 @@ impl Runtime {
                 provided.insert("lacunarity".into(), lacunarity);
                 provided.insert("persistence".into(), persistence);
             }
-            let resolved = plugin_api::validate_worker_parameters(&plugin, &provided)
+            // The render target carries a transient scale for Voronoi alone.
+            // Reject malformed/partial markers, strictly validate original
+            // authored values, and only then derive subpixel GPU uniforms.
+            let keys = crate::node_graph::VORONOI_PREVIEW_SCALES;
+            let has_preview_scale = keys.iter().any(|key| provided.contains_key(*key));
+            let preview_scales = if has_preview_scale {
+                if package_id != "com.aetherflow.builtin.voronoi-noise" {
+                    return Err(error("INVALID_VALUE", &effect.kind, "Voronoi preview controls only apply to Voronoi"));
+                }
+                let values = keys.map(|key|provided.remove(key));
+                let [Some(s), Some(x), Some(y)] = values else {
+                    return Err(error("INVALID_VALUE", &effect.kind, "Incomplete Voronoi preview scale"));
+                };
+                if ![s,x,y].iter().all(|v|v.is_finite() && *v > 0. && *v <= 1.)
+                    || (s-(x*y).sqrt()).abs()>1e-12 {
+                    return Err(error("INVALID_VALUE", &effect.kind, "Invalid Voronoi preview scale"));
+                }
+                Some([s,x,y])
+            } else {None};
+            let mut resolved = plugin_api::validate_worker_parameters(&plugin, &provided)
                 .map_err(|failure| error("INVALID_VALUE", &effect.kind, &failure.to_string()))?;
+            if let Some([s,x,y]) = preview_scales {
+                for schema in &plugin.manifest.parameters {
+                    if matches!(schema.units.as_str(),"pixel"|"pixels"|"pixel/s"|"pixels/s") {
+                        let axis = if schema.id.ends_with("_x"){x}else if schema.id.ends_with("_y"){y}else{s};
+                        *resolved.get_mut(&schema.id).expect("validated parameter") *= axis;
+                    }
+                }
+            }
             for schema in &plugin.manifest.parameters {
                 let value = resolved[&schema.id];
                 if !value.is_finite() || value.abs() > f32::MAX as f64 {
@@ -2824,6 +2853,19 @@ impl Runtime {
             if crate::effects::uses_layer_space(&plugin.manifest.id)
                 && plugin_api::matches_shipped_gpu_effect(&plugin, &shader)
             {
+                // Native Fractal Noise reserves host transform slots 32–39.
+                // Mode 13 transports its original eight controls at 40–47;
+                // Marble mode 14 owns its own six controls there. For modes
+                // 0–12 clear the new manifest defaults, preserving old packet.
+                if plugin.manifest.id == crate::effects::FRACTAL_NOISE_ID {
+                    let count=plugin.manifest.parameters.len();
+                    if (count==40||count==46)&&values[0]==13.0 {
+                        values.copy_within(32..40,40);
+                    }else if count==46 {
+                        if values[0]==14.0{values[46..48].fill(0.0);}
+                        else{values[40..48].fill(0.0);}
+                    }
+                }
                 // These shipped kernels reserve slots 32–39 for host geometry.
                 // An Image value has an identity transform and full-frame bounds.
                 let domain = turbulence_domain.unwrap_or(TurbulenceDomain {
@@ -3071,6 +3113,7 @@ impl Runtime {
                 fusion_fixed_q34_turbulence,
                 fusion_exact_hue,
                 fusion_exact_wave,
+                exact_working_color:crate::project_color::exact_working_effect_package(&plugin,&shader),
                 terminal_wave_pipeline: None,
             });
         }
@@ -3432,6 +3475,7 @@ impl Runtime {
                 fusion_fixed_q34_turbulence: _,
                 fusion_exact_hue: _,
                 fusion_exact_wave: _,
+                exact_working_color: _,
                 terminal_wave_pipeline: _,
             } = effect;
             if cancelled() {
@@ -4242,6 +4286,14 @@ pub fn apply_chain_frame(
         with_runtime(|runtime| runtime.process_frame(frame, effects, hdr, depth, cancelled))?;
     record_report(&result.1);
     Ok(result)
+}
+
+/// Host-certified working-space chain: validate actual loaded immutable
+/// package bytes and refuse modified/unqualified operators before dispatch.
+pub(crate) fn apply_exact_working_chain_frame(frame:&GpuFrame,effects:&[Effect],depth:u32,cancelled:&dyn Fn()->bool)->Result<(GpuFrame,GpuEffectReport)>{
+    let chain=resolve_validated_effect_chain(frame,effects,depth==32,depth,cancelled,false)?;
+    if chain.prepared.iter().any(|effect|!effect.exact_working_color){return Err(error("UNSUPPORTED_PROJECT_WORKING_SPACE","effect chain","Only exact shipped Invert/Blur packages are certified for selected working-space values"));}
+    dispatch_resolved_effect_chain(frame,chain,cancelled)
 }
 
 /// Apply a chain with an explicit layer-local coordinate domain for the exact
@@ -8670,6 +8722,7 @@ mod frame_cse_dispatch_tests {
                 mode: "intersect".into(),
                 opacity: 0.8,
                 feather: 0.0,
+                feather_y: None,
                 expansion: 0.0,
             }];
             composition.layer_order.push(wave_layer.id.clone());
@@ -9333,6 +9386,7 @@ mod frame_cse_dispatch_tests {
                         mode: "intersect".into(),
                         opacity: 1.0,
                         feather: 0.0,
+                        feather_y: None,
                         expansion: 0.0,
                     });
                 }
@@ -9655,6 +9709,7 @@ mod frame_cse_dispatch_tests {
                 mode: "intersect".into(),
                 opacity: 0.8,
                 feather: 0.0,
+                feather_y: None,
                 expansion: 0.0,
             }];
             let mut top = composition.layers[0].clone();

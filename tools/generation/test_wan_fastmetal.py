@@ -13,6 +13,14 @@ class Contract(unittest.TestCase):
                     r['video']=dict(frames=frames,fps=fps);w.validate_request(r)
             r['video']['frames']=cap+4
             with self.assertRaises(ValueError):w.validate_request(r)
+    def test_custom_dimensions_and_clip_limits(self):
+        for width,height,cap in [(128,128,65),(512,192,65),(512,448,49),(480,832,33),(800,480,33)]:
+            r=self.request();r.update(width=width,height=height);r['video']['frames']=cap;w.validate_request(r)
+            r['video']['frames']=cap+4
+            with self.assertRaises(ValueError):w.validate_request(r)
+        for width,height in [(112,512),(864,128),(832,512),(512,496),(True,128),(512.0,128),(2**40,128)]:
+            r=self.request();r.update(width=width,height=height)
+            with self.subTest(width=width,height=height),self.assertRaises(ValueError):w.validate_request(r)
     def test_refuses_incompatible_recipes_without_modifying(self):
         variants=[dict(width=640,height=368),dict(width=416,height=240),dict(seed=True),dict(seed=-1),dict(seed=2**32),dict(prompt=' '),dict(prompt='x'*4097),dict(video=dict(frames=10,fps=12)),dict(video=dict(frames=9,fps=30)),dict(extra=1)]
         for changes in variants:

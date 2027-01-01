@@ -33,7 +33,7 @@ python3 tools/check_camera_solve_image_lock.py \
   --window 41 --max-level 5
 ```
 
-The refreshed report is `out/camera-solve-img7330-feature-marker-0925/independent-image-lock.json`; the project and seven `img7330-camera-render-*.png` samples are in the same folder. This project references the already-approved source at `/Volumes/FrameFusion/TrainingFootageCollection/IMG_7330.MOV` and the locally generated analysis plate.
+The refreshed report is `out/camera-solve-img7330-feature-marker-0925/independent-image-lock.json`; the project and seven `img7330-camera-render-*.png` samples are in the same folder. This project references the already-approved source at `<local path omitted>` and the locally generated analysis plate.
 
 ## Current measured result
 
@@ -51,7 +51,7 @@ Reproduction commands from the repository root:
 
 ```sh
 python3 tools/evaluate_camera_solve_footage.py \
-  '/Volumes/FrameFusion/TrainingFootageCollection/IMG_7330.MOV' \
+  '<local path omitted>' \
   '.tooling/openmvg-runtime-v2.1' \
   out/camera-solve-img7330-full-15fps-seq-0924 \
   --count 1256 --fps 15 --seed-start 0 --seed-end 2 --sequence-overlap 32
@@ -67,7 +67,7 @@ python3 tools/check_camera_solve_image_lock.py \
   --window 41 --max-level 5
 ```
 
-The tested input is `/Volumes/FrameFusion/TrainingFootageCollection/IMG_7330.MOV`, 3840×2160 VFR H.264. FFmpeg 8.1.2 decoded actual PTS-selected frames through AetherFlow's analysis-frame path. OpenMVG 2.1 ran on the Apple Silicon CPU. The first-range run sampled source seconds 0–20 at 15 fps (300 frames), used a 30-view contiguous match window and the 0/2-second seed, and registered all 300/300 camera poses with 16,478 reconstructed landmarks. Reported reprojection errors are in full-resolution source pixels: median **0.981 px**, p95 **4.013 px**, maximum **7.982 px**. These describe reconstruction fit, not absolute pose truth.
+The tested input is `<local path omitted>`, 3840×2160 VFR H.264. FFmpeg 8.1.2 decoded actual PTS-selected frames through AetherFlow's analysis-frame path. OpenMVG 2.1 ran on the Apple Silicon CPU. The first-range run sampled source seconds 0–20 at 15 fps (300 frames), used a 30-view contiguous match window and the 0/2-second seed, and registered all 300/300 camera poses with 16,478 reconstructed landmarks. Reported reprojection errors are in full-resolution source pixels: median **0.981 px**, p95 **4.013 px**, maximum **7.982 px**. These describe reconstruction fit, not absolute pose truth.
 
 For the first-range review, a marker was attached to a textured point on the patterned lamp base (not the monitor). Independent OpenCV PyrLK forward/backward tracking was compared to the solver's projected feature over all transitions where the projection stayed in frame. With a 41×41 LK window, pyramid level 5, 1.0 analysis-pixel forward/backward cutoff, and a fixed 5 full-resolution-pixel attachment tolerance, it accepted **226/239 transitions (94.6% coverage)**, with **11 false accepts (4.60%)** and 2 misses. Accepted error was median **1.46 px**, p95 **3.87 px**, maximum **4.56 px**. The predeclared fixture gate is at least 90% coverage and at most 5% false accepts, so this selected point passes narrowly. CPU renders show the cube attached to the lamp base and leaving frame with the surface. Save/reopen was validated in the generated project. These settings and the anchor were selected using this footage; the result is not generalized accuracy evidence.
 
@@ -81,7 +81,7 @@ The runner accepts an integer `--start-seconds` offset and optional `--anchor X 
 
 ```sh
 python3 tools/evaluate_camera_solve_footage.py \
-  '/Volumes/FrameFusion/TrainingFootageCollection/IMG_7330.MOV' \
+  '<local path omitted>' \
   '.tooling/openmvg-runtime-v2.1' \
   out/camera-solve-img7330-20-40-0924 \
   --count 300 --fps 15 --start-seconds 20 --sequence-overlap 30 \
@@ -94,7 +94,7 @@ The report records solve sample count and source-time range; the frame map retai
 
 The remainder of this document is historical and records the earlier 2 fps/40-frame experiment. Its workflow and metric claims should not be read as the latest status.
 
-Updated 2026-09-23. This records an offline CPU evaluation of the supplied `/Volumes/FrameFusion/TrainingFootageCollection/IMG_7330.MOV` clip using the integrated OpenMVG 2.1 adapter and AetherFlow camera apply/render path.
+Updated 2026-09-23. This records an offline CPU evaluation of the supplied `<local path omitted>` clip using the integrated OpenMVG 2.1 adapter and AetherFlow camera apply/render path.
 
 ## Setup and reproducibility
 
@@ -106,7 +106,7 @@ Run from `afs-001-headless` with the relocatable OpenMVG 2.1 runtime included in
 
 ```sh
 python3 tools/evaluate_camera_solve_footage.py \
-  '/Volumes/FrameFusion/TrainingFootageCollection/IMG_7330.MOV' \
+  '<local path omitted>' \
   'out/prototype/AetherFlow Camera Tracking Test 1.02.2.app/Contents/Resources/OpenMVG' \
   out/camera-solve-img7330-pinhole-1022
 ```
