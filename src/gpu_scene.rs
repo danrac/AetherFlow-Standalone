@@ -11,6 +11,12 @@ use std::sync::{
     Arc, Mutex, OnceLock,
 };
 use wgpu::util::DeviceExt;
+#[cfg(windows)]
+#[path = "gpu_scene_dx12.rs"]
+mod dx12;
+#[path = "gpu_scene_specialize.rs"]
+mod specialize;
+use specialize::Rays;
 static CACHE_EPOCH: AtomicU64 = AtomicU64::new(0);
 pub(crate) fn local_shadow_epoch()->u64{CACHE_EPOCH.load(Ordering::SeqCst)}
 /// Scene packet offsets are stored as f32 integers in the established shader
@@ -2062,7 +2068,7 @@ impl StagedAtlas{
 }
 struct SceneRenderRequest<'a> {
     size: [u32; 2],
-    has_secondary_geometry: bool,
+    rays: Rays,
     region: Option<crate::region_render::RegionRect>,
     time: crate::document::Time,
     depth: u8,
@@ -2122,6 +2128,7 @@ fn scene_shader_source_variant(optical_maps:bool,residual_bump:bool)->&'static s
         (true,true)=>include_str!("../shaders/scene_sss_maps_residual_bump.wgsl"),
     }
 }
+#[cfg(test)]
 fn bounded_scene_shader_source()->Result<String>{bounded_scene_shader_source_variant(false)}
 fn bounded_scene_shader_source_variant(optical_maps:bool)->Result<String>{bounded_scene_shader_source_full_variant(optical_maps,false)}
 fn bounded_scene_shader_source_full_variant(optical_maps:bool,residual_bump:bool)->Result<String>{
@@ -2165,13 +2172,17 @@ fn empty_ray_scene_shader(mut source: String) -> Result<String> {
     Ok(source)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct SceneKey {
+    bounded: bool,
+    optical: bool,
+    residual: bool,
+    rays: Rays,
+}
+
 struct Resources {
     gpu: Gpu,
-    // Index by bounded dispatch and empty-ray specialization independently.
-    scene_pipelines: [[Option<wgpu::ComputePipeline>; 2]; 2],
-    optical_scene_pipeline:Option<wgpu::ComputePipeline>,
-    bounded_optical_scene_pipeline:Option<wgpu::ComputePipeline>,
-    residual_scene_pipelines:[Option<wgpu::ComputePipeline>;4],
+    scene_pipelines: Vec<(SceneKey, wgpu::ComputePipeline)>,
     caustic_resident:Option<crate::gpu_caustic_forward::Resources>,
     #[cfg(test)]
     trace_pipeline: Option<wgpu::ComputePipeline>,
@@ -2298,25 +2309,34 @@ struct Buffers {
     world: Option<ResidentWorld>,
 }
 impl Resources {
-    fn scene_pipeline(&mut self, bounded: bool, has_secondary_geometry: bool) -> Result<wgpu::ComputePipeline> {
-        let primary_only = cfg!(windows) && !has_secondary_geometry;
-        let slot = &mut self.scene_pipelines[usize::from(bounded)][usize::from(primary_only)];
-        if let Some(pipeline) = slot {
-            return Ok(pipeline.clone());
+    fn scene_pipeline(&mut self, key: SceneKey) -> Result<wgpu::ComputePipeline> {
+        // Bound driver allocations when switching among projects. Hot entries
+        // are at the end. Metal has only the original eight combinations.
+        let cache = &mut self.scene_pipelines;
+        if let Some(i) = cache.iter().position(|entry| entry.0 == key) {
+            let hit = cache.remove(i);
+            let pipeline = hit.1.clone();
+            cache.push(hit);
+            return Ok(pipeline);
         }
-        let source = if bounded {
-            bounded_scene_shader_source()?
+        let source = if key.bounded {
+            bounded_scene_shader_source_full_variant(key.optical, key.residual)?
         } else {
-            scene_shader_source(false).to_owned()
+            scene_shader_source_variant(key.optical, key.residual).to_owned()
         };
         #[cfg(windows)]
-        let source = if primary_only { empty_ray_scene_shader(source)? } else { source };
+        let source = key.rays.shader(source)?;
         let pipeline = Self::compile_scene(&self.gpu, &source)?;
-        *slot = Some(pipeline.clone());
+        if cache.len() >= 16 {
+            cache.remove(0);
+        }
+        cache.push((key, pipeline.clone()));
         Ok(pipeline)
     }
 
     fn compile_scene(gpu: &Gpu, source: &str) -> Result<wgpu::ComputePipeline> {
+        #[cfg(windows)]
+        let source = dx12::depth_ordering(source)?;
         let scope = gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);
         let shader = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Shared mesh scene"),
@@ -2389,9 +2409,6 @@ impl Resources {
         Ok(Self {
             gpu,
             scene_pipelines: Default::default(),
-            optical_scene_pipeline:None,
-            bounded_optical_scene_pipeline:None,
-            residual_scene_pipelines:std::array::from_fn(|_|None),
             caustic_resident:None,
             #[cfg(test)]
             trace_pipeline: None,
@@ -2410,8 +2427,13 @@ impl Resources {
             epoch: CACHE_EPOCH.load(Ordering::SeqCst),
         })
     }
-    fn run(&mut self, w: u32, h: u32, input: &[u8], has_secondary_geometry: bool) -> Result<Vec<[f32; 4]>> {
-        let pipeline = self.scene_pipeline(false, has_secondary_geometry)?;
+    fn run(&mut self, w: u32, h: u32, input: &[u8], rays: Rays) -> Result<Vec<[f32; 4]>> {
+        let pipeline = self.scene_pipeline(SceneKey {
+            bounded: false,
+            optical: false,
+            residual: false,
+            rays,
+        })?;
         self.local_packet_producer=None;
         self.caustic_resident=None;
         let epoch = CACHE_EPOCH.load(Ordering::SeqCst);
@@ -2599,7 +2621,7 @@ impl Resources {
         let allocation_profile=crate::profile_capture::scope("3D resident GPU / admission and buffer allocation");
         let SceneRenderRequest {
             size,
-            has_secondary_geometry,
+            rays,
             region,
             time,
             depth,
@@ -2654,44 +2676,12 @@ impl Resources {
             if let Some(e)=pollster::block_on(validation.pop()){return Err(fail(e));}
             self.ordered_bin_pipeline=Some(pipeline);
         }
-        let residual_pipeline_index=usize::from(optical_maps)*2+usize::from(batch_group_limit.is_some());
-        if residual_bump&&self.residual_scene_pipelines[residual_pipeline_index].is_none(){
-            let source=if batch_group_limit.is_some(){bounded_scene_shader_source_full_variant(optical_maps,true)?}else{scene_shader_source_variant(optical_maps,true).to_owned()};
-            let validation=self.gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);
-            let module=self.gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor{
-                label:Some("Native residual surface-gradient scene"),source:wgpu::ShaderSource::Wgsl(source.into())});
-            let pipeline=self.gpu.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor{
-                label:Some("Native residual surface-gradient scene pipeline"),layout:None,module:&module,
-                entry_point:Some("main"),compilation_options:Default::default(),cache:None});
-            if let Some(e)=pollster::block_on(validation.pop()){return Err(fail(e));}
-            self.residual_scene_pipelines[residual_pipeline_index]=Some(pipeline);
-        }
-        if !residual_bump && optical_maps && batch_group_limit.is_none() && self.optical_scene_pipeline.is_none(){
-            let validation=self.gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);
-            let module=self.gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor{
-                label:Some("Optical image-map resident scene"),source:wgpu::ShaderSource::Wgsl(scene_shader_source(true).into())});
-            let pipeline=self.gpu.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor{
-                label:Some("Native SSS image-map scene"),layout:None,module:&module,
-                entry_point:Some("main"),compilation_options:Default::default(),cache:None});
-            if let Some(e)=pollster::block_on(validation.pop()){return Err(fail(e));}
-            self.optical_scene_pipeline=Some(pipeline);
-        }
-        if !residual_bump && optical_maps && batch_group_limit.is_some() && self.bounded_optical_scene_pipeline.is_none(){
-            let source=bounded_scene_shader_source_variant(optical_maps)?;
-            let validation=self.gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);
-            let module=self.gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor{
-                label:Some("Bounded resident 3D scene"),source:wgpu::ShaderSource::Wgsl(source.into())});
-            let pipeline=self.gpu.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor{
-                label:Some("Native resident 3D scene batch"),layout:None,module:&module,
-                entry_point:Some("main"),compilation_options:Default::default(),cache:None});
-            if let Some(e)=pollster::block_on(validation.pop()){return Err(fail(e));}
-            self.bounded_optical_scene_pipeline=Some(pipeline);
-        }
-        let stock = if optical_maps || residual_bump {
-            None
-        } else {
-            Some(self.scene_pipeline(batch_group_limit.is_some(), has_secondary_geometry)?)
-        };
+        let stock = self.scene_pipeline(SceneKey {
+            bounded: batch_group_limit.is_some(),
+            optical: optical_maps,
+            residual: residual_bump,
+            rays,
+        })?;
         if gpu_project_count>0 && self.project_packets_pipeline.is_none(){
             let validation=self.gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);
             let module=self.gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor{
@@ -3169,9 +3159,7 @@ impl Resources {
         let batch_group_limit=if trace_target.is_some(){None}else{batch_group_limit};
         #[cfg(test)]
         if trace_target.is_some()&&(optical_maps||residual_bump){return Err(fail("legacy pixel trace unavailable for optical image-map or residual Bump scene"));}
-        let scene_pipeline = if residual_bump {self.residual_scene_pipelines[residual_pipeline_index].as_ref().unwrap()}else if optical_maps {
-            if batch_group_limit.is_some(){self.bounded_optical_scene_pipeline.as_ref().unwrap()}else{self.optical_scene_pipeline.as_ref().unwrap()}
-        }else{stock.as_ref().unwrap()};
+        let scene_pipeline = &stock;
         #[cfg(test)]
         let scene_pipeline=if trace_target.is_some(){
             if self.trace_pipeline.is_none() {
@@ -3609,7 +3597,8 @@ pub(crate) fn raster(
         background,
     )?;
     let mut guard=scene_gpu_admission(false,&||false)?;
-    let result = guard.as_mut().map_err(|e| fail(&*e))?.run(w, h, &input, !reflection_geometry.is_empty())?;
+    let rays = Rays::classify(TriangleView::Plan(triangles), reflection_geometry);
+    let result = guard.as_mut().map_err(|e| fail(&*e))?.run(w, h, &input, rays)?;
     USED.with(|v| v.set(true));
     LAST_ERROR.with(|v| *v.borrow_mut() = None);
     Ok(result)
@@ -3958,7 +3947,7 @@ fn raster_frame_reflection_view(
     let resource=guard.as_mut().map_err(|e|fail(&*e))?;
     let result = resource.run_frame(SceneRenderRequest {
             size: [w, h],
-            has_secondary_geometry: !reflection_geometry.is_empty(),
+            rays: Rays::classify(triangles, reflection_geometry),
             region,
             time,
             depth,
