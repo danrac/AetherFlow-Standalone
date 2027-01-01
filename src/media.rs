@@ -3706,8 +3706,10 @@ pub(crate) mod gpu_video_source_tests {
             distinct.len()
         );
 
+        // Same-size normal and extreme fixtures share a timestamp. Include
+        // the source fingerprint so a grouped run cannot reuse another clip.
         let actual = crate::gpu_media::upload_video_frame_cached(
-            &format!("forced-ffmpeg-legacy-png-oracle:{}/{}", time.num, time.den),
+            &gpu_video_source_cache_key(path, time)?,
             &decoded,
             decoded.display_size[0],
             decoded.display_size[1],
@@ -5788,6 +5790,20 @@ fn media_tool(variable: &str, name: &str) -> Option<PathBuf> {
         .find_map(|directory| valid(Path::new(directory).join(&executable_name)))
 }
 
+fn media_command(executable: &Path) -> Command {
+    let mut command = Command::new(executable);
+    command.stdin(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // A GUI launch has no console to inherit. Keep per-frame FFmpeg
+        // processes from opening console windows over the Viewer.
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    command
+}
+
 fn run_media_tool_bounded(
     command: &mut Command,
     output_limit: u64,
@@ -5892,10 +5908,9 @@ fn run_media_tool_bounded(
 }
 
 fn fallback_probe(path: &str) -> Result<Vec<u8>> {
-    use std::process::Command;
     let ffprobe = media_tool("AFS_FFPROBE", "ffprobe")
         .ok_or_else(|| fail("ffprobe is unavailable; install FFmpeg or configure AFS_FFPROBE"))?;
-    let result = Command::new(ffprobe)
+    let result = media_command(&ffprobe)
         .args([
             "-v",
             "error",
@@ -6276,12 +6291,11 @@ fn fallback_frame_limited(
     output: &Path,
     max_dimension: u32,
 ) -> Result<Vec<u8>> {
-    use std::process::Command;
     let ffmpeg = media_tool("AFS_FFMPEG", "ffmpeg")
         .ok_or_else(|| fail("ffmpeg is unavailable; install FFmpeg or configure AFS_FFMPEG"))?;
     let ffprobe = media_tool("AFS_FFPROBE", "ffprobe")
         .ok_or_else(|| fail("ffprobe is unavailable; install FFmpeg or configure AFS_FFPROBE"))?;
-    let metadata = Command::new(ffprobe)
+    let metadata = media_command(&ffprobe)
         .args([
             "-v",
             "error",
@@ -6358,7 +6372,7 @@ fn fallback_frame_limited(
     let filter = format!(
         "scale=w='min({max_dimension},iw)':h='min({max_dimension},ih)':force_original_aspect_ratio=decrease:force_divisible_by={divisible}:flags=lanczos,setsar=1,showinfo"
     );
-    let decoded = Command::new(ffmpeg)
+    let decoded = media_command(&ffmpeg)
         .args([
             "-hide_banner",
             "-nostats",
@@ -6442,7 +6456,6 @@ fn fallback_raw_video_window(
     if requested.len() > 4 {
         return Err(error("LIMIT_EXCEEDED", "media.video", "raw decode window has too many frames"));
     }
-    use std::process::{Command, Stdio};
     if cancelled() {
         return Err(error("CANCELLED", "media.video", "frame decode cancelled"));
     }
@@ -6489,7 +6502,7 @@ fn fallback_raw_video_window(
             }
         },
         || {
-            let mut probe = Command::new(&ffprobe);
+            let mut probe = media_command(&ffprobe);
             probe
                 .args([
                     "-v",
@@ -6740,7 +6753,7 @@ fn fallback_raw_video_window(
     }
     #[cfg(test)]
     let ffmpeg_process_started = Instant::now();
-    let mut command = Command::new(ffmpeg);
+    let mut command = media_command(&ffmpeg);
     command
         .args([
             "-hide_banner",
@@ -8138,8 +8151,15 @@ pub fn decode_gpu_video_source_with_key_cancelable(
         time.den.to_string(),
         raw_path.display().to_string(),
     ];
+    // The raw FFmpeg route already checks pixel format. Skip the separate
+    // AVFoundation-only probe on Windows, retaining cancellation/identity guards.
+    let native_format = if cfg!(windows) {
+        Err(fail("AVFoundation is unavailable on Windows"))
+    } else {
+        gpu_video_source_pixel_format(path, &source_key, cancelled)
+    };
     let native: Result<(DecodedVideoFrame, Option<VideoSampleInterval>)> =
-        match gpu_video_source_pixel_format(path, &source_key, cancelled) {
+        match native_format {
         Ok(source_pixel_format) if native_avfoundation_nv12_source_format(&source_pixel_format) => {
             let interval_attempt = run_frame_server_cancelable(&interval_args, cancelled).and_then(|bytes| {
                 let interval = parse_native_yuv_interval_response(
@@ -8408,7 +8428,7 @@ fn gpu_video_source_pixel_format(
     }
     let ffprobe = media_tool("AFS_FFPROBE", "ffprobe")
         .ok_or_else(|| fail("ffprobe is unavailable for source pixel-format admission"))?;
-    let mut probe = std::process::Command::new(ffprobe);
+    let mut probe = media_command(&ffprobe);
     probe
         .args([
             "-v",
@@ -11103,6 +11123,72 @@ fn import_preview_dimensions(item: &ProjectItem, path: &Path) -> Result<(u32, u3
 #[cfg(test)]
 mod import_dimension_tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "requires DX12 and local FFmpeg/ffprobe with libx264 and AAC"]
+    fn windows_video_import_decodes_managed_frames_at_exact_pts_on_gpu() -> Result<()> {
+        let _guard = media_cache_test_guard();
+        let root = std::env::temp_dir().join(format!("afs import {}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&root).map_err(fail)?;
+        struct Fixture(PathBuf);
+        impl Drop for Fixture {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _fixture = Fixture(root.clone());
+        let source = root.join("café test.mp4");
+        let ffmpeg = media_tool("AFS_FFMPEG", "ffmpeg").ok_or_else(|| fail("Missing FFmpeg"))?;
+        let status = media_command(&ffmpeg)
+            .args(["-v", "error", "-f", "lavfi", "-i"])
+            .arg("color=black:size=64x48:rate=24:duration=0.5,drawbox=color=white:t=fill:enable='gte(n,6)'")
+            .args(["-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo:d=0.5"])
+            .args(["-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-n"])
+            .arg(&source)
+            .status()
+            .map_err(fail)?;
+        assert!(status.success());
+        let info = inspect_file_source(&source, "clip".into())?;
+        assert_eq!(info.fps, Some(24.0));
+        assert_eq!((info.has_video, info.has_audio), (Some(true), Some(true)));
+        let item = import(&source, &root.join("Managed media"), "clip".into())?;
+        assert_eq!(item.size, [64.0, 48.0]);
+        assert_eq!(item.duration, Some(0.5));
+        std::fs::remove_file(source).map_err(fail)?;
+        let managed = Path::new(item.path.as_deref().unwrap());
+        for (index, expected) in [(0, 0.0), (6, 1.0)] {
+            let time = Time::new(index, 24)?;
+            let (decoded, key) = decode_gpu_video_source_with_key(managed, time)?;
+            assert_eq!(decoded.pts, time);
+            assert_eq!(decoded.decoder, "ffmpeg-fallback-raw");
+            let frame = crate::gpu_media::upload_video_frame_cached(
+                &key,
+                &decoded,
+                64,
+                48,
+                time,
+                8,
+                false,
+                &|| false,
+            )?
+            .readback_image()?;
+            assert_eq!((frame.width, frame.height), (64, 48));
+            // DX12 may round a normalized one to the adjacent f32. Require
+            // exact encoded endpoints and sub-code precision for all RGBA.
+            let target = [expected, expected, expected, 1.0];
+            for pixel in &frame.pixels {
+                for (&value, reference) in pixel.iter().zip(target) {
+                    assert!(
+                        (value - reference).abs() <= 1e-6,
+                        "frame {index}: actual {pixel:?}, expected {target:?}"
+                    );
+                    assert_eq!((value * 255.0).round(), reference * 255.0);
+                }
+            }
+        }
+        Ok(())
+    }
 
     #[test]
     fn scalar_thumbnail_size_matches_the_legacy_image_profile() {
