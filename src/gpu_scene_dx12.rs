@@ -5,11 +5,13 @@ use crate::Result;
 const DEPTH: &str = "let legacy_z = a*s0.z+b*s1.z+c*s2.z;";
 const ORDER: &str = "let legacy_z = a*s0.z+b*s1.z+c*s2.z;
         let base_z = min(s0.z, min(s1.z, s2.z));
-        let order_z = base_z + (a*(s0.z-base_z)+b*(s1.z-base_z)+c*(s2.z-base_z));";
+        let delta_z = vec3<f32>(s0.z,s1.z,s2.z) - vec3<f32>(base_z);
+        let order_z = base_z + dot(vec3<f32>(a,b,c), delta_z);";
 
 /// At a projected edge, two surfaces can differ by just one f32 ULP.
 /// Interpolate offsets from the least reciprocal depth so that rounding the
 /// three products does not lose the shared leading bits before comparison.
+/// Use dot so optimized DXC keeps the offset reduction together.
 /// Keep the original denominator paired with its perspective numerators.
 pub(super) fn depth_ordering(source: &str) -> Result<String> {
     let mut out = source.to_owned();
