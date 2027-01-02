@@ -148,12 +148,10 @@ impl Studio {
         }
     }
     pub(super) fn rebind_effect_key_revision(&mut self) {
-        let snapshot = self.session.snapshot();
-        self.authoring.effect_key_revision = Some((snapshot.session_id, snapshot.revision));
+        self.authoring.effect_key_revision=Some((self.session.session_id(),self.session.revision()));
     }
     pub(super) fn reconcile_effect_key_targets(&mut self) {
-        let snapshot = self.session.snapshot();
-        let revision = (snapshot.session_id, snapshot.revision);
+        let revision=(self.session.session_id(),self.session.revision());
         if self
             .authoring
             .effect_key_revision
@@ -171,8 +169,7 @@ impl Studio {
             }
             if matches!(self.authoring.graph_target, TrackTarget::Effect(_)) {
                 self.authoring.graph_target = TrackTarget::Layer;
-                if let Some(layer) = snapshot
-                    .document
+                if let Some(layer) = self.session.document()
                     .composition()
                     .layers
                     .iter()

@@ -259,6 +259,9 @@ fn graph(doc: &Document, layer: &Layer) -> (Vec<Card>, Vec<Edge>) {
     }
     (cards, edges)
 }
+pub(super) fn card_name(doc:&Document,owner:&Layer,id:&str)->Option<String>{
+    graph(doc,owner).0.into_iter().find(|card|card.id==id).map(|card|card.name)
+}
 #[derive(Clone)]
 struct Plug {
     node: String,
@@ -276,6 +279,7 @@ pub(super) struct State {
     route: Option<(u64, String, String)>,
     pub(super) primary: Option<String>,
     pub(super) fit_requested: bool,
+    reveal_requested: Option<String>,
     pub(super) search: String,
     selected: BTreeSet<String>,
     selected_edges: BTreeSet<Edge>,
@@ -297,6 +301,12 @@ impl State {
         self.input_pull = None;
         self.marquee = None;
         self.fit_requested = false;
+        self.reveal_requested=None;
+    }
+    pub(super) fn reveal_card(&mut self,session:u64,composition:&str,owner:&str,id:&str){
+        self.enter(session,composition,owner);
+        self.primary=Some(id.into());self.selected.clear();self.selected.insert(id.into());
+        self.selected_edges.clear();self.reveal_requested=Some(id.into());
     }
     fn enter(&mut self, session: u64, comp: &str, owner: &str) {
         let key = (session, comp.to_owned(), owner.to_owned());
@@ -830,14 +840,15 @@ impl Studio {
             state.primary = state.selected.iter().next().cloned();
         }
         let fit = std::mem::take(&mut state.fit_requested);
+        let reveal=state.reveal_requested.take();
         let nav = state
             .views
             .entry((route.1.clone(), route.2.clone()))
             .or_insert(([0.; 2], 1.));
-        if fit {
+        if fit||reveal.is_some() {
             if let Some(fit) = canvas_ui::frame_all(
                 area,
-                cards.iter().map(|c| {
+                cards.iter().filter(|c|reveal.as_ref().is_none_or(|id|id==&c.id)).map(|c| {
                     Rect::from_min_size(
                         egui::pos2(c.position[0], c.position[1]),
                         egui::vec2(

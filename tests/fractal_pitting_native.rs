@@ -19,8 +19,8 @@ fn configure(){
 #[test]
 fn pitting_native_parameter_contract_and_reopen_undo(){
  let(d,mut w,id)=fixture();
- let m=af::plugin_api::shipped_gpu_effect_manifest(ID).unwrap();assert_eq!(m.parameters.len(),46);
- assert_eq!(m.parameters[0].maximum.as_ref().unwrap().as_f64(),Some(14.));
+ let m=af::plugin_api::shipped_gpu_effect_manifest(ID).unwrap();assert_eq!(m.parameters.len(),57);
+ assert_eq!(m.parameters[0].maximum.as_ref().unwrap().as_f64(),Some(15.));
  for (i,&v) in cpu::DEFAULT.iter().enumerate(){let p=&m.parameters[32+i];assert!((p.default.as_f64().unwrap()*0.01-v as f64).abs()<1e-6);assert!(p.id.starts_with("pit_"));}
  let mut d=d;wf::store(&mut d,&wf::Book{version:1,workflows:vec![w.clone()]}).unwrap();assert_eq!(Document::parse(&d.serialize().unwrap()).unwrap(),d);
  let base=d.clone();w.nodes[0].effect.as_mut().unwrap().params.insert("pit_radius".into(),34.);

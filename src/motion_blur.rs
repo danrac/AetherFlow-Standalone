@@ -5,7 +5,8 @@ use crate::{
 };
 pub fn active(doc: &Document) -> bool {
     let c = doc.composition();
-    c.motion_blur.enabled
+    !crate::scene_render_settings::hardware_active(doc)
+        && c.motion_blur.enabled
         && c.motion_blur.shutter_angle > 0.
         && c.layers.iter().any(|l| l.motion_blur && l.visible)
 }

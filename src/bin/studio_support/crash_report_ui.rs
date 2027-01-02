@@ -11,13 +11,13 @@ impl Studio {
             return;
         };
         let mut open = true;
-        egui::Window::new("Crash report available")
+        egui::Window::new("Previous shutdown diagnostic")
             .id(egui::Id::new("crash-report-notice"))
             .collapsible(false)
             .resizable(false)
             .open(&mut open)
             .show(ctx, |ui| {
-                ui.label("AetherFlow did not finish its previous shutdown. A local diagnostic report is ready to review.");
+                ui.label("AetherFlow did not finish its previous shutdown. This alone does not establish a crash; an interrupted launch, force quit or system restart may also leave this marker. A local diagnostic report is ready to review.");
                 ui.label("Reports are not sent automatically. Review the text before sharing it.");
                 ui.horizontal(|ui| {
                     if ui.button("Show report folder").clicked() {

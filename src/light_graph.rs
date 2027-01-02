@@ -138,7 +138,7 @@ pub fn graph_member(doc:&Document,comp:&str,layer:&str)->Result<Option<(String,S
 /// Actual native evaluated local transform followed by graph-authored group
 /// transforms. Ordinary native lights take the original exact evaluator path.
 pub fn world_pose(doc:&Document,layer:&crate::document::Layer,time:Time)->crate::Result<Option<ObjectTransform>>{
-    let Some(mut pose)=crate::evaluate::object_transform(layer,time)?else{return Ok(None)};
+    let Some(mut pose)=crate::rigging::evaluated_transform(doc,layer,time)?else{return Ok(None)};
     if layer.light.is_none()||!doc.required_features.iter().any(|f|f==FEATURE){return Ok(Some(pose))}
     let result=(||->Result<Option<ObjectTransform>>{
         let comp=&doc.composition().id;

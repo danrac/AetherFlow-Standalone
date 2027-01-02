@@ -1464,6 +1464,9 @@ pub struct State {
     pub project_rect: Option<Rect>,
     pub project_layer: Option<egui::LayerId>,
     pub closed_folders: BTreeSet<String>,
+    pub timeline_groups_closed: BTreeSet<(u64,String)>,
+    pub timeline_groups_flat: BTreeSet<(u64,String)>,
+    pub selected_timeline_group: Option<(u64,String,String)>,
     pub effects_browser: bool,
     pub plugin_manager_open: bool,
     pub plugin_manager_scanned: Option<Vec<aetherflow_headless::plugin_api::RegisteredPlugin>>,
@@ -1485,6 +1488,9 @@ pub struct State {
     pub effects_open: bool,
     pub(super) focused_effect: Option<(u64, String, String, super::workspace::EffectRevealIdentity)>,
     pub prefs: Preferences,
+    pub(super) recent_projects: Option<Vec<PathBuf>>,
+    #[cfg(test)]
+    pub(super) recent_projects_test_path: Option<PathBuf>,
     pub selected: BTreeSet<String>,
     pub selection_context: Option<(u64, String)>,
     pub property_filter: String,
@@ -1503,6 +1509,28 @@ pub struct State {
     #[cfg(test)]
     pub dock_tab_regions: BTreeMap<String, Rect>,
 }
+const RECENT_PROJECT_LIMIT: usize = 12;
+const RECENT_PROJECT_BYTES: u64 = 64 * 1024;
+
+fn read_recent_projects(path: &std::path::Path) -> Vec<PathBuf> {
+    use std::io::Read;
+    let Ok(file) = std::fs::File::open(path) else { return Vec::new(); };
+    let mut json = Vec::new();
+    if file.take(RECENT_PROJECT_BYTES + 1).read_to_end(&mut json).is_err()
+        || json.len() as u64 > RECENT_PROJECT_BYTES {
+        return Vec::new();
+    }
+    let Ok(entries) = serde_json::from_slice::<Vec<PathBuf>>(&json) else { return Vec::new(); };
+    let mut recent = Vec::new();
+    for path in entries {
+        if path.is_absolute() && !recent.contains(&path) {
+            recent.push(path);
+            if recent.len() == RECENT_PROJECT_LIMIT { break; }
+        }
+    }
+    recent
+}
+
 fn preferences_path() -> Option<PathBuf> {
     // An explicitly configured but invalid isolated profile must never fall
     // through to the live user's preferences. Normal launches without the
@@ -1545,20 +1573,37 @@ pub(super) struct StartupEffectsResult {
     conflicts: BTreeSet<String>,
     enabled: BTreeSet<String>,
     migrated: bool,
+    redirected_directory:Option<PathBuf>,
     notice: Option<String>,
     error: Option<String>,
 }
 
+fn managed_effects_path()->Option<PathBuf>{preferences_path().and_then(|p|p.parent().map(|p|p.join("Effects")))}
 fn setup_startup_effects(
-    directory: PathBuf, source: Option<PathBuf>, mut enabled: BTreeSet<String>,
-    initialized: bool, auto_enable_stock: bool, python: PathBuf, mut progress: impl FnMut(String),
+    directory: PathBuf, source: Option<PathBuf>, enabled: BTreeSet<String>,
+    initialized: bool, auto_enable_stock: bool, python: PathBuf, progress: impl FnMut(String),
 ) -> StartupEffectsResult {
+    setup_startup_effects_with_managed(directory,source,managed_effects_path(),enabled,initialized,auto_enable_stock,python,progress)
+}
+fn setup_startup_effects_with_managed(
+    mut directory:PathBuf,source:Option<PathBuf>,managed:Option<PathBuf>,mut enabled:BTreeSet<String>,
+    initialized:bool,auto_enable_stock:bool,python:PathBuf,mut progress:impl FnMut(String),
+)->StartupEffectsResult{
     use aetherflow_headless::plugin_api;
     let mut result = StartupEffectsResult {
         bundled_ids: BTreeSet::new(), conflicts: BTreeSet::new(),
-        enabled: enabled.clone(), migrated: false, notice: None, error: None,
+        enabled: enabled.clone(), migrated: false, redirected_directory:None, notice: None, error: None,
     };
     progress("Preparing effect package folder…".into());
+    match plugin_api::effect_destination_is_protected(&directory,source.as_deref()){
+        Ok(false)=>{},
+        Ok(true)=>{
+            let Some(safe)=managed else{result.error=Some("Bundled app effects are read-only; managed Effects directory unavailable".into());return result;};
+            if !matches!(plugin_api::effect_destination_is_protected(&safe,source.as_deref()),Ok(false)){result.error=Some("Managed Effects directory also points to protected app resources".into());return result;}
+            directory=safe;result.redirected_directory=Some(directory.clone());
+        }
+        Err(error)=>{result.error=Some(format!("Cannot create or resolve effect package folder: {error}"));return result;}
+    }
     if let Err(error) = std::fs::create_dir_all(&directory) {
         result.error = Some(format!("Cannot create effect package folder: {error}"));
         return result;
@@ -1604,6 +1649,9 @@ fn setup_startup_effects(
             Err(error) => { result.error=Some(format!("Could not verify bundled effects: {error}")); }
         }
     }
+    if result.redirected_directory.is_some()&&result.error.is_none(){
+        result.notice=Some("Bundled app effects are read-only. Stock effects now use your writable managed Effects folder.".into());
+    }
     progress("Registering enabled effects…".into());
     match plugin_api::configure_external_effects_with_python(&directory,enabled.clone(),Some(&python)) {
         Ok(_) => { result.enabled=enabled; }
@@ -1620,6 +1668,18 @@ fn setup_startup_effects(
 mod startup_stock_tests {
     use super::*;
     use aetherflow_headless::plugin_api;
+    #[test]
+    #[ignore="native isolated profile; verifies persisted repair of dangerous bundle preference"]
+    fn startup_effects_migrates_protected_app_path_without_touching_bundle(){
+        assert!(std::env::var_os("AETHERFLOW_LOCAL_TEST_PROFILE").is_some());let prefs=preferences_path().expect("marked disposable profile");
+        let root=std::env::temp_dir().canonicalize().unwrap().join(format!("afs-stock-protected-{}",uuid::Uuid::new_v4()));let bundle=root.join("Review.app/Contents/Resources/Effects");let package=bundle.join("external-builtin-fractal-noise");std::fs::create_dir_all(&package).unwrap();
+        let actual=PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/plugins/external-builtin-fractal-noise");let manifest=std::fs::read(actual.join("aetherflow-effect.json")).unwrap();let shader=std::fs::read(actual.join("fractal_noise.wgsl")).unwrap();std::fs::write(package.join("aetherflow-effect.json"),&manifest).unwrap();std::fs::write(package.join("fractal_noise.wgsl"),&shader).unwrap();
+        let (tx,_)=std::sync::mpsc::sync_channel(1);let(_,rx)=std::sync::mpsc::sync_channel(1);let mut studio=Studio::from_parts(tx,rx,std::env::temp_dir());studio.ux.prefs.effect_plugin_directory=bundle.display().to_string();studio.ux.prefs.bundled_effect_defaults_initialized=true;
+        let managed=root.join("managed/Effects");let trusted=BTreeSet::from(["custom.independent.effect".to_string()]);studio.ux.prefs.enabled_effect_plugins=trusted.clone();
+        let result=setup_startup_effects_with_managed(bundle.clone(),Some(bundle.clone()),Some(managed.clone()),trusted.clone(),true,true,PathBuf::new(),|_|{});assert!(result.error.is_none(),"{:?}",result.error);assert_eq!(result.redirected_directory,Some(managed.clone()));assert!(result.bundled_ids.contains("com.aetherflow.builtin.fractal-noise"));assert!(trusted.is_subset(&result.enabled));assert_eq!(std::fs::read_dir(&bundle).unwrap().count(),1);assert_eq!(std::fs::read(package.join("aetherflow-effect.json")).unwrap(),manifest);assert_eq!(std::fs::read(package.join("fractal_noise.wgsl")).unwrap(),shader);
+        assert!(studio.apply_startup_effects(result).is_none());assert_eq!(studio.ux.prefs.effect_plugin_directory,managed.display().to_string());let saved:Preferences=serde_json::from_slice(&std::fs::read(prefs).unwrap()).unwrap();assert_eq!(saved.effect_plugin_directory,managed.display().to_string());assert_eq!(saved.enabled_effect_plugins,trusted);assert!(saved.bundled_effect_defaults_initialized);assert!(managed.join(".aetherflow-bundled-effects-v1.json").exists());assert!(!bundle.join(".aetherflow-bundled-effects-v1.json").exists());
+        let invalid=setup_startup_effects_with_managed(bundle.clone(),Some(bundle.clone()),Some(bundle.join("bad")),BTreeSet::new(),true,true,PathBuf::new(),|_|{});assert!(invalid.error.is_some());assert!(!bundle.join("bad").exists());let _=std::fs::remove_dir_all(root);
+    }
     #[test]
     #[ignore = "requires exact signed bundled stock effects fixture"]
     fn startup_stock_real_bundle_verified_progress_and_preserves_choices() {
@@ -1771,7 +1831,7 @@ mod startup_stock_tests {
             let _=ctx.run_ui(input,|_|{assert!(studio.startup_loading_frame(&ctx));});
         }
         assert!(studio.show_splash,"startup must not dismiss on a click");
-        send.send(StartupEffectsEvent::Finished(StartupEffectsResult {bundled_ids:BTreeSet::new(),conflicts:BTreeSet::new(),enabled:BTreeSet::new(),migrated:false,notice:None,error:None})).unwrap();
+        send.send(StartupEffectsEvent::Finished(StartupEffectsResult {bundled_ids:BTreeSet::new(),conflicts:BTreeSet::new(),enabled:BTreeSet::new(),migrated:false,redirected_directory:None,notice:None,error:None})).unwrap();
         let _=ctx.run_ui(egui::RawInput::default(),|_|{assert!(!studio.startup_loading_frame(&ctx));});
         assert!(!studio.show_splash);
         let (send,receive)=std::sync::mpsc::channel();
@@ -2950,8 +3010,10 @@ impl Studio {
         self.ux.bundled_effect_plugin_ids = results.bundled_ids;
         self.ux.bundled_effect_plugin_conflicts = results.conflicts;
         let mut failure = results.error;
-        if results.migrated {
-            self.ux.prefs.bundled_effect_defaults_initialized = true;
+        let redirected=results.redirected_directory.is_some();
+        if let Some(path)=results.redirected_directory{self.ux.prefs.effect_plugin_directory=path.display().to_string();}
+        if results.migrated{self.ux.prefs.bundled_effect_defaults_initialized=true;}
+        if results.migrated||redirected {
             self.save_preferences();
             if self.ux.preference_error != "Preferences and workspace saved" {
                 failure=Some(format!("Stock effects registered but preferences could not be saved: {}",self.ux.preference_error));
@@ -2961,6 +3023,43 @@ impl Studio {
             self.ux.preference_error = message.clone();
         }
         failure
+    }
+    fn recent_projects_path(&self) -> Option<PathBuf> {
+        #[cfg(test)]
+        if let Some(path) = &self.ux.recent_projects_test_path {
+            return Some(path.clone());
+        }
+        #[cfg(test)]
+        if std::env::var_os("AETHERFLOW_LOCAL_TEST_PROFILE").is_none() { return None; }
+        preferences_path().map(|p| p.with_file_name("recent-projects.json"))
+    }
+    pub(super) fn recent_projects(&mut self) -> &[PathBuf] {
+        if self.ux.recent_projects.is_none() {
+            let entries = self.recent_projects_path()
+                .map(|p| read_recent_projects(&p)).unwrap_or_default();
+            self.ux.recent_projects = Some(entries);
+        }
+        self.ux.recent_projects.as_deref().unwrap_or_default()
+    }
+    pub(super) fn remember_recent_project(&mut self, path: &std::path::Path) {
+        // Call only after the native open/save transaction succeeded. Keep the
+        // selected absolute path: relative media resolves there. Do not probe
+        // other recent paths on unplugged or network volumes.
+        let Ok(path) = std::path::absolute(path) else { return; };
+        let mut entries = self.recent_projects().to_vec();
+        entries.retain(|entry| *entry != path);
+        entries.insert(0, path);
+        entries.truncate(RECENT_PROJECT_LIMIT);
+        if let Some(store) = self.recent_projects_path() {
+            // Failure to persist local UI history must not misreport a
+            // successfully saved project or replace its native save target.
+            if let (Some(parent), Ok(bytes)) = (store.parent(), serde_json::to_vec(&entries)) {
+                if bytes.len() as u64 <= RECENT_PROJECT_BYTES && std::fs::create_dir_all(parent).is_ok() {
+                    let _ = storage::atomic_write(&store, &bytes, storage::Fault::None);
+                }
+            }
+        }
+        self.ux.recent_projects = Some(entries);
     }
     pub(super) fn save_preferences(&mut self) {
         self.ux.prefs.split_item = self.ux.split_item;
@@ -2981,6 +3080,8 @@ impl Studio {
             .unwrap_or_else(|| "Preferences and workspace saved".into());
     }
     pub(super) fn deselect_layers(&mut self) {
+        self.clear_known_gizmo_release();
+        self.ux.selected_timeline_group=None;
         self.ux.inspector_project = false;
         if !self.flush_fields() {
             return;
@@ -3008,6 +3109,8 @@ impl Studio {
         ids
     }
     pub(super) fn select_with_modifiers(&mut self, id: &str, mods: egui::Modifiers) {
+        if id!=self.selected||mods.shift||mods.command{self.clear_known_gizmo_release();}
+        self.ux.selected_timeline_group=None;
         self.authoring.effect_selection.clear();
         self.authoring.effect_selection_ids.clear();
         self.authoring.inline_effect_focus = false;
@@ -3015,13 +3118,14 @@ impl Studio {
         if !self.flush_fields() {
             return;
         }
-        let order = self
-            .session
-            .snapshot()
-            .document
-            .composition()
-            .layer_order
-            .clone();
+        let doc=self.session.document();let c=doc.composition();
+        let mut order=c.layer_order.clone();
+        if mods.shift&&self.ux.hover_panel=="Timeline"&&!self.authoring.graph&&!self.ux.timeline_groups_flat.contains(&(self.session.session_id(),c.id.clone())){
+            if let Ok(groups)=aetherflow_headless::timeline_groups::groups(doc,&c.id){if !groups.is_empty(){
+                let closed=self.ux.timeline_groups_closed.iter().filter(|(s,_)|*s==self.session.session_id()).map(|(_,id)|id.clone()).collect();
+                order=aetherflow_headless::timeline_groups::display(c,&groups,true,&closed).into_iter().filter_map(|r|match r{aetherflow_headless::timeline_groups::Row::Layer{id,..}=>Some(id),_=>None}).collect();
+            }}
+        }
         let mut ids = self.selected_ids();
         if mods.shift {
             if let (Some(a), Some(b)) = (
@@ -3048,6 +3152,7 @@ impl Studio {
         self.fields_for = None;
     }
     pub(super) fn delete_selected_layers(&mut self) {
+        if self.delete_selected_timeline_group(){return;}
         if self.smart_viewer_canvas_focused() {
             self.delete_workflow_node();
             return;
@@ -3451,8 +3556,17 @@ impl Studio {
             }
         }
         if !self.dialog_open() && !ctx.egui_wants_keyboard_input() && ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Key { key: egui::Key::Backtick, pressed: true, repeat: false, modifiers, .. } if !modifiers.command && !modifiers.ctrl && !modifiers.alt))) {
-            if self.ux.maximized_panel.is_some() { self.ux.maximized_panel = None; }
-            else if self.ux.panel_regions.contains_key(&self.ux.hover_panel) { self.ux.maximized_panel = Some(self.ux.hover_panel.clone()); }
+            let four=self.authoring.views.enabled&&!self.alpha.item_view&&!self.smart_viewer_is_node()&&!self.composition_tab_suspended();
+            if self.ux.maximized_panel.as_deref()==Some("Composition")&&four&&self.ux.hover_panel=="Composition" {
+                if !self.authoring.views.tilde_nested(ctx){self.ux.maximized_panel=None;}
+            }else if self.ux.maximized_panel.is_some() {
+                // Original dock behavior remains for non-Composition panels.
+                if self.ux.maximized_panel.as_deref()==Some("Composition"){self.authoring.views.reset_tilde_layout();}
+                self.ux.maximized_panel=None;
+            }else if self.ux.panel_regions.contains_key(&self.ux.hover_panel) {
+                if self.ux.hover_panel=="Composition"&&four{self.authoring.views.reset_tilde_layout();}
+                self.ux.maximized_panel=Some(self.ux.hover_panel.clone());
+            }
         }
         if !self.roto_viewer_focused()
             && !self.authoring.guides.dragging()
@@ -3466,8 +3580,7 @@ impl Studio {
             self.deselect_graph_handles();
             self.key_drag = None;
         }
-        let snap = self.session.snapshot();
-        let context = (snap.session_id, snap.document.composition().id.clone());
+        let context=(self.session.session_id(),self.session.document().composition().id.clone());
         if self
             .authoring
             .key_context
@@ -3746,9 +3859,13 @@ impl Studio {
     }
     pub(super) fn project_footer(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            if icons::button(ui, icons::Icon::Folder, false, "New project folder").clicked() {
-                self.add_project_folder();
-            }
+            let add=icons::button(ui, icons::Icon::Folder, false, "New project folder");
+            if add.clicked() { self.add_project_folder(); }
+            let organize=icons::button(ui,icons::Icon::Organize,false,
+                "Organize Project · sort root and generic Assets items by type; keep custom folders");
+            #[cfg(test)]
+            ui.ctx().data_mut(|d|d.insert_temp(egui::Id::new("project-organize-buttons"),(add.rect,organize.rect)));
+            if organize.clicked(){self.organize_project_items();}
             if icons::button(
                 ui,
                 icons::Icon::Settings,

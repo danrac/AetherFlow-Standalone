@@ -250,10 +250,10 @@ fn optical_still_native_extent_differs_from_viewer_canvas(){
 #[test]
 fn optional_sss_socket_storage_preserves_legacy_six_and_marks_connected(){
  let(mut d,mut w,_,mat,_,sid)=mapped_fixture();let count=|d:&Document|d.extensions[wf::EXT]["workflows"][0]["nodes"].as_array().unwrap().iter().find(|n|n["id"]==mat).unwrap()["inputs"].as_array().unwrap().len();
- assert_eq!(count(&d),6);assert_eq!(node(&mut w,&mat).inputs.len(),8);assert!(!d.required_features.iter().any(|f|f==lighting::SUBSURFACE_IMAGE_MAPS_FEATURE));
+ assert_eq!(count(&d),6);assert_eq!(node(&mut w,&mat).inputs.len(),9);assert!(!d.required_features.iter().any(|f|f==lighting::SUBSURFACE_IMAGE_MAPS_FEATURE));
  edge(&d,&mut w,&mat,6,&sid,"Image").unwrap();store(&mut d,&w).unwrap();assert_eq!(count(&d),8);assert!(d.required_features.iter().any(|f|f==lighting::SUBSURFACE_IMAGE_MAPS_FEATURE));
  let mut missing=d.clone();missing.required_features.retain(|f|f!=lighting::SUBSURFACE_IMAGE_MAPS_FEATURE);assert!(missing.validate().is_err());
- wf::connect_in_document(&d,&mut w,&mat,6,None).unwrap();store(&mut d,&w).unwrap();assert_eq!(count(&d),6);assert_eq!(node(&mut wf::read(&d).unwrap().workflows[0],&mat).inputs.len(),8);
+ wf::connect_in_document(&d,&mut w,&mat,6,None).unwrap();store(&mut d,&w).unwrap();assert_eq!(count(&d),6);assert_eq!(node(&mut wf::read(&d).unwrap().workflows[0],&mat).inputs.len(),9);
 }
 #[test]#[ignore="exclusive native spatial SSS map coordinates"]
 fn native_sss_spatial_mask_real_uv_triplanar_pattern_and_mapping(){
@@ -276,7 +276,62 @@ fn native_sss_spatial_mask_real_uv_triplanar_pattern_and_mapping(){
 fn optional_sss_map_workflow_preset_legacy_import_and_new_independent_wires(){
  let mut d=af::editor::blank();let mut w=wf::new_workflow("optical-preset","Optical preset");let mat=add(&mut w,"material");let source=add(&mut w,"canvas");
  let bytes=wf::preset(&w).unwrap();let text=String::from_utf8(bytes.clone()).unwrap();assert!(!text.contains("Subsurface Strength"));
- let mut reopened=wf::import(&bytes,&d).unwrap();assert_eq!(node(&mut reopened,&mat).inputs.len(),8);assert_eq!(reopened,w);
+ let mut reopened=wf::import(&bytes,&d).unwrap();assert_eq!(node(&mut reopened,&mat).inputs.len(),9);assert_eq!(reopened,w);
  edge(&d,&mut w,&mat,6,&source,"Image").unwrap();edge(&d,&mut w,&mat,7,&source,"Image").unwrap();let reopened=wf::import(&wf::preset(&w).unwrap(),&d).unwrap();assert_eq!(reopened,w);
  store(&mut d,&reopened).unwrap();assert!(d.required_features.iter().any(|f|f==lighting::SUBSURFACE_IMAGE_MAPS_FEATURE));
+}
+
+fn emission_fixture(tri:bool)->(Document,wf::Workflow,String,String,String){
+    let(mut d,mut w,id,mat,_,_)=mapped_fixture();let t=Time::new(0,1).unwrap();
+    let path=std::env::temp_dir().join(format!("native-window-mask-{}-{tri}.png",std::process::id()));
+    let pixels=(0..64).map(|i|if i%8<4{[0.,0.,0.,1.]}else{[1.;4]}).collect();let im=af::render::Image{role:af::render::ImageRole::Color,width:8,height:8,time:t,pixels};
+    std::fs::write(&path,af::export::image_bytes(&im,af::export::ImageFormat::Png8,None).unwrap()).unwrap();
+    d.assets.push(af::document::ProjectItem{path_geometry:None,primitive:None,shape:None,path:Some(path.to_string_lossy().into_owned()),duration:None,id:"window-emission-mask".into(),name:"Asymmetric native window mask".into(),kind:"image".into(),size:[8.;2],color_linear:[1.;4]});
+    let mut src=wf::new_node(&w,"project_source");wf::bind(&d,&mut src,"window-emission-mask").unwrap();let source=src.id.clone();w.nodes.push(src);
+    // Connect while intensity is zero, then author independent tint/strength.
+    edge(&d,&mut w,&mat,8,&source,"Image").unwrap();
+    let surf=node(&mut w,&mat).material.as_mut().unwrap();surf.model=lighting::Model::MetallicRoughness;surf.color=[0.;3];surf.specular=0.;surf.roughness=1.;surf.metallic=0.;surf.emission=2.;surf.emission_color=[1.,0.2,0.05];
+    if tri{surf.mapping.projection=af::mesh_texture::Projection::Triplanar;}
+    af::editor::feature(&mut d,"emission-color.v1");
+    store(&mut d,&w).unwrap();(d,w,id,mat,source)
+}
+#[test]
+fn native_emission_mask_socket_saved_and_incompatible_height_refused(){
+    let(d,w,id,mat,source)=emission_fixture(false);let s=lighting::surface(&d,&id).unwrap();assert_eq!(wf::inputs(w.nodes.iter().find(|n|n.id==mat).unwrap())[8],lighting::EMISSION_MASK_ROLE);
+    assert!(s.maps.workflow.contains_key(lighting::EMISSION_MASK_ROLE));assert!(d.required_features.iter().any(|f|f==lighting::EMISSION_MASK_FEATURE));
+    assert!(af::creative::workflow::catalog().as_array().unwrap().iter().any(|v|v["kind"]=="material"&&v["inputs"].as_array().unwrap().iter().any(|p|p==lighting::EMISSION_MASK_ROLE)));
+    let mut missing=d.clone();missing.required_features.retain(|f|f!=lighting::EMISSION_MASK_FEATURE);assert!(missing.validate().is_err());assert_eq!(Document::parse(&d.serialize().unwrap()).unwrap(),d);
+    let mut invalid=w.clone();assert!(edge(&d,&mut invalid,&mat,5,&source,"Image").and_then(|_|store(&mut d.clone(),&invalid)).is_err());
+    let mut invalid=w.clone();node(&mut invalid,&mat).material.as_mut().unwrap().transmission=0.5;assert!(store(&mut d.clone(),&invalid).is_err());
+    let mut invalid=w.clone();node(&mut invalid,&mat).material.as_mut().unwrap().subsurface=0.5;assert!(store(&mut d.clone(),&invalid).is_err());
+    let mut session=Session::new(d.clone()).unwrap();let mut detached=d.clone();let mut w=w;node(&mut w,&mat).material.as_mut().unwrap().emission=0.;wf::connect_in_document(&d,&mut w,&mat,8,None).unwrap();store(&mut detached,&w).unwrap();
+    assert!(!lighting::surface(&detached,&id).unwrap().maps.workflow.contains_key(lighting::EMISSION_MASK_ROLE));session.apply(0,&[Command::ReplaceDocument{document:detached.clone()}]).unwrap();session.undo(session.revision()).unwrap();assert_eq!(session.document(),&d);session.redo(session.revision()).unwrap();assert_eq!(session.document(),&detached);
+}
+#[test]#[ignore="exclusive native Metal actual primary UV/triplanar masked emission, color/coverage and mapping"]
+fn actual_emission_mask_primary_uv_triplanar(){
+    for tri in [false,true]{
+        let(mut d,mut w,_,mat,_)=emission_fixture(tri);let t=Time::new(0,1).unwrap();
+        let gpu=|d:&Document|{af::gpu_scene::take_used();let im=af::render::at_time_gpu_cancelable(d,t,&||false).unwrap().readback_image().unwrap();assert!(af::gpu_scene::take_used());im};
+        let on=gpu(&d);node(&mut w,&mat).material.as_mut().unwrap().emission=0.;store(&mut d,&w).unwrap();let off=gpu(&d);
+        let mut lit=0;let mut dark=0;for(a,b)in on.pixels.iter().zip(&off.pixels){assert_eq!(a[3],b[3]);if a[3]>0.99{let v=a[0]-b[0];if v>1.8{lit+=1;assert!((a[1]-b[1]-0.4).abs()<0.06);}else if v.abs()<1e-5{dark+=1;}}}eprintln!("native emission spatial {tri}: {lit} lit, {dark} dark opaque pixels");assert!(lit>20&&dark>20);
+        node(&mut w,&mat).material.as_mut().unwrap().emission=2.;store(&mut d,&w).unwrap();assert_eq!(gpu(&d).pixels,on.pixels);
+        node(&mut w,&mat).material.as_mut().unwrap().mapping.offset[0]+=0.25;store(&mut d,&w).unwrap();assert_ne!(gpu(&d).pixels,on.pixels);
+    }
+}
+#[test]#[ignore="exclusive native Metal real offscreen emissive texture reaches reflection and diffuse ray receiver"]
+fn actual_emission_mask_secondary_uv_triplanar(){
+    for tri in [false,true]{
+        let(mut d,mut w,id,mat,_)=emission_fixture(tri);let c=d.composition_mut();c.width=256;c.height=144;
+        let tr=c.layers.iter_mut().find(|l|l.id==id).unwrap().object_transform.as_mut().unwrap();tr.position=[305.,72.,200.];tr.rotation=[0.,90.,0.];tr.scale=[0.42,0.35,0.22];
+        let(mut d,receiver)=af::primitives::add(&d,"cube").unwrap();let l=d.composition_mut().layers.iter_mut().find(|l|l.id==receiver).unwrap();let tr=l.object_transform.as_mut().unwrap();tr.position=[128.,72.,0.];tr.scale=[3.,3.,0.01];
+        let light=lighting::Light{ambient:0.,intensity:0.,fill:None,..Default::default()};af::lighting::set(&mut d,&receiver,lighting::Surface{color:[0.9;3],model:lighting::Model::MetallicRoughness,metallic:1.,roughness:0.08,..Default::default()},light.clone()).unwrap();
+        af::editor::feature(&mut d,"render-engine-properties.v1");let p=&mut d.composition_mut().render_engine.final_render;p.environment_diffuse=false;p.environment_reflections=false;p.direct_lights=false;p.direct_shadows=false;p.scene_reflections=true;p.diffuse_bounce=false;p.transport_samples=16;
+        d.validate().unwrap();let t=Time::new(0,1).unwrap();let gpu=|d:&Document|{af::gpu_scene::take_used();let im=af::render::at_time_gpu_cancelable(d,t,&||false).unwrap().readback_image().unwrap();assert!(af::gpu_scene::take_used());im};
+        let reflected=gpu(&d);let mut off=d.clone();off.composition_mut().render_engine.final_render.scene_reflections=false;let direct=gpu(&off);
+        let n=reflected.pixels.iter().zip(&direct.pixels).filter(|(a,b)|a[0]>b[0]+0.005).count();assert!(n>20,"native offscreen emission reflection {tri}: {n}");
+        lighting::set(&mut off,&receiver,lighting::Surface{color:[0.75;3],model:lighting::Model::MetallicRoughness,roughness:0.7,..Default::default()},light).unwrap();
+        let gi_off=gpu(&off);off.composition_mut().render_engine.final_render.diffuse_bounce=true;let gi_on=gpu(&off);let n=gi_on.pixels.iter().zip(&gi_off.pixels).filter(|(a,b)|a[0]>b[0]+0.002).count();assert!(n>20,"native offscreen emission GI {tri}: {n}");
+        // Keep geometry/source/shadow coverage, extinguish only the authored mask emitter.
+        node(&mut w,&mat).material.as_mut().unwrap().emission=0.;store(&mut off,&w).unwrap();let unlit=gpu(&off);assert!(gi_on.pixels.iter().zip(&unlit.pixels).filter(|(a,b)|a[0]>b[0]+0.002).count()>20);
+    }
 }

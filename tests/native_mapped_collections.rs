@@ -84,3 +84,24 @@ fn native_mapped_collection_offcamera_reflection_changes_only_secondary(){
  let mut off=d.clone();off.composition_mut().render_engine.final_render.scene_reflections=false;assert_eq!(gpu(&off).pixels,off_a.pixels,"only reflected provider changed, not camera-visible source");
  n(&mut w,&materials[0]).material.as_mut().unwrap().color=[1.;3];store(&mut d,&w).unwrap();assert_eq!(gpu(&d).pixels,a.pixels);eprintln!("actual offcamera collection reflection delta {delta}");
 }
+
+#[test]
+#[ignore="exclusive GPU actual offcamera Collection Emission Mask through UV and triplanar providers"]
+fn actual_collection_emission_mask_offcamera_secondary(){
+ for tri in [false,true]{
+  let(mut d,mut w,_,materials,_)=fixture(true);
+  // Pick one actual provider domain at a time; the other remains non-emissive.
+  let provider=&materials[if tri{1}else{0}];
+  let m=map(&mut d,&mut w,"collection-emission-actual-mask",0);
+  edge(&d,&mut w,provider,8,&m,"Image");
+  let s=n(&mut w,provider).material.as_mut().unwrap();s.color=[0.;3];s.emission=4.;s.emission_color=[1.;3];
+  store(&mut d,&w).unwrap();
+  let on=gpu(&d);let mut no_reflections=d.clone();no_reflections.composition_mut().render_engine.final_render.scene_reflections=false;let direct_on=gpu(&no_reflections);
+  n(&mut w,provider).material.as_mut().unwrap().emission=0.;store(&mut d,&w).unwrap();let off=gpu(&d);
+  no_reflections=d.clone();no_reflections.composition_mut().render_engine.final_render.scene_reflections=false;let direct_off=gpu(&no_reflections);
+  assert_eq!(direct_on.pixels,direct_off.pixels,"offscreen provider should not alter camera-visible pixels with reflections disabled");
+  let changed=on.pixels.iter().zip(&off.pixels).filter(|(a,b)|a[0]>b[0]+0.005).count();assert!(changed>10,"collection emission reflection actual {tri}: {changed}");
+  n(&mut w,provider).material.as_mut().unwrap().emission=4.;store(&mut d,&w).unwrap();assert_eq!(gpu(&d).pixels,on.pixels);
+  eprintln!("collection Emission Mask secondary triplanar={tri} visible reflection changed pixels {changed}; no direct change and raw restore exact");
+ }
+}

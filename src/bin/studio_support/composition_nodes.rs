@@ -1894,7 +1894,7 @@ impl Studio {
             .collect();
         let layer_port_count = doc.composition().layer_order.len();
         let all_bounds = graph_bounds(&g, &position_map, layer_port_count);
-        let mut frame_target = None;
+        let mut frame_target = self.authoring.nodes.workflows.composition_reveal_requested.take();
         let mut fit_graph = std::mem::take(&mut self.authoring.nodes.workflows.composition_fit_requested);
         let view_id = egui::Id::new(("composition-graph-scene", session_id, &composition_id));
         let current_zoom = ui.ctx().data(|data| {

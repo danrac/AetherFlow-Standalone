@@ -331,9 +331,88 @@ fn marble(local:vec2<f32>,extent:vec2<f32>)->f32 {
     return clamp(principal*body*(1.0-satellite),0.0,1.0);
 }
 
+// Finite, sparsely distributed scratches are genuine grooves, not an
+// elongated noise remap. Hash the periodic site identity separately from
+// its unwrapped spatial position so a groove crossing a tile edge continues
+// naturally across the opposite edge. Each site carries fixed independent
+// length, width and direction, including when density is edited.
+fn scratch_hash(site:vec2<i32>,salt:i32,seed:u32,period:vec2<i32>)->f32 {
+    var cell=site;
+    if period.x>0 {cell=((site%period)+period)%period;}
+    return hash(vec3<i32>(cell,salt),seed);
+}
+fn scratches(local:vec2<f32>,extent:vec2<f32>)->f32 {
+    let density=p(40u)*0.01;
+    let depth=p(49u)*0.01;
+    if density<=0.0||depth<=0.0{return 1.0;}
+    let length_mean=p(41u)*0.005;
+    let length_random=p(42u)*0.01;
+    let width_mean=p(43u)*0.005;
+    let width_random=p(44u)*0.01;
+    let direction=radians(p(45u)+p(6u));
+    let scatter=radians(p(46u));
+    let curvature=p(47u)*0.01;
+    let irregularity=p(48u)*0.01;
+    let softness=p(50u)*0.01;
+    let tile=i32(p(28u));
+    let seed=u32(p(24u));
+    let offset=vec2<f32>(p(11u),p(12u));
+    let scales=select(vec2<f32>(p(9u),p(10u)),vec2<f32>(p(8u)),p(7u)==1.0);
+    var cell=max(vec2<f32>(1.0),scales*(2.0/3.0));
+    var period=vec2<i32>(0);
+    var q=(local-extent*0.5-offset)/cell;
+    if tile>0 {
+        // Define the repeat cell count on the shorter image side, and keep
+        // lattice cells approximately square on non-square facade textures.
+        let ratio=max(extent,vec2<f32>(1.0))/max(1.0,min(extent.x,extent.y));
+        period=vec2<i32>(clamp(round(ratio*f32(tile)),vec2<f32>(1.0),vec2<f32>(4096.0)));
+        let repeat=vec2<f32>(period);
+        cell=max(extent,vec2<f32>(1.0))/repeat;
+        q=fract((local-offset)/max(extent,vec2<f32>(1.0)))*repeat;
+    }
+    q=clamp(q,vec2<f32>(-10000000.0),vec2<f32>(10000000.0));
+    let base=vec2<i32>(floor(q));
+    // A groove's half-length is <= .70 cell, curvature <= .12 and edge
+    // width <= .12. Including jitter [0.10,0.90] and anti-alias support,
+    // the fixed 5x5 stencil covers even the extreme authored values.
+    // Most sites reject on density or conservative radial bounding first.
+    let aa=min(0.25,0.5/min(cell.x,cell.y));
+    var height=1.0;
+    for(var y=-2;y<=2;y+=1){
+        for(var x=-2;x<=2;x+=1){
+            let site=base+vec2<i32>(x,y);
+            if scratch_hash(site,0,seed,period)>=density{continue;}
+            let center=vec2<f32>(site)+vec2<f32>(0.1)+0.8*vec2<f32>(scratch_hash(site,1,seed,period),scratch_hash(site,2,seed,period));
+            let delta=q-center;
+            if dot(delta,delta)>1.44{continue;}
+            let half_len=clamp(length_mean*(1.0+length_random*(2.0*scratch_hash(site,3,seed,period)-1.0)),0.025,0.70);
+            let half_width=clamp(width_mean*(1.0+width_random*(2.0*scratch_hash(site,4,seed,period)-1.0)),0.0005,0.10);
+            let angle=direction+scatter*(2.0*scratch_hash(site,5,seed,period)-1.0);
+            let v=rotate(delta,angle);
+            let t=v.x/half_len;
+            if abs(t)>1.0+aa/max(half_len,0.025){continue;}
+            let u=clamp(t,-1.0,1.0);
+            let bend=0.12*curvature*(2.0*scratch_hash(site,6,seed,period)-1.0)*(u*u-0.5);
+            let phase=scratch_hash(site,7,seed,period)*6.28318530718;
+            let ragged=0.035*irregularity*sin(u*9.42477796077+phase);
+            let width=half_width*(1.0+0.30*irregularity*sin(u*12.56637061436-phase));
+            let dist=abs(v.y-bend-ragged);
+            let soft=max(aa,width*max(0.015,softness));
+            let edge=1.0-smoothstep(max(0.0,width-soft),width+aa,dist);
+            // Analytic subpixel attenuation avoids turning a nearly
+            // invisible hairline into an opaque one-pixel dark band.
+            let coverage=min(1.0,width/max(aa,0.00001));
+            let end=1.0-smoothstep(max(0.0,1.0-max(0.13,aa/half_len)),1.0+aa/half_len,abs(t));
+            height=min(height,1.0-depth*edge*coverage*end);
+        }
+    }
+    return clamp(height,0.0,1.0);
+}
+
 fn fractal(local:vec2<f32>,extent:vec2<f32>)->f32 {
     if p(0u)==13.0 {return pitting(local,extent);}
     if p(0u)==14.0 {return marble(local,extent);}
+    if p(0u)==15.0 {return scratches(local,extent);}
     if p(0u)<9.0&&p(28u)==0.0{return fractal_legacy(local,extent);}
     return fractal_family(local,extent);
 }

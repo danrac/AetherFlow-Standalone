@@ -65,7 +65,7 @@ fn displacement_map_alias_preserves_native_height_slot_accepts_direct_image_and_
  let direct=edit(json!({"workflowId":"shader-proof","actions":[{"action":"connect","fromNode":"cracks","fromPort":"Image","toNode":"stone","toInput":"Displacement Map","toInputIndex":5}]}));
  workflow::check_scope(&before,&c,&direct,&|_|false).unwrap();s.apply(s.revision(),&[Command::CreativeWorkflowEdit{composition:c.clone(),edit:Box::new(direct)}]).unwrap();
  let procedural=s.document().clone();let surface=af::lighting::surface(&procedural,&owner.layer).unwrap();assert!(surface.maps.has_height_displacement());let book=wf::read(&procedural).unwrap();let (_,node,port)=wf::resolve_image_reference(&book,surface.maps.workflow.get("Height").unwrap()).unwrap();assert_eq!((node.id.as_str(),port.as_str()),("cracks","Image"));
- let node=book.workflows.iter().find(|w|w.id=="shader-proof").unwrap().nodes.iter().find(|n|n.id=="stone").unwrap();assert_eq!(wf::inputs(node)[5],"Height");assert_eq!(node.inputs[5].as_ref().unwrap().node,"cracks");assert_eq!(node.inputs.len(),8);assert_eq!(af::live_geometry_output::owner(&procedural,"shader-proof","out"),Some(owner.clone()));
+ let node=book.workflows.iter().find(|w|w.id=="shader-proof").unwrap().nodes.iter().find(|n|n.id=="stone").unwrap();assert_eq!(wf::inputs(node)[5],"Height");assert_eq!(node.inputs[5].as_ref().unwrap().node,"cracks");assert_eq!(node.inputs.len(),9);assert_eq!(af::live_geometry_output::owner(&procedural,"shader-proof","out"),Some(owner.clone()));
  let imported=edit(json!({"workflowId":"shader-proof","actions":[{"action":"addNode","nodeKind":"project_source","nodeId":"rawheight","position":[200,300]},{"action":"bindItem","nodeId":"rawheight","assetId":"alias-height-image"},{"action":"connect","fromNode":"rawheight","fromPort":"Layer","toNode":"stone","toInput":"Displacement Map"}]}));
  assert!(workflow::check_scope(&procedural,&c,&imported,&|_|false).is_err());workflow::check_scope(&procedural,&c,&imported,&|id|id=="alias-height-image").unwrap();
  s.apply(s.revision(),&[Command::CreativeWorkflowEdit{composition:c.clone(),edit:Box::new(imported)}]).unwrap();
@@ -85,4 +85,33 @@ fn direct_procedural_displacement_map_alias_drives_real_owned_geometry(){
  let(a,r)=draw(&active);assert!(r.counters.iter().any(|c|c.label=="3D closed relief authored faces"&&c.sum>0));
  let zero=edit(json!({"workflowId":"shader-proof","actions":[{"action":"configure","nodeId":"stone","material":{"color":[0.25,0.25,0.25],"metallic":0,"roughness":0.7,"projection":"triplanar","displacement":0.0}}]}));
  s.apply(s.revision(),&[Command::CreativeWorkflowEdit{composition:c,edit:Box::new(zero)}]).unwrap();assert_eq!(af::live_geometry_output::owner(s.document(),"shader-proof","out"),Some(owner));let(b,_)=draw(s.document());assert_ne!(a.pixels,b.pixels);assert_eq!(draw(&active).0.pixels,a.pixels);
+}
+
+
+#[test]
+fn mcp_native_emission_mask_catalog_and_authorized_project_image_wires(){
+ let mut d=editor::blank();d.composition_mut().width=160;d.composition_mut().height=120;let c=d.composition().id.clone();
+ let file=std::env::temp_dir().join(format!("native-mcp-emission-window-{}.png",std::process::id()));let im=af::render::Image{role:af::render::ImageRole::Color,width:16,height:16,time:af::document::Time::new(0,1).unwrap(),pixels:(0..256).map(|i|if i%16<8{[0.,0.,0.,1.]}else{[1.;4]}).collect()};
+ std::fs::write(&file,af::export::image_bytes(&im,af::export::ImageFormat::Png8,None).unwrap()).unwrap();
+ for id in ["base-window-fixture","actual-window-mask"]{d.assets.push(af::document::ProjectItem{id:id.into(),name:id.into(),kind:"image".into(),size:[16.;2],color_linear:[1.;4],path:Some(file.to_str().unwrap().into()),duration:None,path_geometry:None,shape:None,primitive:None});}
+ for f in ["project-items.v1","media-sources.v1","primitive-textures.v1"]{editor::feature(&mut d,f);}
+ let e=edit(json!({"workflowId":"native-emission-provider","createName":"Native Window Mask","resolution":[32,32],"actions":[
+ {"action":"addNode","nodeKind":"primitive_source","nodeId":"cube","position":[0,0]},
+ {"action":"configure","nodeId":"cube","primitive":{"kind":"cube","dimensions":[80,80,80],"segments":32,"color":[0.2,0.2,0.2]}},
+ {"action":"addNode","nodeKind":"project_source","nodeId":"base","position":[0,100]},{"action":"bindItem","nodeId":"base","assetId":"base-window-fixture"},
+ {"action":"addNode","nodeKind":"project_source","nodeId":"mask","position":[0,200]},{"action":"bindItem","nodeId":"mask","assetId":"actual-window-mask"},
+ {"action":"addNode","nodeKind":"material","nodeId":"windows","position":[200,0]},
+ {"action":"connect","fromNode":"base","fromPort":"Layer","toNode":"windows","toInput":"Image"},
+ {"action":"connect","fromNode":"mask","fromPort":"Layer","toNode":"windows","toInput":"Emission Mask","toInputIndex":8},
+ {"action":"configure","nodeId":"windows","material":{"color":[0.15,0.15,0.15],"metallic":0,"roughness":0.6,"emission":3}},
+ {"action":"addNode","nodeKind":"set_material","nodeId":"set","position":[400,0]},
+ {"action":"connect","fromNode":"cube","fromPort":"Geometry","toNode":"set","toInput":"Geometry"},
+ {"action":"connect","fromNode":"windows","fromPort":"Material","toNode":"set","toInput":"Material"},
+ {"action":"addNode","nodeKind":"geometry_output","nodeId":"out","position":[600,0]},
+ {"action":"connect","fromNode":"set","fromPort":"Geometry","toNode":"out","toInput":"Geometry"},{"action":"createOutput","nodeId":"out"}]}));
+ assert!(workflow::check_scope(&d,&c,&e,&|_|false).is_err());workflow::check_scope(&d,&c,&e,&|id|id=="base-window-fixture"||id=="actual-window-mask").unwrap();
+ let mut session=Session::new(d.clone()).unwrap();session.apply(0,&[Command::CreativeWorkflowEdit{composition:c,edit:Box::new(e)}]).unwrap();let after=session.document().clone();
+ let o=af::live_geometry_output::owner(&after,"native-emission-provider","out").unwrap();let surface=af::lighting::surface(&after,&o.layer).unwrap();assert_eq!(surface.emission,3.);assert_eq!(surface.texture.as_deref(),Some("base-window-fixture"));let b=wf::read(&after).unwrap();let (_,n,port)=wf::resolve_image_reference(&b,&surface.maps.workflow[af::lighting::EMISSION_MASK_ROLE]).unwrap();assert_eq!(n.item.as_deref(),Some("actual-window-mask"));assert_eq!(port,"Image");
+ assert_eq!(af::document::Document::parse(&after.serialize().unwrap()).unwrap(),after);session.undo(1).unwrap();assert_eq!(session.document(),&d);session.redo(2).unwrap();assert_eq!(session.document(),&after);
+ let _=std::fs::remove_file(file);
 }

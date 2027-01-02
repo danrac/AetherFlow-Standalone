@@ -253,7 +253,8 @@ def run(session, json_lines=False):
                         event("prompt", promptId=prompt_id, text=value["text"],
                               sessionId=value["sessionId"], compositionId=value["compositionId"],
                               originRevision=value["originRevision"], currentRevision=value["currentRevision"],
-                              **({"conversationHistory": value["conversationHistory"]} if session.history_supported and "conversationHistory" in value else {}))
+                              **({"conversationHistory": value["conversationHistory"]} if session.history_supported and "conversationHistory" in value else {}),
+                              **({"selectionContext":value["selectionContext"],"selectionChangedSinceSubmission":value.get("selectionChangedSinceSubmission"),"selectionReviewGuidance":value.get("selectionReviewGuidance")} if "selectionContext" in value else {}))
                 elif value.get("status") == "waiting":
                     if active is not None:
                         event("cancelled")

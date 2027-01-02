@@ -152,18 +152,17 @@ pub fn blank() -> Document {
     d
 }
 pub fn unique_layer_id(doc: &Document) -> String {
+    // Preserve the smallest available ID without rescanning every layer and
+    // re-parsing roto authoring state for every occupied numeric candidate.
+    let roto=crate::roto::read(doc);
+    let used:std::collections::HashSet<&str>=std::iter::once(doc.document_id.as_str())
+        .chain(doc.assets.iter().map(|a|a.id.as_str()))
+        .chain(roto.iter().map(|o|o.layer.as_str()))
+        .chain(doc.compositions.iter().map(|c|c.id.as_str()))
+        .chain(doc.compositions.iter().flat_map(|c|c.layers.iter().map(|l|l.id.as_str()))).collect();
     for n in 1_u64.. {
-        let id = format!("solid-{n}");
-        if doc.assets.iter().all(|a| a.id != id)
-            && crate::roto::read(doc).iter().all(|o| o.layer != id)
-            && id != doc.document_id
-            && doc
-                .compositions
-                .iter()
-                .all(|c| c.id != id && c.layers.iter().all(|l| l.id != id))
-        {
-            return id;
-        }
+        let id=format!("solid-{n}");
+        if !used.contains(id.as_str()){return id;}
     }
     unreachable!()
 }
@@ -276,6 +275,7 @@ pub fn feature(doc: &mut Document, feature: &str) {
 /// the current UI edit. Parsing and validation remain strict for imported data.
 pub fn admit_particle_appearance_features(doc: &mut Document, effect: &Effect) {
     if crate::volume::uses_new_controls(effect){feature(doc,crate::volume_graph::FEATURE);}
+    if crate::effects::grid_uses_new_controls(effect){feature(doc,crate::effects::GRID_MATERIAL_FEATURE);}
     if effect.particle_appearance.is_some() {
         feature(doc, "particle-appearance.v1");
     }
@@ -792,6 +792,12 @@ pub fn new_null(doc: &Document) -> crate::Result<(String, Command)> {
     centered_instance(&next, &source)
 }
 
+/// Explicit native 3D Null creation, without legacy key-light side effects.
+pub fn new_null_3d(doc:&Document)->crate::Result<(String,Command)>{
+    let (id,Command::ReplaceDocument{document:next})=new_null(doc)?else{unreachable!()};
+    let next=crate::scene3d::toggle(&next,std::slice::from_ref(&id),true)?;
+    Ok((id,Command::ReplaceDocument{document:next}))
+}
 /// Same native Null pipeline, with distinct prevalidated caller identities.
 pub(crate) fn new_null_named(doc:&Document,source:&str,id:&str,name:&str)->crate::Result<(String,Command)> {
     crate::creative::validate_new_path_ids(doc,id,source)?;

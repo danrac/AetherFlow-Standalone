@@ -199,7 +199,7 @@ fn xml(s: &str) -> String {
         .replace('"', "&quot;")
 }
 type FontDatabaseCache=(
-    std::path::PathBuf, u64, std::time::SystemTime, bool,
+    std::path::PathBuf, u64, std::time::SystemTime, String, bool,
     std::sync::Arc<resvg::usvg::fontdb::Database>, String,
 );
 thread_local! {
@@ -211,9 +211,10 @@ fn inline_font_database(path:&str,detected_as_serif:bool)->Result<(std::sync::Ar
     let path=std::fs::canonicalize(path).map_err(|e|format!("Choose a readable font: {e}"))?;
     let metadata=std::fs::metadata(&path).map_err(|e|format!("Choose a readable font: {e}"))?;
     let modified=metadata.modified().map_err(|e|e.to_string())?;
+    let identity=crate::media::gpu_source_cache_key(&path).map_err(|e|e.to_string())?;
     TEXT_FONT_CACHE.with(|slot|{
-        if let Some((cached_path,len,mtime,serif,db,family))=slot.borrow().as_ref(){
-            if cached_path==&path && *len==metadata.len() && *mtime==modified && *serif==detected_as_serif {
+        if let Some((cached_path,len,mtime,cached_identity,serif,db,family))=slot.borrow().as_ref(){
+            if cached_path==&path && *len==metadata.len() && *mtime==modified && cached_identity==&identity && *serif==detected_as_serif {
                 return Ok((db.clone(),family.clone()));
             }
         }
@@ -222,7 +223,7 @@ fn inline_font_database(path:&str,detected_as_serif:bool)->Result<(std::sync::Ar
         let family=db.faces().next().and_then(|f|f.families.first()).map(|(name,_)|name.clone()).ok_or("No usable font in this file")?;
         if detected_as_serif {db.set_serif_family(family.clone());}
         let db=std::sync::Arc::new(db);
-        *slot.borrow_mut()=Some((path,metadata.len(),modified,detected_as_serif,db.clone(),family.clone()));
+        *slot.borrow_mut()=Some((path,metadata.len(),modified,identity,detected_as_serif,db.clone(),family.clone()));
         Ok((db,family))
     })
 }

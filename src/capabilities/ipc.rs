@@ -16,6 +16,7 @@ use std::{
     time::{Duration, Instant},
 };
 #[path="ipc_activity.rs"] mod activity;
+#[path="ipc_diagnostics.rs"] mod diagnostics;
 pub use activity::{ActivityEvent,ActivityStatus};
 pub(crate) use activity::ActivityToken;
 const MAX_REQUEST: usize = 131072;
@@ -230,6 +231,13 @@ pub struct Server {
 }
 impl Server {
     pub fn start(client: Client, path: &Path, session_id: u64) -> Result<Self> {
+        Self::start_inner(client,path,session_id,None)
+    }
+    /// Studio owner only; failure journal is private local diagnostics and does not widen tool authority.
+    pub fn start_with_project_diagnostics(client:Client,path:&Path,session_id:u64,document_id:&str)->Result<Self>{
+        Self::start_inner(client,path,session_id,diagnostics::Journal::for_project(document_id))
+    }
+    fn start_inner(client:Client,path:&Path,session_id:u64,journal:Option<diagnostics::Journal>)->Result<Self>{
         if cfg!(windows) {
             return Err(error("UNSUPPORTED_PLATFORM","ipc","Windows private endpoint ACL enrollment is not yet verified; live IPC is disabled there"));
         }
@@ -267,7 +275,7 @@ impl Server {
         let stop = Arc::new(AtomicBool::new(false));
         let thread_stop = stop.clone();
         let thread_client = client.clone();
-        let activity=Arc::new(activity::ActivityLog::default());
+        let activity=Arc::new(activity::ActivityLog::with_journal(journal));
         let thread_activity=activity.clone();
         let active = Arc::new(AtomicUsize::new(0));
         std::thread::spawn(move || {
@@ -447,14 +455,14 @@ fn serve_one(
     done.store(true, Ordering::Release);
     let (result,mut terminal)=match result{
         Ok(result)=>{let outcome=activity::completed(&envelope.request,result.prepared);(WireResult::Ok{result},(ActivityStatus::Completed,outcome))},
-        Err(error)=>{let terminal=activity::failed(&error.code);(WireResult::Err{error},terminal)},
+        Err(error)=>{let terminal=activity::failed(&error.code);activity.record_failure(&envelope.request,&error);(WireResult::Err{error},terminal)},
     };
     let bytes = serde_json::to_vec(&result)
         .map_err(|e| error("INVALID_RESPONSE", "ipc", &e.to_string()))?;
     if bytes.len()>MAX_RESPONSE{
         // Authorization already succeeded. Report the bound using a small
         // typed reply rather than closing the peer without any response.
-        let failure=WireResult::Err{error:error("LIMIT_EXCEEDED","ipc","IPC response exceeds bounded transport")};
+        let limit=error("LIMIT_EXCEEDED","ipc","IPC response exceeds bounded transport");activity.record_failure(&envelope.request,&limit);let failure=WireResult::Err{error:limit};
         let small=serde_json::to_vec(&failure).map_err(|_|error("INVALID_RESPONSE","ipc","Cannot encode transport limit response"))?;
         terminal=(ActivityStatus::Failed,"Response exceeds limit");
         let sent=framed_write(&mut stream,&small,MAX_RESPONSE);
@@ -464,7 +472,26 @@ fn serve_one(
     let sent=framed_write(&mut stream, &bytes, MAX_RESPONSE);
     // A successful native operation is not a completed delivered command
     // if the reply itself failed. Do not imply rollback of an applied edit.
-    if sent.is_err()&&terminal.0==ActivityStatus::Completed{terminal=(ActivityStatus::Failed,"Response not delivered");}
+    if sent.is_err()&&terminal.0==ActivityStatus::Completed{activity.record_failure(&envelope.request,&error("CONNECTION_ERROR","ipc","Response not delivered"));terminal=(ActivityStatus::Failed,"Response not delivered");}
     if let Some(event)=event.as_mut(){event.finish(terminal.0,terminal.1);}
     sent
+}
+
+#[cfg(all(test,unix))]
+mod diagnostic_gate_tests {
+    use super::*;
+    #[test]fn authenticated_save_refusal_is_persisted_with_native_reason(){
+        use crate::{capabilities::{dispatch::Grant,live::Host},session::{Session,Command}};
+        let root=std::env::temp_dir().canonicalize().unwrap().join(format!("afs-ipc-failure-gate-{}",uuid::Uuid::new_v4()));std::fs::create_dir(&root).unwrap();
+        let mut owner=Session::new(crate::editor::blank()).unwrap();let comp=owner.document().composition().id.clone();let sid=owner.session_id();
+        let mut grant=Grant::read_only(&owner,&[comp]).unwrap();grant.allow_save_new(&owner,root.join("not-written.afp")).unwrap();
+        let mut host=Host::default();let client=host.connect(&owner,grant).unwrap();let endpoint=root.join("connection.json");let diag=root.join("diagnostics");
+        let server=Server::start_inner(client,&endpoint,sid,Some(diagnostics::Journal::new(diag.clone(),"project-private"))).unwrap();
+        // Exact original failure: new unassigned asset without a refreshed grant.
+        let mut d=owner.document().clone();let src=root.join("private-name.png");image::RgbaImage::from_pixel(2,2,image::Rgba([0,0,0,255])).save(&src).unwrap();
+        d.assets.push(crate::document::ProjectItem{path_geometry:None,primitive:None,shape:None,path:Some(src.to_string_lossy().into_owned()),duration:None,id:"asset-private".into(),name:"Artist private name".into(),kind:"image".into(),size:[2.;2],color_linear:[1.;4]});for f in ["project-items.v1","media-sources.v1"]{crate::editor::feature(&mut d,f);}
+        owner.apply(0,&[Command::ReplaceDocument{document:d}]).unwrap();let rev=owner.revision();let (tx,rx)=std::sync::mpsc::channel();let worker=std::thread::spawn(move||{let mut remote=Remote::load(&endpoint).unwrap();tx.send(remote.execute(&Request::Save{session:sid,revision:rev},&AtomicBool::new(false))).unwrap();});
+        let start=Instant::now();let result=loop{host.poll_mut(&mut owner);match rx.try_recv(){Ok(v)=>break v,Err(std::sync::mpsc::TryRecvError::Empty)=>{assert!(start.elapsed()<Duration::from_secs(10));std::thread::sleep(Duration::from_millis(5));},Err(e)=>panic!("{e}")}};assert_eq!(result.unwrap_err().code,"PERMISSION_DENIED");worker.join().unwrap();
+        let bytes=std::fs::read_to_string(diag.join("native-mcp-failures.json")).unwrap();let v:serde_json::Value=serde_json::from_str(&bytes).unwrap();assert_eq!(v[0]["operation"],"Saving project");assert_eq!(v[0]["sourceRevision"],rev);assert_eq!(v[0]["reason"],"Whole-project read scope incomplete");assert!(!bytes.contains("private-name"));assert!(!bytes.contains("project-private"));assert!(!root.join("not-written.afp").exists());drop(server);let _=std::fs::remove_dir_all(root);
+    }
 }

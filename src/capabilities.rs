@@ -10,7 +10,9 @@ pub mod preview_artifact;
 pub mod live;
 pub mod external_prompts;
 pub mod vision_review;
+pub mod spatial_blueprint;
 mod accepted_preview_witness;
+pub(crate) mod fast_review;
 pub fn registry() -> Value {
     let convention = "History indices identify retained in-memory states, not frame numbers. Expected revision is mandatory for navigation.";
     let mut registry = json!({"version":1,"coverage":"history metadata slice; validated document transactions and explicit desktop Python are integrated, but their full capability schemas, jobs and exports are not yet covered","capabilities":[

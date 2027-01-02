@@ -2528,6 +2528,7 @@ mod tests {
                 name: "Qualified FLUX Image Generator".into(),
                 width: 128,
                 height: 128,
+                texture_resolution: None,
                 fps: 24,
                 frames: 1,
                 nodes: vec![node],

@@ -11,7 +11,11 @@ pub const MAX_PIXELS: usize = 2_073_600;
 /// renderer still applies device and aggregate working-set admission.
 pub const MAX_GPU_CANVAS_PIXELS: u64 = 16_777_216;
 pub const MAX_GPU_CANVAS_DIMENSION: u32 = 8_192;
-pub const MAX_LAYERS: usize = 256;
+/// Authored native mesh rows are independently bounded from evaluated
+/// placement, non-mesh expansion, and exact render packet/resource budgets.
+pub const MAX_LAYERS: usize = 4096;
+pub const MAX_PROJECT_ITEMS: usize = 4096;
+pub const MAX_NON_MESH_ITEMS: usize = 256;
 pub const MAX_KEYS: usize = 16_384;
 pub const MAX_INTEGER: i64 = 9_007_199_254_740_991;
 pub const BLEND_MODES: [&str; 14] = [
@@ -35,7 +39,8 @@ pub fn expanded_blend_mode(mode: &str) -> bool {
     matches!(mode, "soft-light" | "hard-light" | "color-dodge" | "color-burn" | "exclusion")
 }
 pub const MATTE_MODES: [&str; 4] = ["alpha", "alpha-inverted", "luma", "luma-inverted"];
-pub const FEATURES: [&str; 287] = [
+pub const FEATURES: [&str; 299] = [
+    crate::scene_render_settings::CAMERA_RESIZE_FEATURE,
     crate::caustic_scope::FEATURE,
     crate::material_instance_variation::FEATURE,
     crate::node_graph::EXPANDED_GRAPH_FEATURE,
@@ -44,9 +49,11 @@ pub const FEATURES: [&str; 287] = [
     crate::surface_bump::RESIDUAL_FEATURE,
     crate::surface_bump::TRIPLANAR_FEATURE,
     crate::water_surface::FEATURE,
+    crate::volume_to_mesh::FEATURE,
     crate::guide_layer::FEATURE,
     crate::volume_graph::FEATURE,
     "cube-face-materials.v1",
+    crate::uv_placement::FEATURE,
     crate::face_materials::PROFILE_FEATURE,
     "geometry-set-material.v1",
     crate::geometry_material::SHARED_INSTANCE_FEATURE,
@@ -54,6 +61,7 @@ pub const FEATURES: [&str; 287] = [
     crate::geometry_material::INSTANCE_TRIPLANAR_FEATURE,
     crate::geometry_material::INSTANCE_RELIEF_FEATURE,
     crate::mesh_modifiers::FEATURE,
+    crate::geometry_uv::FEATURE,
     crate::fractal_deform::FEATURE,
     crate::fractal_deform::HIGH_DETAIL_FEATURE,
     crate::texture_displace::FEATURE,
@@ -93,6 +101,8 @@ pub const FEATURES: [&str; 287] = [
     "texture-maps.v1",
     crate::texture_maps::RELIEF_FEATURE,
     crate::workflows::FRACTAL_MATERIAL_FEATURE,
+    crate::effects::GRID_MATERIAL_FEATURE,
+    crate::timeline_groups::FEATURE,
     "roto-brush.v1",
     "roto-effect.v1",
     "working-precision.v1",
@@ -108,6 +118,7 @@ pub const FEATURES: [&str; 287] = [
     "subsurface.v1",
     "mapped-subsurface.v1",
     "subsurface-image-maps.v1",
+    "material-emission-mask.v1",
     "closed-native-subsurface.v1",
     "rough-entry.v1",
     "ambient-light.v1",
@@ -128,6 +139,8 @@ pub const FEATURES: [&str; 287] = [
     crate::mograph_collections::MAPPED_FEATURE,
     crate::mograph_collection_geometry::FEATURE,
     crate::mograph_collections::EXPANDED_FEATURE,
+    crate::workflows::MATERIAL_TEXTURE_EXTENT_FEATURE,
+    crate::mograph_collections::EMISSION_COLLECTION_FEATURE,
     crate::mograph_collection_transform::FEATURE,
     crate::mograph_spatial_publication::FEATURE,
     crate::mograph_instance_2d::FEATURE,
@@ -311,6 +324,9 @@ pub const FEATURES: [&str; 287] = [
     "geometry-holdout.v1",
     "scene-3d-translation-parenting.v1",
     "scene-3d-affine-parenting.v1",
+    crate::parenting3d::NULL_PARENTING_FEATURE,
+    crate::rigging::FEATURE,
+    crate::ik::FEATURE,
     "particle-over-life.v1",
     "workflow-timeline.v1",
     "workflow-native-primitive-timeline.v1",
@@ -420,6 +436,9 @@ fn is_one_scene_sample(v: &u32) -> bool {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Composition {
+    /// Original implicit-camera world canvas; the output focal still follows the current raster.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_camera_reference: Option<[u32; 2]>,
     #[serde(
         default = "one_scene_sample",
         skip_serializing_if = "is_one_scene_sample"
@@ -1635,10 +1654,14 @@ impl Document {
         crate::lighting::validate(self)?;
         crate::text3d::materials::validate(self)?;
         crate::face_materials::validate(self)?;
+        crate::uv_placement::validate(self)?;
         crate::glb_import::validate(self)?;
         crate::parenting::validate(self)?;
         crate::parenting3d::validate(self)?;
+        crate::rigging::validate(self)?;
+        crate::ik::validate(self)?;
         crate::node_graph::validate(self)?;
+        crate::timeline_groups::validate(self)?;
         crate::workflows::validate(self)?;
         crate::markers::validate(self)?;
         crate::tracking::validate(self)?;
@@ -1712,12 +1735,13 @@ impl Document {
             "unknown required feature",
         )?;
         require(
-            self.assets.len() <= 256
+            self.assets.len() <= MAX_PROJECT_ITEMS
+                && self.assets.iter().filter(|a|a.kind!="mesh").count() <= MAX_NON_MESH_ITEMS
                 && !self.compositions.is_empty()
                 && self.compositions.len() <= 32,
             "UNSUPPORTED_FEATURE",
             "compositions/assets",
-            "1..32 compositions and up to 256 project items supported",
+            "1..32 compositions, up to 4096 project items including at most 256 non-mesh items (256 project items for non-mesh artwork)",
         )?;
         require(
             self.extensions
@@ -1812,6 +1836,7 @@ impl Document {
                 p.validate()?;
                 if let Some(g)=&p.geometry{
                     require(self.required_features.iter().any(|f|f==crate::geometry::FEATURE),"MISSING_FEATURE",&item.id,"Live Geometry requires procedural-geometry.v1")?;
+                    require(!matches!(g,crate::geometry::Geometry::VolumeToMesh(_))||self.required_features.iter().any(|f|f==crate::volume_to_mesh::FEATURE),"MISSING_FEATURE",&item.id,"Volume to Mesh requires native-volume-to-mesh.v1")?;
                     require(!matches!(g,crate::geometry::Geometry::WaterSurface(_))||self.required_features.iter().any(|f|f==crate::water_surface::FEATURE),"MISSING_FEATURE",&item.id,"Native open Water Surface requires native-water-surface.v1")?;
                     require(!matches!(g,crate::geometry::Geometry::ProfileCollection(_))||self.required_features.iter().any(|f|f==crate::profile_collection::FEATURE),"MISSING_FEATURE",&item.id,"Profile collection requires profile-collection.v1")?;
                     require(!crate::geometry::uses_curved_stone(self,g)||self.required_features.iter().any(|f|f==crate::stone_modifiers::CURVED_PROFILE_FEATURE),"MISSING_FEATURE",&item.id,"Curved Stone Profile requires stone-curved-profile.v1; reapply its native geometry source")?;
@@ -1824,6 +1849,7 @@ impl Document {
                     require(!crate::mesh_modifiers::uses_fractal_high_detail(g)||self.required_features.iter().any(|f|f==crate::fractal_deform::HIGH_DETAIL_FEATURE),"MISSING_FEATURE",&item.id,"High Detail Fractal Deform requires native-fractal-deform-high-detail.v1")?;
                     require(!crate::mesh_modifiers::uses_texture_displace(g)||self.required_features.iter().any(|f|f==crate::texture_displace::FEATURE),"MISSING_FEATURE",&item.id,"Texture Displace requires native-still-texture-displace.v1")?;
                     require(!crate::mesh_modifiers::uses_mesh_bevel(g)||self.required_features.iter().any(|f|f==crate::mesh_modifiers::BEVEL_FEATURE),"MISSING_FEATURE",&item.id,"Mesh local bevel requires mesh-local-edge-bevel.v1")?;
+                    require(!crate::mesh_modifiers::uses_uv_placement(g)||self.required_features.iter().any(|f|f==crate::geometry_uv::FEATURE),"MISSING_FEATURE",&item.id,"Geometry UV Placement requires geometry-uv-placement-node.v1")?;
                     require(!crate::geometry::uses_mesh_modifiers(g)||self.required_features.iter().any(|f|f==crate::mesh_modifiers::FEATURE),"MISSING_FEATURE",&item.id,"Ordered mesh Chip requires mesh-fracture-stack.v1")?;
                     require(!matches!(g,crate::geometry::Geometry::Remesh(_))||self.required_features.iter().any(|f|f==crate::remesh_geometry::FEATURE),"MISSING_FEATURE",&item.id,"Remesh requires geometry-remesh.v1")?;
                     let mut inner=g;while let Some(next)=match inner{crate::geometry::Geometry::Remesh(r)=>Some(r.source.as_ref()),crate::geometry::Geometry::MeshModifiers(r)=>Some(r.source.as_ref()),_=>None}{inner=next;}
@@ -1937,6 +1963,9 @@ impl Document {
         )?;
         let mut key_count = 0;
         for c in &self.compositions {
+            if let Some([w,h])=c.default_camera_reference {
+                require(w>0&&h>0&&w<=MAX_GPU_CANVAS_DIMENSION&&h<=MAX_GPU_CANVAS_DIMENSION&&u64::from(w)*u64::from(h)<=MAX_GPU_CANVAS_PIXELS&&self.required_features.iter().any(|f|f==crate::scene_render_settings::CAMERA_RESIZE_FEATURE),"INVALID_VALUE",&c.id,"Implicit camera reference requires a bounded original canvas and camera-resolution-framing.v1")?;
+            }
             let pixels = (c.width as u64).saturating_mul(c.height as u64);
             let large_canvas = self
                 .required_features
@@ -2020,7 +2049,7 @@ impl Document {
                 c.layers.len() <= MAX_LAYERS,
                 "LIMIT_EXCEEDED",
                 "layers",
-                "expected 0..256 layers",
+                "expected 0..4096 authored layers; native geometry and other artwork have separate evaluated budgets",
             )?;
             require(
                 c.layer_order.len() == c.layers.len(),
@@ -2827,6 +2856,7 @@ impl Document {
                         "image effects require image-effects.v1",
                     )?;
                     require(!crate::volume::uses_new_controls(effect)||self.required_features.iter().any(|f|f==crate::volume_graph::FEATURE),"MISSING_FEATURE",&l.id,"Procedural fog or native volume depth requires workflow-volume-field.v1")?;
+                    require(!crate::effects::grid_uses_new_controls(effect)||self.required_features.iter().any(|f|f==crate::effects::GRID_MATERIAL_FEATURE),"MISSING_FEATURE",&l.id,"Extended Grid controls require grid-material-mask.v1")?;
                     require(
                         crate::effects::valid(effect),
                         "INVALID_VALUE",

@@ -548,7 +548,7 @@ pub(crate) fn render_gpu_frame_with_background_cancelable(
     background: &crate::gpu_frame::GpuFrame,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<crate::gpu_frame::GpuFrame> {
-    if crate::caustic_scope::active(){return render_gpu_frame_depth_cancelable_with_background(doc,layers,time,nesting,Some(background),cancelled);}
+    if crate::caustic_scope::active()||crate::gpu_preview_depth::capture_requested(doc,time,[background.width(),background.height()]){return render_gpu_frame_depth_cancelable_with_background(doc,layers,time,nesting,Some(background),cancelled);}
     crate::scene_stage_cache::render(doc,layers,time,nesting,cancelled,||
         render_gpu_frame_depth_cancelable_with_background(
             doc,layers,time,nesting,Some(background),cancelled,
@@ -649,6 +649,77 @@ fn render_gpu_frame_depth_cancelable_with_background(
         )
     })
 }
+/// Compact depth-tested editor overlay input in authored composition pixels,
+/// after native tessellation/displacement and near clipping. A zero mask
+/// contributes geometric occlusion but no visible edge (e.g. footage planes).
+#[derive(Clone,Copy,Debug)]
+pub(crate) struct WireTriangle { pub points:[[f32;3];3],pub mask:u32 }
+const MAX_WIRE_TRIANGLES:usize=262_144;
+struct WireCapture{doc:*const Document,faces:Vec<WireTriangle>}
+thread_local!{
+    static WIRE_CAPTURE:std::cell::RefCell<Option<WireCapture>>=const{std::cell::RefCell::new(None)};
+}
+pub(crate) fn capture_wireframe_geometry(doc:&Document,time:Time,cancelled:&dyn Fn()->bool)->Result<Vec<WireTriangle>>{
+    doc.validate()?;time.validated()?;
+    if time.num<0||!time.compare(doc.composition().duration).is_lt(){return Err(crate::error("TIME_OUT_OF_RANGE","wireframe","Geometry sample outside the composition"));}
+    if crate::node_graph::active(doc)||crate::render_3d_image::has_binding(doc)||render::viewport_projection(doc).is_some(){
+        return Err(crate::error("UNSUPPORTED_WIREFRAME","viewport","Wireframe inspection needs a direct native composition camera, not an active composition graph or nested Render 3D Image output"));
+    }
+    let production=crate::guide_layer::production(doc);let clean=production.as_ref().unwrap_or(doc);
+    let solo=evaluate::solo_render_scope(clean);let scene=solo.as_ref().unwrap_or(clean);
+    let expanded=if crate::modifiers::active(scene){Some(crate::modifiers::expand(scene,time)?)}else{None};
+    let scene=expanded.as_ref().unwrap_or(scene);
+    if crate::modifiers::active(scene){return Err(crate::error("UNSUPPORTED_WIREFRAME","viewport","Unresolved native modifier expansion"));}
+    let c=scene.composition();let mut layers=Vec::new();let mut separated=false;
+    for id in &c.layer_order{
+        render::check_cancelled(cancelled)?;
+        let Some(layer)=c.layers.iter().find(|l|&l.id==id)else{continue;};
+        if layer.camera.is_some()||layer.scene_3d&&(layer.light.is_some()||layer.kind=="null"&&!crate::mograph3d::generator(layer)){continue;}
+        if layer.scene_3d {
+            if !evaluate::layer_active(layer,time)&&!(crate::mograph3d::generator(layer)&&evaluate::layer_enabled(layer,time)){continue;}
+            if separated||layer.blend!="normal"{return Err(crate::error("UNSUPPORTED_WIREFRAME","viewport","Wireframe geometry depth needs one contiguous native 3D group; no cross-group compositing approximation"));}
+            layers.push(layer);
+        }else if !layers.is_empty(){separated=true;}
+    }
+    if layers.is_empty(){return Err(crate::error("UNSUPPORTED_WIREFRAME","viewport","No visible native 3D geometry in this composition"));}
+    struct Reset;
+    impl Drop for Reset{fn drop(&mut self){WIRE_CAPTURE.with(|c|{c.borrow_mut().take();});}}
+    if WIRE_CAPTURE.with(|v|v.borrow().is_some()){return Err(crate::error("UNSUPPORTED_WIREFRAME","viewport","Recursive wireframe request"));}
+    WIRE_CAPTURE.with(|v|*v.borrow_mut()=Some(WireCapture{doc:scene as *const Document,faces:Vec::new()}));let _reset=Reset;
+    // Use the same real native draw/placement and post-Height geometry
+    // evaluator as the caster path, never its shadow visibility policy.
+    // No shaded output, optical/reflection prepass, base or normal atlas.
+    render::with_validated_material_source(doc,||crate::scene_render_settings::preview(||{
+        let mut unused=Vec::new();
+        composite_impl(scene,&layers,time,&mut [],0,false,Some(&mut unused),None,None,true,None,cancelled)
+    }))?;
+    let faces=WIRE_CAPTURE.with(|v|v.borrow_mut().take().map(|c|c.faces).unwrap_or_default());
+    if faces.is_empty(){return Err(crate::error("UNSUPPORTED_WIREFRAME","viewport","No supported native triangles in this composition"));}
+    Ok(faces)
+}
+fn capture_wire_faces(vertices:&[[f64;3]],faces:&[[usize;3]],camera_point:&dyn Fn([f64;3])->[f64;3],
+    focal:f64,width:f64,height:f64,offset:[f64;2],wire:bool,cancelled:&dyn Fn()->bool)->Result<()>{
+    let camera:Vec<_>=vertices.iter().copied().map(camera_point).collect();
+    WIRE_CAPTURE.with(|slot|{
+        let mut slot=slot.borrow_mut();let out=&mut slot.as_mut().ok_or_else(||crate::error("INVALID_STATE","viewport","Wireframe capture not active"))?.faces;
+        for (index,face) in faces.iter().enumerate(){
+            if index%256==0{render::check_cancelled(cancelled)?;}
+            let corners=face.map(|i|camera[i]);let (clipped,count)=clip_face_near(corners,focal-1.);
+            for weights in &clipped[..count]{
+                if out.len()>=MAX_WIRE_TRIANGLES{return Err(crate::error("LIMIT_EXCEEDED","viewport","Independent wireframe exceeds 262,144 projected triangles"));}
+                let points=clip_attributes(corners,*weights).map(|p|{
+                    let z=1./(focal-p[2]);
+                    [(width*0.5+(p[0]-width*0.5)*focal*z+offset[0]) as f32,
+                     (height*0.5+(p[1]-height*0.5)*focal*z+offset[1]) as f32,z as f32]
+                });
+                if points.iter().flatten().any(|v|!v.is_finite()){return Err(crate::error("INVALID_TRANSFORM","viewport","Nonfinite wireframe geometry"));}
+                out.push(WireTriangle{points,mask:if wire{original_edge_mask(*weights)}else{0}});
+            }
+        }
+        Ok(())
+    })
+}
+
 /// Exact native group in original coordinates; no full-frame stage cache or
 /// ROI propagation to nested material/shadow/reflection geometry prepasses.
 pub(crate) fn render_region_gpu_frame(
@@ -663,10 +734,35 @@ pub(crate) fn render_region_gpu_frame(
         return Err(crate::region_render::unsupported("Region requires native 3D geometry and material-local sources"));
     }
     let mut transparent=Vec::new();
-    let frame=composite_draws(&draws,doc,&resolved,time,&mut transparent,0,true,None,None,None,true,Some(background),cancelled,[0.;2],None,Some(region))?
+    let frame=composite_draws(&draws,doc,&resolved,time,&mut transparent,0,true,None,None,None,true,Some(background),cancelled,[0.;2],None,Some(region),None)?
         .ok_or_else(||crate::region_render::unsupported("Native region frame unavailable"))?;
     let [w,h]=region.extent();
     if frame.width()!=w||frame.height()!=h{return Err(crate::region_render::unsupported("Unexpected whole-frame fallback; no region published"));}
+    Ok(frame)
+}
+/// Native look-development group in an independent smaller raster. The
+/// immutable authored document remains the source for materials, cameras,
+/// scene light and all offscreen shadow/ray geometry. Region/exact/Final
+/// paths never pass this target. No physical-lens approximation is admitted.
+pub(crate) fn render_fast_review_scene_group(doc:&Document,layers:&[&Layer],time:Time,nesting:usize,
+    background:&crate::gpu_frame::GpuFrame,target:render::RenderTarget,cancelled:&dyn Fn()->bool
+)->Result<crate::gpu_frame::GpuFrame>{
+    let c=doc.composition();
+    if target.authored!=[c.width,c.height]||target.divisor==1
+        ||target.authored.iter().any(|v|v%target.divisor!=0)
+        ||[background.width(),background.height()]!=target.extent
+        ||crate::scene_render_settings::effective_lens(doc,time)?.radius!=0.
+        ||!crate::gpu_scene::eligible_with_background(doc,layers){
+        return Err(crate::error("GPU_UNSUPPORTED","fastReview","Unqualified independent native scene target"));
+    }
+    let mut transparent=Vec::new();
+    let draws=crate::mograph_graph_density::render_scope(true,||crate::mograph3d::draws(doc,layers,time,cancelled))?;
+    let resolved:Vec<_>=draws.iter().map(|draw|draw.layer).collect();
+    let frame=composite_draws(&draws,doc,&resolved,time,&mut transparent,nesting,true,None,None,None,true,Some(background),cancelled,[0.;2],None,None,Some(target))?
+        .ok_or_else(||crate::error("GPU_UNSUPPORTED","fastReview","No resident scene raster"))?;
+    if [frame.width(),frame.height()]!=target.extent{
+        return Err(crate::error("RENDER_FAILED","fastReview","Unexpected native scene raster extent"));
+    }
     Ok(frame)
 }
 /// Actual native world mesh witness via the ordinary CPU geometry/caster
@@ -728,6 +824,27 @@ fn composite_impl(
     composite_resolved(&draws,doc,&resolved,time,pixels,nesting,accelerated,collect,collect_transparent,collect_reflection,resident_output,gpu_background,cancelled)
 }
 #[allow(clippy::too_many_arguments)]
+/// Eligibility of the background-preserving pressure route is a draw-local
+/// property, not a global document feature declaration. A hidden/other-comp
+/// glass layer can leave the required feature marker behind. Collection
+/// selections count as draws even when their source prototype is hidden.
+fn staged_background_has_transmitting_draw(
+    doc:&Document,draws:&[crate::mograph3d::Draw<'_>],time:Time,
+)->bool{
+    let transmitting=|s:&crate::lighting::Surface|s.transmission>0.;
+    draws.iter().any(|draw|{
+        let l=draw.layer;
+        if l.camera.is_some()||matches!(l.kind.as_str(),"null"|"light")||
+            (draw.placement.is_none()&&!evaluate::layer_active(l,time)){return false;}
+        // Count authored effective base/selected provider and all text
+        // regions. Independent native Instance and face/profile slots are
+        // currently opaque-only; keep source conservative if overridden.
+        crate::lighting::surface(doc,&l.id).as_ref().is_some_and(transmitting)
+            ||draw.collection_material.as_ref().is_some_and(transmitting)
+            ||l.extrusion.is_some()&&crate::text3d::surfaces(doc,l).0.iter().any(transmitting)
+    })
+}
+
 fn composite_resolved(
     draws:&[crate::mograph3d::Draw<'_>],
     doc: &Document,
@@ -745,7 +862,7 @@ fn composite_resolved(
 ) -> Result<Option<crate::gpu_frame::GpuFrame>> {
     let lens=crate::scene_render_settings::effective_lens(doc,time)?;
     if lens.radius==0. || collect.is_some() || collect_reflection.is_some(){
-        return composite_draws(draws,doc,layers,time,pixels,nesting,accelerated,collect,collect_transparent,collect_reflection,resident_output,gpu_background,cancelled,[0.;2],None,None);
+        return composite_draws(draws,doc,layers,time,pixels,nesting,accelerated,collect,collect_transparent,collect_reflection,resident_output,gpu_background,cancelled,[0.;2],None,None,None);
     }
     if !accelerated || !resident_output {
         return Err(crate::error("GPU_UNSUPPORTED","camera","Finite aperture needs resident scene rendering"));
@@ -778,7 +895,7 @@ fn composite_resolved(
         // Overscan camera coordinates, not the authored stack. The original
         // 2D backdrop remains untouched; cropped 3D pixels composite normally.
         // Deliberate selection never silently substitutes a physical lens.
-        return composite_draws(draws,&expanded,layers,time,pixels,nesting,true,None,None,None,true,None,cancelled,[0.;2],Some(crop),None);
+        return composite_draws(draws,&expanded,layers,time,pixels,nesting,true,None,None,None,true,None,cancelled,[0.;2],Some(crop),None,None);
     }
     let mut accumulated:Option<crate::gpu_frame::GpuFrame>=None;
     let mut streaming:Option<crate::gpu_sample_accum::Stream>=None;
@@ -788,7 +905,7 @@ fn composite_resolved(
         let pair=(i/2) as f64;
         let radius=lens.radius as f64*((2.*pair+1.)/lens.samples as f64).sqrt()*if i%2==0 {1.}else{-1.};
         let (sin,cos)=(pair*2.399963229728653+0.7853981633974483).sin_cos();
-        let sample=composite_draws(draws,doc,layers,time,pixels,nesting,true,None,None,None,true,gpu_background,cancelled,[radius*cos,radius*sin],None,None)?
+        let sample=composite_draws(draws,doc,layers,time,pixels,nesting,true,None,None,None,true,gpu_background,cancelled,[radius*cos,radius*sin],None,None,None)?
             .ok_or_else(||crate::error("GPU_UNSUPPORTED","camera","Missing resident lens sample"))?;
         if i==0 && lens.samples>1 && crate::gpu_sample_accum::requested(sample.width(),sample.height()){
             streaming=crate::gpu_sample_accum::Stream::new(sample.context(),sample.width(),sample.height(),sample.time(),sample.depth(),sample.hdr(),lens.samples as usize,crate::gpu_sample_accum::Mode::Lens)?;
@@ -862,6 +979,35 @@ fn automatic_preview_gi_dispatch_is_bounded_without_authored_mutation(){
 /// An atlas offset belongs to the immutable GPU texture resource, never its
 /// drawing layer or material graph label. The copies vector retains the Arc
 /// until submission, so pointer identity cannot be recycled in this draw.
+// CPU-only reuse of an already-packed staged atlas range. The first draw
+// takes the ordinary opaque/material loader and atlas admission path. Later
+// exact native direct-still emission Collection draws may reuse its offsets
+// and actual UV metadata without reconstructing or retaining GPU producers.
+#[derive(Clone,PartialEq)]
+struct StagedEmissionKey {
+    provider:String,source_layer:String,source_asset:String,time:Time,
+    surface:Vec<u8>,files:Vec<String>,
+}
+struct StagedEmissionEntry {
+    key:StagedEmissionKey,base:crate::mesh_texture::Texture,
+    base_info:[f32;4],data_info:[f32;4],data_mips:u32,
+}
+fn copy_staged_base(t:&crate::mesh_texture::Texture)->crate::mesh_texture::Texture {
+    debug_assert!(t.pixels.is_empty());
+    crate::mesh_texture::Texture{levels:t.levels.clone(),mapping:t.mapping.clone(),width:t.width,height:t.height,pixels:vec![],uvs:t.uvs.clone()}
+}
+impl StagedEmissionEntry {
+    fn replay(&self)->Self{Self{key:self.key.clone(),base:copy_staged_base(&self.base),base_info:self.base_info,data_info:self.data_info,data_mips:self.data_mips}}
+}
+fn staged_emission_key(doc:&Document,provider:&str,layer:&Layer,asset:&crate::document::ProjectItem,s:&crate::lighting::Surface,time:Time)->Option<StagedEmissionKey>{
+    if asset.kind!="mesh"||asset.primitive.as_ref().is_none_or(|p|p.geometry.is_some())||layer.extrusion.is_some()
+        ||layer.matte.is_some()||!layer.masks.is_empty()||layer.effects.iter().any(|e|e.enabled)||crate::roto::attached(doc,layer)
+        ||!layer.animation_nodes.is_empty()||!layer.expressions.is_empty()||!layer.tracks.is_empty(){return None;}
+    let files=crate::mesh_texture::staged_still_emission_files(doc,s)?;
+    if files.iter().any(|x|x.len()>4096)||provider.len()>512||layer.id.len()>256||asset.id.len()>256{return None;}
+    let surface=serde_json::to_vec(s).ok()?;if surface.len()>8192{return None;}
+    Some(StagedEmissionKey{provider:provider.into(),source_layer:layer.id.clone(),source_asset:asset.id.clone(),time,surface,files})
+}
 #[derive(Default)]
 struct ResidentAtlasIdentity{
     offsets:std::collections::HashMap<usize,usize>,
@@ -1073,8 +1219,15 @@ fn composite_draws(
     aperture:[f64;2],
     depth_preview_crop:Option<[u32;2]>,
     region:Option<crate::region_render::RegionRect>,
+    review_target:Option<render::RenderTarget>,
 ) -> Result<Option<crate::gpu_frame::GpuFrame>> {
-    let _scene_profile=crate::profile_capture::scope(if collect_reflection.is_some() {"3D / CPU ray geometry prepass"}
+    let wire_scope=WIRE_CAPTURE.with(|v|v.borrow().as_ref().map(|c|c.doc));
+    let wire_capture=wire_scope==Some(doc as *const Document);
+    if wire_scope.is_some()&&!wire_capture{return Err(crate::error("UNSUPPORTED_WIREFRAME","viewport","Geometry Height/density dependency cannot trigger a nested shaded 3D render"));}
+    // CPU-only immutable metadata scope: no retained GPU texture/resource
+    // references, even during pressure staging. Nested render docs revalidate.
+    let _material_scope=(!wire_capture).then(||crate::workflows::begin_material_preparation_scope(doc));
+    let _scene_profile=crate::profile_capture::scope(if wire_capture{"3D wireframe geometry-only capture"}else if collect_reflection.is_some() {"3D / CPU ray geometry prepass"}
         else if collect.is_some() {"3D / shadow and AO caster prepass"}else{"3D / scene preparation and raster (inclusive)"});
     let accelerated = accelerated
         && if gpu_background.is_some() {
@@ -1111,25 +1264,31 @@ fn composite_draws(
     let mut resident_data_maps = ResidentDataMapReuse::new();
     let mut resident_merge_cache=crate::gpu_material_maps::SceneMergeCache::default();
     let mut resident_atlas_identity=ResidentAtlasIdentity::default();
+    // At most 32 exact native raw-chart entries; no GPU Arc ownership.
+    let mut staged_emission_replays=Vec::<StagedEmissionEntry>::new();
     let mut resident_optical_maps = ResidentDataMapReuse::new();
     let c = doc.composition();
-    let projection =
-        render::viewport_projection(doc).unwrap_or([0., 0., 1., c.width as f64, c.height as f64]);
+    let projection = review_target.map_or_else(
+        ||render::viewport_projection(doc).unwrap_or([0.,0.,1.,c.width as f64,c.height as f64]),
+        |target|[0.,0.,1./target.divisor as f64,target.authored[0] as f64,target.authored[1] as f64]);
+    let [raster_width,raster_height]=review_target.map_or([c.width,c.height],|t|t.extent);
+    triangles.fog_depth_capture=resident_output&&collect.is_none()&&collect_reflection.is_none()&&region.is_none()
+        &&crate::gpu_preview_depth::capture_requested(doc,time,[raster_width,raster_height]);
     let (source_width, source_height) = (projection[3], projection[4]);
     if ![1, 4, 16, 64].contains(&c.scene_samples)
-        || c.width == 0
-        || c.height == 0
+        || raster_width == 0
+        || raster_height == 0
         || if resident_output {
-            c.width > crate::document::MAX_GPU_CANVAS_DIMENSION
-                || c.height > crate::document::MAX_GPU_CANVAS_DIMENSION
-                || c.width as u64 * c.height as u64 > crate::document::MAX_GPU_CANVAS_PIXELS
+            raster_width > crate::document::MAX_GPU_CANVAS_DIMENSION
+                || raster_height > crate::document::MAX_GPU_CANVAS_DIMENSION
+                || raster_width as u64 * raster_height as u64 > crate::document::MAX_GPU_CANVAS_PIXELS
         } else {
-            c.width as u64 * c.height as u64 > crate::document::MAX_PIXELS as u64
+            raster_width as u64 * raster_height as u64 > crate::document::MAX_PIXELS as u64
         }
         || (resident_output && !pixels.is_empty())
         || (!resident_output
             && collect.is_none()
-            && pixels.len() != c.width as usize * c.height as usize)
+            && pixels.len() != raster_width as usize * raster_height as usize)
     {
         return Err(crate::error(
             "INVALID_VALUE",
@@ -1137,15 +1296,17 @@ fn composite_draws(
             "Bounded dimensions, matching output and 1/4/16/64 samples required",
         ));
     }
-    let passes = crate::scene_render_settings::effective(doc);
-    let lens=crate::scene_render_settings::effective_lens(doc,time)?;
-    if crate::gpu_scene::StagedAtlas::enabled()&&resident_output&&collect.is_none()&&collect_reflection.is_none()&&lens.radius==0.
+    let passes = if wire_capture { crate::scene_render_settings::Passes {
+        direct_lights:false,direct_shadows:false,environment_diffuse:false,environment_reflections:false,
+        background_transmission:false,geometry_ao:false,scene_reflections:false,reflection_denoise:false,scene_refraction:false,
+        ..Default::default()
+    }}else{crate::scene_render_settings::effective(doc)};
+    let lens=if wire_capture{crate::scene_render_settings::Lens::default().into()}else{crate::scene_render_settings::effective_lens(doc,time)?};
+    let stage_atlas_for_visible=crate::gpu_scene::StagedAtlas::enabled()&&resident_output&&collect.is_none()&&collect_reflection.is_none()&&lens.radius==0.
         &&!passes.wavefront_diffuse_gi&&!passes.wavefront_banded_residency&&depth_preview_crop.is_none()
-        &&(!gpu_background.is_some()||!doc.required_features.iter().any(|feature|feature=="screen-refraction.v1")){
-        resident_atlas_identity.staging=Some(crate::gpu_scene::StagedAtlas::begin_cancelable(atlas_texel_limit,cancelled)?);
-        if gpu_background.is_some(){crate::profile_capture::count("3D staged exact retained background admission",1);}
-        if region.is_some(){crate::profile_capture::count("3D staged native original-coordinate region admission",1);}
-    }else if collect.is_none()&&collect_reflection.is_none()&&crate::gpu_atlas_address::paged_requested()&&atlas_texel_limit>1<<25{
+        &&(gpu_background.is_none()||!doc.required_features.iter().any(|feature|feature=="screen-refraction.v1")
+            ||!staged_background_has_transmitting_draw(doc,draws,time));
+    if !stage_atlas_for_visible&&collect.is_none()&&collect_reflection.is_none()&&crate::gpu_atlas_address::paged_requested()&&atlas_texel_limit>1<<25{
         return Err(crate::error("GPU_UNSUPPORTED","scene3d","Two-page exact atlas candidate requires staged ordinary scene scope"));
     }
     // Same authored sample grid and complete lighting. Never alter legacy CPU/flat raster.
@@ -1173,6 +1334,11 @@ fn composite_draws(
             for (a,c) in ambient.iter_mut().zip(rgb){*a+=c;}
             ambient_ids.push((id,rgb));
         }else{light_ids.push(id);lights.push(l);}
+    }
+    if crate::scene_render_settings::hardware_active(doc){
+        // One direct area sample keeps the artist's authored emitter center,
+        // color and intensity without expensive multi-sample area shading.
+        for light in &mut lights {if let Some(rect)=light.area.as_mut(){rect.samples=1;}}
     }
     for (i, light) in lights.iter().enumerate() {
         if let Some(rect)=light.area {
@@ -1249,7 +1415,7 @@ fn composite_draws(
         composite_resolved(draws,doc,layers,time,pixels,nesting,false,Some(&mut unused),None,
             Some(&mut reflection_collection),false,None,cancelled)?;
     }
-    let scatter_active=doc.composition().render_engine.engine.supports(crate::scene_render_settings::Capability::Subsurface)
+    let scatter_active=!wire_capture&&crate::scene_render_settings::effective_engine(doc).supports(crate::scene_render_settings::Capability::Subsurface)
         && !crate::scene_render_settings::layout_active(doc)
         && doc.required_features.iter().any(|f|f=="subsurface.v1")
         && (layers.iter().any(|l|crate::lighting::surface(doc,&l.id).is_some_and(|s|s.subsurface>0.))||draws.iter().any(|d|crate::geometry_material::instance_authored_subsurface(doc,d.receiver)));
@@ -1297,6 +1463,16 @@ fn composite_draws(
             result?;
             triangles.local_shadow=packet;
         }else{let mut shadow_collect=shadow_collect;shadow_collect()?;}
+        if stage_atlas_for_visible{crate::profile_capture::count("3D pressure staged caster prepass completed before atlas allocation",1);}
+    }
+    // Caster collection above is native, synchronous and owns its own
+    // temporary numeric maps/texture references. Their lifetimes must end
+    // before reserving the F32 atlas for the visible/ray draw. Neither pass
+    // loses genuine Height, opacity, shadow or source-clock evaluation.
+    if stage_atlas_for_visible{
+        resident_atlas_identity.staging=Some(crate::gpu_scene::StagedAtlas::begin_cancelable(atlas_texel_limit,cancelled)?);
+        if gpu_background.is_some(){crate::profile_capture::count("3D staged exact retained background admission",1);}
+        if region.is_some(){crate::profile_capture::count("3D staged native original-coordinate region admission",1);}
     }
     let samples = c.scene_samples as usize;
     let grid = if samples == 64 {
@@ -1316,8 +1492,8 @@ fn composite_draws(
             ]
         })
         .collect();
-    let width = c.width as usize;
-    let height = c.height as usize;
+    let width = raster_width as usize;
+    let height = raster_height as usize;
     // Keep one immutable copy for screen-space transmission. It is the
     // composited input to this contiguous 3D group, so later transmissive
     // layers cannot accidentally sample their own output.
@@ -1341,6 +1517,7 @@ fn composite_draws(
     let focal = camera
         .and_then(|l| l.camera.as_ref())
         .map_or(default_focal, |camera| camera.zoom);
+    triangles.layout_contact=crate::scene_render_settings::layout_contact_active(doc);
     if let Some(crop)=depth_preview_crop {
         triangles.depth_dof_preview=Some(crate::gpu_depth_dof::Params{crop,
             recip_focus:(1.0/lens.focus_distance) as f32,
@@ -1405,11 +1582,11 @@ fn composite_draws(
             crate::parenting3d::point(parent_matrix, crate::modifiers::point3(modifier_matrix, p))
         };
         let view = camera
-            .map(|l| evaluate::object_transform(l, layer.render_time.unwrap_or(time)))
+            .map(|l| crate::rigging::evaluated_transform(doc,l,layer.render_time.unwrap_or(time)))
             .transpose()?
             .flatten();
         let camera_position=view.as_ref().map_or(
-            [source_width*0.5,source_height*0.5,default_focal],|v|v.position);
+            crate::scene_render_settings::implicit_camera_position(c,source_width,source_height),|v|v.position);
         let camera_rotation=view.as_ref().map(|v|v.rotation.map(|r|(-r).to_radians().sin_cos()));
         let camera_position=if aperture==[0.;2]{camera_position}else{
             let mut displacement=[aperture[0],aperture[1],0.];
@@ -1449,7 +1626,7 @@ fn composite_draws(
         // delayed instance clock. Camera, controller, material/texture,
         // shared source geometry and lighting keep their original time.
         let (sampled_source,source_sample)=crate::mograph::source_sample_at_delay(layer,time,draw.placement.as_ref().and_then(|p|p.source_delay).unwrap_or(0.))?;
-        let Some(object) = evaluate::object_transform(&sampled_source, source_sample)? else {
+        let Some(object) = crate::rigging::evaluated_transform(doc,&sampled_source,source_sample)? else {
             continue;
         };
         let object_rotation=object.rotation.map(|r|r.to_radians().sin_cos());
@@ -1462,7 +1639,7 @@ fn composite_draws(
         };
         let text_surfaces = extrusion.as_ref().map(|_| {
             let (mut surfaces, alpha) = crate::text3d::surfaces(doc, layer);
-            for s in &mut surfaces {doc.composition().render_engine.engine.project_surface(s);}
+            for s in &mut surfaces {crate::scene_render_settings::effective_engine(doc).project_surface(s);}
             if !passes.background_transmission { for s in &mut surfaces { s.transmission = 0.; } }
             (surfaces, alpha)
         });
@@ -1496,15 +1673,27 @@ fn composite_draws(
                 .any(|composition| &composition.id == source)
         });
         let selected_collection_material=draw.collection_material.as_ref().filter(|_|!crate::scene_render_settings::layout_active(doc));
+        let staged_emission_candidate=if resident_output&&accelerated&&!wire_capture&&collect.is_none()&&collect_reflection.is_none()
+            &&resident_atlas_identity.staging.is_some()&&is_mesh&&opacity==1.&&draw.placement.is_some(){
+            selected_collection_material.zip(draw.collection_material_id.as_deref()).zip(item).and_then(|((surface,provider),asset)|staged_emission_key(doc,provider,layer,asset,surface,time))
+        }else{None};
+        let staged_emission_hit=staged_emission_candidate.as_ref().and_then(|key|staged_emission_replays.iter().find(|entry|&entry.key==key).map(StagedEmissionEntry::replay));
+        if staged_emission_hit.is_some(){
+            crate::render::check_cancelled(cancelled)?;
+            crate::profile_capture::count("3D staged Collection emission preloader replay",1);
+        }
         let draw_surface=if let Some(choice)=selected_collection_material{
             let mut surface=choice.clone();
-            if !surface.mapping.triplanar()&&!crate::face_materials::scalar(&surface)
-                &&!crate::mesh_texture::opaque_base_for_mapped_secondary(doc,&surface,cancelled)?{
+            if staged_emission_hit.is_none()&&!wire_capture&&!surface.mapping.triplanar()&&!crate::face_materials::scalar(&surface)
+                &&!(if crate::lighting::emission_mask(&surface){
+                    crate::mesh_texture::opaque_base_for_emission_mask(doc,&surface,time,resident_output,cancelled)?
+                }else{crate::mesh_texture::opaque_base_for_mapped_secondary(doc,&surface,cancelled)?}){
                 return Err(crate::error("INVALID_COLLECTION_MATERIAL",draw.receiver,"Material Collection UV provider needs an actual fully opaque base still"))
             }
             if let Some(src)=crate::scene_render_settings::surface(doc,&layer.id){surface.smooth=src.smooth;surface.imported_normals=src.imported_normals;}
-            doc.composition().render_engine.engine.project_surface(&mut surface);surface.maps.suppress_inactive_closed_height();Some(surface)
-        } else {crate::geometry_material::instance_draw_surface(doc,draw.receiver,layer,cancelled)?};
+            crate::scene_render_settings::effective_engine(doc).project_surface(&mut surface);surface.maps.suppress_inactive_closed_height();Some(surface)
+        } else if wire_capture{crate::geometry_material::instance_wire_surface(doc,draw.receiver,layer,cancelled)?}
+        else {crate::geometry_material::instance_draw_surface(doc,draw.receiver,layer,cancelled)?};
         let independent_material=selected_collection_material.is_some()||draw.receiver!=layer.id&&crate::geometry_material::instance_whole_override(doc,draw.receiver);
         // A field/density may retain stable occurrence IDs at exactly zero
         // weight. Such a draw contributes neither visible pixels nor a
@@ -1513,7 +1702,7 @@ fn composite_draws(
         // Restrict to this new graph-projected controller domain so legacy
         // UV/scalar draw ordering and saved output remain byte-exact.
         if independent_material&&draw.placement.is_some()&&opacity==0.
-            &&(draw_surface.as_ref().is_some_and(|s|s.mapping.triplanar()||s.subsurface>0.)
+            &&(draw_surface.as_ref().is_some_and(|s|s.mapping.triplanar()||s.subsurface>0.||crate::lighting::emission_mask(s))
                 ||crate::scene_render_settings::layout_active(doc)&&crate::geometry_material::instance_authored_triplanar(doc,draw.receiver)){continue;}
         // Native loaders need the actual evaluated item's UV chart, not the
         // original raw source UV count. This ephemeral descriptor never
@@ -1535,6 +1724,13 @@ fn composite_draws(
         // A holdout is a camera-depth matte, never a secondary transport surface.
         if holdout && (opacity!=1.||draw.placement.is_some()||!crate::lighting::holdout_layer_compatible(doc,layer)){
             return Err(crate::error("UNSUPPORTED_MATERIAL",&layer.id,"Holdout needs an opaque direct native geometry instance"));
+        }
+        if wire_capture{
+            if opacity==0.{continue;}
+            if catcher||holdout||layer.matte.is_some()||!layer.masks.is_empty()||layer.effects.iter().any(|e|e.enabled)
+                ||crate::roto::attached(doc,layer)||(!is_mesh&&extrusion.is_none()&&layer.shape.is_some()){
+                return Err(crate::error("UNSUPPORTED_WIREFRAME",&layer.id,"Native geometry-depth overlay refuses holdout/catcher, masks, effects, roto, or non-rectangular 3D source coverage"));
+            }
         }
         if (catcher||holdout) && shadow_collection {
             continue;
@@ -1585,13 +1781,22 @@ fn composite_draws(
             && layer.effects.iter().all(|effect| !effect.enabled)
             && item.is_some_and(|item| matches!(item.kind.as_str(), "image" | "video"));
         let prepared_surface = draw_surface.clone();
+        let emission_mask=!wire_capture&&prepared_surface.as_ref().is_some_and(crate::lighting::emission_mask);
+        if emission_mask {
+            let surface=prepared_surface.as_ref().unwrap();
+            if !is_mesh||!resident_output||(!accelerated&&!(collect.is_some()&&collect_reflection.is_none()))||independent_material&&!(selected_collection_material.is_some()&&draw.collection_material_id.is_some())||opacity!=1.||layer.matte.is_some()||!layer.masks.is_empty()
+                ||layer.effects.iter().any(|e|e.enabled)||staged_emission_hit.is_none()&&!crate::mesh_texture::opaque_base_for_emission_mask(doc,surface,time,resident_output,cancelled)?{
+                return Err(crate::error("UNSUPPORTED_MATERIAL",&layer.id,"Emission Mask needs native opaque direct mesh with proven opaque base and no masks/effects/mattes/independent material override"));
+            }
+        }
+
         let scalar_projected_height=prepared_surface.as_ref().is_some_and(|s|crate::lighting::scalar_triplanar_height(s)||s.mapping.triplanar()&&s.texture.is_none()&&s.maps.is_empty()&&crate::lighting::surface(doc,&layer.id).is_some_and(|original|crate::lighting::scalar_triplanar_height(&original)));
         if scalar_projected_height&&(!is_mesh||opacity!=1.||independent_material){return Err(crate::error("UNSUPPORTED_MATERIAL",&layer.id,"Scalar-base triplanar Height requires an opaque direct native mesh, not an independent Instance"));}
         // Projection is needed only to sample the geometric Height before
         // the world triangles are emitted. Once consumed, appearance is
         // ordinary scalar PBR; there is no invented color image or base atlas.
         let triplanar=prepared_surface.as_ref().is_some_and(|s|s.mapping.triplanar())&&!scalar_projected_height;
-        if triplanar&&(opacity!=1.||!(if independent_material{
+        if !wire_capture&&triplanar&&(opacity!=1.||!(if independent_material{
             crate::mesh_texture::opaque_instance_triplanar_base(doc,prepared_surface.as_ref().unwrap(),time,resident_output,cancelled)?
         }else{crate::mesh_texture::opaque_triplanar_base(doc,layer,time,resident_output,cancelled)?})){
             return Err(crate::error("UNSUPPORTED_MATERIAL",&layer.id,"Triplanar requires verified opaque base image at the current source frame and opaque mesh draw"));
@@ -1678,7 +1883,8 @@ fn composite_draws(
             opacity *= evaluate::material(doc, layer).1[3];
         }
         let (mut base_texture, mut gpu_base_texture) =
-            if (shadow_collection && collect_reflection.is_none()) || resident_unlit_plane_source || lit_photo {
+            if let Some(hit)=&staged_emission_hit{(Some(copy_staged_base(&hit.base)),None)}
+            else if (shadow_collection && collect_reflection.is_none()) || resident_unlit_plane_source || lit_photo {
                 (None, None)
             } else if resident_output {
                 match if independent_material{match &draw_surface{Some(s)=>crate::mesh_texture::load_gpu_base_source_for_surface(doc,texture_layer,s,time,cancelled)?,None=>None}}else{crate::mesh_texture::load_gpu_base_source(doc, layer, time, cancelled)?} {
@@ -1717,7 +1923,7 @@ fn composite_draws(
             });
             gpu_base_texture = Some(source);
         }
-        if resident_prepared_source_plane {
+        if resident_prepared_source_plane && !wire_capture {
             let (size, _) = evaluate::material(doc, layer);
             let local_width = size[0].ceil().clamp(1., 4096.) as u32;
             let local_height = size[1].ceil().clamp(1., 4096.) as u32;
@@ -1818,7 +2024,8 @@ fn composite_draws(
             }
         }
         let mut texture_info = [0.; 4];
-        if accelerated {
+        if let Some(hit)=&staged_emission_hit{texture_info=hit.base_info;}
+        else if accelerated {
             if let Some(texture) = &base_texture {
                 let id = if independent_material{format!("instance-base:{}:{}",texture_owner,texture.levels.len())}else{draw_surface.clone()
                     .and_then(|surface| surface.texture)
@@ -1881,7 +2088,11 @@ fn composite_draws(
             && displacement_surface.is_some_and(|surface| {
                 surface.enabled && surface.maps.has_height_displacement()
             });
-        let gpu_data_texture = if resident_output {
+        // Actual geometric Height sampling must preserve the native merged
+        // numeric map resolution when authored. Ordinary color/normal/SSS
+        // maps and all data maps without active geometric Height are skipped.
+        let gpu_data_texture = if staged_emission_hit.is_some(){None}
+        else if resident_output && (!wire_capture||needs_gpu_displacement_query) {
             let mut load = || {
                 if let Some(surface)=&layout_closed_surface{
                     crate::mesh_texture::load_gpu_maps_for_surface_reuse(doc,texture_layer,surface,time,cancelled,&mut resident_merge_cache)
@@ -1914,7 +2125,7 @@ fn composite_draws(
         // Shader Bump needs resident UV/extent metadata even without geometric
         // displacement. The Height image already resides in the same numeric
         // GPU atlas; request only metadata, never a CPU readback.
-        let needs_bump_metadata=resident_output&&draw_surface.as_ref().is_some_and(|s|s.enabled&&s.maps.active_bump().is_some());
+        let needs_bump_metadata=!wire_capture&&resident_output&&draw_surface.as_ref().is_some_and(|s|s.enabled&&s.maps.active_bump().is_some());
         let data_texture = if needs_gpu_displacement_query||needs_bump_metadata {
             let maps = gpu_data_texture.as_ref().ok_or_else(|| {
                 crate::error(
@@ -1967,7 +2178,8 @@ fn composite_draws(
             optical_texture=Some(crate::mesh_texture::gpu_texture_metadata(time,doc,texture_layer,texture.width() as usize,texture.height() as usize,maps.mapping.clone(),false)?);
         }
         let mut data_info = [0.; 4];
-        if accelerated && layout_closed_surface.is_none() && !scalar_projected_height {
+        if let Some(hit)=&staged_emission_hit{data_info=hit.data_info;}
+        else if accelerated && layout_closed_surface.is_none() && !scalar_projected_height {
             if let Some(maps) = &gpu_data_texture {
                 data_info=resident_atlas_identity.add(&maps.texture,maps.mapping.code(),atlas_texel_limit,&mut atlas_len,&mut atlas_copies,"data-map")?;
             } else if let Some(texture) = &data_texture {
@@ -2012,7 +2224,21 @@ fn composite_draws(
                 }
             }
         }
-        let (normal_texture, gpu_normal_texture) = if shadow_collection && collect_reflection.is_none() {
+        // Only this admitted direct-still emission tier has no later
+        // geometric Height query, bump, optical texture or normal handle.
+        // Keep the actual packed data mip count in the same packet lanes.
+        let staged_data_mips=staged_emission_hit.as_ref().map(|entry|entry.data_mips);
+        if staged_emission_hit.is_none()&&staged_emission_replays.len()<32&&texture_info[3]>0.&&data_info[3]>0.{
+            if let (Some(key),Some(base),Some(maps),Some(choice),Some(provider),Some(asset))=(staged_emission_candidate.as_ref(),base_texture.as_ref(),gpu_data_texture.as_ref(),selected_collection_material,draw.collection_material_id.as_deref(),item){
+                // Revalidate both actual source witnesses after the producer
+                // was packed. A file replacement cannot publish an old range.
+                if base.pixels.is_empty()&&base.uvs.len()<=4096&&staged_emission_key(doc,provider,layer,asset,choice,time).as_ref()==Some(key){
+                    staged_emission_replays.push(StagedEmissionEntry{key:key.clone(),base:copy_staged_base(base),base_info:texture_info,data_info,data_mips:maps.texture.mip_count()});
+                    crate::profile_capture::count("3D staged Collection emission preloader certified",1);
+                }
+            }
+        }
+        let (normal_texture, gpu_normal_texture) = if staged_emission_hit.is_some()||(shadow_collection && collect_reflection.is_none()) {
             (None, None)
         } else if resident_output {
             match if independent_material{match &draw_surface{Some(s)=>crate::mesh_texture::load_gpu_normal_source_for_surface(doc,texture_layer,s,time,cancelled)?,None=>None}}else{crate::mesh_texture::load_gpu_normal_source(doc, layer, time, cancelled)?} {
@@ -2025,6 +2251,19 @@ fn composite_draws(
         } else {
             (if independent_material{match &draw_surface{Some(s)=>crate::mesh_texture::load_normal_for_surface(doc,texture_layer,s,time)?,None=>None}}else{crate::mesh_texture::load_normal(doc, layer, time)?}, None)
         };
+        // Numeric-only resident UV maps still need an actual geometry chart:
+        // the packed data atlas carries pixels/extent, not corner coordinates.
+        // Existing albedo, normal, optical and displacement routes retain their
+        // established metadata and packet ordering. No CPU pixel readback or
+        // new texture allocation is required for this fallback.
+        let data_texture=if resident_output&&accelerated&&is_mesh&&!triplanar
+            &&(!shadow_collection||collect_reflection.is_some())&&data_info[3]>0.
+            &&data_texture.is_none()&&base_texture.is_none()&&normal_texture.is_none()&&optical_texture.is_none()
+        {
+            let maps=gpu_data_texture.as_ref().ok_or_else(||crate::error("MISSING_TEXTURE",&layer.id,"Resident numeric UV map metadata missing"))?;
+            Some(crate::mesh_texture::gpu_texture_metadata(time,doc,texture_layer,
+                maps.texture.width()as usize,maps.texture.height()as usize,maps.mapping.clone(),false)?)
+        }else{data_texture};
         let mut normal_info = [0.; 4];
         if accelerated {
             if let Some(texture) = &normal_texture {
@@ -2963,6 +3202,12 @@ fn composite_draws(
         crate::profile_capture::count(if collect.is_some() {"3D world vertices / prepass"}else{"3D world vertices / visible"},vertices.len() as u64);
         crate::profile_capture::count(if collect.is_some() {"3D world faces / prepass"}else{"3D world faces / visible"},faces.len() as u64);
         drop(world_profile);
+        if wire_capture{
+            if gpu_displacement{return Err(crate::error("UNSUPPORTED_WIREFRAME",&layer.id,"Wireframe requires actual evaluated displaced vertices, not an unresolved GPU-only displacement"));}
+            capture_wire_faces(&vertices,faces.as_ref(),&camera_point,focal,source_width,source_height,projection_offset,
+                crate::scene_render_settings::layout_geometry(doc,layer),cancelled)?;
+            continue;
+        }
         let medium=prepared_surface.as_ref().filter(|s|scatter_active && s.subsurface>0.);
 
         let medium_id=65536u32+(scene_layer_index+1) as u32;
@@ -2987,6 +3232,8 @@ fn composite_draws(
               ||native_face_surfaces.as_ref().is_some_and(|ss|ss.iter().flatten().any(|s|s.transmission>0.||s.subsurface>0.))){
             return Err(crate::error("CAUSTIC_WATER_REFUSED",&layer.id,"Separate/nested transmissive or scattering media unsupported in first open-water tier"));
         }
+        if emission_mask&&collect.is_none()&&data_info[3]<=0.{return Err(crate::error("MISSING_TEXTURE",&layer.id,"Emission Mask did not produce a resident scalar atlas"));}
+        if emission_mask&&(native_face_surfaces.is_some()||extrusion.is_some()){return Err(crate::error("GPU_UNSUPPORTED",&layer.id,"Emission Mask does not support regional or text materials"));}
         if optical_info[3]>0.&&(native_face_surfaces.is_some()||extrusion.is_some()){return Err(crate::error("GPU_UNSUPPORTED",&layer.id,"SSS image maps are not qualified with regional or text materials"));}
         let bump_surface=draw_surface.as_ref().filter(|s|!crate::scene_render_settings::layout_active(doc)&&s.maps.active_bump().is_some());
         if native_face_surfaces.as_ref().is_some_and(|v|v.iter().flatten().any(|s|s.maps.active_bump().is_some()))
@@ -3019,7 +3266,7 @@ fn composite_draws(
                 .or_else(|| draw_surface.clone())
                 .filter(|s| s.enabled);
             let bump_mapped=shadow_surface.as_ref().is_some_and(|s|s.maps.active_bump().is_some());
-            let mapped_direct_opaque=mapped_medium||((passes.mapped_secondary||bump_mapped)&&is_mesh
+            let mapped_direct_opaque=mapped_medium||(emission_mask&&!triplanar)||((passes.mapped_secondary||bump_mapped)&&is_mesh
                 &&match shadow_surface.as_ref(){Some(s) if crate::ray_scene::mapped_surface_eligible(s)=>crate::mesh_texture::opaque_base_for_mapped_secondary(doc,s,cancelled)?,_=>false});
             let mapped_text_opaque=if passes.mapped_secondary && extrusion.is_some(){
                 let mut ok=true;
@@ -3089,7 +3336,7 @@ fn composite_draws(
                     let region_index=extrusion.as_ref().map(|g|g.regions[i].index());
                     let region=native_face_surfaces.as_ref().and_then(|v|v.get(i)).and_then(Option::as_ref)
                         .or_else(||extrusion.as_ref().and_then(|geometry|text_surfaces.as_ref().map(|(materials,_)|&materials[geometry.regions[i].index()])));
-                    if (passes.mapped_secondary||mapped_medium||bump_mapped) && dielectric_id==0 && !triplanar &&
+                    if (passes.mapped_secondary||mapped_medium||bump_mapped||emission_mask) && dielectric_id==0 && !triplanar &&
                         ((region.is_some()&&mapped_text_opaque)||(region.is_none()&&mapped_direct_opaque)){
                         if let Some(s)=region.or(shadow_surface.as_ref()).filter(|s|crate::ray_scene::mapped_surface_eligible(s)||mapped_medium){
                             let region_maps=region_index.and_then(|idx|text_region_textures.get(idx));
@@ -3134,11 +3381,16 @@ fn composite_draws(
                                     cpu_normal:cpu[1],cpu_data:cpu[2],
                                 }));
                                 if let Some(s)=medium {record.dielectric_id=medium_id;let [r,g,b]=s.scatter_radius;record.mapped_scatter=Some([r as f32,g as f32,b as f32,s.subsurface as f32]);if optical_info[3]>0.{record.optical_info=Some(optical_info);}}
+                                if crate::lighting::emission_mask(s){
+                                    if data_info[3]<=0.{return Err(crate::error("MISSING_TEXTURE",&layer.id,"Emission Mask requires native scalar map atlas"))}
+                                    record.emission_mask=Some(s.emission_color.map(|v|(v*s.emission) as f32));
+                                }
                                 record.caustic_tag=crate::caustic_scope::tag(doc,layer,i,Some(s),record.dielectric_id)?;
                                 collection.geometry.push(record);continue;
                             }
                         }
                     }
+                    if emission_mask&&!triplanar{return Err(crate::error("UNSUPPORTED_MATERIAL",&layer.id,"Emission Mask secondary needs complete native UV chart and material packet"));}
                     let uv=ray_texture.and_then(|t|refined_uvs.as_ref().unwrap_or(&t.uvs).get(i).copied().flatten());
                     let material=if secondary_still_plane && shadow_surface.is_none(){
                         crate::ray_scene::ReflectionMaterial::unlit([1.;3],true)
@@ -3175,6 +3427,10 @@ fn composite_draws(
                         record.texture_info[3]=if tri_normal.is_some(){crate::triplanar::NORMAL_TAG}else{crate::triplanar::TAG}+mapping.code();
                         record.texture_mapping=[mapping.scale[0] as f32,mapping.scale[1] as f32,mapping.offset[0] as f32,mapping.offset[1] as f32];
                         record.dielectric_normals=smooth_normals.as_ref().and_then(|n|n.get(i).copied());
+                        if emission_mask{
+                            let s=shadow_surface.as_ref().unwrap();if data_info[3]<=0.{return Err(crate::error("MISSING_TEXTURE",&layer.id,"Emission Mask requires native projected scalar atlas"))}
+                            record.emission_mask=Some(s.emission_color.map(|v|(v*s.emission) as f32));
+                        }
                     }
                     if dielectric_id!=0 {record.dielectric_normals=smooth_normals.as_ref().and_then(|n|n.get(i).copied());}
                     if let (Some(t),Some(uv))=(ray_texture,uv) {
@@ -3303,7 +3559,7 @@ fn composite_draws(
         // shaded mesh layers without effects or GPU displacement. The
         // transformed AABB corners conservatively prove no near clipping
         // is needed; all other layers preserve the exact CPU route.
-        let gpu_project_layer=optical_info[3]==0. && native_face_surfaces.is_none() && !triplanar && accelerated && resident_output && crate::render::gpu_projected_this_preview()
+        let gpu_project_layer=!emission_mask && optical_info[3]==0. && native_face_surfaces.is_none() && !triplanar && accelerated && resident_output && crate::render::gpu_projected_this_preview()
             && is_mesh && extrusion.is_none() && authored.is_some() && layer.effects.is_empty()
             && !gpu_displacement && !catcher && !holdout && !world_vertices.is_empty()
             && {
@@ -3451,7 +3707,7 @@ fn composite_draws(
                 raw_f32(&mut key,layer_packet.as_flattened());
                 raw_f32(&mut key,&[gpu_camera_id,opacity as f32]);
                 raw_f32(&mut key,&texture_info);raw_f32(&mut key,&normal_info);raw_f32(&mut key,&data_info);
-                key.extend_from_slice(&gpu_data_texture.as_ref().map_or(0,|m|m.texture.mip_count()).to_ne_bytes());
+                key.extend_from_slice(&staged_data_mips.unwrap_or_else(||gpu_data_texture.as_ref().map_or(0,|m|m.texture.mip_count())).to_ne_bytes());
                 let state=serde_json::to_vec(&(&authored,&scene_light,base_texture.as_ref().map(|t|(&t.mapping,t.levels.len())),normal_texture.as_ref().map(|t|(&t.mapping,t.levels.len())),data_texture.as_ref().map(|t|(&t.mapping,t.levels.len())))).ok()?;
                 key.extend_from_slice(&state);
                 Some(key)
@@ -3782,14 +4038,14 @@ fn composite_draws(
                 packet[59][1] = if data_info[3]!=0. {
                     authored.and_then(|s|s.maps.cavity_strength).map_or(0.,|v|1.+v as f32)
                 } else {0.};
-                packet[59][0] = gpu_data_texture.as_ref().map_or_else(
+                packet[59][0] = if let Some(mips)=staged_data_mips{mips.saturating_sub(1) as f32}else{gpu_data_texture.as_ref().map_or_else(
                     || {
                         data_texture
                             .as_ref()
                             .map_or(0., |texture| texture.levels.len() as f32)
                     },
                     |maps| maps.texture.mip_count().saturating_sub(1) as f32,
-                );
+                )};
                 if let Some(texture) = base_texture
                     .as_ref()
                     .or(data_texture.as_ref())
@@ -3873,7 +4129,7 @@ fn composite_draws(
                     packet[9] = [
                         surface.roughness as f32,
                         surface.specular as f32,
-                        surface.emission as f32,
+                        if crate::lighting::emission_mask(surface){-(surface.emission as f32)}else{surface.emission as f32},
                         1.,
                     ];
                     packet[69][..3].copy_from_slice(&surface.emission_color.map(|v| v as f32));
@@ -3890,7 +4146,7 @@ fn composite_draws(
                 // not enter the full lighting-basis branch (legacy solid planes
                 // still use the authored surface in the CPU reference).
                 if let Some(surface) = &authored {
-                    packet[9][2] = surface.emission as f32;
+                    packet[9][2] = if crate::lighting::emission_mask(surface){-(surface.emission as f32)}else{surface.emission as f32};
                     packet[69][..3].copy_from_slice(&surface.emission_color.map(|v| v as f32));
                     packet[69][3] = surface.transmission as f32;
                 }
@@ -4353,8 +4609,8 @@ fn composite_draws(
                 crate::gpu_mesh_textures::evict_idle_pressure_decoded_cache(&context);
             }
             return crate::gpu_scene::raster_frame_reflection_plan_local(
-                c.width,
-                c.height,
+                raster_width,
+                raster_height,
                 c.scene_samples,
                 &triangles,
                 atlas_len,
@@ -4391,8 +4647,8 @@ fn composite_draws(
                 return composite_resolved(draws,doc,layers,time,pixels,nesting,false,None,None,None,false,None,cancelled);
             };
             match crate::gpu_scene::raster(
-                c.width,
-                c.height,
+                raster_width,
+                raster_height,
                 c.scene_samples,
                 &triangles,
                 &atlas,
@@ -4437,6 +4693,26 @@ fn composite_draws(
     Ok(None)
 }
 
+/// Preserve sampled pose while changing the static native XYZ pivot. Position
+/// keys shift together without changing their timing/tangents; rotation and
+/// scale animation remain authored. Motion-node and mixed modifier cases refuse.
+pub fn set_anchor_preserving_pose(doc:&Document,id:&str,anchor:[f64;3],time:Time)->Result<Document>{
+    let time=time.validated()?;
+    let l=doc.composition().layers.iter().find(|l|l.id==id).ok_or_else(||crate::error("MISSING_OBJECT",id,"Layer missing"))?;
+    let fail=||crate::error("UNSUPPORTED_PROPERTY",id,"Preserve-pose 3D pivot supports an ordinary spatial mesh or plain Null without modifiers, motion-node overrides, or mesh children");
+    let mesh=l.source.as_ref().is_some_and(|id|doc.assets.iter().any(|a|a.id==*id&&a.kind=="mesh"));
+    let null=l.kind=="null"&&crate::curve3d::get(doc,l).is_none()&&l.source.as_ref().is_some_and(|id|doc.assets.iter().any(|a|a.id==*id&&a.kind=="null"));
+    if crate::rigging::owns(doc,id)||!l.scene_3d||!l.spatial_coordinates||!(mesh||null)||!l.modifiers.is_empty()||!l.animation_nodes.is_empty()||!l.expressions.is_empty()||crate::mograph_spatial_publication::member(doc,id)||mesh&&doc.composition().layers.iter().any(|c|crate::parenting3d::link(doc,&c.id).is_some_and(|v|v.parent.as_deref()==Some(id))){return Err(fail());}
+    if anchor.iter().any(|v|!v.is_finite()||v.abs()>1e9){return Err(crate::error("INVALID_VALUE",id,"Anchor Point must be finite XYZ scene units"));}
+    let current=evaluate::object_transform(l,time)?.ok_or_else(fail)?;
+    let mut changed=current.clone();changed.anchor=anchor;
+    let a=crate::parenting3d::local(&current);let b=crate::parenting3d::local(&changed);
+    let mut delta=[a[3]-b[3],a[7]-b[7],a[11]-b[11]];if mesh{delta[1]= -delta[1];}
+    let mut next=doc.clone();let target=next.composition_mut().layers.iter_mut().find(|l|l.id==id).unwrap();let tr=target.object_transform.as_mut().ok_or_else(fail)?;
+    tr.anchor=anchor;for i in 0..3{tr.position[i]+=delta[i];}
+    for track in &mut target.tracks{if let Some((0,axis))=crate::document::object_property(&track.property){for key in &mut track.keys{let value=key.value.as_f64().ok_or_else(fail)?+delta[axis];crate::document::property_value(&track.property,&serde_json::json!(value))?;key.value=serde_json::json!(value);}}}
+    next.validate()?;Ok(next)
+}
 pub fn toggle(doc: &Document, ids: &[String], enabled: bool) -> Result<Document> {
     let mut next = doc.clone();
     for layer in &mut next.composition_mut().layers {
@@ -4506,6 +4782,7 @@ pub fn create_camera(doc: &Document) -> Result<(Document, String)> {
     let id = crate::editor::unique_layer_id(&next);
     let c = next.composition_mut();
     let focal = c.width.max(c.height) as f64 * 1.5;
+    let implicit_position=crate::scene_render_settings::implicit_camera_position(c,f64::from(c.width),f64::from(c.height));
     c.layers.push(Layer {
         guide_layer: false,
         solo: false,
@@ -4533,7 +4810,7 @@ pub fn create_camera(doc: &Document) -> Result<(Document, String)> {
         scene_3d: true,
         timing: None,
         object_transform: Some(crate::document::ObjectTransform {
-            position: [c.width as f64 * 0.5, c.height as f64 * 0.5, focal],
+            position: implicit_position,
             rotation: [0.; 3],
             scale: [1.; 3],
             ..Default::default()
@@ -4577,7 +4854,7 @@ pub fn selection_geometry(doc: &Document, layer: &Layer, time: Time) -> Result<S
             for mut p in batch.placements{
                 p.apply_collection(collection.transform)?;
                 let (source,asset_override)=collection.geometry_choice(&p.identity,p.ordinal).unwrap_or((batch.source_layer,None));
-                let src=evaluate::object_transform(source,time)?.unwrap_or_default();
+                let src=crate::rigging::evaluated_transform(doc,source,time)?.unwrap_or_default();
                 let (points,edges,_)=base_selection_geometry_with_item(doc,source,time,time,asset_override)?;
                 let offset=all.len();
                 all.extend(points.iter().map(|v|crate::parenting3d::point(p.world,crate::curve3d::sub(*v,src.position))));
@@ -4589,14 +4866,14 @@ pub fn selection_geometry(doc: &Document, layer: &Layer, time: Time) -> Result<S
         let asset_override=crate::mograph_geometry::override_item(doc,&layer.id);
         let source_layer=batch.source_layer;
         let (points,edges,_)=base_selection_geometry_with_item(doc,source_layer,time,time,asset_override)?;
-        let src=evaluate::object_transform(source_layer,time)?.unwrap_or_default();
+        let src=crate::rigging::evaluated_transform(doc,source_layer,time)?.unwrap_or_default();
         let mut all=Vec::new();
         let mut lines=Vec::new();
         for p in batch.placements {
             let offset=all.len();
             if let Some(delay)=p.source_delay.filter(|v|*v>0.){
                 let (layer,sample)=crate::mograph::source_sample_at_delay(source_layer,time,delay)?;
-                let object=evaluate::object_transform(&layer,sample)?.unwrap_or_default();
+                let object=crate::rigging::evaluated_transform(doc,&layer,sample)?.unwrap_or_default();
                 let (points,edges,_)=base_selection_geometry_with_item(doc,&layer,sample,time,asset_override)?;
                 all.extend(points.iter().map(|v|crate::parenting3d::point(p.world,crate::curve3d::sub(*v,object.position))));
                 lines.extend(edges.iter().map(|e|[e[0]+offset,e[1]+offset]));
@@ -4609,6 +4886,10 @@ pub fn selection_geometry(doc: &Document, layer: &Layer, time: Time) -> Result<S
         return Ok((all,lines,pivot));
     }
     let (mut points, edges, mut pivot) = base_selection_geometry(doc, layer, time)?;
+    if layer.modifiers.is_empty()&&crate::parenting3d::link(doc,&layer.id).is_some(){
+        let m=crate::parenting3d::correction_without_spatial(doc,layer,time)?;
+        for p in &mut points{*p=crate::parenting3d::point(m,*p);}pivot=crate::parenting3d::point(m,pivot);
+    }
     if crate::mograph_spatial_publication::member(doc,&layer.id){
         let m=crate::mograph_spatial_publication::correction(doc,&layer.id,time)?;
         for p in &mut points{*p=crate::parenting3d::point(m,*p);}
@@ -4638,10 +4919,10 @@ fn base_selection_geometry_at(
 )->Result<SelectionGeometry>{
     base_selection_geometry_with_item(doc,layer,time,geometry_time,None)
 }
-fn base_selection_geometry_with_item(
+pub(crate) fn base_selection_geometry_with_item(
     doc:&Document,layer:&Layer,time:Time,geometry_time:Time,asset_override:Option<&str>,
 )->Result<SelectionGeometry>{
-    let pose=if layer.light.is_some(){crate::light_graph::world_pose(doc,layer,time)?}else{evaluate::object_transform(layer,time)?};
+    let pose=if layer.light.is_some(){crate::light_graph::world_pose(doc,layer,time)?}else{crate::rigging::evaluated_transform(doc,layer,time)?};
     if layer.light.is_some()&&pose.is_none(){return Ok((vec![],vec![],[0.;3]));}
     let object=pose.unwrap_or_default();
     if layer.light.is_some() {
@@ -4656,7 +4937,8 @@ fn base_selection_geometry_with_item(
         return Ok((points, vec![[0, 1], [2, 3], [4, 5]], object.position));
     }
     if layer.camera.is_some() || layer.kind == "null" {
-        return Ok((vec![], vec![], object.position));
+        let pivot=if layer.kind=="null"&&layer.scene_3d {std::array::from_fn(|i|object.position[i]+object.anchor[i])}else{object.position};
+        return Ok((vec![], vec![], pivot));
     }
     let mesh = layer
         .source
@@ -4682,8 +4964,8 @@ fn base_selection_geometry_with_item(
             [point[0] - anchor[0], point[1] - anchor[1], point[2]]
         };
         for (i, p) in p.iter_mut().enumerate() {
-            *p =
-                (*p - object.anchor[i]) * object.scale[i] * if mesh { source_scale[i] } else { 1. };
+            *p = if mesh&&layer.spatial_coordinates&&object.anchor!=[0.;3]{(*p*source_scale[i]-object.anchor[i])*object.scale[i]}
+                else{(*p - object.anchor[i]) * object.scale[i] * if mesh { source_scale[i] } else { 1. }};
         }
         for (axis, (a, b)) in [(1, 2), (2, 0), (0, 1)].into_iter().enumerate() {
             let (s, c) = object.rotation[axis].to_radians().sin_cos();
@@ -4694,7 +4976,7 @@ fn base_selection_geometry_with_item(
         if layer.spatial_coordinates {
             return [
                 object.position[0] + object.anchor[0] + p[0],
-                object.position[1] + object.anchor[1] + if mesh { -p[1] } else { p[1] },
+                object.position[1] + if mesh {-object.anchor[1]-p[1]}else{object.anchor[1]+p[1]},
                 object.position[2] + object.anchor[2] + p[2],
             ];
         }
@@ -4773,11 +5055,8 @@ fn base_selection_geometry_with_item(
                 [2, 6],
                 [3, 7],
             ],
-            map(if mesh {
-                [0.; 3]
-            } else {
-                [layer.spatial_anchor[0], layer.spatial_anchor[1], 0.]
-            }),
+            if mesh&&layer.spatial_coordinates&&object.anchor!=[0.;3]{crate::modifiers::point3(matrix,[object.position[0]+object.anchor[0],object.position[1]-object.anchor[1],object.position[2]+object.anchor[2]])}
+            else {map(if mesh {[0.;3]}else{[layer.spatial_anchor[0],layer.spatial_anchor[1],0.]})},
         ))
     } else {
         let (size, _) = evaluate::material(doc, layer);
@@ -4802,7 +5081,13 @@ fn base_selection_geometry_with_item(
     }
 }
 
-pub fn project_point(doc: &Document, mut p: [f64; 3], time: Time) -> Result<Option<[f64; 2]>> {
+/// Immutable camera projection evaluated once for a selection paint pass.
+/// The caller must evaluate a new projector for a different document/frame.
+pub struct SelectionProjection {
+    width:f64,height:f64,position:[f64;3],rotation:Option<[f64;3]>,focal:f64,projection_offset:[f64;2],
+}
+impl SelectionProjection {
+    pub fn new(doc:&Document,time:Time)->Result<Self>{
     let c = doc.composition();
     let default = c.width.max(c.height) as f64 * 1.5;
     let camera = c
@@ -4810,11 +5095,11 @@ pub fn project_point(doc: &Document, mut p: [f64; 3], time: Time) -> Result<Opti
         .iter()
         .find(|l| l.camera.is_some() && evaluate::layer_active(l, time));
     let object = camera
-        .map(|l| evaluate::object_transform(l, time))
+        .map(|l| crate::rigging::evaluated_transform(doc,l,time))
         .transpose()?
         .flatten();
     let position = object.as_ref().map_or(
-        [c.width as f64 * 0.5, c.height as f64 * 0.5, default],
+        crate::scene_render_settings::implicit_camera_position(c,f64::from(c.width),f64::from(c.height)),
         |o| o.position,
     );
     let focal = camera
@@ -4823,24 +5108,31 @@ pub fn project_point(doc: &Document, mut p: [f64; 3], time: Time) -> Result<Opti
     let projection_offset = camera
         .and_then(|l| l.camera.as_ref())
         .map_or([0.; 2], |camera| camera.projection_offset);
-    for i in 0..3 {
-        p[i] -= position[i];
+    Ok(Self{width:c.width as f64,height:c.height as f64,position,rotation:object.map(|o|o.rotation),focal,projection_offset})
     }
-    if let Some(object) = object {
+    pub fn project(&self,mut p:[f64;3])->Option<[f64;2]>{
+    for i in 0..3 {
+        p[i] -= self.position[i];
+    }
+    if let Some(rotation) = self.rotation {
         for (axis, (a, b)) in [(1, 2), (2, 0), (0, 1)].into_iter().enumerate().rev() {
-            let (s, c) = (-object.rotation[axis]).to_radians().sin_cos();
+            let (s, c) = (-rotation[axis]).to_radians().sin_cos();
             let x = p[a] * c - p[b] * s;
             p[b] = p[a] * s + p[b] * c;
             p[a] = x;
         }
     }
     if p[2] > -1. {
-        return Ok(None);
+        return None;
     }
-    Ok(Some([
-        c.width as f64 * 0.5 + projection_offset[0] + p[0] * focal / -p[2],
-        c.height as f64 * 0.5 + projection_offset[1] + p[1] * focal / -p[2],
-    ]))
+    Some([
+        self.width * 0.5 + self.projection_offset[0] + p[0] * self.focal / -p[2],
+        self.height * 0.5 + self.projection_offset[1] + p[1] * self.focal / -p[2],
+    ])
+}
+}
+pub fn project_point(doc:&Document,p:[f64;3],time:Time)->Result<Option<[f64;2]>>{
+    Ok(SelectionProjection::new(doc,time)?.project(p))
 }
 
 /// Activate by the established visibility convention. Trims/animation remain intact.
@@ -9087,4 +9379,85 @@ pub fn actual_optical_atlas_exact_resource_reuse_keeps_roles_and_draw_mapping(){
     // unchanged actual cap and refusal scoped independently from reused ID.
     let n=len;assert!(atlas.add(&mipped,a.mapping.code(),n,&mut len,&mut copies,"optical").is_err());assert_eq!(len,n);
     eprintln!("native exact SSS RGB linear {:.8}, raw A {:.8}, shared identity storage with independent optical mapping/scatter controls; altered role/mip/strength distinct",raw[0][0],raw[0][3]);
+}
+
+#[cfg(any(test,afs_atlas_qualification))]
+pub mod pressure_background_scope_tests {
+    use super::*;
+    fn fixture()->(Document,String,String){
+        let mut d=crate::editor::blank();let co=d.composition_mut();co.width=160;co.height=96;
+        let sky=crate::creative::solid("pressure-sky".into(),"Sky".into(),[160.,96.],[0.,0.],[0.1,0.2,0.3,1.],None);
+        co.layers.insert(0,sky);co.layer_order.insert(0,"pressure-sky".into());
+        crate::editor::feature(&mut d,"transform-2d.v1");
+        let (d,opaque)=crate::primitives::add(&d,"cube").unwrap();
+        let (mut d,glass)=crate::primitives::add(&d,"cube").unwrap();
+        for l in &mut d.composition_mut().layers {
+            if l.id==opaque||l.id==glass{
+                let tr=l.object_transform.as_mut().unwrap();tr.position=if l.id==opaque{[72.,48.,0.]}else{[108.,48.,10.]};tr.scale=[0.2;3];
+                if l.id==glass{l.visible=false;}
+            }
+        }
+        crate::lighting::set(&mut d,&glass,crate::lighting::Surface{model:crate::lighting::Model::MetallicRoughness,transmission:0.8,..Default::default()},Default::default()).unwrap();
+        d.validate().unwrap();(d,opaque,glass)
+    }
+    #[cfg_attr(test,test)]
+    pub fn staged_background_scope_ignores_hidden_marker_not_emitted_instance(){
+        let (mut d,opaque,glass)=fixture();let time=Time::new(0,1).unwrap();
+        let check=|d:&Document,only:&str|{
+            let layers:Vec<_>=d.composition().layers.iter().filter(|l|l.id==only).collect();
+            let draws=crate::mograph3d::draws(d,&layers,time,&||false).unwrap();
+            staged_background_has_transmitting_draw(d,&draws,time)
+        };
+        assert!(d.required_features.contains(&"screen-refraction.v1".to_owned()));
+        assert!(!check(&d,&opaque));assert!(!check(&d,&glass));
+        d.composition_mut().layers.iter_mut().find(|l|l.id==glass).unwrap().visible=true;
+        assert!(check(&d,&glass));assert!(!check(&d,&opaque));
+    }
+    #[cfg_attr(test,test)]
+    #[cfg_attr(test,ignore="Exclusive native Metal; actual dormant screen-refraction marker with retained GPU background")]
+    pub fn actual_staged_background_dormant_refraction_raw_exact_active_refuses(){
+        let(mut d,_opaque,glass)=fixture();let time=Time::new(0,1).unwrap();
+        let render=|d:&Document|crate::render::at_time_gpu_preview_cancelable(d,time,1,&||false).and_then(|x|x.readback_image());
+        let baseline=render(&d).unwrap();
+        struct Restore;impl Drop for Restore{fn drop(&mut self){crate::gpu_atlas_address::set_automatic_staged_atlas(false);}}
+        crate::gpu_atlas_address::set_automatic_staged_atlas(true);let restore=Restore;
+        let profile=crate::profile_capture::begin();let staged=render(&d).unwrap();let report=profile.finish_report();
+        assert!(report.counters.iter().any(|x|x.label=="3D staged exact retained background admission"&&x.sum>0));
+        assert!(baseline.pixels.iter().zip(&staged.pixels).all(|(x,y)|x.iter().zip(y).all(|(a,b)|a.to_bits()==b.to_bits())));
+        d.composition_mut().layers.iter_mut().find(|l|l.id==glass).unwrap().visible=true;
+        assert!(render(&d).is_err(),"Active transmitting background must remain unqualified for staging");
+        drop(restore);assert_ne!(render(&d).unwrap().pixels,baseline.pixels,"real glass still renders normally");
+    }
+}
+
+#[cfg(afs_material_prep_qualification)]
+pub fn staged_collection_emission_cpu_identity_oracle(path:&std::path::Path){
+    let mut d=crate::storage::open(path).unwrap();d.active_composition=Some("comp-001".into());let time=Time::new(0,1).unwrap();
+    {
+        let _scope=crate::workflows::begin_material_preparation_scope(&d);
+        let b=crate::workflows::read_material_book(&d).unwrap();let w=b.workflows.iter().find(|w|w.id=="hero-family-collection").unwrap();
+        let mut hits=0;
+        for family in ["slab","step","slim"]{
+            let layer=d.composition().layers.iter().find(|l|l.id==format!("family-{family}")).unwrap();
+            let asset=d.assets.iter().find(|a|Some(&a.id)==layer.source.as_ref()).unwrap();
+            let m=w.nodes.iter().find(|n|n.id==format!("material-{family}")).unwrap();let s=crate::workflows::material_surface(&d,w,m).unwrap();
+            let k=staged_emission_key(&d,&m.id,layer,asset,&s,time).expect("actual collection direct still emission tier");
+            assert_eq!(k.files.len(),2);assert!(staged_emission_key(&d,&m.id,layer,asset,&s,Time::new(1,24).unwrap()).unwrap()!=k);
+            let mut altered=s.clone();altered.maps.displacement=0.01;assert!(staged_emission_key(&d,&m.id,layer,asset,&altered,time).is_none());
+            let mut altered=s.clone();altered.transmission=0.1;assert!(staged_emission_key(&d,&m.id,layer,asset,&altered,time).is_none());
+            let mut altered=s.clone();altered.maps.workflow.insert(crate::lighting::EMISSION_MASK_ROLE.into(),"workflow:v2:invalid".into());assert!(staged_emission_key(&d,&m.id,layer,asset,&altered,time).is_none());
+            let mut altered=s.clone();altered.maps.workflow.insert("Normal".into(),altered.maps.workflow[crate::lighting::EMISSION_MASK_ROLE].clone());assert!(staged_emission_key(&d,&m.id,layer,asset,&altered,time).is_none());
+            hits+=1;
+        }
+        assert_eq!(hits,3);
+    }
+    // Replace a source in a disposable document, not the original media.
+    let b=crate::workflows::read(&d).unwrap();let w=b.workflows.iter().find(|w|w.id=="hero-family-collection").unwrap();let n=w.nodes.iter().find(|n|n.id=="material-slab").unwrap();let s=crate::workflows::material_surface(&d,w,n).unwrap();
+    let dir=std::env::temp_dir().join(format!("af-atlas-replay-witness-{}",std::process::id()));std::fs::create_dir_all(&dir).unwrap();let file=dir.join("replacement.png");image::RgbaImage::from_pixel(8,8,image::Rgba([12,15,20,255])).save(&file).unwrap();
+    d.assets.iter_mut().find(|a|Some(&a.id)==s.texture.as_ref()).unwrap().path=Some(file.to_string_lossy().into_owned());
+    let _scope=crate::workflows::begin_material_preparation_scope(&d);
+    let layer=d.composition().layers.iter().find(|l|l.id=="family-slab").unwrap();let asset=d.assets.iter().find(|a|Some(&a.id)==layer.source.as_ref()).unwrap();let key=staged_emission_key(&d,&n.id,layer,asset,&s,time).unwrap();
+    image::RgbaImage::from_pixel(12,8,image::Rgba([24,30,40,255])).save(&file).unwrap();let changed=staged_emission_key(&d,&n.id,layer,asset,&s,time).unwrap();assert!(key!=changed);
+    std::fs::remove_dir_all(dir).unwrap();
+    println!("3 real Collection material providers certified; time, source replacement, unsafe maps/optics and invalid workflow rejected");
 }

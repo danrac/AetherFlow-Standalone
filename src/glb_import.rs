@@ -831,7 +831,7 @@ impl Managed<'_> {
     fn write(&mut self, id: &str, ext: &str, bytes: &[u8]) -> Result<String> {
         self.written=self.written.checked_add(bytes.len()).ok_or_else(||invalid("Managed GLB payload overflow"))?;
         if self.written>MANAGED_LIMIT{return Err(invalid("Converted mesh and textures exceed 256 MiB managed import limit"));}
-        fs::create_dir_all(self.directory).map_err(io_error)?;
+        crate::media::ensure_managed_asset_directory(self.directory)?;
         let path = self.directory.join(format!("{id}.{ext}"));
         let mut output = OpenOptions::new()
             .write(true)

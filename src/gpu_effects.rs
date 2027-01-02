@@ -2546,22 +2546,38 @@ impl Runtime {
                 provided.insert("lacunarity".into(), lacunarity);
                 provided.insert("persistence".into(), persistence);
             }
-            // The render target carries a transient scale for Voronoi alone.
-            // Reject malformed/partial markers, strictly validate original
-            // authored values, and only then derive subpixel GPU uniforms.
-            let keys = crate::node_graph::VORONOI_PREVIEW_SCALES;
-            let has_preview_scale = keys.iter().any(|key| provided.contains_key(*key));
-            let preview_scales = if has_preview_scale {
-                if package_id != "com.aetherflow.builtin.voronoi-noise" {
-                    return Err(error("INVALID_VALUE", &effect.kind, "Voronoi preview controls only apply to Voronoi"));
-                }
+            // Certified stock render-target markers are transient and must not
+            // be mistaken for authored values or accepted on another package.
+            // Preserve the original Voronoi path; distort has a separate
+            // marker family and exact shipped manifest/shader requirement.
+            let voronoi_keys = crate::node_graph::VORONOI_PREVIEW_SCALES;
+            let distort_keys = crate::node_graph::DISTORT_PREVIEW_SCALES;
+            let has_voronoi_scale = voronoi_keys.iter().any(|key| provided.contains_key(*key));
+            let has_distort_scale = distort_keys.iter().any(|key| provided.contains_key(*key));
+            if has_voronoi_scale && has_distort_scale {
+                return Err(error("INVALID_VALUE", &effect.kind, "Mixed preview scale controls"));
+            }
+            let preview_scales = if has_voronoi_scale || has_distort_scale {
+                let keys = if has_voronoi_scale {
+                    if package_id != "com.aetherflow.builtin.voronoi-noise" {
+                        return Err(error("INVALID_VALUE", &effect.kind, "Voronoi preview controls only apply to Voronoi"));
+                    }
+                    voronoi_keys
+                } else {
+                    if !crate::node_graph::is_stock_distort_preview_package(package_id)
+                        || plugin_api::shipped_gpu_effect_manifest(package_id) != Some(&plugin.manifest)
+                    {
+                        return Err(error("INVALID_VALUE", &effect.kind, "Distort preview controls require the certified shipped distortion package"));
+                    }
+                    distort_keys
+                };
                 let values = keys.map(|key|provided.remove(key));
                 let [Some(s), Some(x), Some(y)] = values else {
-                    return Err(error("INVALID_VALUE", &effect.kind, "Incomplete Voronoi preview scale"));
+                    return Err(error("INVALID_VALUE", &effect.kind, "Incomplete effect preview scale"));
                 };
                 if ![s,x,y].iter().all(|v|v.is_finite() && *v > 0. && *v <= 1.)
                     || (s-(x*y).sqrt()).abs()>1e-12 {
-                    return Err(error("INVALID_VALUE", &effect.kind, "Invalid Voronoi preview scale"));
+                    return Err(error("INVALID_VALUE", &effect.kind, "Invalid effect preview scale"));
                 }
                 Some([s,x,y])
             } else {None};
@@ -2605,6 +2621,11 @@ impl Runtime {
             let id = effect.kind.clone();
             let shader = plugin_api::load_gpu_effect_shader(&plugin)
                 .map_err(|e| error("GPU_EFFECT_PACKAGE", &id, &e.to_string()))?;
+            if crate::node_graph::DISTORT_PREVIEW_SCALES.iter().any(|key|effect.params.contains_key(*key))
+                && !plugin_api::matches_shipped_gpu_effect(&plugin,&shader)
+            {
+                return Err(error("INVALID_VALUE", &id, "Distort preview scaling requires the exact shipped GPU shader"));
+            }
             let uses_histogram = is_exact_histogram_effect(&plugin, &shader);
             if uses_histogram && self.resident_histogram.is_none() {
                 self.resident_histogram = Some(crate::gpu_histogram::ResidentHistogram::new(
@@ -2859,12 +2880,29 @@ impl Runtime {
                 // 0–12 clear the new manifest defaults, preserving old packet.
                 if plugin.manifest.id == crate::effects::FRACTAL_NOISE_ID {
                     let count=plugin.manifest.parameters.len();
-                    if (count==40||count==46)&&values[0]==13.0 {
+                    if (count==40||count==46||count==57)&&values[0]==13.0 {
                         values.copy_within(32..40,40);
+                        if count==57{values[48..57].fill(0.0);}
                     }else if count==46 {
                         if values[0]==14.0{values[46..48].fill(0.0);}
                         else{values[40..48].fill(0.0);}
+                    }else if count==57 {
+                        if values[0]==15.0{
+                            // New authored slots 46–56 reuse the family packet
+                            // after the longstanding host geometry words 32–39.
+                            values.copy_within(46..57,40);
+                            values[51..57].fill(0.0);
+                        }else if values[0]==14.0{values[46..57].fill(0.0);}
+                        else{values[40..57].fill(0.0);}
                     }
+                }
+                // Grid 1.2 appends its cell range endpoints at manifest
+                // indices 32–33. Preserve the exact existing domain locations
+                // and move just those values to the Grid 1.2 kernel's 40–41.
+                if plugin.manifest.id == crate::effects::GRID_ID
+                    && plugin.manifest.parameters.len() == 34
+                {
+                    values.copy_within(32..34,40);
                 }
                 // These shipped kernels reserve slots 32–39 for host geometry.
                 // An Image value has an identity transform and full-frame bounds.

@@ -983,7 +983,14 @@ fn lit_vertex(base:u32,origin:vec3<f32>,direction:vec3<f32>)->LitVertex {
         irradiance+=c*harmonics[i];
     }
     let emission=vector(hit,4u);
-    if tri||mapped {rgb+=diffuse_color*max(irradiance,vec3<f32>(0.0))*tri_numeric.z;}
+    if tri||mapped {
+        rgb+=diffuse_color*max(irradiance,vec3<f32>(0.0))*tri_numeric.z;
+        if emission.w>0.0 {
+            let aux=hit+data[hit+16u];var index=5u;
+            if tri {index=select(4u,8u,texture.w>=320.0);}
+            rgb+=vector(aux,index).xyz*tri_numeric.a;
+        }
+    }
     else {rgb+=diffuse_color*max(irradiance,vec3<f32>(0.0))+emission.xyz*select(vec3<f32>(1.0),texel,emission.w>0.0);}
     return LitVertex(vec4<f32>(rgb,1.0),secondary_point,hit_normal,diffuse_color,oriented_geo,hit_view,color,params.yz,pbr);
 }
@@ -1478,6 +1485,8 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         var candidate_guide=vec4<u32>(0u);
         var params = triangle_vector(base,9u);
         if params.w > 0.0 {
+            let masked_emission=params.z<0.0;var emission_strength=0.0;var emission_mask=0.0;
+            if masked_emission {emission_strength=-params.z;params.z=0.0;}
             // World position uses legacy barycentric numerators, so it must
             // use the matching reciprocal-weight sum. The separately
             // compensated depth/UV plane can differ on huge clipped
@@ -1555,7 +1564,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             let maps=triangle_vector(base,58u);
             if tri&&maps.w>0.0 {
                 let value=tri_sample(maps,triangle_vector(base,19u),tri_p,tri_n,true);
-                params.x=value.r;model.z=value.g;occlusion=value.b;
+                params.x=value.r;model.z=value.g;occlusion=value.b;if masked_emission {emission_mask=value.a;}
             } else if maps.w>0.0 {
                 let uv=perspective_uv(base,p,s0,s1,s2,a,b,c,z);
                 let mapping=triangle_vector(base,19u);var lod=0.0;let levels=triangle_vector(base,59u).x;
@@ -1569,7 +1578,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
                     lod=clamp(log2(max(1.0,max(length(du),length(dv)))),0.0,levels);
                 }
                 if covered(maps,uv,mapping) {
-                    let value=sample_numeric_maps(maps,uv,mapping,lod);params.x=value.r;model.z=value.g;occlusion=value.b;
+                    let value=sample_numeric_maps(maps,uv,mapping,lod);params.x=value.r;model.z=value.g;occlusion=value.b;if masked_emission {emission_mask=value.a;}
                 }
             }
             var object_color=1.0;
@@ -1643,6 +1652,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             }
             var rgb = color*(direction.w+params.z)+light.xyz*light.w*(color*diffuse+vec3<f32>(spec));
             if model.y>0.0 {let f=fresnel(color,model.z,model.w,abs(dot(n,view)));rgb=color*params.z+(vec3<f32>(1.0)-f)*(1.0-model.z)*color*direction.w+light.xyz*light.w*brdf(color,n,view,l,params.x,model.z,model.w);}
+            if masked_emission {rgb+=triangle_vector(base,69u).xyz*emission_strength*emission_mask;}
             let fill=triangle_vector(base,21u);
             if fill.w>0.0 {
                 let fill_direction=unit(triangle_vector(base,22u).xyz);

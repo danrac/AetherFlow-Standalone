@@ -834,7 +834,8 @@ mod tests {
             priority: RenderPriority::Foreground,
             ticket: epochs.ticket(),
             generation: 0,
-            doc: document,
+            doc: Arc::new(document),
+            deferred_camera:None,
             revision: 2,
             frame: 0,
             session: 1,
@@ -1014,7 +1015,7 @@ mod tests {
         let layer=draft.composition_mut().layers.iter_mut().find(|l|l.scene_3d&&l.camera.is_none()&&l.light.is_none()&&l.object_transform.is_some()).unwrap();
         layer.object_transform.as_mut().unwrap().position[0]+=4.;
         preview::AdaptiveStage::Proxy.apply(&mut draft);
-        let context=PreviewRequestContext{mode:"auto",route:"gizmo_draft",effective_stage:"Quarter proxy",idle_divisor:1,adaptive_admitted:true,native_reduced_supported:true,interaction:true,reason:"eligible"};
+        let context=PreviewRequestContext{mode:"auto",route:"gizmo_draft",effective_stage:"Quarter proxy",idle_divisor:1,adaptive_admitted:true,native_reduced_supported:true,interaction:true,reason:"eligible",deferrable_refinement:false};
         super::super::comp_gizmo::render_drag_preview_profiled(&draft,studio.frame,4,studio.session.revision(),&capture,context,Instant::now(),&||false).unwrap();
 
         // Parked Half remains native reduced with authored ray quality.

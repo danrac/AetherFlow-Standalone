@@ -141,9 +141,25 @@ impl TonePatch{
         next.gamut_compression=self.gamut_compression.unwrap_or(old.gamut_compression);Ok(next)
     }
 }
+/// Authored image-based lighting, independent of camera visibility or direct lights.
+#[derive(Clone,Debug,Serialize,Deserialize)]
+#[serde(tag="action",rename_all="camelCase",deny_unknown_fields)]
+pub enum EnvironmentEdit {
+    Set{source:String,intensity:f64,rotation:f64,reflections:f64},
+    Clear,
+}
+impl EnvironmentEdit {
+    pub fn source(&self)->Option<&str>{match self{Self::Set{source,..}=>Some(source),Self::Clear=>None}}
+    pub fn apply(&self,doc:&mut Document,comp:&str)->Result<()>{
+        let e=match self{Self::Set{source,intensity,rotation,reflections}=>Some(crate::environment::Environment{source:source.clone(),intensity:*intensity,rotation:*rotation,reflections:*reflections}),Self::Clear=>None};
+        lighting::set_environment(doc,comp,e)
+    }
+}
 #[derive(Clone,Debug,Default,Serialize,Deserialize)]
 #[serde(default,rename_all="camelCase",deny_unknown_fields)]
 pub struct RenderSettingsPatch {
+    #[serde(default,deserialize_with="present",skip_serializing_if="Option::is_none")]
+    pub environment:Option<EnvironmentEdit>,
     #[serde(default,deserialize_with="present",skip_serializing_if="Option::is_none")]
     pub engine:Option<rs::Engine>,
     #[serde(default,deserialize_with="present",skip_serializing_if="Option::is_none")]
@@ -161,7 +177,7 @@ impl RenderSettingsPatch {
         if let Some(v)=&self.preview {next.preview=v.apply(&old.preview)?;changed=true;}
         if let Some(v)=&self.final_render {next.final_render=v.apply(&old.final_render)?;changed=true;}
         if let Some(v)=&self.tone_mapping{next.tone_mapping=v.apply(old.tone_mapping)?;changed=true;}
-        nonempty(changed,"RenderSettingsPatch")?;
+        nonempty(changed||self.environment.is_some(),"RenderSettingsPatch")?;
         if !next.valid(){return Err(error("INVALID_VALUE","renderSettings","Outside existing native Render Engine ranges or sample choices"))}
         Ok(next)
     }
@@ -458,7 +474,7 @@ fn pass_schema()->Value{
        "reflectionDenoise":bool_schema(),"sceneRefraction":bool_schema(),"aoRadius":{"type":"integer","minimum":1,"maximum":5000},
        "aoSamples":{"enum":[4,8,16,32]}}))
 }
-pub(crate) fn render_patch_schema()->Value{patch_schema(json!({"engine":{"enum":["advanced3d","fastRaster"],"description":"Non-destructive composition engine; Fast Raster uses native GPU compositing and direct-lit raster geometry without traced transport/optics. Inactive authored values retained."},"preview":pass_schema(),"finalRender":pass_schema(),"toneMapping":patch_schema(json!({"exposureEv":bounded_number(-10.,10.),"filmic":{"type":"boolean","description":"Opt-in neutral SDR highlight shoulder, not ICC or HDR mastering. Applies to composition Viewer and SDR exports; EXR stays raw."},"gamutCompression":{"type":"boolean","description":"Opt-in target-gamut SDR fit: retain linear luminance and chromatic direction when representable. No change to in-gamut color or raw EXR/HDR."}}))}))}
+pub(crate) fn render_patch_schema()->Value{patch_schema(json!({"engine":{"enum":["advanced3d","fastRaster"],"description":"Non-destructive composition engine; Fast Raster uses native GPU compositing and direct-lit raster geometry without traced transport/optics. Inactive authored values retained."},"environment":{"oneOf":[obj(json!({"action":{"const":"set"},"source":id_schema(),"intensity":bounded_number(0.,100.),"rotation":bounded_number(-36000.,36000.),"reflections":bounded_number(0.,100.)}),&["action","source","intensity","rotation","reflections"]),obj(json!({"action":{"const":"clear"}}),&["action"])],"description":"Set exact approved still-image asset as native image-based light (latitude/longitude; scene-linear EXR supported), or clear. Preview/Final diffuse and reflection switches are independent. Does not display a sky background."},"preview":pass_schema(),"finalRender":pass_schema(),"toneMapping":patch_schema(json!({"exposureEv":bounded_number(-10.,10.),"filmic":{"type":"boolean","description":"Opt-in neutral SDR highlight shoulder, not ICC or HDR mastering. Applies to composition Viewer and SDR exports; EXR stays raw."},"gamutCompression":{"type":"boolean","description":"Opt-in target-gamut SDR fit: retain linear luminance and chromatic direction when representable. No change to in-gamut color or raw EXR/HDR."}}))}))}
 pub(crate) fn mapped_text_schema()->Value {
     obj(json!({"id":id_schema(),"name":{"type":"string","minLength":1,"maxLength":256},
         "layer":id_schema(),"region":{"enum":["all","front","back","side","bevel"]},

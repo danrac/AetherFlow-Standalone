@@ -475,6 +475,42 @@ mod tests {
         s.session.undo(s.session.revision()).unwrap();assert_eq!(s.session.document(),&doc);
     }
     #[test]
+    fn live_volume_timeline_eye_is_editable_but_carrier_transform_uses_density_graph(){
+        use aetherflow_headless::{volume_graph as vg,workflows as wf};
+        let mut d=editor::blank();
+        let mut w=wf::new_workflow("live-volume-eye-probe","Live volume eye");
+        let field=wf::new_node(&w,vg::FIELD);let fid=field.id.clone();w.nodes.push(field);
+        let mut render=wf::new_node(&w,vg::RENDER);let output=render.id.clone();
+        render.inputs=vec![Some(wf::Link{node:fid.clone(),port:"Volume".into()})];w.nodes.push(render);
+        wf::store(&mut d,&wf::Book{version:1,workflows:vec![w]}).unwrap();
+        let(d,owner)=vg::create(&d,"live-volume-eye-probe",&output).unwrap();
+        let mut s=studio();s.replace_project(d);s.select_layer(&owner.layer);s.sync_fields();
+        let baseline=s.session.snapshot();let ctx=egui::Context::default();
+        timeline_test_frame(&mut s,&ctx,false,vec![]);timeline_test_frame(&mut s,&ctx,false,vec![]);
+        let p=eye_rows(&ctx).iter().find(|r|r.id==owner.layer).unwrap().rect.center();
+        timeline_test_frame(&mut s,&ctx,false,vec![egui::Event::PointerMoved(p),primary(p,true)]);
+        timeline_test_frame(&mut s,&ctx,false,vec![primary(p,false)]);
+        let hidden=s.session.snapshot();assert_eq!(hidden.revision,baseline.revision+1);
+        assert!(!hidden.document.composition().layers.iter().find(|l|l.id==owner.layer).unwrap().visible);
+        assert_eq!(wf::read(&hidden.document).unwrap(),wf::read(&baseline.document).unwrap());
+        assert_eq!(storage::parse_project(&hidden.document.serialize().unwrap()).unwrap(),hidden.document);
+        s.session.undo(s.session.revision()).unwrap();assert_eq!(s.session.document(),&baseline.document);
+        let rev=s.session.revision();
+        // Native carrier transform is still refused atomically.
+        let invalid=Command::Property{layer:owner.layer.clone(),property:"position".into(),value:serde_json::json!([100.,100.])};
+        assert!(s.session.apply(rev,&[invalid]).is_err());assert_eq!(s.session.revision(),rev);
+        s.set_position([100.,100.]);assert_eq!(s.session.revision(),rev);assert!(s.status.contains("Density graph"));
+        // The actual Inspector offers graph navigation instead of generic
+        // transform/effect controls, without authoring or changing visibility.
+        let ctx=egui::Context::default();
+        let draw=|s:&mut Studio,events|ctx.run_ui(egui::RawInput{screen_rect:Some(Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(640.,520.))),events,focused:true,..Default::default()},|ui|{s.transform_controls(ui);});
+        let _=draw(&mut s,vec![]);let _=draw(&mut s,vec![]);
+        let pos=ctx.data(|d|d.get_temp::<Rect>(egui::Id::new("live-volume-owner-open-graph-test"))).unwrap().center();
+        let _=draw(&mut s,vec![egui::Event::PointerMoved(pos),primary(pos,true)]);let _=draw(&mut s,vec![primary(pos,false)]);
+        assert_eq!(s.authoring.nodes.workflows.active,owner.workflow);assert_eq!(s.authoring.nodes.workflows.selected.as_deref(),Some(fid.as_str()));assert_eq!(s.session.revision(),rev);
+    }
+
+    #[test]
     fn timeline_eye_drag_paints_mixed_rows_in_one_undo_docked_and_maximized(){
         for docked in [true,false] {
             let mut s=visibility_fixture(6,&[true,false,true,false,true,true]);let ctx=egui::Context::default();

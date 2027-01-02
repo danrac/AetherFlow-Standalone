@@ -715,7 +715,7 @@ impl Studio {
                     draft.composition().height.div_ceil(divisor),
                 ];
                 let rendered = if aetherflow_headless::node_graph::active(&draft) {
-                    render::at_time_gpu_cancelable(&draft, time, &cancelled)
+                    render::at_time_gpu_auxiliary_preview_cancelable(&draft, time, &cancelled)
                 } else {
                     render::viewport_gpu_cancelable(
                         &draft,
@@ -2031,6 +2031,7 @@ impl Studio {
                 }
             }
             let revision=self.session.revision();
+            let before=self.session.shared_document();
             self.replace_project(doc);
             if self.session.revision() == revision {
                 errors.push(format!("Import was not committed: {}",self.status));
@@ -2038,6 +2039,14 @@ impl Studio {
                 count=0;
             } else {
                 for item in installed { item.commit(); }
+                if let Some(client)=self.capability_tools.external.as_ref().map(|e|e.client_id()){
+                    let directory=aetherflow_headless::media::media_directory(&self.path);
+                    let directory=directory.canonicalize().unwrap_or(directory);
+                    let ids=imported.iter().cloned().collect::<Vec<_>>();
+                    if let Err(e)=self.capability_tools.host.admit_owner_project_imports(&self.session,client,&before,revision,&ids,&directory){
+                        errors.push(format!("Project media imported; assistant source access not refreshed: {}", e.code));
+                    }
+                }
                 self.ux.project_selected=selectable.clone();
                 if let Some(id)=selectable.last() { self.project_selection=id.clone(); }
             }
@@ -2525,6 +2534,25 @@ impl Studio {
         );
         painter.galley(position + egui::vec2(8., 5.), galley, Color32::WHITE);
     }
+    pub(super) fn organize_project_items(&mut self) {
+        if !self.flush_fields(){return;}
+        match self.session.organize_project_folders(self.session.revision()){
+            Ok((moved,skipped)) if moved>0=>{
+                // No authored visual change; keep camera/selection and
+                // playback intent. Reveal the generic Assets bin if it
+                // was collapsed, but leave custom folders alone.
+                if let Ok(folders)=project_folders(self.session.document()){
+                    if let Some(folder)=folders.folders.iter().find(|f|f.parent.is_none()&&f.name.eq_ignore_ascii_case("Assets")){
+                        self.ux.closed_folders.remove(&folder.id);
+                    }
+                }
+                self.status=format!("Organized {moved} Project items · custom folders kept{}",if skipped>0{format!(" · {skipped} name conflicts skipped")}else{String::new()});
+            }
+            Ok((_,skipped)) if skipped>0=>self.status=format!("{skipped} Project items left unchanged · existing custom folder name conflicts"),
+            Ok(_)=>self.status="Project already organized; custom folders kept".into(),
+            Err(e)=>self.status=e.to_string(),
+        }
+    }
     pub(super) fn add_project_folder(&mut self) {
         let snapshot = self.session.snapshot();
         let folders = match project_folders(&snapshot.document) {
@@ -2880,6 +2908,17 @@ impl Studio {
         });
         ui.separator();
 
+        // Index immutable document facts once. Counts and excluded roto files
+        // cover all compositions, including collapsed and filtered Project rows.
+        let mut source_uses = std::collections::BTreeMap::<&str, usize>::new();
+        for source in doc.compositions.iter().flat_map(|c| &c.layers).filter_map(|l| l.source.as_deref()) {
+            *source_uses.entry(source).or_default() += 1;
+        }
+        let roto = aetherflow_headless::roto::read(doc);
+        let roto_files: std::collections::BTreeSet<&str> = roto.iter()
+            .flat_map(|o| &o.frames)
+            .flat_map(|f| [f.alpha.as_str(), f.segmentation.as_str()])
+            .collect();
         let mut rows = Vec::with_capacity(doc.compositions.len() + doc.assets.len());
         for c in &doc.compositions {
             rows.push(ProjectRow {
@@ -2889,12 +2928,7 @@ impl Studio {
                 kind: "composition".into(),
                 size: [c.width as f64, c.height as f64],
                 duration: Some(c.duration.seconds()),
-                uses: doc
-                    .compositions
-                    .iter()
-                    .flat_map(|other| &other.layers)
-                    .filter(|layer| layer.source.as_deref() == Some(&c.id))
-                    .count(),
+                uses: source_uses.get(c.id.as_str()).copied().unwrap_or(0),
                 path: None,
                 composition: true,
             });
@@ -2902,10 +2936,7 @@ impl Studio {
         for item in doc.assets.iter().filter(|a| {
             a.kind != "text"
                 && aetherflow_headless::text::source(doc, &a.id).is_none()
-                && !aetherflow_headless::roto::read(doc)
-                    .iter()
-                    .flat_map(|o| &o.frames)
-                    .any(|f| f.alpha == a.id || f.segmentation == a.id)
+                && !roto_files.contains(a.id.as_str())
         }) {
             rows.push(ProjectRow {
                 depth: 0,
@@ -2918,12 +2949,7 @@ impl Studio {
                 },
                 size: item.size,
                 duration: item.duration,
-                uses: doc
-                    .compositions
-                    .iter()
-                    .flat_map(|c| &c.layers)
-                    .filter(|layer| layer.source.as_deref() == Some(&item.id))
-                    .count(),
+                uses: source_uses.get(item.id.as_str()).copied().unwrap_or(0),
                 path: item.path.clone(),
                 composition: false,
             });
@@ -3054,6 +3080,8 @@ impl Studio {
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.;
                 let mut item_responses = Vec::new();
+                #[cfg(test)]
+                ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("project-painted-rows-test"), Vec::<String>::new()));
                 for (index, row) in rows.iter().enumerate() {
                     let folder = row.kind == "folder";
                     let linked_layer = folders.layer_items.contains(&row.id);
@@ -3063,7 +3091,23 @@ impl Studio {
                         ui.scroll_to_rect(rect,None);
                         self.ux.reveal_generated=None;
                     }
-                    let selected = self.ux.project_selected.contains(&row.id)
+                    // Keep every row's layout, stable widget identity, keyboard/
+                    // accessibility semantics and drag/drop state. Only skip
+                    // offscreen paint and text/tooltip preparation.
+                    let paint_row = ui.is_rect_visible(rect);
+                    #[cfg(test)]
+                    let paint_row = paint_row || ui.ctx().data(|d| d.get_temp::<bool>(egui::Id::new("project-disable-paint-culling-test")).unwrap_or(false));
+                    #[cfg(test)]
+                    if paint_row {
+                        ui.ctx().data_mut(|d| {
+                            let key = egui::Id::new("project-painted-rows-test");
+                            let mut ids = d.get_temp::<Vec<String>>(key).unwrap_or_default();
+                            ids.push(row.id.clone());
+                            d.insert_temp(key, ids);
+                        });
+                    }
+                    if paint_row {
+                        let selected = self.ux.project_selected.contains(&row.id)
                         || self.project_selection == row.id;
                     let fill = if selected {
                         Color32::from_rgb(50, 60, 70)
@@ -3081,6 +3125,7 @@ impl Studio {
                         rect.bottom(),
                         egui::Stroke::new(0.5, Color32::from_gray(47)),
                     );
+                    }
                     let indent = (row.depth as f32 * 12.).min((type_x - 65.).max(0.));
                     let expanded = !self.ux.closed_folders.contains(&row.id);
                     if folder {
@@ -3093,7 +3138,8 @@ impl Studio {
                             ui.id().with(("folder-disclosure", &row.id)),
                             egui::Sense::click(),
                         );
-                        icons::paint(
+                        if paint_row {
+                            icons::paint(
                             ui,
                             disclosure.shrink(3.),
                             if expanded {
@@ -3102,7 +3148,8 @@ impl Studio {
                                 icons::Icon::Collapse
                             },
                             Color32::from_gray(180),
-                        );
+                            );
+                        }
                         if toggle.clicked() {
                             self.expand_project_selection(&row.id, !expanded);
                         }
@@ -3111,7 +3158,7 @@ impl Studio {
                             rect.intersect(ui.clip_rect()),
                             ui.layer_id(),
                         ));
-                        if self
+                        if paint_row && self
                             .project_drag
                             .as_ref()
                             .is_some_and(|d| rect.contains(d.position))
@@ -3136,7 +3183,8 @@ impl Studio {
                             self.expand_project_selection(&row.id, !expanded);
                         }
                     }
-                    let icon = if folder {
+                    if paint_row {
+                        let icon = if folder {
                         icons::Icon::Folder
                     } else if aetherflow_headless::text::source(doc, &row.id).is_some() {
                         icons::Icon::Text
@@ -3165,6 +3213,7 @@ impl Studio {
                         icon,
                         icons::project_item_color(icon),
                     );
+                    }
                     let text_rect = Rect::from_min_max(
                         rect.min + egui::vec2(40. + indent, 0.),
                         rect.min + egui::vec2(type_x - 5., 22.),
@@ -3204,7 +3253,7 @@ impl Studio {
                         } else {
                             self.ux.project_rename = Some((id, name, false));
                         }
-                    } else {
+                    } else if paint_row {
                         ui.painter()
                             .with_clip_rect(text_rect.intersect(ui.clip_rect()))
                             .text(
@@ -3215,6 +3264,7 @@ impl Studio {
                                 if self.ux.media_relink.offline(&row.id){Color32::LIGHT_RED}else{Color32::from_gray(218)},
                             );
                     }
+                    if paint_row {
                     ui.painter().text(
                         rect.min + egui::vec2(type_x, 11.),
                         egui::Align2::LEFT_CENTER,
@@ -3238,6 +3288,7 @@ impl Studio {
                             egui::FontId::proportional(9.),
                             Color32::from_gray(155),
                         );
+                    }
                     }
                     response.widget_info(|| {
                         egui::WidgetInfo::labeled(
@@ -3271,9 +3322,9 @@ impl Studio {
                             self.open_source_view();
                         }
                     }
-                    if linked_layer {
+                    if paint_row && linked_layer {
                         response.on_hover_text("Double-click to reveal this layer in its composition");
-                    } else {
+                    } else if paint_row {
                         response.on_hover_text(format!(
                         "{}\n{} · {} × {} · {} instances",
                         row.name,
@@ -3304,6 +3355,124 @@ impl Studio {
             });
     }
 
+    fn rigging_controls(&mut self,ui:&mut egui::Ui,doc:&Document,layer:&Layer){
+        use aetherflow_headless::rigging::{self,Constraint,Channel,AimAxis};
+        if !rigging::eligible(doc,layer)&&!rigging::owns(doc,&layer.id){return;}
+        let choices=doc.composition().layers.iter().filter(|l|l.id!=layer.id&&rigging::eligible(doc,l)).map(|l|(l.id.clone(),l.name.clone())).collect::<Vec<_>>();
+        let key=egui::Id::new(("native-rig-constraints",&layer.id,self.session.session_id(),self.session.revision()));
+        let original=rigging::constraints(doc,&layer.id);
+        let mut draft=ui.data_mut(|d|d.get_temp::<Vec<Constraint>>(key)).unwrap_or_else(||original.clone());
+        let header=egui::CollapsingHeader::new("Rigging").id_salt(("native-rigging",&layer.id)).show(ui,|ui|{
+            ui.small("Drive local XYZ channels or aim at another native 3D layer. Base values and keyframes are preserved.");
+            if let Ok(Some(pose))=rigging::evaluated_transform(doc,layer,self.time()){
+                if !original.is_empty(){ui.small(format!("Evaluated position {:.2}, {:.2}, {:.2} · rotation {:.2}, {:.2}, {:.2}",pose.position[0],pose.position[1],pose.position[2],pose.rotation[0],pose.rotation[1],pose.rotation[2]));}
+            }
+            let choose=|ui:&mut egui::Ui,key:egui::Id,value:&mut String|{
+                let selected=choices.iter().find(|(id,_)|id==value).map_or("Choose layer",|(_,name)|name.as_str());
+                egui::ComboBox::from_id_salt(key).selected_text(selected).show_ui(ui,|ui|{
+                    for (id,name) in &choices{ui.selectable_value(value,id.clone(),name);}
+                });
+            };
+            let channel=|ui:&mut egui::Ui,key:egui::Id,value:&mut Channel|{
+                egui::ComboBox::from_id_salt(key).selected_text(value.label()).show_ui(ui,|ui|{
+                    for c in Channel::ALL{ui.selectable_value(value,c,c.label());}
+                });
+            };
+            let mut remove=None;
+            for (i,row) in draft.iter_mut().enumerate(){
+                ui.separator();
+                ui.horizontal(|ui|{ui.strong(match row{Constraint::Driven{..}=>"Driven parameter",Constraint::LookAt{..}=>"Look At"});if ui.small_button("Remove").clicked(){remove=Some(i);}});
+                match row{
+                    Constraint::Driven{source,source_channel,target_channel,multiplier,offset,limits}=>{
+                        ui.horizontal(|ui|{ui.label("Source");choose(ui,key.with((i,"source")),source);});
+                        ui.horizontal(|ui|{ui.label("Channel");channel(ui,key.with((i,"source-channel")),source_channel);});
+                        ui.horizontal(|ui|{ui.label("Destination");channel(ui,key.with((i,"destination")),target_channel);});
+                        ui.horizontal(|ui|{ui.label("Multiplier");ui.add(egui::DragValue::new(multiplier).speed(0.01));ui.label("Offset");ui.add(egui::DragValue::new(offset).speed(0.1));});
+                        let mut limited=limits.is_some();if ui.checkbox(&mut limited,"Clamp output").changed(){*limits=limited.then(||target_channel.bounds());}
+                        if let Some(bounds)=limits{ui.horizontal(|ui|{ui.label("Min / Max");for v in bounds{ui.add(egui::DragValue::new(v).speed(0.1));}});}
+                    }
+                    Constraint::LookAt{target,axis,rotation_offset}=>{
+                        ui.horizontal(|ui|{ui.label("Target");choose(ui,key.with((i,"aim-target")),target);});
+                        ui.horizontal(|ui|{ui.label("Forward");ui.selectable_value(axis,AimAxis::PositiveZ,"+Z");ui.selectable_value(axis,AimAxis::NegativeZ,"−Z");});
+                        ui.horizontal(|ui|{ui.label("Rotation offset");for v in rotation_offset{ui.add(egui::DragValue::new(v).speed(0.2));}});
+                    }
+                }
+            }
+            if let Some(i)=remove{draft.remove(i);}
+            if let Some((source,_))=choices.first(){
+                ui.horizontal(|ui|{
+                    let add=ui.add_enabled(draft.len()<9,egui::Button::new("Add Driven Parameter"));
+                    #[cfg(test)]ui.data_mut(|d|d.insert_temp(egui::Id::new("rigging-add-driven"),add.rect));
+                    if add.clicked(){
+                        let target_channel=Channel::ALL.iter().copied().find(|c|!draft.iter().any(|r|matches!(r,Constraint::Driven{target_channel,..}if target_channel==c))).unwrap_or(Channel::PositionX);
+                        draft.push(Constraint::Driven{source:source.clone(),source_channel:Channel::PositionX,target_channel,multiplier:1.,offset:0.,limits:None});
+                    }
+                    let add=ui.add_enabled(draft.len()<9&&!draft.iter().any(|r|matches!(r,Constraint::LookAt{..})),egui::Button::new("Add Look At"));
+                    #[cfg(test)]ui.data_mut(|d|d.insert_temp(egui::Id::new("rigging-add-look-at"),add.rect));
+                    if add.clicked(){
+                        draft.push(Constraint::LookAt{target:source.clone(),axis:if layer.camera.is_some()||layer.light.is_some(){AimAxis::NegativeZ}else{AimAxis::PositiveZ},rotation_offset:[0.;3]});
+                    }
+                });
+            }else{ui.small("Add a separate 3D layer or Null to use as the source.");}
+            ui.horizontal(|ui|{
+                let apply=ui.add_enabled(draft!=original,egui::Button::new("Apply Rig"));
+                #[cfg(test)]ui.data_mut(|d|d.insert_temp(egui::Id::new("rigging-apply"),apply.rect));
+                if apply.clicked(){self.apply(vec![Command::SetRigging{composition:doc.composition().id.clone(),layer:layer.id.clone(),constraints:draft.clone()}]);}
+                if ui.add_enabled(draft!=original,egui::Button::new("Reset Draft")).clicked(){draft=original;}
+            });
+        });
+        #[cfg(test)]ui.data_mut(|d|d.insert_temp(egui::Id::new("rigging-header"),header.header_response.rect));
+        let _=header;ui.data_mut(|d|d.insert_temp(key,draft));
+    }
+
+    fn cube_uv_placement_controls(&mut self,ui:&mut egui::Ui,doc:&Document,layer:&Layer){
+        use aetherflow_headless::{uv_placement::{self,Placement},quad_model::{Face,FACES}};
+        let original=uv_placement::placements(doc,&layer.id);
+        if !uv_placement::eligible(doc,layer)&&original.is_empty(){return;}
+        let key=egui::Id::new(("cube-uv-placement",&layer.id,self.session.session_id(),self.session.revision()));
+        let mut draft=ui.data_mut(|d|d.get_temp::<Vec<Placement>>(key)).unwrap_or_else(||original.clone());
+        let mut face=ui.data_mut(|d|d.get_temp::<Face>(key.with("face"))).unwrap_or(Face::Front);
+        let header=egui::CollapsingHeader::new("UV Face Placement").id_salt(("uv-face-placement",&layer.id)).show(ui,|ui|{
+            ui.small("Independent local Cube faces. Select the face to crop, flip or rotate. All material maps share the same UV chart.");
+            egui::ComboBox::from_id_salt(key.with("face-picker")).selected_text(Placement::label(face)).show_ui(ui,|ui|{
+                for f in FACES{let item=ui.selectable_value(&mut face,f,Placement::label(f));#[cfg(test)]ui.data_mut(|d|d.insert_temp(egui::Id::new(("uv-face-option",Placement::label(f))),item.rect));}
+            });
+            let mut current=draft.iter().find(|p|p.face==face).cloned().unwrap_or_else(||Placement::identity(face));
+            let old=current.clone();
+            ui.horizontal(|ui|{ui.label("Scale U/V");for v in &mut current.scale{ui.add(egui::DragValue::new(v).speed(0.01).range(-64. ..=64.));}});
+            ui.horizontal(|ui|{ui.label("Offset U/V");for v in &mut current.offset{ui.add(egui::DragValue::new(v).speed(0.01).range(-1024. ..=1024.));}});
+            ui.horizontal(|ui|{ui.label("Rotation");ui.add(egui::DragValue::new(&mut current.rotation_degrees).speed(0.5).range(-3600. ..=3600.).suffix("°"));});
+            ui.horizontal(|ui|{
+                let flip=ui.button("Flip U");#[cfg(test)]ui.data_mut(|d|d.insert_temp(egui::Id::new("uv-face-flip-u"),flip.rect));
+                if flip.clicked(){current.scale[0]= -current.scale[0];}
+                if ui.button("Flip V").clicked(){current.scale[1]= -current.scale[1];}
+                if ui.button("Reset Face").clicked(){current=Placement::identity(face);}
+            });
+            if current!=old{draft.retain(|r|r.face!=face);if current!=Placement::identity(face){draft.push(current.clone());}}
+            // A normalized source tile and the actual transformed corner chart,
+            // using the same native affine as rendering (not a texture image).
+            let (rect,_)=ui.allocate_exact_size(egui::vec2(150.,150.),egui::Sense::hover());
+            let tile=rect.shrink(13.);let painter=ui.painter().with_clip_rect(rect);
+            let p=|uv:[f64;2]|egui::pos2(tile.left()+tile.width()*uv[0]as f32,tile.bottom()-tile.height()*uv[1]as f32);
+            let edge=egui::Stroke::new(1.,egui::Color32::GRAY);let chart=egui::Stroke::new(2.,egui::Color32::from_rgb(100,220,230));
+            for (a,b) in [([0.,0.],[1.,0.]),([1.,0.],[1.,1.]),([1.,1.],[0.,1.]),([0.,1.],[0.,0.])]{painter.line_segment([p(a),p(b)],edge);}
+            if let Some(uvs)=layer.source.as_ref().and_then(|id|doc.assets.iter().find(|a|a.id==*id)).and_then(|a|a.primitive.as_ref()).and_then(|p|aetherflow_headless::primitives::texture_coordinates(p).ok()){
+                let index=FACES.iter().position(|f|*f==face).unwrap()*2;
+                for uv in uvs.iter().skip(index).take(2).flatten(){for (a,b) in [(0,1),(1,2),(2,0)]{painter.line_segment([p(current.transform(uv[a])),p(current.transform(uv[b]))],chart);}}
+            }
+            ui.small("Gray: source tile. Cyan: selected UV island. Material-wide placement follows this chart.");
+            ui.horizontal(|ui|{
+                let apply=ui.add_enabled(draft!=original&&draft.iter().all(Placement::valid),egui::Button::new("Apply Face Placement"));
+                #[cfg(test)]ui.data_mut(|d|d.insert_temp(egui::Id::new("uv-face-apply"),apply.rect));
+                if apply.clicked(){self.apply(vec![Command::SetCubeUvPlacement{composition:doc.composition().id.clone(),layer:layer.id.clone(),placements:draft.clone()}]);}
+                if ui.button("Reset All Faces").clicked(){draft.clear();}
+                if ui.button("Cancel Draft").clicked(){draft=original.clone();}
+            });
+        });
+        #[cfg(test)]ui.data_mut(|d|d.insert_temp(egui::Id::new("uv-face-header"),header.header_response.rect));let _=header;
+        ui.data_mut(|d|{d.insert_temp(key,draft);d.insert_temp(key.with("face"),face);});
+    }
+
     pub(super) fn object_controls(&mut self, ui: &mut egui::Ui) {
         let doc = self.session.shared_document();
         let Some(layer) = self.layer() else {
@@ -3312,6 +3481,8 @@ impl Studio {
         if is_audio(&doc, &layer) {
             return;
         }
+        self.rigging_controls(ui,&doc,&layer);
+        self.cube_uv_placement_controls(ui,&doc,&layer);
         if let Some(camera) = &layer.camera {
             ui.strong("Camera · perspective");
             let mut zoom = camera.zoom;
@@ -3462,6 +3633,38 @@ impl Studio {
                         Err(error) => self.status = error.to_string(),
                     }
                 }
+            }
+            if aetherflow_headless::ik::null(&layer) {
+                use aetherflow_headless::ik;
+                egui::CollapsingHeader::new("Two-bone IK").id_salt(&layer.id).show(ui, |ui| {
+                    let authored=ik::get(&doc,&layer.id);
+                    let key=egui::Id::new(("two-bone-ik-draft",&doc.document_id,&layer.id));
+                    let initial=||ik::Constraint{middle:String::new(),target:String::new(),pole:String::new(),upper_length:100.,lower_length:100.,min_bend:0.,max_bend:175.,enabled:true};
+                    let cached=ui.data(|d|d.get_temp::<(Option<ik::Constraint>,ik::Constraint)>(key));
+                    let mut draft=cached.filter(|(base,_)|base==&authored).map(|(_,v)|v).unwrap_or_else(||authored.clone().unwrap_or_else(initial));
+                    ui.small("Upper and middle 3D Nulls drive rigid child objects. The middle must be parented to this Null. Target and pole must be independent 3D Nulls.");
+                    ui.checkbox(&mut draft.enabled,"Enable IK");
+                    for (label,value) in [("Middle Null",&mut draft.middle),("Target Null",&mut draft.target),("Pole Null",&mut draft.pole)] {
+                        let name=doc.composition().layers.iter().find(|l|l.id==*value).map_or("Choose Null",|l|l.name.as_str());
+                        ui.horizontal(|ui|{ui.label(label);egui::ComboBox::from_id_salt((key,label)).selected_text(name).show_ui(ui,|ui|{
+                            for other in doc.composition().layers.iter().filter(|l|ik::null(l)&&l.id!=layer.id){
+                                ui.selectable_value(value,other.id.clone(),&other.name);
+                            }
+                        });});
+                    }
+                    for (label,value,range) in [("Upper length",&mut draft.upper_length,0.01..=100000.),("Lower length",&mut draft.lower_length,0.01..=100000.),("Minimum bend (°)",&mut draft.min_bend,0.0..=179.9),("Maximum bend (°)",&mut draft.max_bend,0.0..=179.9)]{
+                        ui.horizontal(|ui|{ui.label(label);ui.add(egui::DragValue::new(value).range(range).speed(0.25));});
+                    }
+                    ui.data_mut(|d|d.insert_temp(key,(authored.clone(),draft.clone())));
+                    ui.horizontal(|ui|{
+                        if ui.add_enabled(authored.as_ref()!=Some(&draft),egui::Button::new("Apply IK")).clicked()&&self.flush_fields(){
+                            self.apply(vec![Command::SetTwoBoneIk{composition:doc.composition().id.clone(),layer:layer.id.clone(),constraint:Some(draft.clone())}]);
+                        }
+                        if authored.is_some()&&ui.button("Remove IK").clicked()&&self.flush_fields(){
+                            self.apply(vec![Command::SetTwoBoneIk{composition:doc.composition().id.clone(),layer:layer.id.clone(),constraint:None}]);
+                        }
+                    });
+                });
             }
         }
         if layer
@@ -3921,21 +4124,20 @@ impl Studio {
                         .speed(1.),
                 );
                 #[cfg(test)]
-                record_transform_field(ui, &response);
+                {record_transform_field(ui, &response);ui.ctx().data_mut(|d|d.insert_temp(egui::Id::new(("native-3d-anchor-field",axis)),response.rect));}
                 anchor_changed |= response.changed();
             }
         });
         if anchor_changed && self.flush_fields() {
-            let mut next = self.session.snapshot().document;
-            if let Some(target) = next
-                .composition_mut()
-                .layers
-                .iter_mut()
-                .find(|target| target.id == layer.id)
-            {
-                target.object_transform.get_or_insert_default().anchor = anchor;
+            let next=self.session.snapshot().document;
+            let pose_preserving=layer.scene_3d&&layer.spatial_coordinates&&layer.source.as_ref().is_some_and(|id|next.assets.iter().any(|a|a.id==*id&&matches!(a.kind.as_str(),"mesh"|"null")));
+            if pose_preserving{
+                self.apply(vec![Command::SetAnchor3d{composition:next.composition().id.clone(),layer:layer.id.clone(),anchor,time:self.time()}]);
+            }else{
+                let mut next=next;
+                if let Some(target)=next.composition_mut().layers.iter_mut().find(|target|target.id==layer.id){target.object_transform.get_or_insert_default().anchor=anchor;}
+                self.replace_project(next);
             }
-            self.replace_project(next);
         }
 
         for (label, properties, percent) in [
@@ -4107,7 +4309,41 @@ impl Studio {
         }
     }
 
+    pub(super) fn live_volume_owner(&self,layer:&str)->Option<aetherflow_headless::volume_graph::Owner>{
+        let doc=self.session.document();
+        aetherflow_headless::volume_graph::owner_for_layer(doc,&doc.composition().id,layer)
+    }
+    fn live_volume_owner_controls(&mut self,ui:&mut egui::Ui,owner:&aetherflow_headless::volume_graph::Owner){
+        ui.small("Live 3D volume · world units. Use the 3D gizmo or edit these values. The layer eye controls visibility.");
+        // Read the already-published native effect for the cheap Inspector
+        // view; the commit independently validates exact graph ownership.
+        let time=self.time();let revision=self.session.revision();
+        if let Some(e)=self.session.document().composition().layers.iter().find(|l|l.id==owner.layer)
+            .and_then(|l|l.effects.first()).filter(|e|e.enabled&&e.kind=="density3d"){
+            let sampled=aetherflow_headless::effects::animated(e,time);
+            let base=aetherflow_headless::volume_graph::WorldTransform::from_effect(self.session.document(),&sampled);
+            let mut next=base;let mut changed=false;
+            for (label,values) in [("Center",&mut next.center),("Dimensions",&mut next.extent),("Rotation °",&mut next.rotation)]{
+                icons::property_row(ui,label,|ui|{
+                    ui.horizontal(|ui|{for(axis,value) in ["X","Y","Z"].into_iter().zip(values.iter_mut()){
+                        ui.small(axis);changed|=ui.add(icons::Number::new(value).speed(0.5)).changed();
+                    }});
+                });
+            }
+            if changed&&next!=base{self.commit_volume_world(owner,time,revision,next);}
+        }
+        let open=ui.button("Open Density graph");
+        #[cfg(test)]ui.ctx().data_mut(|d|d.insert_temp(egui::Id::new("live-volume-owner-open-graph-test"),open.rect));
+        if open.clicked(){
+            let field=aetherflow_headless::workflows::shared_book(self.session.document()).ok().and_then(|b|{
+                let w=b.workflows.iter().find(|w|w.id==owner.workflow)?;
+                w.nodes.iter().find(|n|n.id==owner.output)?.inputs.first()?.as_ref().map(|l|l.node.clone())
+            });
+            if let Err(e)=self.open_linked_workflow(&owner.workflow,field.as_deref()){self.status=e;}
+        }
+    }
     pub(super) fn transform_controls(&mut self, ui: &mut egui::Ui) -> (bool, bool, bool) {
+        if let Some(owner)=self.live_volume_owner(&self.selected){self.live_volume_owner_controls(ui,&owner);return (false,false,false);}
         let mut focused = false;
         let mut dragging = false;
         let mut finished = false;
@@ -5456,6 +5692,7 @@ impl Studio {
         mut timeline: Option<&mut EffectTimelineState<'_>>,
         focus: Option<usize>,
     ) {
+        if let Some(owner)=self.live_volume_owner(&layer.id){self.live_volume_owner_controls(ui,&owner);return;}
         if timeline.is_none() && layer.effects.iter().any(|e| matches!(e.kind.as_str(),"particles3d"|"density3d"|"density_instance"|"rain_glass")) {
             self.atmosphere_cache_controls(ui,layer);
         }
@@ -6291,6 +6528,10 @@ impl Studio {
         if !evaluate::layer_enabled_in_scope(doc,l,self.time()) || l.camera.is_some() {
             return false;
         }
+        // A live volume is picked by its actual projected world cage, never
+        // its full-frame transparent 2D carrier rectangle.
+        if l.effects.iter().any(|e|e.kind=="density3d")
+            && aetherflow_headless::volume_graph::owner_for_layer(doc,&doc.composition().id,&l.id).is_some(){return false;}
         if l.scene_3d {
             return aetherflow_headless::scene3d::selection_geometry(doc, l, self.time())
                 .is_ok_and(|(vertices, _, _)| {
@@ -6452,7 +6693,7 @@ impl Studio {
         });
     }
     pub(super) fn transform_key_controls(&mut self, ui: &mut egui::Ui, l: &Layer, property: &str) {
-        let doc = self.session.snapshot().document;
+        let doc = self.session.shared_document();
         let fps = doc.composition().fps.seconds();
         let frames = editor::timeline_frames(&doc).unwrap();
         let track = l.tracks.iter().find(|t| t.property == property);
@@ -6708,6 +6949,65 @@ impl Studio {
                     });
             }
     }
+    fn edit_timeline_group(&mut self,edit:aetherflow_headless::timeline_groups::Edit){
+        if !self.flush_fields(){return;}
+        let comp=self.session.document().composition().id.clone();
+        self.apply(vec![Command::TimelineGroup{composition:comp,edit}]);
+    }
+    fn create_timeline_group(&mut self,members:Vec<String>){
+        let id=format!("timeline-group-{}",uuid::Uuid::new_v4().simple());
+        let count=aetherflow_headless::timeline_groups::groups(self.session.document(),&self.session.document().composition().id).map_or(0,|rows|rows.len());
+        self.edit_timeline_group(aetherflow_headless::timeline_groups::Edit::Create{id,name:format!("Group {}",count+1),layer_ids:members});
+    }
+    pub(super) fn delete_selected_timeline_group(&mut self)->bool{
+        let Some((session,comp,id))=self.ux.selected_timeline_group.clone()else{return false};
+        if session!=self.session.session_id()||comp!=self.session.document().composition().id||!self.selected.is_empty()||(self.ux.hover_panel!="Timeline"&&self.ux.selected_panel!="Timeline"){
+            self.ux.selected_timeline_group=None;return false;
+        }
+        let Ok(groups)=aetherflow_headless::timeline_groups::groups(self.session.document(),&comp)else{return true};
+        if let Some(g)=groups.iter().find(|g|g.id==id){
+            if g.members.is_empty(){
+                self.edit_timeline_group(aetherflow_headless::timeline_groups::Edit::Remove{id});
+                self.ux.selected_timeline_group=None;
+            }else{self.status="Populated group: use Ungroup to remove only the container; layers are preserved.".into();}
+        }else{self.ux.selected_timeline_group=None;}
+        true
+    }
+    fn timeline_group_header(&mut self,ui:&mut egui::Ui,g:&aetherflow_headless::timeline_groups::Group,label_width:f32)->Rect{
+        use aetherflow_headless::timeline_groups::Edit;
+        let key=(self.session.session_id(),g.id.clone());
+        let comp=self.session.document().composition().id.clone();
+        let selected=self.ux.selected_timeline_group.as_ref().is_some_and(|(session,c,id)|*session==key.0&&c==&comp&&id==&g.id);
+        let closed=self.ux.timeline_groups_closed.contains(&key);
+        let response=ui.horizontal(|ui|{
+            let disclosure=ui.add_sized([18.,timeline_columns::ROW_HEIGHT],egui::Button::new(if closed{"▸"}else{"▾"}).frame(false));
+            disclosure.widget_info(||egui::WidgetInfo::labeled(egui::WidgetType::Button,true,if closed{"Expand timeline group"}else{"Collapse timeline group"}));
+            if disclosure.clicked(){if closed{self.ux.timeline_groups_closed.remove(&key);}else{self.ux.timeline_groups_closed.insert(key.clone());}}
+            let name=ui.add_sized([(label_width-22.).max(40.),timeline_columns::ROW_HEIGHT],egui::Button::new(format!("{}  ({})",g.name,g.members.len())).selected(selected).truncate());
+            name.widget_info(||egui::WidgetInfo::labeled(egui::WidgetType::Button,true,format!("Timeline group: {}",g.name)));
+            #[cfg(test)] ui.data_mut(|d|{d.insert_temp(egui::Id::new(("timeline-group-header",g.id.as_str())),name.rect);d.insert_temp(egui::Id::new(("timeline-group-disclosure",g.id.as_str())),disclosure.rect);});
+            if name.clicked(){self.deselect_layers();if self.selected.is_empty(){self.ux.selected_timeline_group=Some((key.0,comp.clone(),g.id.clone()));self.ux.hover_panel="Timeline".into();self.ux.project_focus=false;}}
+            name.context_menu(|ui|{
+                let draft_key=ui.id().with(("timeline-group-name",&g.id));
+                let mut draft=ui.ctx().data(|d|d.get_temp::<String>(draft_key)).unwrap_or_else(||g.name.clone());
+                ui.text_edit_singleline(&mut draft);
+                ui.ctx().data_mut(|d|d.insert_temp(draft_key,draft.clone()));
+                if ui.button("Rename group").clicked(){self.edit_timeline_group(Edit::Rename{id:g.id.clone(),name:draft});ui.close();}
+                if !g.members.is_empty()&&ui.button("Select contained layers").clicked(){
+                    if let Some(front)=g.members.last(){self.select_layer(front);self.ux.selected=g.members.iter().cloned().collect();}
+                    ui.close();
+                }
+                if ui.button(if g.members.is_empty(){"Remove empty group"}else{"Ungroup (keep all layers)"}).clicked(){
+                    self.edit_timeline_group(Edit::Remove{id:g.id.clone()});self.ux.selected_timeline_group=None;ui.close();
+                }
+            });
+            let available=ui.available_width().max(1.);
+            let (rect,_)=ui.allocate_exact_size(egui::vec2(available,timeline_columns::ROW_HEIGHT),egui::Sense::hover());
+            ui.painter().rect_filled(rect,0.,Color32::from_rgb(33,38,48));
+            // No clip, time range, visibility/solo, transform or render control.
+        }).response;
+        response.rect
+    }
     fn layer_context_menu(&mut self, response: &egui::Response, id: &str) {
         if response.secondary_clicked() {
             self.focus_layer_context(id);
@@ -6730,6 +7030,7 @@ impl Studio {
                 self.open_layer_source(id);
                 ui.close();
             }
+            self.layer_node_connections_menu(ui,&doc,id);
             if doc.composition().layers.iter().find(|l|l.id==id).is_some_and(|l|aetherflow_headless::curve3d::convertible_2d_layer(&doc,l)){
                 if ui.button("Convert to 3D Curve").on_hover_text("Create an independent 3D guide at the playhead; keep the original 2D Shape.").clicked(){
                     self.new_spatial_item(aetherflow_headless::curve3d::convert_2d_layer(&doc,id,self.time()));ui.close();
@@ -6777,6 +7078,13 @@ impl Studio {
                 self.selected = id.into();
                 self.shots.open = true;
                 ui.close();
+            }
+            if ui.button("Group selected layers (organization only)").clicked(){
+                self.create_timeline_group(self.selected_ids().into_iter().collect());ui.close();
+            }
+            if ui.button("New empty timeline group").clicked(){self.create_timeline_group(vec![]);ui.close();}
+            if aetherflow_headless::timeline_groups::groups(&doc,&doc.composition().id).is_ok_and(|rows|rows.iter().any(|g|g.members.iter().any(|member|member==id))){
+                if ui.button("Remove selected layers from groups").clicked(){self.edit_timeline_group(aetherflow_headless::timeline_groups::Edit::Move{layer_ids:self.selected_ids().into_iter().collect(),group_id:None});ui.close();}
             }
             if ui.button("Pre-compose Selected Layers…").clicked() {
                 self.precompose_selection();
@@ -7083,7 +7391,7 @@ impl Studio {
         if let Some((session, composition, layer_id, effect_identity, property)) =
             self.authoring.effect_reveal.take()
         {
-            if session == self.session.snapshot().session_id && composition == c.id {
+            if session == self.session.session_id() && composition == c.id {
                 if let Some(layer) = c.layers.iter().find(|layer| layer.id == layer_id) {
                     if let Some(index) = effect_reveal_index_by_identity(
                         &layer.effects,
@@ -7149,6 +7457,10 @@ impl Studio {
         let mut bars: Vec<(String, Rect, Rect, i64, i64)> = vec![];
         let mut key_hits = Vec::new();
         let mut layer_cards = Vec::new();
+        let timeline_groups=aetherflow_headless::timeline_groups::groups(doc,&c.id).unwrap_or_default();
+        let group_view_key=(self.session.session_id(),c.id.clone());
+        let mut grouped_view=!timeline_groups.is_empty()&&!self.ux.timeline_groups_flat.contains(&group_view_key)&&!self.authoring.graph;
+        let mut group_targets:Vec<(Option<String>,Rect)>=vec![];
         timeline_columns::begin_rows(ctx);
         if self.dialog_open() {
             self.layer_drag = None;
@@ -7163,6 +7475,13 @@ impl Studio {
             // after the caller's UI snapshot. Do not draw stale controls.
             if self.composition_tab_suspended() || self.session.document().composition().id!=c.id {return;}
             self.timeline_header_divider(ui);
+            if !timeline_groups.is_empty()&&!self.authoring.graph {
+                ui.horizontal(|ui|{
+                    if ui.selectable_label(grouped_view,"Grouped organization").clicked(){self.ux.timeline_groups_flat.remove(&group_view_key);grouped_view=true;}
+                    if ui.selectable_label(!grouped_view,"Flat render stack").clicked(){self.ux.timeline_groups_flat.insert(group_view_key.clone());self.ux.selected_timeline_group=None;grouped_view=false;}
+                    if ui.small_button("+ Group").clicked(){self.create_timeline_group(vec![]);}
+                });
+            }else if c.layers.is_empty()&&ui.small_button("+ Group").clicked(){self.create_timeline_group(vec![]);}
             let split=self.timeline_divider(ui);
             let split=self.timeline_outline_scroll(ui,split);
             ui.ctx().data_mut(|d|d.insert_temp(timeline_layout::OutlineSplit::scope_id(),split));
@@ -7182,7 +7501,80 @@ impl Studio {
                         if drag.position.y > ui.clip_rect().bottom()-24. { ui.scroll_with_delta(egui::vec2(0.,-5.)); ctx.request_repaint(); }
                     }
                 }
-                for (index,id) in c.layer_order.iter().rev().enumerate(){let l=c.layers.iter().find(|l|&l.id==id).unwrap();let view=aetherflow_headless::modifiers::edit_layer(l);let l=&view;ui.push_id(id,|ui|{
+                // A collapsed timeline row has a fixed header only. Large
+                // idle outlines must not instantiate thousands of clipped
+                // controls (and accessibility nodes) for rows outside the
+                // scroll viewport. Measure the real first header advance in
+                // this layout and preserve all authored row positions/order.
+                // Complex expanded/reveal or active drag gestures retain the
+                // original full widget path, including cross-row hit zones.
+                let mut virtualize=c.layer_order.len()>128 && !self.authoring.graph
+                    // Expanded and explicitly revealed rows still render in
+                    // full; only other collapsed rows use the fixed spacer.
+                    && self.layer_drag.is_none() && self.clip_drag.is_none()
+                    && self.layer_marquee.is_none() && self.visibility_paint.is_none()
+                    && !self.dialog_open();
+                #[cfg(test)] {virtualize &= !ctx.data(|d|d.get_temp::<bool>(egui::Id::new("dense-timeline-disable-virtualization")).unwrap_or(false));}
+                let layers:std::collections::HashMap<_,_>=c.layers.iter().map(|l|(l.id.as_str(),l)).collect();
+                let keep_selected=self.selected_ids();
+                let mut row_metrics:Option<(f32,f32,f32)>=None;
+                let mut _skipped=0usize;
+                if grouped_view {
+                    for g in &timeline_groups{
+                        if g.members.iter().any(|id|revealed_layer.as_ref()==Some(id)||self.authoring.source_expression_reveal.as_deref()==Some(id.as_str())){
+                            self.ux.timeline_groups_closed.remove(&(group_view_key.0,g.id.clone()));
+                        }
+                    }
+                }
+                let closed=self.ux.timeline_groups_closed.iter().filter(|(session,_)|*session==group_view_key.0).map(|(_,id)|id.clone()).collect();
+                // Ordinary flat projects retain the original borrowed
+                // layer-order iteration rather than building cloned row IDs.
+                use aetherflow_headless::timeline_groups::{Group,Row};
+                enum OutlineRow<'a>{Group(&'a Group),Layer(usize,&'a String,Option<&'a String>)}
+                let display=grouped_view.then(||aetherflow_headless::timeline_groups::display(c,&timeline_groups,true,&closed));
+                let display_len=display.as_ref().map_or(c.layer_order.len(),Vec::len);
+                let rows:Box<dyn Iterator<Item=OutlineRow<'_>>> = match display.as_ref(){
+                    Some(rows)=>Box::new(rows.iter().map(|row|match row{
+                        Row::Group(g)=>OutlineRow::Group(g),Row::Layer{index,id,group}=>OutlineRow::Layer(*index,id,group.as_ref()),
+                    })),
+                    None=>Box::new(c.layer_order.iter().rev().enumerate().map(|(i,id)|OutlineRow::Layer(i,id,None))),
+                };
+                for (display_index,row) in rows.enumerate(){
+                    let (index,id,member_group)=match row{
+                        OutlineRow::Group(g)=>{
+                            let rect=self.timeline_group_header(ui,g,label_width);
+                            layer_cards.push(rect);group_targets.push((Some(g.id.clone()),rect.intersect(ui.clip_rect())));
+                            continue;
+                        }
+                        OutlineRow::Layer(index,id,group)=>(index,id,group),
+                    };
+                    let l=layers[id.as_str()];
+                    let row_top=ui.cursor().top();
+                    let collapsed_before=!self.expanded_layers.contains(id);
+                    // Always lay out the first and last authored row: the
+                    // trailing real card preserves the exact ScrollArea end
+                    // extent (spacers include cursor spacing, not min_rect).
+                    if virtualize && display_index>0 && display_index+1<display_len
+                        && collapsed_before && !keep_selected.contains(id)
+                        && revealed_layer.as_ref()!=Some(id)
+                        && self.authoring.source_expression_reveal.as_deref()!=Some(id.as_str()){
+                        if let Some((advance,header_offset,header_height))=row_metrics{
+                            let clip=ui.clip_rect().expand(advance*2.);
+                            let card=Rect::from_min_size(egui::pos2(ui.cursor().left(),row_top+header_offset),egui::vec2(ui.available_width(),header_height));
+                            if card.bottom()<clip.top()||card.top()>clip.bottom(){
+                                // Keep the full authored header sequence for
+                                // drag/reorder gap calculation; an offscreen
+                                // spacer has absolutely no hit target.
+                                zones.push((id.clone(),card,Rect::NOTHING));
+                                zones.push((id.clone(),card,Rect::NOTHING));
+                                layer_cards.push(card);
+                                ui.add_space(advance);
+                                _skipped+=1;
+                                continue;
+                            }
+                        }
+                    }
+                    let view=aetherflow_headless::modifiers::edit_layer(l);let l=&view;ui.push_id(id,|ui|{
                     let color=layer_color(doc,id);
                     let selected=self.selected_ids().contains(id);
                     let card=egui::Frame::new().fill(if selected {Color32::from_rgb(44,56,73)}
@@ -7222,13 +7614,15 @@ impl Studio {
                         let icon=if l.guide_layer{icons::Icon::Guides}else{timeline_columns::source_icon(doc,l)};
                         let (icon_rect,icon_response) = ui.allocate_exact_size(egui::vec2(18.,timeline_columns::ROW_HEIGHT),egui::Sense::click_and_drag());
                         drag_rect = icon_rect.intersect(ui.clip_rect());
-                        icon_response.on_hover_text("Drag to reorder layer").on_hover_cursor(egui::CursorIcon::Grab);
+                        icon_response.on_hover_text(if grouped_view{"Drag into a group or the ungroup target; use Flat render stack to reorder"}else{"Drag to reorder layer"}).on_hover_cursor(egui::CursorIcon::Grab);
                         icons::paint(ui,icon_rect,icon,if l.guide_layer{Color32::from_rgb(91,209,225)}else{icons::project_item_color(icon)});
                         #[cfg(test)] ui.data_mut(|data|data.insert_temp(egui::Id::new(("timeline-layer-source-icon",id.clone())),(icon,icon_rect)));
 
-                        let name=ui.add_sized([ui.available_width().max(20.),timeline_columns::ROW_HEIGHT],egui::Button::new("").left_text(&l.name).truncate().frame(false).sense(egui::Sense::click_and_drag()));
+                        let layer_label=if member_group.is_some(){format!("↳ {}",l.name)}else{l.name.clone()};
+                        let name=ui.add_sized([ui.available_width().max(20.),timeline_columns::ROW_HEIGHT],egui::Button::new("").left_text(&layer_label).truncate().frame(false).sense(egui::Sense::click_and_drag()));
                         // The name and dedicated grip both start a layer drag; controls do not.
                         let name_hit=name.rect.intersect(ui.clip_rect());
+                        #[cfg(test)] ui.data_mut(|d|d.insert_temp(egui::Id::new(("timeline-group-layer-hit",id.as_str())),name_hit));
                         zones.push((id.clone(),name_hit,name_hit));
                         self.layer_context_menu(&name,id);
                         if name.double_clicked() {
@@ -7241,7 +7635,7 @@ impl Studio {
                         } else if name.clicked() {
                             self.authoring.inline_effect_focus=false;self.authoring.selected_keys.clear();self.select_with_modifiers(id,ctx.input(|i|i.modifiers));
                         }
-                        name.on_hover_text("Select or drag to reorder").on_hover_cursor(egui::CursorIcon::Grab);
+                        name.on_hover_text(if grouped_view{"Select or drag to a timeline group"}else{"Select or drag to reorder"}).on_hover_cursor(egui::CursorIcon::Grab);
                         });
                         self.timeline_toggle_cells(ui,l,columns.switches);
                         if self.ux.show_modes{self.timeline_mode_cells(ui,l,columns);}
@@ -7334,7 +7728,7 @@ impl Studio {
                         });
                         if properties.is_empty() { continue; }
                         egui::CollapsingHeader::new(&group)
-                            .id_salt((self.session.snapshot().session_id,id,&group))
+                            .id_salt((self.session.session_id(),id,&group))
                             .default_open(group=="Text"||group=="Time Remap")
                             .open(if group=="Text" && self.authoring.source_expression_reveal.as_deref()==Some(id.as_str()){Some(true)}else if filter.is_empty(){None}else{Some(true)})
                             .show_unindented(ui,|ui| {
@@ -7481,7 +7875,7 @@ impl Studio {
                             let mut mask_property_edit = None;
                             let mut mask_key_toggle = None;
                             let mut mask_path_edit = None;
-                            let mask_session = self.session.snapshot().session_id;
+                            let mask_session = self.session.session_id();
                             let mask_revision = self.session.revision();
                             let mask_count = masks.len();
                             let reveal_masks = !filter.is_empty();
@@ -7694,8 +8088,26 @@ impl Studio {
                     layer_cards.push(r);
                     ui.painter().hline(r.x_range(), r.bottom(), egui::Stroke::new(1.,Color32::from_rgb(48,55,67)));
                     ui.add_space(0.);
-                });}
-                if let Some(drag)=&self.layer_drag {
+                });
+                if virtualize && collapsed_before && !self.expanded_layers.contains(id){
+                    let r=*layer_cards.last().unwrap();
+                    let metrics=(ui.cursor().top()-row_top,r.top()-row_top,r.height());
+                    if metrics.0>0. && metrics.0.is_finite() && metrics.2>0.{
+                        if let Some(first)=row_metrics {
+                            // Every collapsed row uses the same fixed header;
+                            // refuse virtualizing the rest if layout diverges.
+                            if (first.0-metrics.0).abs()>0.01||(first.1-metrics.1).abs()>0.01||(first.2-metrics.2).abs()>0.01{virtualize=false;}
+                        }else{row_metrics=Some(metrics);}
+                    }else{virtualize=false;}
+                }
+                }
+                #[cfg(test)] ctx.data_mut(|d|d.insert_temp(egui::Id::new("dense-timeline-skipped"),_skipped));
+                if grouped_view {
+                    let r=ui.add_sized([ui.available_width(),timeline_columns::ROW_HEIGHT],egui::Label::new("Drop here to remove layers from groups").sense(egui::Sense::hover())).rect;
+                    #[cfg(test)] ui.data_mut(|d|d.insert_temp(egui::Id::new("timeline-group-detach-target"),r));
+                    layer_cards.push(r);group_targets.push((None,r.intersect(ui.clip_rect())));
+                }
+                if let Some(drag)=self.layer_drag.as_ref().filter(|_|!grouped_view) {
                     if drag.position.distance(drag.origin)>4. {
                         let headers:Vec<_>=zones.chunks_exact(2).map(|z|z[0].1).collect();
                         if let Some(last)=headers.last(){let y=headers.iter().find(|r|drag.position.y<r.center().y).map_or(last.bottom()+4.,|r|r.top()-4.);ui.painter().line_segment([egui::pos2(ui.clip_rect().left(),y),egui::pos2(ui.clip_rect().right(),y)],egui::Stroke::new(2.,Color32::from_rgb(112,140,160)));}
@@ -7703,6 +8115,7 @@ impl Studio {
                 }
             });
             self.time_view.vertical_offset=layer_scroll.state.offset.y;
+            #[cfg(test)] ctx.data_mut(|d|{d.insert_temp(egui::Id::new("dense-timeline-scroll-id"),layer_scroll.id);d.insert_temp(egui::Id::new("dense-timeline-layout-witness"),(layer_scroll.content_size.y,layer_scroll.state.offset.y,zones.chunks_exact(2).map(|z|(z[0].0.clone(),z[0].1,z[0].2!=Rect::NOTHING)).collect::<Vec<_>>()))});
             ui.ctx().data_mut(|d|d.remove::<timeline_layout::OutlineSplit>(timeline_layout::OutlineSplit::scope_id()));
         });
         let visibility_rows=timeline_columns::end_rows(ctx);
@@ -7766,13 +8179,13 @@ impl Studio {
             graph.set_clip_rect(rect.intersect(ui.clip_rect()));
             self.graph_editor(&mut graph, doc);
         }
-        let selection_snapshot = self.session.snapshot();
+        let selection_identity=(self.session.session_id(),self.session.revision());
         if self.dialog_open()
             || self.authoring.graph
             || ctx.input(|i| i.key_pressed(egui::Key::Escape) || !i.focused)
             || self.layer_marquee.as_ref().is_some_and(|m| {
-                m.session != selection_snapshot.session_id
-                    || m.revision != selection_snapshot.revision
+                m.session != selection_identity.0
+                    || m.revision != selection_identity.1
             })
         {
             self.layer_marquee = None;
@@ -7806,7 +8219,7 @@ impl Studio {
                         } else {
                             Default::default()
                         },
-                        session: self.session.snapshot().session_id,
+                        session: self.session.session_id(),
                         revision: self.session.revision(),
                     });
                     layer_marquee_busy = true;
@@ -7871,7 +8284,7 @@ impl Studio {
         } else {
             false
         };
-        let snap = self.session.snapshot();
+        let identity=(self.session.session_id(),self.session.revision());
         let timeline = Rect::from_min_max(ruler.min, egui::pos2(ruler.right(), drag_clip.bottom()));
         self.timeline_drop =
             Rect::from_min_max(egui::pos2(drag_clip.left(), timeline_top), timeline.max);
@@ -7925,7 +8338,7 @@ impl Studio {
                             first: *first,
                             last: *last,
                             mode,
-                            session: self.session.snapshot().session_id,
+                            session: self.session.session_id(),
                             revision: self.session.revision(),
                             composition: c.id.clone(),
                         });
@@ -7961,7 +8374,7 @@ impl Studio {
                         if !ctx.input(|i| i.pointer.button_double_clicked(egui::PointerButton::Primary)) {
                             self.reveal_composition_for_timeline_input();
                         }
-                        if d.session == self.session.snapshot().session_id
+                        if d.session == self.session.session_id()
                             && d.revision == self.session.revision()
                             && d.composition == c.id
                             && (pos.x - d.origin).abs() > 3.
@@ -8023,8 +8436,8 @@ impl Studio {
                             id: id.clone(),
                             origin: pos,
                             position: pos,
-                            revision: snap.revision,
-                            session: snap.session_id,
+                            revision: identity.1,
+                            session: identity.0,
                             composition: c.id.clone(),
                         });
                         self.playing = false;
@@ -8044,8 +8457,8 @@ impl Studio {
                     if let Some(d) = self.layer_drag.take() {
                         if pos.distance(d.origin) > 4.
                             && drag_clip.contains(pos)
-                            && d.session == snap.session_id
-                            && d.revision == snap.revision
+                            && d.session == identity.0
+                            && d.revision == identity.1
                             && d.composition == c.id
                         {
                             let headers: Vec<_> = zones.chunks_exact(2).map(|z| z[0].1).collect();
@@ -8053,7 +8466,12 @@ impl Studio {
                                 .iter()
                                 .position(|r| pos.y < r.center().y)
                                 .unwrap_or(headers.len());
-                            self.drop_selected_layers(doc, &d.id, gap);
+                            if grouped_view {
+                                if let Some((target,_))=group_targets.iter().find(|(_,r)|r.contains(pos)){
+                                    let mut ids=self.selected_ids();if !ids.contains(&d.id){ids.clear();ids.insert(d.id.clone());}
+                                    self.edit_timeline_group(aetherflow_headless::timeline_groups::Edit::Move{layer_ids:ids.into_iter().collect(),group_id:target.clone()});
+                                }else{self.status="Drop on a group header or the remove-from-groups target; use Flat render stack to reorder.".into();}
+                            }else{self.drop_selected_layers(doc, &d.id, gap);}
                         }
                     }
                 }
@@ -8214,9 +8632,9 @@ impl Studio {
         {
             self.select_layer(&camera.id);
             self.expanded_layers.insert(camera.id.clone());
-            if self.authoring.views.enabled {
-                self.start_camera_pilot(&camera.id);
-            }
+            self.authoring.views.editor.enabled=false;
+            self.authoring.views.editor.pilot=None;self.authoring.views.editor.pilot_orbit=false;
+            self.authoring.views.editor.automatic=false;
         }
     }
 }
@@ -9660,6 +10078,7 @@ pub(super) fn effect_parameter_field_at_time_with_lane_scale(
                     "Hybrid Multifractal",
                     "Pitting",
                     "Marble",
+                    "Scratches",
                 ]),
                 (FRACTAL_NOISE_ID, "noise_type") => {
                     Some(&["Block", "Linear", "Soft Linear", "Spline"])
@@ -9711,6 +10130,7 @@ pub(super) fn effect_parameter_field_at_time_with_lane_scale(
                     (effect.kind.as_str(), id),
                     (FAST_BOX_BLUR_ID, "iterations")
                         | (FRACTAL_NOISE_ID, "cycle" | "seed" | "tile_cells")
+                        | (aetherflow_headless::effects::GRID_ID, "columns" | "rows" | "noise_cells" | "noise_octaves" | "seed")
                         | (aetherflow_headless::effects::POSTERIZE_ID, "level")
                         | (aetherflow_headless::effects::FILM_BURN_ID, "seed")
                         | (
@@ -9835,10 +10255,10 @@ pub(super) fn effect_parameter_field_at_time_with_lane_scale(
                                 | "sub_scale"
                                 | "opacity"
                                 | "blend_original"
-                        )) || (effect.kind==aetherflow_headless::effects::FRACTAL_NOISE_ID && (id.starts_with("pit_")||matches!(id,"marble_distortion"|"marble_width"|"marble_softness"|"marble_variation")));
+                        )) || (effect.kind==aetherflow_headless::effects::FRACTAL_NOISE_ID && (id.starts_with("pit_")||id.starts_with("scratch_")&&!matches!(id,"scratch_direction"|"scratch_scatter")||matches!(id,"marble_distortion"|"marble_width"|"marble_softness"|"marble_variation")));
                 if percent {
                     number = number.suffix("%").speed(0.5);
-                } else if effect.kind==aetherflow_headless::effects::FRACTAL_NOISE_ID&&id=="marble_direction" {
+                } else if effect.kind==aetherflow_headless::effects::FRACTAL_NOISE_ID&&matches!(id,"marble_direction"|"scratch_direction"|"scratch_scatter") {
                     number=number.suffix("°").speed(0.5);
                 }
                 if time.is_some() {
@@ -10044,17 +10464,28 @@ fn effect_parameter_section(kind: &str, id: &str) -> Option<&'static str> {
         };
     }
 
-    if kind == aetherflow_headless::effects::FRACTAL_NOISE_ID {
+    if kind == aetherflow_headless::effects::GRID_ID {
+        return match id {
+            "vertical_lines" => Some("Independent grid strokes"),
+            "columns" => Some("Seamless texture periods"),
+            "alpha_randomness" => Some("Seeded variation and edge distortion"),
+            "mask_output" => Some("Material mask output"),
+            "cell_value_output" => Some("Random cell value output"),
+            _ => None,
+        };
+    }
+        if kind == aetherflow_headless::effects::FRACTAL_NOISE_ID {
         return match id {
             "rotation" => Some("Transform"),
             "influence" => Some("Sub Settings"),
             "evolution" => Some("Evolution Options"),
             "opacity" => Some("Output"),
-            "tile_cells" => Some("Seamless material tiling · replaces scale and orientation"),
+            "tile_cells" => Some("Seamless material tiling"),
             "output_low" => Some("Numeric output remap"),
             "evolution_rate" => Some("Automatic evolution"),
             "pit_density" => Some("Pitting · sparse depressions"),
             "marble_frequency" => Some("Marble · mineral veins"),
+            "scratch_density" => Some("Scratches · finite grooves"),
             _ => None,
         };
     }
@@ -11488,14 +11919,17 @@ fn effect_parameters_at_time(
                 ui.weak(match family as u32 {
                     13=>"Pitting: dark irregular depressions on a white Height field. Pit controls replace octave/noise-basis controls.",
                     14=>"Marble: directional multi-octave mineral veins. Seamless Tile Cells > 0 quantizes vein frequency and direction to an integer repeat lattice.",
+                    15=>"Scratches: finite seeded grooves on a white numeric Height field. Tile Cells > 0 repeats the lattice; direction, length and width stay independently adjustable.",
                     _=>"Seamless Tile Cells > 0 replaces scale and rotation with an integer repeat lattice. Offsets remain live.",
                 });
             }
 
-            rows.retain(|p|target_property==Some(p.id.as_str()) || if family==13.0 {
-                !p.id.starts_with("marble_")&&!matches!(p.id.as_str(),"noise_type"|"complexity"|"influence"|"sub_scale"|"sub_rotation"|"sub_offset_x"|"sub_offset_y"|"center_subscale"|"perspective")
-            } else if family==14.0 { !p.id.starts_with("pit_") }
-              else { !p.id.starts_with("pit_")&&!p.id.starts_with("marble_") });
+            rows.retain(|p|target_property==Some(p.id.as_str()) || if family==15.0 {
+                !p.id.starts_with("pit_")&&!p.id.starts_with("marble_")&&!matches!(p.id.as_str(),"noise_type"|"complexity"|"influence"|"sub_scale"|"sub_rotation"|"sub_offset_x"|"sub_offset_y"|"center_subscale"|"perspective"|"evolution"|"evolution_rate"|"cycle"|"cycle_enabled")
+            } else if family==13.0 {
+                !p.id.starts_with("marble_")&&!p.id.starts_with("scratch_")&&!matches!(p.id.as_str(),"noise_type"|"complexity"|"influence"|"sub_scale"|"sub_rotation"|"sub_offset_x"|"sub_offset_y"|"center_subscale"|"perspective")
+            } else if family==14.0 { !p.id.starts_with("pit_")&&!p.id.starts_with("scratch_") }
+              else { !p.id.starts_with("pit_")&&!p.id.starts_with("marble_")&&!p.id.starts_with("scratch_") });
         }
         let vignette=effect.kind==effects::VIGNETTE_ID;
         let section_for=|id:&str| match id {
@@ -14002,6 +14436,44 @@ mod drag_regressions {
         s
     }
     #[test]
+    fn actual_native_rigging_properties_pointer_add_driver_look_at_and_undo(){
+        let mut s=setup();let ctx=egui::Context::default();ctx.all_styles_mut(|style|style.animation_time=0.);
+        let mut d=editor::blank();d.composition_mut().layers.clear();d.composition_mut().layer_order.clear();s.session=aetherflow_headless::session::Session::new(d).unwrap();
+        s.dispatch("new_null_3d",&ctx);let source=s.selected.clone();assert_eq!(s.layer().unwrap().kind,"null");
+        s.dispatch("new_cube",&ctx);let owner=s.selected.clone();let before=s.session.snapshot();let original=s.layer().unwrap();
+        let draw=|s:&mut Studio,events|{let _=ctx.run_ui(egui::RawInput{screen_rect:Some(Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1000.,1200.))),events,..Default::default()},|ui|s.object_controls(ui));};
+        let button=|pos,pressed|egui::Event::PointerButton{pos,button:egui::PointerButton::Primary,pressed,modifiers:egui::Modifiers::NONE};
+        let click=|s:&mut Studio,id:&str|{draw(s,vec![]);draw(s,vec![]);let rect=ctx.data(|d|d.get_temp::<Rect>(egui::Id::new(id))).expect(id);let p=rect.center();draw(s,vec![egui::Event::PointerMoved(p),button(p,true)]);draw(s,vec![button(p,false)]);};
+        click(&mut s,"rigging-header");click(&mut s,"rigging-add-driven");click(&mut s,"rigging-add-look-at");
+        assert_eq!(s.session.revision(),before.revision,"draft does not change project");
+        click(&mut s,"rigging-apply");let rows=aetherflow_headless::rigging::constraints(s.session.document(),&owner);assert_eq!(rows.len(),2,"{}",s.status);assert!(rows.iter().all(|r|r.source()==source));assert_eq!(s.layer().unwrap().object_transform,original.object_transform);
+        assert_eq!(s.session.revision(),before.revision+1);s.history(false);assert_eq!(s.session.document(),&before.document);
+    }
+    #[test]
+    fn actual_new_3d_null_menu_and_anchor_numeric_drag_one_undo(){
+        let mut s=setup();let ctx=egui::Context::default();let initial=s.session.snapshot().document;
+        s.dispatch("new_null_3d",&ctx);let n=s.layer().unwrap();assert!(n.scene_3d&&n.kind=="null"&&n.object_transform.is_some());assert_eq!(aetherflow_headless::lighting::light(s.session.document()),aetherflow_headless::lighting::light(&initial));s.history(false);assert_eq!(s.session.document(),&initial);
+        s.dispatch("new_cube",&ctx);let id=s.selected.clone();let before=s.session.snapshot();let history=s.session.history().current;
+        let draw=|s:&mut Studio,events|{let _=ctx.run_ui(egui::RawInput{screen_rect:Some(Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(720.,1200.))),events,..Default::default()},|ui|s.object_controls(ui));};
+        draw(&mut s,vec![]);draw(&mut s,vec![]);let rect=ctx.data(|d|d.get_temp::<Rect>(egui::Id::new(("native-3d-anchor-field","X ")))).unwrap();let at=rect.center();
+        let event=|p:egui::Pos2,pressed|egui::Event::PointerButton{pos:p,button:egui::PointerButton::Primary,pressed,modifiers:egui::Modifiers::NONE};
+        s.history_user_phase=true;s.history_gesture=Some(77123);draw(&mut s,vec![egui::Event::PointerMoved(at),event(at,true)]);let end=at+egui::vec2(25.,0.);draw(&mut s,vec![egui::Event::PointerMoved(end)]);draw(&mut s,vec![event(end,false)]);s.history_user_phase=false;s.history_gesture=None;
+        let old=before.document.composition().layers.iter().find(|l|l.id==id).unwrap();let new=s.layer().unwrap();assert_ne!(old.object_transform.as_ref().unwrap().anchor,new.object_transform.as_ref().unwrap().anchor);assert_eq!(s.session.history().current,history+1);let (a,_,_)=aetherflow_headless::scene3d::selection_geometry(&before.document,old,s.time()).unwrap();let (b,_,_)=aetherflow_headless::scene3d::selection_geometry(s.session.document(),&new,s.time()).unwrap();for(x,y)in a.iter().zip(&b){assert!(x.iter().zip(y).all(|(v,w)|(v-w).abs()<1e-8));}s.history(false);assert_eq!(s.session.document(),&before.document);
+    }
+    #[test]
+    fn actual_cube_uv_properties_pointer_flip_u_and_undo(){
+        let mut s=setup();let ctx=egui::Context::default();ctx.all_styles_mut(|style|style.animation_time=0.);
+        s.dispatch("new_cube",&ctx);let owner=s.selected.clone();let before=s.session.snapshot();
+        let draw=|s:&mut Studio,events|{let _=ctx.run_ui(egui::RawInput{screen_rect:Some(Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(900.,1200.))),events,..Default::default()},|ui|s.object_controls(ui));};
+        let button=|pos,pressed|egui::Event::PointerButton{pos,button:egui::PointerButton::Primary,pressed,modifiers:egui::Modifiers::NONE};
+        let click=|s:&mut Studio,id:&str|{draw(s,vec![]);draw(s,vec![]);let rect=ctx.data(|d|d.get_temp::<Rect>(egui::Id::new(id))).expect(id);let p=rect.center();draw(s,vec![egui::Event::PointerMoved(p),button(p,true)]);draw(s,vec![button(p,false)]);};
+        click(&mut s,"uv-face-header");click(&mut s,"uv-face-flip-u");
+        assert_eq!(s.session.revision(),before.revision,"UV draft is not a committed edit");
+        click(&mut s,"uv-face-apply");let rows=aetherflow_headless::uv_placement::placements(s.session.document(),&owner);
+        assert_eq!(rows.len(),1,"{}",s.status);assert_eq!(rows[0].face,aetherflow_headless::quad_model::Face::Front);assert_eq!(rows[0].scale,[-1.,1.]);
+        assert_eq!(s.session.revision(),before.revision+1);s.history(false);assert_eq!(s.session.document(),&before.document);
+    }
+    #[test]
     fn managed_glb_file_import_worker_and_project_insertion_are_undoable() {
         let root=std::env::temp_dir().join(format!("afs-glb-ui-{}",uuid::Uuid::new_v4().simple()));
         std::fs::create_dir(&root).unwrap();
@@ -14356,6 +14828,28 @@ mod drag_regressions {
         assert!(!studio.smart_viewer_is_node());
     }
 
+    #[test]
+    fn project_organize_icon_next_to_new_folder_click_is_atomic_and_idempotent(){
+        let mut studio=setup();let mut d=editor::blank();editor::materialize_sources(&mut d).unwrap();
+        let solid=d.assets[0].clone();let mut extra=solid.clone();extra.id="preserved-solid".into();d.assets.push(extra);
+        let mut folders=project_folders(&d).unwrap();
+        folders.folders.push(ProjectFolder{id:"folder-art".into(),name:"Artist Picks".into(),parent:None});
+        folders.memberships.insert("preserved-solid".into(),"folder-art".into());store_project_folders(&mut d,&folders).unwrap();
+        studio.session=aetherflow_headless::session::Session::new(d.clone()).unwrap();studio.selected=d.composition().layers[0].id.clone();studio.sync_fields();
+        let ctx=egui::Context::default();ctx.all_styles_mut(|style|style.animation_time=0.);
+        let draw=|studio:&mut Studio,events|{let _=ctx.run_ui(egui::RawInput{screen_rect:Some(Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(420.,700.))),events,..Default::default()},|ui|studio.project_contents(ui,&studio.session.snapshot().document));};
+        draw(&mut studio,vec![]);draw(&mut studio,vec![]);
+        let (new,organize)=ctx.data(|data|data.get_temp::<(Rect,Rect)>(egui::Id::new("project-organize-buttons"))).unwrap();
+        assert!(new.right()<=organize.left());assert_eq!(new.center().y,organize.center().y);
+        let click=|studio:&mut Studio|{let p=organize.center();draw(studio,vec![egui::Event::PointerMoved(p),egui::Event::PointerButton{pos:p,button:egui::PointerButton::Primary,pressed:true,modifiers:Default::default()}]);draw(studio,vec![egui::Event::PointerButton{pos:p,button:egui::PointerButton::Primary,pressed:false,modifiers:Default::default()}]);};
+        let before=studio.session.revision();click(&mut studio);
+        assert_eq!(studio.session.revision(),before+1,"{}",studio.status);
+        let actual=project_folders(studio.session.document()).unwrap();
+        let name=|id:&str|actual.folders.iter().find(|f|&f.id==actual.memberships.get(id).unwrap()).unwrap().name.as_str();
+        assert_eq!(name(&solid.id),"Solids");assert_eq!(name(&d.composition().id),"Compositions");assert_eq!(name("preserved-solid"),"Artist Picks");
+        assert_eq!(studio.session.document().assets,d.assets);assert_eq!(studio.session.document().compositions,d.compositions);
+        click(&mut studio);assert_eq!(studio.session.revision(),before+1);studio.history(false);assert_eq!(studio.session.document(),&d);
+    }
     #[test]
     fn new_folder_action_creates_and_selects_inline_name_for_typing() {
         let mut studio = setup();
@@ -15052,6 +15546,39 @@ mod drag_regressions {
             pressed,
             modifiers: Default::default(),
         }
+    }
+    #[test]
+    fn timeline_node_connections_submenu_pointer_opens_exact_workflow_node_without_edit(){
+        use aetherflow_headless::workflows as wf;
+        let mut s=setup();let mut d=editor::blank();editor::materialize_sources(&mut d).unwrap();
+        let id=d.composition().layers[0].id.clone();let cid=d.composition().id.clone();
+        d.composition_mut().layers[0].name="Connection Target".into();
+        let mut w=wf::new_workflow("wf-menu-connection","QA Workflow");
+        let mut n=wf::new_node(&w,"object_layer");wf::bind(&d,&mut n,&cid).unwrap();wf::bind_object_layer(&d,&mut n,Some(&id)).unwrap();
+        let node=n.id.clone();w.nodes.push(n);
+        let mut alternate=w.clone();alternate.id="wf-menu-other-connection".into();let workflow=alternate.id.clone();
+        // Identical workflow and node captions must still navigate to the
+        // second exact workflow ID selected by this real submenu click.
+        wf::store(&mut d,&wf::Book{version:1,workflows:vec![w,alternate]}).unwrap();
+        s.session=Session::new(d).unwrap();s.select_layer(&id);s.expanded_layers.clear();s.sync_fields();
+        let before=s.session.snapshot();let ctx=egui::Context::default();ctx.all_styles_mut(|style|style.animation_time=0.);
+        timeline_frame(&mut s,&ctx,vec![]);
+        let labels=timeline_frame(&mut s,&ctx,vec![]).0;
+        let row=labels.iter().rev().find(|(v,_)|v=="Connection Target").unwrap().1;
+        for pressed in [true,false]{timeline_frame(&mut s,&ctx,vec![egui::Event::PointerMoved(row),egui::Event::PointerButton{pos:row,button:egui::PointerButton::Secondary,pressed,modifiers:Default::default()}]);}
+        timeline_frame(&mut s,&ctx,vec![]);
+        let menu=ctx.data(|d|d.get_temp::<Rect>(egui::Id::new(("layer-node-connections-menu",id.clone())))).unwrap().center();
+        timeline_frame(&mut s,&ctx,vec![egui::Event::PointerMoved(menu)]);
+        timeline_frame(&mut s,&ctx,vec![]);
+        let key=egui::Id::new(("layer-node-connection",workflow.clone(),node.clone()));
+        if ctx.data(|d|d.get_temp::<Rect>(key)).is_none(){
+            for pressed in [true,false]{timeline_frame(&mut s,&ctx,vec![egui::Event::PointerMoved(menu),button(menu,pressed)]);}
+            timeline_frame(&mut s,&ctx,vec![]);
+        }
+        let p=ctx.data(|d|d.get_temp::<Rect>(key)).expect("exact workflow node menu row").center();
+        for pressed in [true,false]{timeline_frame(&mut s,&ctx,vec![egui::Event::PointerMoved(p),button(p,pressed)]);}
+        assert_eq!(s.authoring.nodes.workflows.active,workflow);assert_eq!(s.authoring.nodes.workflows.selected.as_deref(),Some(node.as_str()));
+        assert!(s.authoring.nodes.open);assert_eq!(s.session.revision(),before.revision);assert_eq!(s.session.document(),&before.document);assert!(!s.session.can_undo());
     }
     #[test]
     fn actual_guide_layer_context_pointer_toggle_icon_and_history(){

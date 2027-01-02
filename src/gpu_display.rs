@@ -312,6 +312,124 @@ impl GpuDisplayTexture {
     }
 }
 
+// Wireframe is a second native UI draw, not a beauty/material shader mode.
+// An opaque geometric depth winner writes premultiplied cyan edge coverage
+// or transparent interior. No light, texture, reflection or scene color
+// input exists in this shader. Screen barycentric distance is linear.
+const WIRE_OVERLAY_WGSL:&str=r#"
+struct VertexOut{
+    @builtin(position) pos:vec4<f32>,
+    @location(0) @interpolate(linear) distance:vec3<f32>,
+};
+@vertex fn vs_wire(@location(0) pos:vec3<f32>,@location(1) distance:vec3<f32>)->VertexOut{
+    var o:VertexOut;o.pos=vec4<f32>(pos,1.0);o.distance=distance;return o;
+}
+@fragment fn fs_wire(v:VertexOut)->@location(0) vec4<f32>{
+    let distance=min(v.distance.x,min(v.distance.y,v.distance.z));
+    let coverage=(1.0-smoothstep(0.15,1.25,distance))*0.82;
+    return vec4<f32>(vec3<f32>(0.25,0.83,0.94)*coverage,coverage);
+}
+"#;
+type WirePipelineCache=Mutex<Option<(Weak<GpuContext>,wgpu::RenderPipeline)>>;
+static WIRE_PIPELINE:OnceLock<WirePipelineCache>=OnceLock::new();
+fn wire_vertices(faces:&[crate::scene3d::WireTriangle],authored:[u32;2],extent:[u32;2],cancelled:&dyn Fn()->bool)->Result<Vec<u8>>{
+    let mut bytes=Vec::with_capacity(faces.len().saturating_mul(72));
+    let [w,h]=extent.map(|v|v as f32);let sx=w/authored[0] as f32;let sy=h/authored[1] as f32;
+    for (index,face) in faces.iter().enumerate(){
+        if index%256==0&&cancelled(){return Err(error("RENDER_SUPERSEDED","wireframe","Geometry overlay cancelled"));}
+        let p=face.points.map(|p|[p[0]*sx,p[1]*sy,p[2]]);
+        let cross=(p[1][0]-p[0][0])*(p[2][1]-p[0][1])-(p[1][1]-p[0][1])*(p[2][0]-p[0][0]);
+        if !cross.is_finite()||cross.abs()<1e-8{continue;}
+        let altitude:[f32;3]=std::array::from_fn(|i|{
+            let a=p[(i+1)%3];let b=p[(i+2)%3];
+            cross.abs()/((a[0]-b[0]).hypot(a[1]-b[1])).max(1e-6)
+        });
+        if altitude.iter().any(|v|!v.is_finite())||p.iter().flatten().any(|v|!v.is_finite()){
+            return Err(error("INVALID_TRANSFORM","wireframe","Nonfinite projected triangle"));
+        }
+        for i in 0..3{
+            // Near plane clipping already used the exact native original-edge
+            // mask. Non-wire occluders write transparent color plus depth.
+            let position=[p[i][0]*2./w-1.,1.-p[i][1]*2./h,p[i][2].clamp(0.,1.)];
+            let distance:[f32;3]=std::array::from_fn(|j|if face.mask&(1<<j)==0{4096.}else if i==j{altitude[j]}else{0.});
+            for q in position.into_iter().chain(distance){bytes.extend_from_slice(&q.to_le_bytes());}
+        }
+    }
+    Ok(bytes)
+}
+/// Explicit viewport-only geometry-depth inspection. No beauty frame is
+/// produced or modified. The result is a transparent native UI texture,
+/// independent of proof/tone/material alpha/fog and all final/export routes.
+pub fn prepare_wireframe_overlay_cancelable(doc:&crate::document::Document,time:crate::document::Time,
+    extent:[u32;2],cancelled:&dyn Fn()->bool)->Result<GpuDisplayTexture>{
+    let [width,height]=extent;
+    if width==0||height==0||width>4096||height>4096||u64::from(width)*u64::from(height)>4_194_304{
+        return Err(error("LIMIT_EXCEEDED","wireframe","Independent overlay display exceeds four million pixels"));
+    }
+    let faces=crate::scene3d::capture_wireframe_geometry(doc,time,cancelled)?;
+    let bytes=wire_vertices(&faces,[doc.composition().width,doc.composition().height],extent,cancelled)?;
+    drop(faces);
+    if cancelled(){return Err(error("RENDER_SUPERSEDED","wireframe","Geometry overlay cancelled"));}
+    let context=gpu_context::shared().map_err(|e|error("GPU_UNAVAILABLE","wireframe",&e))?;
+    let device=&context.device;
+    if bytes.len() as u64>device.limits().max_buffer_size||width>device.limits().max_texture_dimension_2d||height>device.limits().max_texture_dimension_2d{
+        return Err(error("GPU_RESOURCE_BUDGET","wireframe","Independent overlay exceeds native GPU resource limits"));
+    }
+    let mut reservation=context.reserve_transient(bytes.len().max(24) as u64+u64::from(width)*u64::from(height)*8,"viewport wireframe geometry/depth")?;
+    let pipeline={
+        let mut cache=WIRE_PIPELINE.get_or_init(||Mutex::new(None)).lock().map_err(|_|error("GPU_DISPLAY_ERROR","wireframe","Pipeline cache unavailable"))?;
+        if cache.as_ref().is_none_or(|(owner,_)|owner.upgrade().is_none_or(|c|!Arc::ptr_eq(&c,&context))){
+            let _guard=context.pipeline_lock.lock().map_err(|_|error("GPU_DISPLAY_ERROR","wireframe","Pipeline lock unavailable"))?;
+            let scope=device.push_error_scope(wgpu::ErrorFilter::Validation);
+            let shader=device.create_shader_module(wgpu::ShaderModuleDescriptor{label:Some("Independent geometry-depth wireframe"),source:wgpu::ShaderSource::Wgsl(WIRE_OVERLAY_WGSL.into())});
+            let attributes=wgpu::vertex_attr_array![0=>Float32x3,1=>Float32x3];
+            let pipeline=device.create_render_pipeline(&wgpu::RenderPipelineDescriptor{
+                label:Some("Viewport-only geometric wireframe"),layout:None,
+                vertex:wgpu::VertexState{module:&shader,entry_point:Some("vs_wire"),compilation_options:Default::default(),
+                    buffers:&[Some(wgpu::VertexBufferLayout{array_stride:24,step_mode:wgpu::VertexStepMode::Vertex,attributes:&attributes})]},
+                primitive:wgpu::PrimitiveState::default(),
+                depth_stencil:Some(wgpu::DepthStencilState{format:wgpu::TextureFormat::Depth32Float,depth_write_enabled:Some(true),
+                    depth_compare:Some(wgpu::CompareFunction::Greater),stencil:Default::default(),bias:Default::default()}),
+                multisample:Default::default(),fragment:Some(wgpu::FragmentState{module:&shader,entry_point:Some("fs_wire"),
+                    compilation_options:Default::default(),targets:&[Some(wgpu::ColorTargetState{format:wgpu::TextureFormat::Rgba8Unorm,blend:None,write_mask:wgpu::ColorWrites::ALL})]}),
+                multiview_mask:None,cache:None,
+            });
+            if let Some(e)=pollster::block_on(scope.pop()){return Err(error("GPU_DISPLAY_ERROR","wireframe",&e.to_string()));}
+            *cache=Some((Arc::downgrade(&context),pipeline));
+        }
+        cache.as_ref().unwrap().1.clone()
+    };
+    let size=wgpu::Extent3d{width,height,depth_or_array_layers:1};
+    let texture=Arc::new(device.create_texture(&wgpu::TextureDescriptor{label:Some("Transparent wireframe UI overlay"),
+        size,mip_level_count:1,sample_count:1,dimension:wgpu::TextureDimension::D2,format:wgpu::TextureFormat::Rgba8Unorm,
+        usage:wgpu::TextureUsages::TEXTURE_BINDING|wgpu::TextureUsages::RENDER_ATTACHMENT|wgpu::TextureUsages::COPY_SRC,view_formats:&[]}));
+    let logical_texture=Arc::new(context.track_logical_texture(&texture)?);
+    let view=Arc::new(texture.create_view(&Default::default()));
+    let depth=device.create_texture(&wgpu::TextureDescriptor{label:Some("Independent wireframe geometric depth"),
+        size,mip_level_count:1,sample_count:1,dimension:wgpu::TextureDimension::D2,format:wgpu::TextureFormat::Depth32Float,
+        usage:wgpu::TextureUsages::RENDER_ATTACHMENT,view_formats:&[]});
+    let depth_view=depth.create_view(&Default::default());
+    let zero=[0u8;24];
+    let vertices=device.create_buffer_init(&wgpu::util::BufferInitDescriptor{label:Some("Actual projected native wire vertices"),
+        contents:if bytes.is_empty(){&zero}else{&bytes},usage:wgpu::BufferUsages::VERTEX});
+    let mut encoder=device.create_command_encoder(&wgpu::CommandEncoderDescriptor{label:Some("Independent translucent edge pass")});
+    {
+        let mut pass=encoder.begin_render_pass(&wgpu::RenderPassDescriptor{label:Some("Wireframe geometry depth only"),
+            color_attachments:&[Some(wgpu::RenderPassColorAttachment{view:&view,depth_slice:None,resolve_target:None,
+                ops:wgpu::Operations{load:wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),store:wgpu::StoreOp::Store}})],
+            depth_stencil_attachment:Some(wgpu::RenderPassDepthStencilAttachment{view:&depth_view,
+                depth_ops:Some(wgpu::Operations{load:wgpu::LoadOp::Clear(0.),store:wgpu::StoreOp::Discard}),stencil_ops:None}),
+            timestamp_writes:None,occlusion_query_set:None,multiview_mask:None});
+        pass.set_pipeline(&pipeline);pass.set_vertex_buffer(0,vertices.slice(..));pass.draw(0..(bytes.len()/24) as u32,0..1);
+    }
+    if cancelled(){return Err(error("RENDER_SUPERSEDED","wireframe","Geometry overlay cancelled"));}
+    let fence=context.submit_scene_fence(encoder.finish());reservation.track_submission(&fence.submission);
+    context.wait_scene_fence(&fence,std::time::Duration::from_secs(10)).map_err(|e|error("GPU_DISPLAY_ERROR","wireframe",&e))?;
+    context.ensure_healthy().map_err(|e|error("GPU_DEVICE_ERROR","wireframe",&e))?;
+    if cancelled(){return Err(error("RENDER_SUPERSEDED","wireframe","Geometry overlay cancelled"));}
+    Ok(GpuDisplayTexture{texture,view,_logical_texture:logical_texture,width,height})
+}
+
 /// Convert decoded, gamma-encoded RGB8/RGBA8 UI pixels to egui's exact
 /// premultiplied byte representation on the GPU. No color transfer or
 /// filtering is performed; this path is for static UI assets only.
@@ -1540,6 +1658,35 @@ mod tests {
             [0, 1]
         ));
     }
+    #[test]
+    #[ignore="native GPU; actual independent wireframe depth/beauty parity/performance, no live project"]
+    fn actual_native_independent_wireframe_overlay_moves_and_leaves_layout_beauty_exact(){
+        use crate::{editor,primitives,render,scene_render_settings,session::{Session,Command},document::Time};
+        use std::time::Instant;
+        let mut empty=editor::blank();empty.composition_mut().width=320;empty.composition_mut().height=180;
+        let (doc,id)=primitives::add(&empty,"cube").unwrap();
+        let t=Time::new(0,1).unwrap();let context=crate::gpu_context::shared().unwrap();
+        for layout in [false,true]{
+            let mut work=doc.clone();if layout{scene_render_settings::request_layout_viewport(&mut work);}
+            let start=Instant::now();let beauty=render::at_time_gpu_preview_cancelable(&work,t,1,&||false).unwrap();
+            let beauty_ms=start.elapsed().as_secs_f64()*1000.;let pixels=beauty.readback_image().unwrap().pixels;
+            let start=Instant::now();let overlay=super::prepare_wireframe_overlay_cancelable(&work,t,[320,180],&||false).unwrap();
+            let overlay_ms=start.elapsed().as_secs_f64()*1000.;let edges=read_display_rgba8(&context,&overlay);
+            assert!(edges.chunks_exact(4).any(|p|p[3]>0));assert!(edges.chunks_exact(4).any(|p|p[3]==0));
+            assert_eq!(beauty.readback_image().unwrap().pixels,pixels,"overlay must not mutate the existing beauty");
+            assert_eq!(render::at_time_gpu_preview_cancelable(&work,t,1,&||false).unwrap().readback_image().unwrap().pixels,pixels);
+            let mut session=Session::new(work.clone()).unwrap();let mut moved=work.clone();
+            moved.composition_mut().layers.iter_mut().find(|l|l.id==id).unwrap().object_transform.as_mut().unwrap().position[0]+=30.;
+            session.apply(session.revision(),&[Command::ReplaceDocument{document:moved}]).unwrap();
+            let new=super::prepare_wireframe_overlay_cancelable(session.document(),t,[320,180],&||false).unwrap();
+            assert_ne!(read_display_rgba8(&context,&new),edges,"actual moved geometry must change overlay");
+            session.undo(session.revision()).unwrap();
+            let undo=super::prepare_wireframe_overlay_cancelable(session.document(),t,[320,180],&||false).unwrap();
+            assert_eq!(read_display_rgba8(&context,&undo),edges,"undo exactly restores native overlay");
+            eprintln!("wireframe layout={layout} beauty_ms={beauty_ms:.2} overlay_ms={overlay_ms:.2}");
+        }
+    }
+
     fn read_display_rgba8(
         context: &crate::gpu_context::GpuContext,
         display: &super::GpuDisplayTexture,

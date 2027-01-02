@@ -418,7 +418,7 @@ pub fn validate(doc: &Document) -> Result<()> {
     Ok(())
 }
 pub fn world(doc: &Document, l: &Layer, time: Time) -> Result<mat::Matrix> {
-    let obj = evaluate::object_transform(l, time)?.ok_or_else(|| fail("3D transform required"))?;
+    let obj = crate::rigging::evaluated_transform(doc,l,time)?.ok_or_else(|| fail("3D transform required"))?;
     Ok(mat::multiply(
         mat::correction(doc, l, time)?,
         mat::local(&obj),

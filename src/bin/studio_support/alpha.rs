@@ -523,7 +523,7 @@ fn item_gpu_preview_at_orbit(
         document.active_composition = Some(composition.id);
         let time =
             evaluate::frame_time(document.composition(), frame).map_err(|e| e.to_string())?;
-        render::at_time_gpu_cancelable(&document, time, cancelled).map_err(|e| e.to_string())?
+        render::at_time_gpu_auxiliary_preview_cancelable(&document, time, cancelled).map_err(|e| e.to_string())?
     } else {
         let asset = asset.ok_or_else(|| "Project item is no longer available".to_owned())?;
         let time = item_sample(frame, rate).map_err(|e| e.to_string())?;
@@ -549,7 +549,7 @@ fn item_gpu_preview_at_orbit(
             layer.transform.scale = [scale, scale];
             layer.color_linear = asset.color_linear;
             let time = evaluate::frame_time(source.composition(), 0).map_err(|e| e.to_string())?;
-            render::at_time_gpu_cancelable(&source, time, cancelled).map_err(|e| e.to_string())?
+            render::at_time_gpu_auxiliary_preview_cancelable(&source, time, cancelled).map_err(|e| e.to_string())?
         } else if asset.path_geometry.is_some()
             || asset.primitive.is_some()
             || matches!(asset.kind.as_str(), "text" | "mesh")
@@ -559,7 +559,7 @@ fn item_gpu_preview_at_orbit(
             source.active_composition = Some(composition_id);
             let time =
                 evaluate::frame_time(source.composition(), frame).map_err(|e| e.to_string())?;
-            render::at_time_gpu_cancelable(&source, time, cancelled).map_err(|e| e.to_string())?
+            render::at_time_gpu_auxiliary_preview_cancelable(&source, time, cancelled).map_err(|e| e.to_string())?
         } else if asset.kind == "solid" {
             let alpha = asset.color_linear[3] as f32;
             let time = time.validated().map_err(|e| e.to_string())?;
@@ -3542,16 +3542,16 @@ impl Studio {
             let chrome=super::transport::viewer_chrome(ui);
             let mut tools=super::transport::chrome_cell(ui,"item-mesh-tools",chrome.left,false);
             super::transport::inline_viewer_tools(&mut tools,|ui|{
-                view_navigation::backdrop_button(ui,&mut self.viewer_checker,display_background);
                 if icons::viewer_tool_button(ui,icons::Icon::Fit,false,"Reset orbit and zoom").clicked(){self.alpha.item_orbit.reset_camera();}
                 ui.selectable_value(&mut self.alpha.item_orbit.shaded,true,"Shaded");
                 ui.selectable_value(&mut self.alpha.item_orbit.shaded,false,"Layout").on_hover_text("Neutral geometric layout shading; certified closed relief retained");
-                ui.checkbox(&mut self.alpha.item_orbit.wireframe,"Wireframe").on_hover_text("Actual visible native topology · viewport only");
+                if icons::button(ui,icons::Icon::WireSphere,self.alpha.item_orbit.wireframe,"Actual visible native topology · viewport inspection").clicked(){self.alpha.item_orbit.wireframe=!self.alpha.item_orbit.wireframe;}
                 item_channel_tools(ui,&mut self.alpha.item_channel);
                 if self.alpha.item_orbit.shaded{
                     self.alpha.item_orbit.light_control(ui);
                 }
                 ui.small("Drag to orbit · Scroll to dolly");
+                view_navigation::backdrop_button(ui,&mut self.viewer_checker,display_background);
             });
             ui.shrink_clip_rect(chrome.content);
             if self.alpha.item_orbit.interact(ui,chrome.content){ctx.request_repaint();}
@@ -3693,6 +3693,7 @@ impl Studio {
                 repaint.request_repaint();
             });
         }
+        let render_viewport=ui.available_rect_before_wrap().intersect(ui.clip_rect());
         if self
             .alpha
             .item_key
@@ -3717,9 +3718,10 @@ impl Studio {
                 self.paint_rulers(ui, outer, viewport, image.min, scale);
                 super::transport::viewer_thirds(ui, viewport, image, self.pen.thirds, self.ux.prefs.guide_appearance.thirds_stroke());}
             }
-        } else {
-            ui.spinner();
         }
+        super::transport::viewer_render_activity(ui.painter(),render_viewport,
+            self.alpha.item_pending.is_some() && self.alpha.item_cancel.as_ref().is_some_and(|c|
+                !c.load(std::sync::atomic::Ordering::Acquire)));
     }
 }
 impl Studio {

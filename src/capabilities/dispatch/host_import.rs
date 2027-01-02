@@ -20,7 +20,7 @@ impl Drop for Enrollment{
 fn exact_image_bytes(path:&Path)->Result<Vec<u8>>{
     let before=fs::symlink_metadata(path).map_err(io_error)?;
     if !before.is_file()||before.len()==0||before.len()>MAX_FILE||path.canonicalize().ok().as_deref()!=Some(path){
-        return Err(denied("Canonical regular PNG/JPEG files only; up to 16 MiB each"));
+        return Err(denied("Canonical regular PNG/JPEG/EXR files only; up to 16 MiB each"));
     }
     #[cfg(unix)] let file={
         use std::os::unix::fs::OpenOptionsExt;
@@ -48,12 +48,21 @@ pub(super) fn validate_image_bytes(extension:&str,bytes:&[u8])->Result<()> {
     if bytes.is_empty()||bytes.len() as u64>MAX_FILE{return Err(denied("Image exceeds bounded input size"));}
     let format=match extension.to_ascii_lowercase().as_str(){
         "png"=>image::ImageFormat::Png,"jpg"|"jpeg"=>image::ImageFormat::Jpeg,
-        _=>return Err(denied("Only PNG/JPEG still images are supported by authorized import"))
+        "exr"=>image::ImageFormat::OpenExr,
+        _=>return Err(denied("Only PNG/JPEG/EXR still images are supported by authorized import"))
     };
     let guessed=image::guess_format(&bytes).map_err(io_error)?;
     if guessed!=format{return Err(denied("Image data and extension must agree"));}
     let (w,h)=image::ImageReader::with_format(Cursor::new(&bytes),format).into_dimensions().map_err(io_error)?;
     if w==0||h==0||w>4096||h>4096{return Err(denied("Authorized images must be at most 4096×4096"));}
+    if format==image::ImageFormat::OpenExr{
+        // Admit only full-size native HDRI decode (the current environment CPU path thumbnails larger images).
+        if w>1920||h>1080{return Err(denied("Scene-linear EXR import bounded to 1920×1080"));}
+        let mut reader=image::ImageReader::with_format(Cursor::new(bytes),format);
+        let mut limits=image::Limits::default();limits.max_image_width=Some(1920);limits.max_image_height=Some(1080);limits.max_alloc=Some(128*1024*1024);reader.limits(limits);
+        let decoded=reader.decode().map_err(io_error)?;
+        if !matches!(decoded.color(),image::ColorType::Rgb32F|image::ColorType::Rgba32F)||decoded.to_rgba32f().pixels().any(|p|p.0.iter().any(|v|!v.is_finite())){return Err(denied("EXR must decode as finite scene-linear RGB/RGBA float pixels"));}
+    }
     Ok(())
 }
 pub(super) struct PublishedSnapshot {pub id:String,pub name:String,pub bytes:Vec<u8>}

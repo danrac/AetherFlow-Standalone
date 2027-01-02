@@ -11,10 +11,11 @@ use std::{
     time::{Duration, Instant},
 };
 /// Disposable, independently selected assistant inspection. No request can
-/// alter saved Preview/Final settings or count this sample as commit evidence.
+/// alter saved Preview/Final settings or count this sample as ordinary commit evidence.
+/// Exact Full ROI may produce a separate explicitly selected receipt.
 #[derive(Clone,Copy,Debug,PartialEq,Eq,Serialize,Deserialize)]
 #[serde(rename_all="camelCase")]
-pub enum InspectionMode{Full,Layout,Layers,DirectLighting,MaterialLook}
+pub enum InspectionMode{#[serde(alias="final")] Full,Layout,LayoutFog,Layers,DirectLighting,MaterialLook,#[serde(alias="hardwareShader")] FastPreview,FastPreviewFog}
 #[derive(Clone,Debug,Serialize,Deserialize)]
 #[serde(rename_all="camelCase",deny_unknown_fields)]
 pub struct InspectionSpec{pub mode:InspectionMode,#[serde(default)]pub layer_ids:Vec<String>,#[serde(default)]pub region:Option<[u32;4]>}
@@ -59,6 +60,9 @@ pub enum Request {
     RenderViewerAuthored {session:u64,revision:u64,preview:u64,composition:String,frame:i64,divisor:u32},
     RenderViewerAuthoredArtifact {session:u64,revision:u64,preview:u64,composition:String,frame:i64,divisor:u32},
     RenderInspection {session:u64,revision:u64,preview:u64,composition:String,frame:i64,divisor:u32,inspection:InspectionSpec},
+    /// Explicit lossy presentation only. Native authored raster, no exact
+    /// preview/commit receipt. The renderer does not alter saved passes.
+    RenderFastReview {session:u64,revision:u64,preview:u64,composition:String,frame:i64,divisor:u32,quality:u8},
     ContactSheet {
         session: u64,
         revision: u64,
@@ -93,9 +97,12 @@ pub enum Request {
         label: String,
     },
     CommitQuick {session:u64,revision:u64,preview:u64,label:String},
+    CommitScoped {session:u64,revision:u64,preview:u64,label:String,evidence_id:String},
     ImportAuthorized {session:u64,revision:u64,ids:Vec<String>},
     ImportGenerated {session:u64,revision:u64,ids:Vec<String>},
     RegisterGenerated {session:u64,revision:u64,id:String,sha256:String},
+    StartHdri{session:u64,revision:u64,composition:String,prompt:String},
+    HdriJob{session:u64,revision:u64,id:String,cancel:bool},
     Save {
         session: u64,
         revision: u64,
@@ -147,6 +154,7 @@ impl Request {
                 ..
             }
             | Self::RenderArtifact{session,revision,preview,..}| Self::RenderInteractiveArtifact{session,revision,preview,..}|Self::RenderInteractive{session,revision,preview,..}|Self::RenderViewerAuthored{session,revision,preview,..}|Self::RenderViewerAuthoredArtifact{session,revision,preview,..}|Self::RenderInspection{session,revision,preview,..}
+            |Self::RenderFastReview{session,revision,preview,..}
             | Self::Export {
                 session,
                 revision,
@@ -215,6 +223,10 @@ pub fn submit(client: &Client, request: &Request) -> Result<Reply> {
             divisor,
             ..
         } | Request::RenderArtifact{preview,composition,frame,divisor,..}| Request::RenderInteractiveArtifact{preview,composition,frame,divisor,..}|Request::RenderInteractive{preview,composition,frame,divisor,..}|Request::RenderViewerAuthored{preview,composition,frame,divisor,..}|Request::RenderViewerAuthoredArtifact{preview,composition,frame,divisor,..}|Request::RenderInspection{preview,composition,frame,divisor,..} => client.preview(*preview, composition.clone(), *frame, *divisor),
+        Request::RenderFastReview{preview,composition,frame,divisor,quality,..}=>{
+            super::fast_review::validate(*divisor,*quality)?;
+            client.preview(*preview,composition.clone(),*frame,*divisor)
+        }
         Request::ContactSheet {
             preview,
             composition,
@@ -256,8 +268,11 @@ pub fn submit(client: &Client, request: &Request) -> Result<Reply> {
             label,
         } => client.commit_task(*session, *revision, *preview, label.clone()),
         Request::CommitQuick{session,revision,preview,label}=>client.commit_task_quick(*session,*revision,*preview,label.clone()),
+        Request::CommitScoped{session,revision,preview,label,evidence_id}=>client.commit_task_scoped(*session,*revision,*preview,label.clone(),evidence_id.clone()),
         Request::ImportAuthorized{session,revision,ids}=>client.import_authorized(*session,*revision,ids.clone()),
         Request::ImportGenerated{session,revision,ids}=>client.import_generated(*session,*revision,ids.clone()),
+        Request::StartHdri{session,revision,composition,prompt}=>client.start_hdri(*session,*revision,composition.clone(),prompt.clone()),
+        Request::HdriJob{session,revision,id,cancel}=>client.hdri_job(*session,*revision,id.clone(),*cancel),
         Request::RegisterGenerated{session,revision,id,sha256}=>client.register_generated(*session,*revision,id.clone(),sha256.clone()),
         Request::Save { session, revision } => client.save(*session, *revision),
         Request::Undo {
@@ -355,13 +370,46 @@ pub fn encode_response(
         Response::Preview(preview) => {
             if let Request::RenderInspection{session,revision,preview:expected,composition,frame,divisor,inspection}=request{
                 if preview.provenance()!=(*session,*revision,*expected){return Err(error("REVISION_CONFLICT","inspection","Inspection snapshot origin changed"));}
-                let started=Instant::now();let gpu=preview.render_inspection(inspection,cancel)?;let wall=started.elapsed().as_secs_f64()*1000.;
-                let encoding=Instant::now();let bytes=crate::export::gpu_image_bytes_profile_tone(&gpu,crate::export::ImageFormat::Png8,crate::color_finishing::OutputProfile::Legacy,preview.tone_mapping(),None,cancel)?;
-                if bytes.len()>2*1024*1024{return Err(error("LIMIT_EXCEEDED","inspection","Inspection PNG exceeds 2 MiB; select Half/Quarter or a smaller native region"));}
+                let started=Instant::now();let (rendered,fog)=crate::gpu_preview_depth::measure(||preview.render_inspection(inspection,cancel));let (gpu,hardware_work)=rendered?;let wall=started.elapsed().as_secs_f64()*1000.;
+                let encoding=Instant::now();let (bytes,adaptive)=crate::export::bounded_inline_preview_png8(&gpu,preview.tone_mapping(),cancel)?;
+                if bytes.len()>crate::export::INLINE_PREVIEW_PNG_MAX_BYTES{return Err(error("LIMIT_EXCEEDED","inspection","Inspection PNG exceeds 2 MiB; select Half/Quarter or a smaller native region"));}
                 if cancel.load(Ordering::Acquire){return Err(error("CANCELLED","inspection","Inspection cancelled"));}
-                let meaning=match inspection.mode{InspectionMode::Full=>if inspection.region.is_some(){"Native exact authored Preview region with original camera coordinates; not full-scene or commit evidence"}else{"Independent full composition authored Preview sample; not commit evidence"},InspectionMode::Layout=>"Native Layout geometry projection with active composition motion blur disabled; 2D and unsupported layout geometry retain native behavior",InspectionMode::Layers=>"Selected independent existing 2D layers with native transforms, timing and masks; other artwork hidden and active composition motion blur disabled",InspectionMode::DirectLighting=>"Authored direct light and direct shadows, with environment lighting/reflections, diffuse GI, AO, scene reflections/refraction, background transmission and active-composition motion/lens blur disabled",InspectionMode::MaterialLook=>"Authored materials under authored direct/environment lighting; direct shadows, diffuse GI, AO, scene reflections/refraction, background transmission and active-composition motion/lens blur disabled; not an isolated material AOV"};
-                let metadata=json!({"sessionId":session,"revision":revision,"previewId":expected,"compositionId":composition,"frame":frame,"divisor":divisor,"width":gpu.width(),"height":gpu.height(),"time":gpu.time(),"renderWallMs":wall,"encodeWallMs":encoding.elapsed().as_secs_f64()*1000.,"inspection":inspection,"previewQuality":"independent-inspection","commitEvidence":false,"analysis":meaning,"alpha":"Actual native RGBA PNG; not continuous animation evidence"});
+                let meaning=match inspection.mode{InspectionMode::Full=>if inspection.region.is_some(){"Native exact authored Preview region with original camera coordinates; not full-scene or commit evidence"}else{"Independent full composition authored Preview sample; not commit evidence"},InspectionMode::Layout=>"Layout: neutral placement/geometry, no material evidence. Volumes omitted; 2D and unsupported layout geometry retain native behavior",InspectionMode::LayoutFog=>"Layout: neutral placement/geometry, no material evidence. Procedural fog clips at proven opaque depth in one coherent native group; partial-alpha/coverage pixels are left unchanged, otherwise fog omitted when native geometry lacks coherent depth. Simulated volumes omitted",InspectionMode::FastPreview=>"Fast Preview: actual material color/textures, basic authored direct/environment diffuse; physical shadows, GI/AO/reflections/refraction/lens/motion blur omitted. Volumes omitted, 2D/rain retain native paths. Not render evidence",InspectionMode::FastPreviewFog=>"Fast Preview with analytic procedural fog clipped at proven opaque depth; partial-alpha/coverage pixels are left unchanged. Fog is omitted when native geometry lacks coherent depth. Simulated volumes omitted. Actual textures and basic light only; 2D/rain retain native routes. Not render evidence",InspectionMode::Layers=>"Selected independent existing 2D layers with native transforms, timing and masks; other artwork hidden and active composition motion blur disabled",InspectionMode::DirectLighting=>"Authored direct light and direct shadows, with environment lighting/reflections, diffuse GI, AO, scene reflections/refraction, background transmission and active-composition motion/lens blur disabled",InspectionMode::MaterialLook=>"Authored materials under authored direct/environment lighting; direct shadows, diffuse GI, AO, scene reflections/refraction, background transmission and active-composition motion/lens blur disabled; not an isolated material AOV"};
+                let mut metadata=json!({"sessionId":session,"revision":revision,"previewId":expected,"compositionId":composition,"frame":frame,"divisor":divisor,"width":gpu.width(),"height":gpu.height(),"time":gpu.time(),"renderWallMs":wall,"encodeWallMs":encoding.elapsed().as_secs_f64()*1000.,"pngBytes":bytes.len(),"losslessAdaptivePng":adaptive,"inspection":inspection,"previewQuality":"independent-inspection","commitEvidence":false,"analysis":meaning,"alpha":"Actual native RGBA PNG; not continuous animation evidence"});
+                metadata["sourceExtent"]=json!(preview.inspection_source_extent());
+                if let Some(work)=hardware_work{
+                    metadata["previewQuality"]=json!("fast-preview-shader");
+                    metadata["rasterWork"]=json!(work);
+                    metadata["rasterIntent"]=json!(if *divisor==1{"full-raster-fast-shader"}else{"reduced-native-groups-with-reported-full-raster-fallback"});
+                    metadata["approximateFog"]=json!(inspection.mode==InspectionMode::FastPreviewFog);
+                    metadata["sceneDepthClip"]=json!(fog.clipped>0);metadata["fogReview"]=json!(fog);metadata["fogDepthStatus"]=json!(if fog.omitted_no_coherent_depth>0{"Some procedural fog was omitted: no compatible native depth/group for those fields"}else if fog.clipped>0{"Procedural fog clips at proven opaque native depth; partial-alpha/coverage pixels are left unchanged"}else if fog.no_geometry>0{"Analytic fog: no active native geometry in its composition"}else{"No procedural fog rendered"});
+                    metadata["retainedEffects"]=json!("2D/rain and other non-volume effects retain authored compositor; may still be costly");
+                }
+                if matches!(inspection.mode,InspectionMode::Layout|InspectionMode::LayoutFog){
+                    metadata["previewQuality"]=json!("layout-placement");
+                    metadata["approximateFog"]=json!(inspection.mode==InspectionMode::LayoutFog);
+                    metadata["sceneDepthClip"]=json!(fog.clipped>0);metadata["fogReview"]=json!(fog);metadata["fogDepthStatus"]=json!(if fog.omitted_no_coherent_depth>0{"Some procedural fog was omitted: no compatible native depth/group for those fields"}else if fog.clipped>0{"Procedural fog clips at proven opaque native depth; partial-alpha/coverage pixels are left unchanged"}else if fog.no_geometry>0{"Analytic fog: no active native geometry in its composition"}else{"No procedural fog rendered"});
+                    if *divisor==1{metadata["rasterIntent"]=json!("full-raster-layout");metadata["rasterWork"]=json!(crate::render::FastReviewRasterWork::default());}
+                }
+                if let Some(evidence)=preview.record_scoped_evidence(inspection,cancel){
+                    metadata["scopedEvidence"]=json!(evidence);
+                    metadata["analysis"]=json!("Actual native Full-authored Preview region, original composition coordinates; explicit scoped commit may use this receipt after matching diagnostics if the native journal qualifies. Pixels outside the region and other times are not reviewed. Not ordinary full-frame evidence.");
+                }
                 return Ok(Output{value:metadata.clone(),images:vec![Image{data:crate::media::encode_pdf_base64(&bytes),mime_type:"image/png".into(),metadata}],prepared:false});
+            }
+            if let Request::RenderFastReview{session,revision,preview:expected,composition,frame,divisor,quality}=request {
+                super::fast_review::validate(*divisor,*quality)?;
+                if preview.provenance()!=(*session,*revision,*expected){return Err(error("REVISION_CONFLICT","fastReview","Preview snapshot origin changed"));}
+                // Even a successful JPEG review never advances ordinary
+                // render evidence. Its explicitly reduced native groups are
+                // approximate look development, not Full/Viewer truth.
+                let started=Instant::now();let (gpu,work)=preview.render_fast_review(cancel)?;
+                let render_ms=started.elapsed().as_secs_f64()*1000.;
+                let encoding=Instant::now();
+                let bytes=super::fast_review::encode(&gpu,preview.tone_mapping(),*quality,cancel)?;
+                if cancel.load(Ordering::Acquire){return Err(error("CANCELLED","fastReview","Preview cancelled"));}
+                let metadata=json!({"sessionId":session,"revision":revision,"previewId":expected,"compositionId":composition,"frame":frame,"divisor":divisor,"width":gpu.width(),"height":gpu.height(),"time":gpu.time(),"renderWallMs":render_ms,"encodeWallMs":encoding.elapsed().as_secs_f64()*1000.,"imageBytes":bytes.len(),"jpegQuality":quality,"mimeType":"image/jpeg","lossy":true,"previewQuality":"fast-review-jpeg","commitEvidence":false,"alpha":"Opaque 8-bit presentation only; JPEG has no alpha","rasterWork":work,"analysis":"Non-evidence native look development. Reduced native scene groups are reported separately from full-raster fallbacks; JPEG presentation is lossy. Request exact PNG before ordinary commit."});
+                return Ok(Output{value:metadata.clone(),images:vec![Image{data:crate::media::encode_pdf_base64(&bytes),mime_type:"image/jpeg".into(),metadata}],prepared:false});
             }
             if let Request::ContactSheet {
                 session,
@@ -448,15 +496,27 @@ pub fn encode_response(
                     "Rendered snapshot origin changed",
                 ));
             }
-            let witness=if interactive{None}else{preview.begin_exact_delivery(viewer_authored,cancel)};
-            let started = Instant::now();
-            let (gpu,viewer_route)=if viewer_authored{let(g,r)=preview.render_viewer_authored(cancel)?;(g,Some(r))}else if interactive{(preview.render_interactive(cancel)?,None)}else{(preview.render(cancel)?,None)};
-            let render_wall_ms = started.elapsed().as_secs_f64() * 1000.;
+            let retrieval_started=Instant::now();
+            let previously_delivered=if interactive{None}else{preview.reuse_exact_delivery(viewer_authored,cancel)};
+            let reused=previously_delivered.is_some();
+            let (witness,gpu,viewer_route,render_wall_ms,exact_retrieval_wall_ms)=if let Some((w,g,r))=previously_delivered{
+                (Some(w),g,viewer_authored.then_some(r),0.,retrieval_started.elapsed().as_secs_f64()*1000.)
+            }else{
+                let w=if interactive{None}else{preview.begin_exact_delivery(viewer_authored,cancel)};
+                let started=Instant::now();
+                let (g,route)=if viewer_authored{let(g,r)=preview.render_viewer_authored(cancel)?;(g,Some(r))}
+                    else if interactive{(preview.render_interactive(cancel)?,None)}else{(preview.render(cancel)?,None)};
+                (w,g,route,started.elapsed().as_secs_f64()*1000.,0.)
+            };
             let encode_started = Instant::now();
-            let bytes = crate::export::gpu_image_bytes_profile_tone(
-                &gpu,crate::export::ImageFormat::Png8,crate::color_finishing::OutputProfile::Legacy,preview.tone_mapping(),None,cancel,
-            )?;
-            if !artifact && bytes.len() > 2 * 1024 * 1024 {
+            let (bytes,adaptive) = if artifact {
+                (crate::export::gpu_image_bytes_profile_tone(
+                    &gpu,crate::export::ImageFormat::Png8,crate::color_finishing::OutputProfile::Legacy,preview.tone_mapping(),None,cancel,
+                )?,false)
+            } else {
+                crate::export::bounded_inline_preview_png8(&gpu,preview.tone_mapping(),cancel)?
+            };
+            if !artifact && bytes.len() > crate::export::INLINE_PREVIEW_PNG_MAX_BYTES {
                 return Err(error(
                     "LIMIT_EXCEEDED",
                     "png",
@@ -466,21 +526,34 @@ pub fn encode_response(
             if cancel.load(Ordering::Acquire) {
                 return Err(error("CANCELLED", "render", "Render cancelled"));
             }
-            let mut metadata = json!({"sessionId":session,"revision":revision,"previewId":expected,"compositionId":composition,"frame":frame,"divisor":divisor,"width":gpu.width(),"height":gpu.height(),"time":gpu.time(),"renderWallMs":render_wall_ms,"encodeWallMs":encode_started.elapsed().as_secs_f64()*1000.,"alpha":"RGBA PNG; actual native GPU frame","analysis":"A sampled frame, not continuous temporal analysis"});
+            // A repeated delivery is not a new render and cannot extend the
+            // original short raw-frame TTL. Refuse if dependencies changed
+            // during PNG encoding, rather than delivering stale pixels.
+            let recheck_reused=||->Result<()>{
+                if reused&&!preview.reuse_exact_delivery(viewer_authored,cancel)
+                    .is_some_and(|(current,_,_)|witness.as_ref().is_some_and(|before|before.same_capture(&current))){
+                    return Err(error("REVISION_CONFLICT","preview","Exact retained frame changed during retrieval; request a new actual preview"));
+                }
+                Ok(())
+            };
+            let mut metadata = json!({"sessionId":session,"revision":revision,"previewId":expected,"compositionId":composition,"frame":frame,"divisor":divisor,"width":gpu.width(),"height":gpu.height(),"time":gpu.time(), "renderWallMs":render_wall_ms,"exactRetrievalWallMs":exact_retrieval_wall_ms,"exactNativeFrameReused":reused,"encodeWallMs":encode_started.elapsed().as_secs_f64()*1000.,"pngBytes":bytes.len(),"losslessAdaptivePng":adaptive,"alpha":"RGBA PNG; actual native GPU frame","analysis":"A sampled frame, not continuous temporal analysis"});
             if let Some(route)=viewer_route{metadata["previewQuality"]=json!("viewer-authored");metadata["viewerRoute"]=json!(route);metadata["commitEvidence"]=json!(true);metadata["guideOverlay"]=json!("editor-only; excluded from raw evidence");metadata["analysis"]=json!("Actual current parked Viewer selected extent with authored Preview passes; not an ordinary full-raster or interactive proxy frame");}
             if interactive{metadata["previewQuality"]=json!("interactive-native-reduced");metadata["commitEvidence"]=json!(false);metadata["analysis"]=json!("Reduced-raster look-development preview; request exact authored preview before commit");}
             if artifact {
                 metadata["artifact"]=super::preview_artifact::encode(&bytes,cancel)?;
-                let retained=preview.record_exact_delivery(witness,&gpu,cancel);
+                recheck_reused()?;
+                let retained=reused||preview.record_exact_delivery(witness,&gpu,cancel);
                 if viewer_authored{metadata["rawFrameRetainedForOwnerViewer"]=json!(retained);}
                 return Ok(Output::value(metadata));
             }
-            let retained=preview.record_exact_delivery(witness,&gpu,cancel);
+            let data=crate::media::encode_pdf_base64(&bytes);
+            recheck_reused()?;
+            let retained=reused||preview.record_exact_delivery(witness,&gpu,cancel);
             if viewer_authored{metadata["rawFrameRetainedForOwnerViewer"]=json!(retained);}
             Ok(Output {
                 value: metadata.clone(),
                 images: vec![Image {
-                    data: crate::media::encode_pdf_base64(&bytes),
+                    data,
                     mime_type: "image/png".into(),
                     metadata,
                 }],

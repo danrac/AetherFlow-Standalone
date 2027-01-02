@@ -113,7 +113,7 @@ fn render_workflow_preview_gpu(
 ) -> Result<Arc<aetherflow_headless::gpu_display::GpuDisplayTexture>, String> {
     let time = evaluate::frame_time(document.composition(), frame_index)
         .map_err(|error| error.to_string())?;
-    let frame = render::at_time_gpu_cancelable(document, time, cancelled)
+    let frame = render::at_time_gpu_auxiliary_preview_cancelable(document, time, cancelled)
         .map_err(|error| error.to_string())?;
     let divisor = frame.width().max(frame.height()).div_ceil(512).max(1);
     aetherflow_headless::gpu_display::prepare_canvas_sized(
@@ -299,6 +299,7 @@ fn workflow_library_entries() -> Vec<(String,String,&'static str)> {
                         ("surface_deform".into(),"Surface Deformation".into(),"Modeling"),
                         ("fractal_deform".into(),"Fractal Deform".into(),"Modeling"),
                         ("texture_displace".into(),"Texture Displace".into(),"Modeling"),
+                        ("uv_placement".into(),"UV Placement".into(),"Modeling"),
                         ("fracture_chip".into(),"Fracture / Chip".into(),"Modeling"),
                         ("directional_facet".into(),"Directional Facet / Ledge".into(),"Modeling"),
                         ("fracture_shoulder".into(),"Fracture Shoulder".into(),"Modeling"),
@@ -314,6 +315,7 @@ fn workflow_library_entries() -> Vec<(String,String,&'static str)> {
                         ("light_area".into(),"Area Light".into(),"Lights"),
                         ("light_ambient".into(),"Ambient Light".into(),"Lights"),
                         ("volume_field".into(),"Density 3D Field".into(),"Volumetrics"),
+                        ("volume_to_mesh".into(),"Volume to Mesh".into(),"Volumetrics"),
                         ("volume_render".into(),"Render Volume".into(),"Volumetrics"),
                         ("light_collection".into(),"Light Collection".into(),"Lights"),
                         ("light_collection_transform".into(),"Light Collection Transform".into(),"Lights"),
@@ -383,6 +385,7 @@ fn workflow_modeling_subgroup(kind:&str)->&'static str{
         "primitive_source"|"curve_guide"|"curve_profile_2d"|"profile_collection"|"water_surface"=>"Objects & Profiles",
         "boolean_geometry"|"inset_face"|"extrude_face"|"edge_bevel"|"sweep_profile"|"revolve_profile"|"fill_profile"|"profile_extrude"|"bevel_profile"|"rounded_bevel_profile"|"rounded_edge_cap_bevel_profile"|"rounded_cap_bevel_profile"|"remesh"=>"Operations",
         "twist_geometry"|"bend_geometry"|"surface_deform"|"fractal_deform"|"texture_displace"=>"Deformations",
+        "uv_placement"=>"Texture Coordinates",
         "fracture_chip"|"directional_facet"|"fracture_shoulder"|"fissure_groove"=>"Surface Details",
         "select_faces"|"select_profile_regions"=>"Selections",
         _=>"",
@@ -534,6 +537,133 @@ fn attached_graphs_in(doc:&aetherflow_headless::document::Document,c:&aetherflow
     out
 }
 
+/// Exact, direct layer-to-node provenance. Never infer an instance link
+/// from a matching layer name, shared footage ID, or downstream graph reach.
+#[derive(Clone,Debug,PartialEq,Eq,PartialOrd,Ord)]
+enum LayerNodeRoute{Workflow(String,String),Composition(String,String),MoGraph(String,String)}
+#[derive(Clone,Debug)]
+struct LayerNodeConnection{route:LayerNodeRoute,label:String,reasons:Vec<&'static str>}
+fn layer_node_connections(doc:&Document,composition:&str,id:&str)->Result<Vec<LayerNodeConnection>,String>{
+    use aetherflow_headless::{node_graph as ng,mograph,modeling_nodes,live_geometry_output,render_3d_image,volume_graph};
+    let c=doc.compositions.iter().find(|c|c.id==composition).ok_or("Composition no longer available")?;
+    let layer=c.layers.iter().find(|l|l.id==id).ok_or("Layer no longer available")?;
+    let book=wf::read(doc)?;
+    let bridges=wf::timeline_bridges(doc)?;
+    let mut matches=std::collections::BTreeMap::<LayerNodeRoute,Vec<&'static str>>::new();
+    let mut add=|route:LayerNodeRoute,reason:&'static str|{
+        let reasons=matches.entry(route).or_default();
+        if !reasons.contains(&reason){reasons.push(reason);}
+    };
+    for w in &book.workflows{
+        for n in &w.nodes{
+            let mut record=|reason|add(LayerNodeRoute::Workflow(w.id.clone(),n.id.clone()),reason);
+            // An Object Layer socket is scoped to its authored composition.
+            if n.item.as_deref()==Some(composition)&&n.object_layer.as_deref()==Some(id){record("Object Layer binding");}
+            if n.kind=="geometry_output"{
+                if modeling_nodes::object_geometry_inspection_owner(doc,&w.id,&n.id).or_else(||aetherflow_headless::geometry_material::direct_inspection_owner(doc,&w.id,&n.id)).is_some_and(|(comp,owner)|comp==composition&&owner==id){record("Native geometry layer output");}
+                if live_geometry_output::owner(doc,&w.id,&n.id).is_some_and(|o|o.composition==composition&&o.layer==id){record("Live 3D Output");}
+            }
+            if matches!(n.kind.as_str(),"image_output"|"render_output")&&render_3d_image::live_owner(doc,&w.id,&n.id).is_some_and(|o|o.composition==composition&&(o.layer==id||o.source==id)){record("Live Render 3D Image binding");}
+        }
+    }
+    if let Some(o)=volume_graph::owner_for_layer(doc,composition,id){
+        add(LayerNodeRoute::Workflow(o.workflow,o.output),"Live volume output");
+    }
+    // The existing shader binding resolver returns the actual graph/node IDs
+    // for each material assignment, including distinct text faces.
+    for link in super::shader_panel::layer_graph_links(doc,&book,layer){
+        for node in link.node_ids(){add(LayerNodeRoute::Workflow(link.workflow.clone(),node.clone()),"Assigned shader");}
+        if link.modeling {
+            // Exact graph-owned source output, or the legacy one-output
+            // modeling graph. Never arbitrarily pick one of multiple sinks.
+            if let Some(owner)=layer.source.as_deref().and_then(|asset|live_geometry_output::asset_owner(doc,asset)){
+                if owner.workflow==link.workflow{add(LayerNodeRoute::Workflow(owner.workflow,owner.output),"Assigned native geometry source");}
+            }else if let Some(w)=book.workflows.iter().find(|w|w.id==link.workflow){
+                let nodes=w.nodes.iter().filter(|n|n.kind=="geometry_output").collect::<Vec<_>>();
+                if nodes.len()==1{add(LayerNodeRoute::Workflow(w.id.clone(),nodes[0].id.clone()),"Assigned native geometry source");}
+            }
+        }
+    }
+    for b in &bridges.bridges{
+        let Some(w)=book.workflows.iter().find(|w|w.id==b.workflow_id)else{continue};
+        let Some(target)=w.nodes.iter().find(|n|n.id==b.target_node&&n.item.as_deref()==Some(b.target_composition.as_str()))else{continue};
+        // Bind the exact bridge to its still-present typed input socket.
+        if !target.timeline_inputs.get(b.input).and_then(Option::as_ref).is_some_and(|l|l.connection_id==b.connection_id&&l.node==b.source_node&&l.port==b.source_port){continue;}
+        let member=b.native_lights.iter().find(|m|m.layer==id).map(|m|m.node.as_str())
+            .or_else(||b.native_spatial_members.iter().find(|m|m.layer==id).map(|m|m.node.as_str()));
+        if b.target_composition==composition&&(b.layer_id==id||member.is_some()){
+            add(LayerNodeRoute::Workflow(w.id.clone(),b.source_node.clone()),"Timeline cable source");
+            add(LayerNodeRoute::Workflow(w.id.clone(),b.target_node.clone()),"Timeline cable destination");
+            if let Some(node)=member{add(LayerNodeRoute::Workflow(w.id.clone(),node.into()),"Native published member");}
+        }
+        if b.generated_composition==composition{
+            for (node,child) in &b.child_layers{if child==id{add(LayerNodeRoute::Workflow(w.id.clone(),node.clone()),"Generated child-layer identity");}}
+        }
+        if b.instance_composition.as_deref()==Some(composition)&&b.instance_layer.as_deref()==Some(id){
+            add(LayerNodeRoute::Workflow(w.id.clone(),b.source_node.clone()),"Graph output instance");
+        }
+    }
+    let graph=ng::get_for_composition(doc,composition);
+    if let Some(graph)=graph.as_ref(){
+        for n in &graph.nodes{
+            if matches!(n.kind.as_str(),"source"|"layer_input")&&n.layer.as_deref()==Some(id){
+                add(LayerNodeRoute::Composition(composition.into(),n.id.clone()),"Composition layer input");
+            }
+            if n.kind=="composition_stack"&&c.layer_order.iter().any(|l|l==id){
+                add(LayerNodeRoute::Composition(composition.into(),n.id.clone()),"Native Timeline Stack");
+                for socket in n.layer_inputs.iter().filter(|socket|socket.layer_id==id){
+                    add(LayerNodeRoute::Composition(composition.into(),socket.node_id.clone()),"This layer's stack socket");
+                }
+            }
+        }
+    }
+    // Native MoGraph adapters expose these precise authored source/guide
+    // wires as stable card IDs. Field/instance graphs are never synthesized.
+    for owner in &c.layers{
+        if mograph::source(owner).is_none(){continue;}
+        if owner.id==id{add(LayerNodeRoute::MoGraph(owner.id.clone(),"output".into()),"Native instances output");}
+        if matches!(mograph::source(owner),Some(mograph::Source::Layer(source)|mograph::Source::Mesh(source)) if source==id){
+            add(LayerNodeRoute::MoGraph(owner.id.clone(),"content".into()),"MoGraph content source");
+        }
+        for m in &owner.modifiers{
+            match &m.node{
+                Some(mograph::Node::Path{layer,..}) if layer==id=>add(LayerNodeRoute::MoGraph(owner.id.clone(),format!("curve:{id}")),"MoGraph curve source"),
+                Some(mograph::Node::Surface{layer}) if layer==id=>add(LayerNodeRoute::MoGraph(owner.id.clone(),format!("surface:{id}")),"MoGraph surface source"),
+                _=>{},
+            }
+        }
+    }
+    let mut rows=matches.into_iter().filter_map(|(route,reasons)|{
+        let label=match &route{
+            LayerNodeRoute::Workflow(w,n)=>{
+                let w=book.workflows.iter().find(|v|&v.id==w)?;
+                let n=w.nodes.iter().find(|v|&v.id==n)?;
+                format!("{} / {}{}",w.name,n.name,if n.muted{" (Muted)"}else{""})
+            }
+            LayerNodeRoute::Composition(_,n)=>{
+                let g=graph.as_ref()?;let n=g.nodes.iter().find(|v|&v.id==n)?;
+                format!("{} / {}{}",c.name,n.name,if !g.enabled{" (Graph disabled)"}else{""})
+            }
+            LayerNodeRoute::MoGraph(owner,node)=>{
+                let owner=c.layers.iter().find(|v|&v.id==owner)?;
+                let name=super::mograph_graph::card_name(doc,owner,node)?;
+                format!("{} · MoGraph / {}",owner.name,name)
+            }
+        };
+        Some(LayerNodeConnection{route,label,reasons})
+    }).collect::<Vec<_>>();
+    let mut counts=std::collections::BTreeMap::<String,usize>::new();
+    for r in &rows{*counts.entry(r.label.clone()).or_default()+=1;}
+    for r in &mut rows{
+        if counts[&r.label]>1 {
+            let (a,b)=match &r.route{LayerNodeRoute::Workflow(a,b)|LayerNodeRoute::Composition(a,b)|LayerNodeRoute::MoGraph(a,b)=>(a,b)};
+            r.label.push_str(&format!(" ({a}/{b})"));
+        }
+    }
+    rows.sort_by(|a,b|a.label.to_lowercase().cmp(&b.label.to_lowercase()).then(a.route.cmp(&b.route)));
+    Ok(rows)
+}
+
 #[derive(Clone,Debug)]
 struct InspectorModifierDraft {session:u64,revision:u64,workflow:String,node:String,field:egui::Id,base:ModifierValue,value:ModifierValue}
 impl InspectorModifierDraft{
@@ -556,7 +686,9 @@ pub struct State {
     attached_mograph_composition: Option<String>,
     pub(super) mograph_graph:super::mograph_graph::State,
     workflow_fit_requested:bool,
+    workflow_reveal_requested:Option<(String,String)>,
     pub(super) composition_fit_requested:bool,
+    pub(super) composition_reveal_requested:Option<String>,
     pub canvas_drop: Option<(Rect, egui::LayerId)>,
     pub(super) canvas_keyboard_focus: bool,
     node_palette: Option<NodePalette>,
@@ -616,6 +748,7 @@ impl State {
     // against the previously active Workflow Book.
     fn clear_workflow_graph_gestures(&mut self){
         self.mograph_graph.cancel();
+        self.workflow_reveal_requested=None;self.composition_reveal_requested=None;
         self.selected=None;self.selected_nodes.clear();self.selected_links.clear();
         self.selected_composition_row=None;self.connection=None;self.node_drag=None;
         self.link_marquee=None;self.timeline_wire_drag=None;self.ordinary_wire_drag=None;self.timeline_reorder_drag=None;
@@ -1998,6 +2131,14 @@ fn port_color(port: &str) -> Color32 {
         _ => Color32::from_rgb(112, 140, 160),
     }
 }
+
+fn workflow_paint_document(session: &aetherflow_headless::session::Session) -> std::sync::Arc<Document> {
+    #[cfg(test)]
+    if std::env::var_os("AF_NODE_PAINT_CLONE_ORACLE").is_some() {
+        return std::sync::Arc::new(session.snapshot().document);
+    }
+    session.shared_document()
+}
 impl Studio {
     #[cfg(any(target_os = "macos", test))]
     pub(super) fn workflow_effect_key_duplicate_state(
@@ -2051,7 +2192,7 @@ impl Studio {
         requested_action: Option<&str>,
     ) -> bool {
         let modal_open = self.dialog_open();
-        let snapshot = self.session.snapshot();
+        let session_id=self.session.session_id();let revision=self.session.revision();let document=self.session.shared_document();
         let (primary_pressed, pointer_pos) = ctx.input(|input| {
             (
                 input.pointer.button_pressed(egui::PointerButton::Primary),
@@ -2070,21 +2211,21 @@ impl Studio {
                         && input.key_pressed(egui::Key::D)
                 }));
         let drag_stale = state.key_drag.as_ref().is_some_and(|drag| {
-            drag.target.session_id != snapshot.session_id
-                || drag.target.revision != snapshot.revision
+            drag.target.session_id != session_id
+                || drag.target.revision != revision
                 || drag.target.workflow_id != state.active
                 || state.selected.as_deref() != Some(drag.target.node_id.as_str())
         });
         let range_stale = state.key_range_drag.as_ref().is_some_and(|range| {
-            range.target.session_id != snapshot.session_id
-                || range.target.revision != snapshot.revision
+            range.target.session_id != session_id
+                || range.target.revision != revision
                 || range.target.workflow_id != state.active
                 || state.selected.as_deref() != Some(range.target.node_id.as_str())
                 || state.preview_frame != range.original_frame
         });
         let focus_stale = state.key_lane_focus.as_ref().is_some_and(|focus| {
-            focus.session_id != snapshot.session_id
-                || focus.revision != snapshot.revision
+            focus.session_id != session_id
+                || focus.revision != revision
                 || focus.workflow_id != state.active
                 || state.legacy
                 || state.selected.as_deref() != Some(focus.node_id.as_str())
@@ -2242,8 +2383,8 @@ impl Studio {
             }
             return false;
         };
-        if focus.session_id != snapshot.session_id
-            || focus.revision != snapshot.revision
+        if focus.session_id != session_id
+            || focus.revision != revision
             || focus.workflow_id != state.active
             || state.legacy
             || state.selected.as_deref() != Some(focus.node_id.as_str())
@@ -2307,7 +2448,7 @@ impl Studio {
             action,
             Some("copy" | "cut" | "paste" | "select_all" | "duplicate")
         ) {
-            let mut book = match wf::read(&snapshot.document) {
+            let mut book = match wf::read(&document) {
                 Ok(book) => book,
                 Err(_) => return true,
             };
@@ -2404,10 +2545,10 @@ impl Studio {
                     sample_time,
                 ) {
                     Ok(true) => {
-                        let mut next = snapshot.document.clone();
+                        let mut next = document.as_ref().clone();
                         match wf::store(&mut next, &book) {
                             Ok(()) => {
-                                let revision_before = snapshot.revision;
+                                let revision_before = revision;
                                 self.replace_project(next);
                                 let accepted = self.session.snapshot();
                                 let removed = wf::read(&accepted.document).is_ok_and(|book| {
@@ -2502,10 +2643,10 @@ impl Studio {
             };
             match result {
                 Ok(targets) => {
-                    let mut next = snapshot.document;
+                    let mut next = document.as_ref().clone();
                     match wf::store(&mut next, &book) {
                         Ok(()) => {
-                            let revision_before = snapshot.revision;
+                            let revision_before = revision;
                             self.replace_project(next);
                             let accepted = self.session.snapshot();
                             let persisted = wf::read(&accepted.document).is_ok_and(|book| {
@@ -2586,7 +2727,7 @@ impl Studio {
             return false;
         }
 
-        let mut book = match wf::read(&snapshot.document) {
+        let mut book = match wf::read(&document) {
             Ok(book) => book,
             Err(_) => return false,
         };
@@ -2650,7 +2791,7 @@ impl Studio {
         .unwrap_or_else(|_| Time::new(0, 1).expect("zero time"));
         match remove_workflow_effect_keys(effect, &focus.property, &selected_times, sample_time) {
             Ok(true) => {
-                let mut next = snapshot.document;
+                let mut next = document.as_ref().clone();
                 match wf::store(&mut next, &book) {
                     Ok(()) => {
                         state.key_seek = None;
@@ -2723,6 +2864,61 @@ impl Studio {
         Ok(())
     }
 
+    pub(super) fn layer_node_connections_menu(&mut self,ui:&mut egui::Ui,doc:&Document,id:&str){
+        let comp=doc.composition().id.clone();
+        let submenu=ui.menu_button("Node Connections",|ui|{
+            match layer_node_connections(doc,&comp,id){
+                Ok(rows) if rows.is_empty()=>{ui.add_enabled(false,egui::Label::new("No connected nodes"));}
+                Ok(rows)=>{
+                    egui::ScrollArea::vertical().max_height(320.).show(ui,|ui|{
+                        for row in rows {
+                            let button=ui.button(&row.label).on_hover_text(row.reasons.join(" · "));
+                            #[cfg(test)] ui.data_mut(|d|{
+                                let key=match &row.route{LayerNodeRoute::Workflow(w,n)|LayerNodeRoute::Composition(w,n)|LayerNodeRoute::MoGraph(w,n)=>(w,n)};
+                                d.insert_temp(egui::Id::new(("layer-node-connection",key.0.clone(),key.1.clone())),button.rect);
+                            });
+                            if button.clicked(){
+                                if let Err(error)=self.reveal_layer_node_connection(&comp,id,&row.route){self.status=error;}
+                                ui.close();
+                            }
+                        }
+                    });
+                }
+                Err(error)=>{ui.add_enabled(false,egui::Label::new(error));}
+            }
+        });
+        #[cfg(test)] ui.data_mut(|d|d.insert_temp(egui::Id::new(("layer-node-connections-menu",id.to_owned())),submenu.response.rect));
+        let _=submenu;
+    }
+    fn reveal_layer_node_connection(&mut self,composition:&str,id:&str,route:&LayerNodeRoute)->Result<(),String>{
+        let doc=self.session.shared_document();
+        if doc.composition().id!=composition||!layer_node_connections(&doc,composition,id)?.iter().any(|r|&r.route==route){
+            return Err("Node connection changed; reopen the layer menu".into());
+        }
+        match route{
+            LayerNodeRoute::Workflow(w,n)=>{
+                self.open_linked_workflow(w,Some(n))?;
+                self.authoring.nodes.workflows.workflow_reveal_requested=Some((w.clone(),n.clone()));
+            }
+            LayerNodeRoute::Composition(c,n)=>{
+                self.reveal_composition_workflow(c);
+                if let Some(drag)=self.authoring.nodes.graph_drag.take(){
+                    for (id,position) in drag.original{self.ux.prefs.node_positions.insert(format!("graph:{}:{}",drag.composition,id),position);}
+                }
+                self.authoring.nodes.graph_context=Some((self.session.session_id(),c.clone()));
+                self.authoring.nodes.graph_connection=None;
+                self.authoring.nodes.set_graph_selection(Some(n.clone()),[n.clone()].into_iter().collect());
+                self.authoring.nodes.workflows.composition_reveal_requested=Some(n.clone());
+                self.focus_attached_graph_panel();
+            }
+            LayerNodeRoute::MoGraph(owner,node)=>{
+                let target=attached_graphs_in(&doc,doc.composition()).into_iter().find(|g|g.owner==*owner&&g.kind==AttachedGraphKind::MoGraph).ok_or("Native MoGraph is no longer available")?;
+                self.open_attached_graph(&target)?;
+                self.authoring.nodes.workflows.mograph_graph.reveal_card(self.session.session_id(),composition,owner,node);
+            }
+        }
+        Ok(())
+    }
     /// Navigation only: open an existing authored workflow by stable ID and
     /// optionally an actual node within it. Never clone/create a provider,
     /// change the selected composition layer, or write project history.
@@ -2735,6 +2931,7 @@ impl Studio {
         }
         let state=&mut self.authoring.nodes.workflows;
         if state.session!=snap.session_id{*state=State{session:snap.session_id,..Default::default()};}
+        state.workflow_reveal_requested=None;state.composition_reveal_requested=None;
         if state.context!=id{
             state.cancel_manual_gpu_preview();
             state.canvas_state.cancel_for_route_exit();
@@ -3047,7 +3244,7 @@ impl Studio {
                                 // Keep primary subdivision (and any future unclassified
                                 // native catalog item) visible, never hide a supported row.
                                 for e in group.iter().filter(|e|workflow_modeling_subgroup(&e.kind).is_empty()){card(ui,e,state,&mut add);}
-                                for (key,label) in [("group:3D/Modeling/Objects","Objects & Profiles"),("group:3D/Modeling/Operations","Operations"),("group:3D/Modeling/Deformations","Deformations"),("group:3D/Modeling/Selections","Selections")]{
+                                for (key,label) in [("group:3D/Modeling/Objects","Objects & Profiles"),("group:3D/Modeling/Operations","Operations"),("group:3D/Modeling/Deformations","Deformations"),("group:3D/Modeling/TextureCoordinates","Texture Coordinates"),("group:3D/Modeling/Selections","Selections")]{
                                     let has=group.iter().any(|e|workflow_modeling_subgroup(&e.kind)==label || label=="Deformations"&&workflow_modeling_subgroup(&e.kind)=="Surface Details");
                                     if !has{continue;}
                                     show_modeling_library_group(ui,state,key,label,accent,|ui,state|{
@@ -3588,10 +3785,15 @@ impl Studio {
     }
 
     pub(super) fn node_editor(&mut self, ui: &mut egui::Ui) {
-        let snap = self.session.snapshot();
-        let doc = &snap.document;
-        if self.authoring.nodes.workflows.session!=snap.session_id{
-            self.authoring.nodes.workflows=State{session:snap.session_id,..Default::default()};
+        // Owner-thread read only: keep the exact current immutable revision alive
+        // through any UI callbacks; clone the Document only on actual edits.
+        let session_id = self.session.session_id();
+        let revision = self.session.revision();
+        let shared = workflow_paint_document(&self.session);
+        let snap = node_output_preview::PaintSnapshot { session_id, revision, document: shared };
+        let doc = snap.document.as_ref();
+        if self.authoring.nodes.workflows.session!=session_id{
+            self.authoring.nodes.workflows=State{session:session_id,..Default::default()};
         }
         if self.workflow_manage_dialogs(ui.ctx()){return;}
         if let Some(owner)=self.authoring.nodes.workflows.attached_mograph.clone(){
@@ -3660,9 +3862,9 @@ impl Studio {
         let mut before = book.clone();
         let mut completed_key_move: Option<(WorkflowKeyFocus, Vec<Time>, Time, i64)> = None;
         let mut completed_key_value: Option<WorkflowKeyValueCommit> = None;
-        if self.authoring.nodes.workflows.session != snap.session_id {
+        if self.authoring.nodes.workflows.session != session_id {
             self.authoring.nodes.workflows = State {
-                session: snap.session_id,
+                session: session_id,
                 ..Default::default()
             };
         }
@@ -3688,8 +3890,8 @@ impl Studio {
             .key_value_draft
             .as_ref()
             .is_some_and(|draft| {
-                draft.target.session_id != snap.session_id
-                    || draft.target.revision != snap.revision
+                draft.target.session_id != session_id
+                    || draft.target.revision != revision
                     || draft.target.workflow_id != active
                     || self.authoring.nodes.workflows.selected.as_deref()
                         != Some(draft.target.node_id.as_str())
@@ -3808,8 +4010,8 @@ impl Studio {
             .key_lane_focus
             .as_ref()
             .is_some_and(|focus| {
-                focus.session_id != snap.session_id
-                    || focus.revision != snap.revision
+                focus.session_id != session_id
+                    || focus.revision != revision
                     || focus.workflow_id != w.id
                     || self.authoring.nodes.workflows.selected.as_deref()
                         != Some(focus.node_id.as_str())
@@ -3835,7 +4037,7 @@ impl Studio {
         }
         let preview_key = format!(
             "{}:{}:{}:{}",
-            snap.session_id, snap.revision, w.id, self.authoring.nodes.workflows.preview_frame
+            session_id, revision, w.id, self.authoring.nodes.workflows.preview_frame
         );
         if self.authoring.nodes.workflows.preview_pending_key.as_ref() != Some(&preview_key) {
             if let Some(cancel) = &self.authoring.nodes.workflows.preview_cancel {
@@ -3880,7 +4082,7 @@ impl Studio {
         ui.painter()
             .rect_filled(bounds, 0., Color32::from_rgb(24, 27, 34));
         let mut add = self.authoring.nodes.workflows.palette_add.take().and_then(|(target,kind)|{
-            (!target.mograph&&target.session==snap.session_id&&target.revision==snap.revision&&target.workflow==w.id
+            (!target.mograph&&target.session==session_id&&target.revision==revision&&target.workflow==w.id
             &&node_palette_entries(doc,w,"").iter().any(|entry|entry.0==kind))
                 .then(||(kind,target.position.filter(|p|canvas.contains(*p)).unwrap_or_else(||canvas.center())))
         });
@@ -4270,8 +4472,8 @@ impl Studio {
                     }
                 }
                 if let Some(spec)=&mut n.curve_profile{
-                    let id=egui::Id::new(("native-2d-profile",snap.session_id,&provider_workflow,&n.id));
-                    if let Some(e)=curve_profile_editor::show(ui,id,snap.revision,spec){self.status=e;}
+                    let id=egui::Id::new(("native-2d-profile",session_id,&provider_workflow,&n.id));
+                    if let Some(e)=curve_profile_editor::show(ui,id,revision,spec){self.status=e;}
                 }
                 if n.kind=="curve_guide" {
                     ui.small("Curve3D output from the same editable guide item used by Primitives and MoGraph.");
@@ -4309,13 +4511,19 @@ impl Studio {
                 let persisted_modifier=n.modeling.clone();
                 let base_modifier=ModifierValue::of(n);
                 let inspector_numeric=self.authoring.nodes.workflows.inspector_modifier_draft.as_ref()
-                    .filter(|d|d.current(snap.session_id,snap.revision,&inspector_workflow_snapshot.id,&n.id)).cloned();
+                    .filter(|d|d.current(session_id,revision,&inspector_workflow_snapshot.id,&n.id)).cloned();
                 if let Some(d)=&inspector_numeric{let _=d.value.set(n);}
                 ui.data_mut(|d|d.remove::<(egui::Id,bool,bool,bool)>(egui::Id::new("native-modeling-scalar-response")));
                 if let Some(settings)=&mut n.modeling{
                     use aetherflow_headless::modeling_nodes::Settings::*;
                     match settings{
                         Guide=>{ui.small("Editable Curve3D project item · local knot coordinates");}
+                        VolumeToMesh{settings}=>{
+                            ui.small("Live analytic fog iso-surface. Connect Density 3D Field, source shape 3. Simulated smoke and frozen state are not supported.");
+                            inspector_number_row(ui,"Threshold",icons::Number::new(&mut settings.threshold).range(0.00001..=3.));
+                            inspector_number_row(ui,"Resolution",icons::Number::new(&mut settings.resolution).range(4..=32));
+                            inspector_number_row(ui,"Smoothing",icons::Number::new(&mut settings.smoothing).range(0..=4));
+                        }
                         WaterSurface{recipe}=>{
                             ui.small("Native moving open water mesh with stable UVs and real analytic normals. Assign a clear transmissive Material (water IOR ≈ 1.333). Geometry only; physical caustics are separately qualified.");
                             inspector_number_row(ui,"Width",icons::Number::new(&mut recipe.width).range(1. ..=10000.));
@@ -4515,6 +4723,7 @@ impl Studio {
                         Deform{step}=>super::project_properties::deformation_controls(ui,step),
                         FractalDeform{settings}=>super::project_properties::fractal_deform_controls(ui,settings),
                         TextureDisplace{settings}=>super::project_properties::texture_displace_controls(ui,settings),
+                        UvPlacement{settings}=>geometry_uv_controls(ui,doc,&inspector_workflow_snapshot,&n.id,settings,self.time()),
                         StoneModifier{step}=>{
                             if let aetherflow_headless::stone_modifiers::Step::EdgeBevel{width,segments,bypass,..}=step{
                                 let connected=n.inputs.get(1).and_then(Option::as_ref).is_some();
@@ -4531,7 +4740,7 @@ impl Studio {
                                     n.inputs.resize(if custom{2}else{1},None);
                                 }
                                 if custom{
-                                    let diagnostic=egui::Id::new(("bevel-profile-wire-error",snap.session_id,snap.revision,&inspector_workflow_snapshot.id,&n.id));
+                                    let diagnostic=egui::Id::new(("bevel-profile-wire-error",session_id,revision,&inspector_workflow_snapshot.id,&n.id));
                                     if let Some(error)=ui.data(|d|d.get_temp::<String>(diagnostic)){
                                         ui.colored_label(Color32::from_rgb(235,170,100),format!("Profile invalid: {error}"));
                                     }else if connected{
@@ -4567,7 +4776,7 @@ impl Studio {
                             if isolated{
                                 if !existing{self.authoring.nodes.workflows.canvas_state.geometry_inspection.modifier_draft.cancel();}
                                 self.authoring.nodes.workflows.inspector_modifier_draft=Some(InspectorModifierDraft{
-                                    session:snap.session_id,revision:snap.revision,workflow:inspector_workflow_snapshot.id.clone(),node:n.id.clone(),field,
+                                    session:session_id,revision:revision,workflow:inspector_workflow_snapshot.id.clone(),node:n.id.clone(),field,
                                     base:inspector_numeric.as_ref().map_or(base,|d|d.base),value,
                                 });
                                 ui.ctx().request_repaint();
@@ -4938,6 +5147,18 @@ impl Studio {
                 }
                 if self.agent_node_controls(ui, &inspector_workflow_snapshot.id, n) { run_agent=Some(n.id.clone()); }
                 if self.generation_controls(ui, doc, n) { generate=Some(n.id.clone()); }
+                if n.kind=="material"&&(w.texture_resolution.is_some()||inspector_workflow_snapshot.nodes.iter().any(aetherflow_headless::mograph_instance_source::is_node)){
+                    let mut independent=w.texture_resolution.is_some();
+                    if ui.checkbox(&mut independent,"Independent texture size").changed(){
+                        let scale=(1024.0/w.width.max(w.height).max(1) as f64).min(1.0);
+                        w.texture_resolution=independent.then(||[(w.width as f64*scale).round().clamp(16.,1024.) as u32,(w.height as f64*scale).round().clamp(16.,1024.) as u32]);
+                    }
+                    if let Some(extent)=w.texture_resolution.as_mut(){
+                        inspector_number_row(ui,"Texture width",icons::Number::new(&mut extent[0]).range(16..=1024));
+                        inspector_number_row(ui,"Texture height",icons::Number::new(&mut extent[1]).range(16..=1024));
+                        ui.small("Texture image branches in this workflow use this size; the Composition and native Instances retain their own resolution.");
+                    }
+                }
                 if let Some(material)=&mut n.material {
                     let shared_shader=n.kind=="mesh_material"&&n.inputs.get(6).and_then(Option::as_ref).is_some();
                     let connected_maps=if n.kind=="material"{n.inputs.iter().any(Option::is_some)}else{[1,2,3,4,5,7].into_iter().any(|i|n.inputs.get(i).and_then(Option::as_ref).is_some())};
@@ -5116,7 +5337,7 @@ impl Studio {
                     }
                     ui.small("Offsets use workflow FPS frames: negative clips the source at output time zero; positive creates a gap. In/out trims remain the full source composition duration.");
                 }
-                if n.kind==aetherflow_headless::volume_graph::FIELD{ui.small("Native 3D density / velocity field, not an image. Connect Volume to Render Volume. First scope: isolated ambient volume preview.");}
+                if n.kind==aetherflow_headless::volume_graph::FIELD{ui.small("Native 3D density / velocity field, not an image. Connect Volume to Render Volume, or to Volume to Mesh for analytic procedural fog.");}
                 if n.kind==aetherflow_headless::volume_graph::RENDER{
                     use aetherflow_headless::volume_graph as vg;
                     ui.small("Volume → Image: native camera ray march. Image Viewer is an isolated ambient preview.");
@@ -5133,7 +5354,7 @@ impl Studio {
                     }
                     let identity = ui.id().with((
                         "curves-editor",
-                        self.session.snapshot().session_id,
+                        self.session.session_id(),
                         "workflow",
                         n.id.clone(),
                         self.session.revision(),
@@ -5154,12 +5375,13 @@ impl Studio {
                         .expect("workflow fps and preview frame are validated");
                         let workflow_id = w.id.clone();
                         let node_id = n.id.clone();
-                        let snapshot = self.session.snapshot();
+                        let current_session_id = self.session.session_id();
+                        let current_revision = self.session.revision();
                         let modal_open = self.dialog_open();
                         let state = &mut self.authoring.nodes.workflows;
                         if state.key_seek.as_ref().is_some_and(|seek| {
-                            seek.session_id != snapshot.session_id
-                                || seek.revision != snapshot.revision
+                            seek.session_id != current_session_id
+                                || seek.revision != current_revision
                                 || seek.workflow_id != workflow_id
                                 || seek.node_id != node_id
                         }) {
@@ -5178,8 +5400,8 @@ impl Studio {
                             state.key_seek = None;
                         }
                         if state.key_drag.as_ref().is_some_and(|drag| {
-                            drag.target.session_id != snapshot.session_id
-                                || drag.target.revision != snapshot.revision
+                            drag.target.session_id != current_session_id
+                                || drag.target.revision != current_revision
                                 || drag.target.workflow_id != workflow_id
                                 || drag.target.node_id != node_id
                         }) {
@@ -5187,8 +5409,8 @@ impl Studio {
                             state.key_range_drag = None;
                         }
                         if state.key_range_drag.as_ref().is_some_and(|range| {
-                            range.target.session_id != snapshot.session_id
-                                || range.target.revision != snapshot.revision
+                            range.target.session_id != current_session_id
+                                || range.target.revision != current_revision
                                 || range.target.workflow_id != workflow_id
                                 || range.target.node_id != node_id
                                 || range.original_frame != frame
@@ -5230,6 +5452,7 @@ impl Studio {
                         });
                         ui.ctx().data_mut(|d|d.remove::<String>(egui::Id::new("native-graph-numeric-drag-parameter")));
                         if effect.kind==aetherflow_headless::effects::FRACTAL_NOISE_ID{ui.weak("Source-free material noise: Image → Roughness / Height / Occlusion. For RGB Normal, connect Image → Texture Maps → Normal. This is the same Fractal Noise effect used on ordinary layers.");}
+                        if effect.kind==aetherflow_headless::effects::GRID_ID{ui.weak("Use Opaque Grayscale Mask for live Roughness / Height / Occlusion. For normals wire Image → Texture Maps → Normal. Positive Seamless Columns and Rows fit complete periods to the texture extent. -1 Thickness or Softness preserves the legacy shared control.");}
                         workspace::effect_parameters_with_context_at_time_and_lane(
                             ui,
                             effect,
@@ -5238,9 +5461,9 @@ impl Studio {
                             time,
                             controls_width,
                             input_source,
-                            snapshot.session_id,
-                            snapshot.revision,
-                            aetherflow_headless::precision::depth(&snapshot.document),
+                            current_session_id,
+                            current_revision,
+                            aetherflow_headless::precision::depth(self.session.document()),
                             &mut self.color_adjustments,
                             |lane_ui, lane_effect, property| {
                                 let mut row_event = WorkflowKeyLaneEvent::default();
@@ -5296,8 +5519,8 @@ impl Studio {
                                 let draft_focus = active_key_value_draft
                                     .as_ref()
                                     .filter(|draft| {
-                                        draft.target.session_id == snapshot.session_id
-                                            && draft.target.revision == snapshot.revision
+                                        draft.target.session_id == current_session_id
+                                            && draft.target.revision == current_revision
                                             && draft.target.workflow_id == workflow_id
                                             && draft.target.node_id == node_id
                                             && draft.target.property == property
@@ -5306,8 +5529,8 @@ impl Studio {
                                 let value_focus = active_focus
                                     .as_ref()
                                     .filter(|focus| {
-                                        focus.session_id == snapshot.session_id
-                                            && focus.revision == snapshot.revision
+                                        focus.session_id == current_session_id
+                                            && focus.revision == current_revision
                                             && focus.workflow_id == workflow_id
                                             && focus.node_id == node_id
                                             && focus.property == property
@@ -5369,8 +5592,8 @@ impl Studio {
                             state.key_range_drag = None;
                         }
                         if let Some(focus) = active_focus.as_ref().filter(|focus| {
-                            focus.session_id == snapshot.session_id
-                                && focus.revision == snapshot.revision
+                            focus.session_id == current_session_id
+                                && focus.revision == current_revision
                                 && focus.workflow_id == workflow_id
                                 && focus.node_id == node_id
                         }) {
@@ -5385,8 +5608,8 @@ impl Studio {
                                 event.range_started.take()
                             {
                                 let target = WorkflowKeyFocus {
-                                    session_id: snapshot.session_id,
-                                    revision: snapshot.revision,
+                                    session_id: current_session_id,
+                                    revision: current_revision,
                                     workflow_id: workflow_id.clone(),
                                     node_id: node_id.clone(),
                                     property: property.clone(),
@@ -5442,8 +5665,8 @@ impl Studio {
                             if event.started.is_none() {
                                 if let Some(property) = event.focused_property.as_ref() {
                                     state.key_lane_focus = Some(WorkflowKeyFocus {
-                                        session_id: snapshot.session_id,
-                                        revision: snapshot.revision,
+                                        session_id: current_session_id,
+                                        revision: current_revision,
                                         workflow_id: workflow_id.clone(),
                                         node_id: node_id.clone(),
                                         property: property.clone(),
@@ -5453,8 +5676,8 @@ impl Studio {
                                 if let Some((property, key_time)) = event.selected.take() {
                                     let (seek_frame, _) = workflow_key_frame(key_time, fps, frames);
                                     let focus = WorkflowKeyFocus {
-                                        session_id: snapshot.session_id,
-                                        revision: snapshot.revision,
+                                        session_id: current_session_id,
+                                        revision: current_revision,
                                         workflow_id: workflow_id.clone(),
                                         node_id: node_id.clone(),
                                         property: property.clone(),
@@ -5462,8 +5685,8 @@ impl Studio {
                                     state.preview_frame = seek_frame;
                                     state.key_selection = vec![key_time];
                                     state.key_seek = Some(WorkflowKeySeek {
-                                        session_id: snapshot.session_id,
-                                        revision: snapshot.revision,
+                                        session_id: current_session_id,
+                                        revision: current_revision,
                                         workflow_id: workflow_id.clone(),
                                         node_id: node_id.clone(),
                                         property,
@@ -5476,8 +5699,8 @@ impl Studio {
                                 } else if let Some((property, key_time)) = event.toggled.take() {
                                     let (seek_frame, _) = workflow_key_frame(key_time, fps, frames);
                                     let focus = WorkflowKeyFocus {
-                                        session_id: snapshot.session_id,
-                                        revision: snapshot.revision,
+                                        session_id: current_session_id,
+                                        revision: current_revision,
                                         workflow_id: workflow_id.clone(),
                                         node_id: node_id.clone(),
                                         property: property.clone(),
@@ -5495,8 +5718,8 @@ impl Studio {
                                     state.key_selection.sort_by(|left, right| left.compare(*right));
                                     state.preview_frame = seek_frame;
                                     state.key_seek = Some(WorkflowKeySeek {
-                                        session_id: snapshot.session_id,
-                                        revision: snapshot.revision,
+                                        session_id: current_session_id,
+                                        revision: current_revision,
                                         workflow_id: workflow_id.clone(),
                                         node_id: node_id.clone(),
                                         property: property.clone(),
@@ -5518,8 +5741,8 @@ impl Studio {
                             }
                             if let Some((property, source_time, target_frame)) = event.started {
                                 let focus = WorkflowKeyFocus {
-                                    session_id: snapshot.session_id,
-                                    revision: snapshot.revision,
+                                    session_id: current_session_id,
+                                    revision: current_revision,
                                     workflow_id: workflow_id.clone(),
                                     node_id: node_id.clone(),
                                     property: property.clone(),
@@ -5554,8 +5777,8 @@ impl Studio {
                                 state.key_lane_focus = Some(focus.clone());
                                 state.key_lane_rect = focus_rects.get(&property).copied();
                                 state.key_seek = Some(WorkflowKeySeek {
-                                    session_id: snapshot.session_id,
-                                    revision: snapshot.revision,
+                                    session_id: current_session_id,
+                                    revision: current_revision,
                                     workflow_id: workflow_id.clone(),
                                     node_id: node_id.clone(),
                                     property,
@@ -5662,8 +5885,8 @@ impl Studio {
                             self.status = message;
                         }
                         if state.key_lane_focus.as_ref().is_some_and(|focus| {
-                            focus.session_id == snapshot.session_id
-                                && focus.revision == snapshot.revision
+                            focus.session_id == current_session_id
+                                && focus.revision == current_revision
                                 && focus.workflow_id == workflow_id
                                 && focus.node_id == node_id
                         }) {
@@ -6139,7 +6362,7 @@ impl Studio {
         let inspector_release=ui.input(|i|i.pointer.primary_released());
         let inspector_cancel=ui.input(|i|!i.focused||i.key_pressed(egui::Key::Escape));
         let inspector_current=self.authoring.nodes.workflows.inspector_modifier_draft.as_ref().is_some_and(|d|
-            d.current(snap.session_id,snap.revision,&w.id,self.authoring.nodes.workflows.selected.as_deref().unwrap_or("")));
+            d.current(session_id,revision,&w.id,self.authoring.nodes.workflows.selected.as_deref().unwrap_or("")));
         if inspector_cancel||!inspector_current{
             if self.authoring.nodes.workflows.inspector_modifier_draft.take().is_some(){self.authoring.nodes.workflows.canvas_state.geometry_inspection.modifier_draft.cancel();}
         }else if inspector_release{
@@ -6149,7 +6372,7 @@ impl Studio {
                 if let Some((value,Ok((d,_))))=view.modifier_draft.poll(){view.modifier_draft.accepted=Some((value,d));}
                 let parked_time=view.clock.map(|(_,c)|c.time(view.frame)).unwrap_or_else(||Time::new(0,1).unwrap());
                 let prepared=view.modifier_draft.accepted.take().filter(|(v,_)|*v==g.value).and_then(|(_,d)|d).map(Ok);
-                let outcome=prepared.unwrap_or_else(||modifier_candidate(&snap.document,&g.workflow,&g.node,g.value,parked_time));
+                let outcome=prepared.unwrap_or_else(||modifier_candidate(doc,&g.workflow,&g.node,g.value,parked_time));
                 let held=view.modifier_draft.texture;
                 let orbit=view.orbit.key();
                 match outcome{
@@ -6184,7 +6407,7 @@ impl Studio {
                 if !self.flush_fields(){narrow_handled=true;}
                 else{
                     self.playing=false;
-                    match self.session.apply_shader_numeric(snap.revision,&edit){
+                    match self.session.apply_shader_numeric(revision,&edit){
                         Ok(Some(_))=>{self.ensure_selection();self.fields_for=None;self.edit_started=Some(Instant::now());self.status="Edit applied · Cmd+Z to undo".into();narrow_handled=true;}
                         Ok(None)=>{}
                         Err(e)=>{self.status=e.to_string();narrow_handled=true;}
@@ -6509,7 +6732,7 @@ impl Studio {
                         let repaint = ui.ctx().clone();
                         let key = format!(
                             "{}:{}:{}:{}",
-                            self.session.snapshot().session_id,
+                            self.session.session_id(),
                             self.session.revision(),
                             runnable.id,
                             frame
@@ -6583,7 +6806,7 @@ impl Studio {
         ui.set_clip_rect(canvas.intersect(ui.clip_rect()));
         let p = ui.painter().clone();
         p.rect_filled(canvas, 0., Color32::from_rgb(17, 20, 26));
-        let timeline_document = self.session.snapshot().document;
+        let timeline_document = workflow_paint_document(&self.session);
         let bridges = wf::timeline_bridges(&timeline_document)
             .map(|book| book.bridges)
             .unwrap_or_default();
@@ -7553,7 +7776,13 @@ impl Studio {
         background.context_menu(|ui|{
             if ui.button("Frame All").clicked(){fit_requested=true;ui.close();}
         });
-        if fit_requested{
+        let reveal=state.workflow_reveal_requested.take().filter(|(workflow,_)|workflow==&w.id);
+        if let Some((_,node))=reveal {
+            if let Some(r)=rects.get(&node){
+                let rect=Rect::from_min_size(egui::pos2((r.min.x-origin.x)/zoom,(r.min.y-origin.y)/zoom),r.size()/zoom);
+                if let Some(fit)=super::graph_canvas_common::frame_all(canvas,[rect]){state.views.insert(w.id.clone(),fit);ui.ctx().request_repaint();}
+            }
+        } else if fit_requested{
             let graph_rects=rects.values().map(|r|Rect::from_min_size(egui::pos2((r.min.x-origin.x)/zoom,(r.min.y-origin.y)/zoom),r.size()/zoom));
             if let Some(fit)=super::graph_canvas_common::frame_all(canvas,graph_rects){state.views.insert(w.id.clone(),fit);ui.ctx().request_repaint();}
         }
@@ -8291,6 +8520,68 @@ mod tests {
         assert_eq!(studio.session.revision(),rev);let after=studio.session.snapshot().document;
         assert_eq!(after.serialize().unwrap(),bytes,"Graph navigation must never mutate or duplicate project data");assert_eq!(wf::read(&after).unwrap(),book);
         let mut stale=second_graph.clone();stale.owner="missing".into();assert!(studio.open_attached_graph(&stale).is_err());
+    }
+
+    #[test]
+    fn exact_layer_node_connections_scope_names_shared_source_and_navigation(){
+        use aetherflow_headless::node_graph;
+        let root=std::env::temp_dir().join(format!("af-layer-node-connections-{}",std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        struct Cleanup(std::path::PathBuf);impl Drop for Cleanup{fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);}}
+        let _cleanup=Cleanup(root.clone());let media=root.join("same-media.png");
+        image::RgbaImage::from_pixel(8,8,image::Rgba([10,20,30,255])).save(&media).unwrap();
+        let mut d=editor::blank();d.composition_mut().layers.clear();d.composition_mut().layer_order.clear();
+        d.assets.push(aetherflow_headless::media::import(&media,&root.join("Media"),"same-media".into()).unwrap());
+        editor::feature(&mut d,"project-items.v1");editor::feature(&mut d,"media-sources.v1");
+        let (a,Command::ReplaceDocument{document})=editor::centered_instance(&d,"same-media").unwrap()else{panic!()};d=document;
+        let (b,Command::ReplaceDocument{document})=editor::centered_instance(&d,"same-media").unwrap()else{panic!()};d=document;
+        let comp=d.composition().id.clone();
+        for l in &mut d.composition_mut().layers{l.name="Same Name".into();}
+        let mut other=d.composition().clone();other.id="comp-connection-other".into();other.name="Other comp".into();
+        for(i,l)in other.layers.iter_mut().enumerate(){l.id=format!("other-layer-{i}");}
+        other.layer_order=other.layers.iter().map(|l|l.id.clone()).collect();
+        let other_id=other.id.clone();let other_layer=other.layers[0].id.clone();d.compositions.push(other);editor::feature(&mut d,"composition-instances.v1");
+        let mut book=wf::Book{version:1,workflows:vec![]};
+        for (wid,target_comp,target) in [("wf-link-a",comp.as_str(),a.as_str()),("wf-link-other",other_id.as_str(),other_layer.as_str()),("wf-link-a2",comp.as_str(),a.as_str())]{
+            let mut w=wf::new_workflow(wid,"Same Workflow Name");
+            let mut n=wf::new_node(&w,"object_layer");wf::bind(&d,&mut n,target_comp).unwrap();wf::bind_object_layer(&d,&mut n,Some(target)).unwrap();n.name="Same Node Name".into();w.nodes.push(n);
+            if wid=="wf-link-a"{let mut raw=wf::new_node(&w,"project_source");wf::bind(&d,&mut raw,"same-media").unwrap();w.nodes.push(raw);}
+            book.workflows.push(w);
+        }
+        wf::store(&mut d,&book).unwrap();
+        let rows=layer_node_connections(&d,&comp,&a).unwrap();
+        let n=book.workflows[0].nodes[0].id.clone();let alternate=book.workflows[2].nodes[0].id.clone();
+        let first=LayerNodeRoute::Workflow("wf-link-a".into(),n.clone());
+        let second=LayerNodeRoute::Workflow("wf-link-a2".into(),alternate.clone());
+        assert_eq!(rows.len(),2);assert!(rows.iter().any(|r|r.route==first));assert!(rows.iter().any(|r|r.route==second));
+        assert_ne!(rows[0].label,rows[1].label);
+        assert!(layer_node_connections(&d,&comp,&b).unwrap().is_empty(),"same name and identical media are not a layer connection");
+        assert_eq!(layer_node_connections(&d,&other_id,&other_layer).unwrap().len(),1);
+        let mut graph=node_graph::Graph::default();
+        let mut node=node_graph::new_node(&graph,"source");node.layer=Some(a.clone());let native_id=node.id.clone();graph.nodes.push(node);
+        let mut out=node_graph::new_node(&graph,"output");out.source=Some(native_id.clone());graph.nodes.push(out);graph.enabled=true;node_graph::store(&mut d,&graph);
+        d.validate().unwrap();assert_eq!(layer_node_connections(&d,&comp,&a).unwrap().len(),3);
+        let(tx,_)=mpsc::sync_channel(1);let(_,rx)=mpsc::sync_channel(1);
+        let mut studio=Studio::from_parts(tx,rx,std::env::temp_dir());studio.session=Session::new(d.clone()).unwrap();studio.select_layer(&a);
+        let rev=studio.session.revision();
+        assert!(studio.reveal_layer_node_connection(&comp,&a,&LayerNodeRoute::Workflow("wf-link-other".into(),book.workflows[1].nodes[0].id.clone())).is_err());
+        studio.reveal_layer_node_connection(&comp,&a,&second).unwrap();
+        assert_eq!(studio.authoring.nodes.workflows.active,"wf-link-a2");assert_eq!(studio.authoring.nodes.workflows.selected.as_deref(),Some(alternate.as_str()));
+        studio.reveal_layer_node_connection(&comp,&a,&LayerNodeRoute::Composition(comp.clone(),native_id.clone())).unwrap();
+        assert!(studio.authoring.nodes.workflows.legacy&&studio.authoring.nodes.composition);assert_eq!(studio.authoring.nodes.graph_selected.as_deref(),Some(native_id.as_str()));
+        assert_eq!(studio.session.revision(),rev);assert_eq!(studio.session.document(),&d);assert!(!studio.session.can_undo());
+        // Re-query current authored identities after a real rename, removal,
+        // and Undo. A previously displayed stale node can no longer navigate.
+        studio.session.apply(rev,&[Command::RenameLayer{composition:comp.clone(),layer:a.clone(),name:"Renamed layer".into()}]).unwrap();
+        let renamed=studio.session.document().clone();assert!(layer_node_connections(&renamed,&comp,&a).unwrap().iter().any(|r|r.route==first));
+        let removed=wf::remove_workflow_node(&renamed,"wf-link-a2",&alternate).unwrap();
+        studio.session.apply(studio.session.revision(),&[Command::ReplaceDocument{document:removed}]).unwrap();
+        assert!(!layer_node_connections(studio.session.document(),&comp,&a).unwrap().iter().any(|r|r.route==second));
+        assert!(studio.reveal_layer_node_connection(&comp,&a,&second).is_err());
+        studio.session.undo(studio.session.revision()).unwrap();assert_eq!(studio.session.document(),&renamed);
+        assert!(layer_node_connections(studio.session.document(),&comp,&a).unwrap().iter().any(|r|r.route==second));
+        let before=studio.session.revision();studio.reveal_layer_node_connection(&comp,&a,&second).unwrap();assert_eq!(studio.session.revision(),before);
+        studio.session.undo(studio.session.revision()).unwrap();assert_eq!(studio.session.document(),&d);
     }
 
     #[test]
@@ -13976,15 +14267,16 @@ mod tests {
     fn modeling_library_nested_catalog_is_complete_searchable_and_native_authorable(){
         let doc=editor::blank();let w=wf::new_workflow("modeling-group-catalog","Normal modeling");
         let modeling=workflow_library_entries().into_iter().filter(|(_,_,c)|*c=="Modeling").collect::<Vec<_>>();
-        assert_eq!(modeling.len(),29);assert_eq!(modeling[0].0,"smooth_subdivision");
-        let ids=modeling.iter().map(|(k,_,_)|k.as_str()).collect::<std::collections::BTreeSet<_>>();assert_eq!(ids.len(),29);
-        for (group,count) in [("",1),("Objects & Profiles",5),("Operations",13),("Deformations",4),("Surface Details",4),("Selections",2)]{
+        assert_eq!(modeling.len(),31);assert_eq!(modeling[0].0,"smooth_subdivision");
+        let ids=modeling.iter().map(|(k,_,_)|k.as_str()).collect::<std::collections::BTreeSet<_>>();assert_eq!(ids.len(),31);
+        for (group,count) in [("",1),("Objects & Profiles",5),("Operations",13),("Deformations",5),("Surface Details",4),("Texture Coordinates",1),("Selections",2)]{
             assert_eq!(modeling.iter().filter(|(k,_,_)|workflow_modeling_subgroup(k)==group).count(),count, "{group}");
         }
         let all=combined_library_catalog(&doc,LibraryRoute::Workflow(&w),"Modeling","");
-        assert_eq!(all.iter().filter(|e|e.category=="Modeling"&&e.available).count(),29);
+        assert_eq!(all.iter().filter(|e|e.category=="Modeling"&&e.available).count(),31);
+        let uv=combined_library_catalog(&doc,LibraryRoute::Workflow(&w),"Texture Coordinates","");assert_eq!(uv.iter().map(|e|e.kind.as_str()).collect::<Vec<_>>(),vec!["uv_placement"]);assert_eq!(node_palette_entries(&doc,&w,"UV Placement").iter().filter(|e|e.0=="uv_placement").count(),1);
         let details=combined_library_catalog(&doc,LibraryRoute::Workflow(&w),"Surface Details","");assert_eq!(details.iter().map(|e|e.kind.as_str()).collect::<Vec<_>>(),vec!["fracture_chip","directional_facet","fracture_shoulder","fissure_groove"]);
-        let deform=node_palette_entries(&doc,&w,"Deformations");assert_eq!(deform.len(),8);
+        let deform=node_palette_entries(&doc,&w,"Deformations");assert_eq!(deform.len(),9);
         for query in ["3D Curve Guide","3D Curve Profile"]{let found=node_palette_entries(&doc,&w,query);assert_eq!(found.iter().filter(|(k,_,_)|k=="curve_guide").count(),1);assert!(found.iter().all(|(k,_,_)|matches!(k.as_str(),"curve_guide"|"curve_profile_2d")));}
         // Names/attached functionality retained: every catalog kind can be
         // instantiated and serialized in a real editable ordinary workflow.
@@ -14003,7 +14295,7 @@ mod tests {
         studio.authoring.nodes.workflows.active=w.id.clone();studio.authoring.nodes.workflows.context=w.id.clone();studio.authoring.nodes.workflows.legacy=false;studio.authoring.nodes.workflows.session=studio.session.session_id();
         let ctx=egui::Context::default();ctx.all_styles_mut(|style|style.animation_time=0.);
         let rect=Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1660.,1350.));
-        let draw=|s:&mut Studio,events|{ctx.data_mut(|d|{for (k,_,cat) in workflow_library_entries(){if cat=="Modeling"{d.remove::<(Rect,Rect)>(egui::Id::new(("workflow-library-entry-hit-test",k.as_str())));}}for g in ["Objects & Profiles","Operations","Deformations","Surface Details","Selections"]{d.remove::<Rect>(egui::Id::new(("workflow-modeling-group-test",g)));}});ctx.run_ui(egui::RawInput{screen_rect:Some(rect),events,focused:true,..Default::default()},|root|{egui::CentralPanel::default().show(root,|ui|s.node_editor(ui));})};
+        let draw=|s:&mut Studio,events|{ctx.data_mut(|d|{for (k,_,cat) in workflow_library_entries(){if cat=="Modeling"{d.remove::<(Rect,Rect)>(egui::Id::new(("workflow-library-entry-hit-test",k.as_str())));}}for g in ["Objects & Profiles","Operations","Deformations","Surface Details","Texture Coordinates","Selections"]{d.remove::<Rect>(egui::Id::new(("workflow-modeling-group-test",g)));}});ctx.run_ui(egui::RawInput{screen_rect:Some(rect),events,focused:true,..Default::default()},|root|{egui::CentralPanel::default().show(root,|ui|s.node_editor(ui));})};
         let button=|pos,pressed|egui::Event::PointerButton{pos,button:egui::PointerButton::Primary,pressed,modifiers:Default::default()};
         let click=|s:&mut Studio,p|{draw(s,vec![egui::Event::PointerMoved(p),button(p,true)]);draw(s,vec![button(p,false)]);draw(s,vec![]);};
         let group=|name:&str|ctx.data(|d|d.get_temp::<Rect>(egui::Id::new(("workflow-modeling-group-test",name))));
@@ -14013,6 +14305,7 @@ mod tests {
         let smooth=row("smooth_subdivision").expect("prominent Smooth Subdivision row").0;
         let objects=group("Objects & Profiles").unwrap();assert!(smooth.max.y<=objects.min.y);assert!(group("Operations").is_some());assert!(group("Selections").is_some());
         assert!(row("primitive_source").is_none());assert!(group("Surface Details").is_none());
+        let h=group("Texture Coordinates").expect("ordinary unfiltered native UV category");assert!(row("uv_placement").is_none());click(&mut studio,h.center());assert!(row("uv_placement").is_some(),"actual visible native UV library row");click(&mut studio,group("Texture Coordinates").unwrap().center());
         click(&mut studio,group("Deformations").unwrap().center());
         assert!(row("twist_geometry").is_some());assert!(row("bend_geometry").is_some());assert!(row("surface_deform").is_some());assert!(row("fracture_chip").is_none());
         click(&mut studio,group("Surface Details").unwrap().center());assert!(row("fracture_chip").is_some()&&row("directional_facet").is_some()&&row("fracture_shoulder").is_some()&&row("fissure_groove").is_some());
@@ -14034,7 +14327,11 @@ mod tests {
         assert!(matches!(water.modeling,Some(aetherflow_headless::modeling_nodes::Settings::WaterSurface{..})));assert_eq!(wf::outputs(water),vec!["Geometry"]);
         assert_eq!(authored.document.composition().layers.len(),before.document.composition().layers.len());
         studio.history(false);assert_eq!(studio.session.snapshot().document,before.document);
-
+        // Collapse other detailed headings and create the actual UV node by dragging from its unfiltered native library category.
+        draw(&mut studio,vec![]);click(&mut studio,group("Objects & Profiles").unwrap().center());click(&mut studio,group("Deformations").unwrap().center());click(&mut studio,group("Texture Coordinates").unwrap().center());let hit=row("uv_placement").expect("actual visible UV Placement card");
+        let canvas=studio.authoring.nodes.workflows.canvas_drop.unwrap().0;let from=hit.1.center();let target=canvas.min+egui::vec2(290.,150.);let prev=studio.session.snapshot();
+        draw(&mut studio,vec![egui::Event::PointerMoved(from)]);draw(&mut studio,vec![egui::Event::PointerMoved(from),button(from,true)]);draw(&mut studio,vec![egui::Event::PointerMoved(target)]);draw(&mut studio,vec![button(target,false)]);draw(&mut studio,vec![]);
+        let authored=studio.session.snapshot();assert_eq!(authored.revision,prev.revision+1);let b=wf::read(&authored.document).unwrap();let uv=b.workflows[0].nodes.iter().find(|n|n.kind=="uv_placement").unwrap();assert!(matches!(uv.modeling,Some(aetherflow_headless::modeling_nodes::Settings::UvPlacement{..})));assert_eq!(wf::inputs(uv),vec!["Geometry"]);assert_eq!(wf::outputs(uv),vec!["Geometry"]);studio.history(false);assert_eq!(studio.session.snapshot().document,before.document);
     }
     #[test]
     fn actual_library_drop_on_geometry_wire_is_atomic_and_native(){
@@ -18325,6 +18622,30 @@ mod texture_map_relief_pointer_tests {
 }
 
 #[cfg(test)]
+mod native_grid_material_pointer_tests {
+    use super::*;
+    #[test]
+    fn actual_grid_axis_and_mask_checkboxes_preserve_numeric_counts_and_undo() {
+        let stock=std::path::PathBuf::from(std::env::var_os("AF_TEST_STOCK_EFFECTS").expect("exact native Grid stock fixture"));
+        let id=aetherflow_headless::effects::GRID_ID;aetherflow_headless::plugin_api::configure_external_effects(&stock,std::collections::BTreeSet::from([id.to_owned()])).unwrap();
+        let(tx,_)=mpsc::sync_channel(1);let(_,rx)=mpsc::sync_channel(1);let mut s=Studio::from_parts(tx,rx,std::env::temp_dir());let mut d=editor::blank();let mut w=wf::new_workflow("grid-material-ui","Native Grid material");let mut n=wf::new_node(&w,&format!("effect:{id}"));n.position=[180.,100.];let nid=n.id.clone();w.nodes.push(n);wf::store(&mut d,&wf::Book{version:1,workflows:vec![w.clone()]}).unwrap();s.replace_project(d);s.open_linked_workflow(&w.id,Some(&nid)).unwrap();
+        let ctx=egui::Context::default();ctx.all_styles_mut(|style|style.animation_time=0.);let draw=|s:&mut Studio,events|ctx.run_ui(egui::RawInput{screen_rect:Some(Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1960.,2600.))),events,focused:true,..Default::default()},|root|s.node_editor(root));
+        let click=|s:&mut Studio,p|{let event=|pressed|egui::Event::PointerButton{pos:p,button:egui::PointerButton::Primary,pressed,modifiers:Default::default()};draw(s,vec![egui::Event::PointerMoved(p),event(true)]);draw(s,vec![event(false)]);draw(s,vec![]);};
+        draw(&mut s,vec![]);draw(&mut s,vec![]);let before=s.session.snapshot();
+        for control in ["columns","rows","noise_cells","noise_octaves","seed","cell_min","cell_max"]{assert!(workspace::effect_checkbox_rect(&ctx,control).is_none(),"{control} must be a numeric control, not checkbox");}
+        for control in ["vertical_lines","horizontal_lines","mask_output","cell_value_output"]{assert!(workspace::effect_checkbox_rect(&ctx,control).is_some(),"missing actual checkbox {control}");}
+        click(&mut s,workspace::effect_checkbox_rect(&ctx,"vertical_lines").unwrap().center());let axis=s.session.snapshot();assert_eq!(axis.revision,before.revision+1,"{}",s.status);
+        let value=|d:&Document,key:&str|aetherflow_headless::effects::parameter(wf::read(d).unwrap().workflows[0].nodes[0].effect.as_ref().unwrap(),key);
+        assert_eq!(value(&axis.document,"vertical_lines"),0.);assert_eq!(value(&axis.document,"horizontal_lines"),1.);
+        click(&mut s,workspace::effect_checkbox_rect(&ctx,"mask_output").unwrap().center());let mask=s.session.snapshot();assert_eq!(mask.revision,axis.revision+1,"{}",s.status);assert_eq!(value(&mask.document,"mask_output"),1.);
+        click(&mut s,workspace::effect_checkbox_rect(&ctx,"cell_value_output").unwrap().center());
+        let cells=s.session.snapshot();assert_eq!(cells.revision,mask.revision+1,"{}",s.status);
+        assert_eq!(value(&cells.document,"cell_value_output"),1.);assert_eq!(value(&cells.document,"cell_min"),0.);assert_eq!(value(&cells.document,"cell_max"),1.);
+        assert_eq!(Document::parse(&cells.document.serialize().unwrap()).unwrap(),cells.document);s.history(false);assert_eq!(s.session.document(),&mask.document);s.history(false);assert_eq!(s.session.document(),&axis.document);s.history(false);assert_eq!(s.session.document(),&before.document);
+    }
+}
+
+#[cfg(test)]
 mod native_fractal_material_pointer_tests {
     use super::*;
     #[test]
@@ -18363,6 +18684,15 @@ mod native_fractal_material_pointer_tests {
         let ctx=egui::Context::default();ctx.all_styles_mut(|style|style.animation_time=0.);let draw=|s:&mut Studio,events|ctx.run_ui(egui::RawInput{screen_rect:Some(Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1960.,1360.))),events,focused:true,..Default::default()},|root|s.node_editor(root));
         let click=|s:&mut Studio,p|{let event=|pressed|egui::Event::PointerButton{pos:p,button:egui::PointerButton::Primary,pressed,modifiers:Default::default()};draw(s,vec![egui::Event::PointerMoved(p),event(true)]);draw(s,vec![event(false)]);draw(s,vec![]);};
         draw(&mut s,vec![]);draw(&mut s,vec![]);let before=s.session.snapshot();let dropdown=ctx.data(|d|d.get_temp::<Rect>(egui::Id::new("fractal-family-combo-test"))).unwrap();click(&mut s,dropdown.center());draw(&mut s,vec![]);let regular=ctx.data(|d|d.get_temp::<Rect>(egui::Id::new(("fractal-family-option-test",14usize)))).unwrap();eprintln!("Marble choice native pointer rect {:?}",regular);click(&mut s,regular.center());let after=s.session.snapshot();assert_eq!(after.revision,before.revision+1,"{}",s.status);let n=&wf::read(&after.document).unwrap().workflows[0].nodes[0];assert_eq!(aetherflow_headless::effects::parameter(n.effect.as_ref().unwrap(),"fractal_type"),14.);assert_eq!(Document::parse(&after.document.serialize().unwrap()).unwrap(),after.document);s.history(false);assert_eq!(s.session.document(),&before.document);
+    }
+    #[test]
+    fn actual_scratches_dropdown_and_source_free_graph_one_undo(){
+        let stock=std::path::PathBuf::from(std::env::var_os("AF_FRACTAL_STOCK_EFFECTS").expect("exact native Fractal Noise package fixture"));
+        let id=aetherflow_headless::effects::FRACTAL_NOISE_ID;aetherflow_headless::plugin_api::configure_external_effects(&stock,std::collections::BTreeSet::from([id.to_owned()])).unwrap();
+        let(tx,_)=mpsc::sync_channel(1);let(_,rx)=mpsc::sync_channel(1);let mut s=Studio::from_parts(tx,rx,std::env::temp_dir());let mut d=editor::blank();let mut w=wf::new_workflow("fractal-material-ui","Native material Fractal Noise");let mut n=wf::new_node(&w,&format!("effect:{id}"));n.position=[180.,100.];let nid=n.id.clone();w.nodes.push(n);wf::store(&mut d,&wf::Book{version:1,workflows:vec![w.clone()]}).unwrap();s.replace_project(d);s.open_linked_workflow(&w.id,Some(&nid)).unwrap();
+        let ctx=egui::Context::default();ctx.all_styles_mut(|style|style.animation_time=0.);let draw=|s:&mut Studio,events|ctx.run_ui(egui::RawInput{screen_rect:Some(Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1960.,1360.))),events,focused:true,..Default::default()},|root|s.node_editor(root));
+        let click=|s:&mut Studio,p|{let event=|pressed|egui::Event::PointerButton{pos:p,button:egui::PointerButton::Primary,pressed,modifiers:Default::default()};draw(s,vec![egui::Event::PointerMoved(p),event(true)]);draw(s,vec![event(false)]);draw(s,vec![]);};
+        draw(&mut s,vec![]);draw(&mut s,vec![]);let before=s.session.snapshot();let dropdown=ctx.data(|d|d.get_temp::<Rect>(egui::Id::new("fractal-family-combo-test"))).unwrap();click(&mut s,dropdown.center());draw(&mut s,vec![]);let regular=ctx.data(|d|d.get_temp::<Rect>(egui::Id::new(("fractal-family-option-test",15usize)))).unwrap();eprintln!("Scratches choice native pointer rect {:?}",regular);click(&mut s,regular.center());let after=s.session.snapshot();assert_eq!(after.revision,before.revision+1,"{}",s.status);let n=&wf::read(&after.document).unwrap().workflows[0].nodes[0];assert_eq!(aetherflow_headless::effects::parameter(n.effect.as_ref().unwrap(),"fractal_type"),15.);assert_eq!(Document::parse(&after.document.serialize().unwrap()).unwrap(),after.document);s.history(false);assert_eq!(s.session.document(),&before.document);
     }
 }
 
@@ -18504,4 +18834,137 @@ mod pbr_batch_wire_tests {
     let after=s.session.snapshot();assert_eq!(Document::parse(&after.document.serialize().unwrap()).unwrap(),after.document);
     s.history(false);assert_eq!(s.session.document(),&before.document);s.history(true);assert_eq!(s.session.document(),&after.document);
  }
+}
+
+
+fn geometry_uv_controls(ui:&mut egui::Ui,doc:&Document,w:&wf::Workflow,id:&str,s:&mut aetherflow_headless::geometry_uv::Settings,time:aetherflow_headless::document::Time){
+    use aetherflow_headless::geometry_uv::{self as uv,Selection,Projection};
+    let Ok(base)=aetherflow_headless::modeling_nodes::inspect_uv_input(doc,w,id,time) else{ui.small("Connect actual native mesh geometry to inspect its UV chart.");return;};
+    let (Ok(top),Ok(chart))=(uv::topology(&base),uv::chart(&base))else{return;};
+    let current=match &s.selection{Selection::All=>0,Selection::Triangles{..}=>1,Selection::Island{..}=>2,Selection::CubeRoots{..}=>3};
+    let mut mode=current;let labels=["All triangles","Exact triangles","UV island","Cube root face"];
+    egui::ComboBox::from_id_salt(("uv-selection",id)).selected_text(labels[current]).show_ui(ui,|ui|{
+        for i in 0..4{if i!=3||!base.lineage.is_empty(){ui.selectable_value(&mut mode,i,labels[i]);}}
+    });
+    if mode!=current{s.selection=match mode{
+      1=>Selection::Triangles{topology:top.clone(),faces:vec![0]},
+      2=>Selection::Island{topology:top.clone(),chart:chart.clone(),seed_face:0},
+      3=>Selection::CubeRoots{faces:vec![aetherflow_headless::quad_model::Face::Front]},
+      _=>Selection::All};}
+    match &mut s.selection{
+      Selection::Triangles{topology,faces}=>{
+        if *topology==top{
+          let mut first=faces.first().copied().unwrap_or(0);let mut last=faces.last().copied().unwrap_or(first);
+          let a=ui.add(egui::DragValue::new(&mut first).range(0..=base.mesh.1.len()-1).prefix("First triangle ")).changed();
+          let b=ui.add(egui::DragValue::new(&mut last).range(0..=base.mesh.1.len()-1).prefix("Last triangle ")).changed();
+          if a||b{let end=last.max(first).min(first+4095);*faces=(first..=end).collect();}
+        }else{ui.small("Selection is stale. Reselect its current topology.");if ui.button("Select first current triangle").clicked(){*topology=top.clone();*faces=vec![0];}}
+      }
+      Selection::Island{topology,chart:expected,seed_face}=>{
+        if *topology==top&&*expected==chart{if let Ok(islands)=uv::islands(&base){egui::ComboBox::from_id_salt(("uv-island",id)).selected_text(format!("Triangle {seed_face}")).show_ui(ui,|ui|{for faces in islands.iter().take(128){ui.selectable_value(seed_face,faces[0],format!("Island {} · {} triangles",faces[0],faces.len()));}});}}
+        else{ui.small("Island witness is stale.");if ui.button("Reselect first current island").clicked(){if let Ok(islands)=uv::islands(&base){if let Some(f)=islands.first(){*topology=top.clone();*expected=chart.clone();*seed_face=f[0];}}}}
+      }
+      Selection::CubeRoots{faces}=>{for f in aetherflow_headless::quad_model::FACES{let mut active=faces.contains(&f);if ui.checkbox(&mut active,format!("{f:?}")).changed(){if active{faces.push(f);}else if faces.len()>1{faces.retain(|x|*x!=f);}}}}
+      _=>{}
+    }
+    egui::ComboBox::from_id_salt(("uv-projection",id)).selected_text(s.projection.label()).show_ui(ui,|ui|{for mode in Projection::ALL{ui.selectable_value(&mut s.projection,mode,mode.label());}});
+    ui.checkbox(&mut s.preserve_aspect,"Preserve projection aspect");
+    for i in 0..2{let label=if i==0{"U"}else{"V"};ui.horizontal(|ui|{
+      ui.label(label);ui.add(egui::DragValue::new(&mut s.scale[i]).speed(0.01).range(-64.0..=64.0).prefix("Scale "));
+      if ui.button("Flip").clicked(){s.scale[i]= -s.scale[i];}
+    });ui.horizontal(|ui|{ui.add(egui::DragValue::new(&mut s.offset[i]).speed(0.01).prefix("Offset "));ui.add(egui::DragValue::new(&mut s.pivot[i]).speed(0.01).prefix("Pivot "));});}
+    ui.add(egui::DragValue::new(&mut s.rotation_degrees).speed(1.).range(-3600.0..=3600.0).suffix("° rotation"));
+    if let (Ok(selected),Ok(out))=(uv::selected(&base,&s.selection),uv::apply(&base,s)){
+      ui.small(format!("{} of {} actual triangles · UV tile 0–1 (repeat outside)",selected.len(),base.mesh.1.len()));
+      let size=ui.available_width().clamp(100.,220.);let (rect,_)=ui.allocate_exact_size(egui::vec2(size,size),egui::Sense::hover());
+      let painter=ui.painter().with_clip_rect(rect);
+      let pixel=|p:[f64;2]|egui::pos2(rect.left()+p[0] as f32*size,rect.bottom()-p[1] as f32*size);
+      painter.rect_filled(rect,0.,egui::Color32::from_gray(25));
+      for (i,coords) in base.uvs.iter().enumerate().take(512){if let Some(uv)=coords{let _=i;for (a,b) in [(0,1),(1,2),(2,0)]{painter.line_segment([pixel(uv[a]),pixel(uv[b])],egui::Stroke::new(0.8,egui::Color32::from_gray(85)));}}}
+      for &i in selected.iter().take(512){if let Some(uv)=out.uvs[i]{for (a,b) in [(0,1),(1,2),(2,0)]{painter.line_segment([pixel(uv[a]),pixel(uv[b])],egui::Stroke::new(1.4,egui::Color32::from_rgb(70,210,220)));}}}
+      if selected.len()>512||base.mesh.1.len()>512{ui.small("Chart display limited to first 512 triangles; actual edit uses full selection.");}
+    }else{ui.small("Projection or selection is invalid; choose a valid current chart.");}
+}
+
+#[cfg(test)]
+mod geometry_uv_node_pointer_qualification {
+ use super::*;
+ #[test]
+ fn actual_uv_placement_node_inspector_flip_pointer(){
+  use aetherflow_headless::{geometry_uv as uv,modeling_nodes::Settings,quad_model::Face};
+  let(tx,_)=mpsc::sync_channel(1);let(_,rx)=mpsc::sync_channel(1);let mut s=Studio::from_parts(tx,rx,std::env::temp_dir());let(mut d,l)=aetherflow_headless::starter::default_cube().unwrap();let c=d.composition().id.clone();let mut w=wf::new_workflow("qa-uv-placement","UV Placement native");
+  assert!(node_palette_entries(&d,&w,"UV Placement").iter().any(|entry|entry.0=="uv_placement"));
+  let mut o=wf::new_node(&w,"object_layer");wf::bind(&d,&mut o,&c).unwrap();wf::bind_object_layer(&d,&mut o,Some(&l)).unwrap();o.position=[30.,40.];let object=o.id.clone();w.nodes.push(o);
+  let mut n=wf::new_node(&w,"uv_placement");n.modeling=Some(Settings::UvPlacement{settings:uv::Settings{selection:uv::Selection::CubeRoots{faces:vec![Face::Front]},..Default::default()}});n.position=[390.,40.];let op=n.id.clone();w.nodes.push(n);
+  let mut n=wf::new_node(&w,"geometry_output");n.position=[670.,40.];let output=n.id.clone();w.nodes.push(n);
+  for(to,from)in[(&op,&object),(&output,&op)]{wf::connect_in_document(&d,&mut w,to,0,Some(wf::Link{node:from.clone(),port:"Geometry".into()})).unwrap();}
+  wf::store(&mut d,&wf::Book{version:1,workflows:vec![w.clone()]}).unwrap();let d=aetherflow_headless::modeling_nodes::apply_object_layer_geometry(&d,&w.id,&output).unwrap();
+  s.replace_project(d);s.authoring.nodes.workflows.active=w.id.clone();s.authoring.nodes.workflows.context=w.id.clone();s.authoring.nodes.workflows.selected=Some(op.clone());s.authoring.nodes.workflows.session=s.session.snapshot().session_id;
+  let ctx=egui::Context::default();ctx.all_styles_mut(|style|style.animation_time=0.);let run=|s:&mut Studio,events|{let mut out=ctx.run_ui(egui::RawInput{screen_rect:Some(Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1500.,1250.))),events,..Default::default()},|ui|s.node_editor(ui));out.textures_delta.clear();out};
+  fn hit(sh:&egui::Shape,label:&str,x:f32)->Option<egui::Pos2>{match sh{egui::Shape::Text(t)if t.galley.text()==label&&t.pos.x>x=>Some(t.pos+t.galley.size()*0.5),egui::Shape::Vec(v)=>v.iter().find_map(|s|hit(s,label,x)),_=>None}}
+  run(&mut s,vec![]);let out=run(&mut s,vec![]);let p=out.shapes.iter().find_map(|e|hit(&e.shape,"Flip",1000.)).expect("real UV inspector Flip control");
+  assert!(out.shapes.iter().any(|e|hit(&e.shape,"2 of 12 actual triangles · UV tile 0–1 (repeat outside)",1000.).is_some()),"actual selected chart label exists");
+  let before=s.session.snapshot();for pressed in [true,false]{run(&mut s,vec![egui::Event::PointerMoved(p),egui::Event::PointerButton{pos:p,button:egui::PointerButton::Primary,pressed,modifiers:egui::Modifiers::NONE}]);}
+  let after=s.session.snapshot();assert_eq!(after.revision,before.revision+1,"{}",s.status);let plan=wf::read(&after.document).unwrap();let n=plan.workflows[0].nodes.iter().find(|n|n.id==op).unwrap();let Some(Settings::UvPlacement{settings})=&n.modeling else{panic!()};assert_eq!(settings.scale,[-1.,1.]);
+  let mesh=|d:&Document|{let l=d.composition().layers.iter().find(|x|x.id==l).unwrap();let a=d.assets.iter().find(|x|Some(&x.id)==l.source.as_ref()).unwrap();aetherflow_headless::geometry::evaluate(d,aetherflow_headless::geometry::recipe(a).unwrap(),aetherflow_headless::document::Time::new(0,1).unwrap()).unwrap()};
+  let a=mesh(&before.document);let b=mesh(&after.document);assert_eq!(a.mesh.0,b.mesh.0);assert_eq!(a.mesh.1,b.mesh.1);for i in 0..12{if [2,3].contains(&i){assert_ne!(a.uvs[i],b.uvs[i]);}else{assert_eq!(a.uvs[i],b.uvs[i]);}}
+  assert_eq!(Document::parse(&after.document.serialize().unwrap()).unwrap(),after.document);s.history(false);assert_eq!(s.session.document(),&before.document);s.history(true);assert_eq!(s.session.document(),&after.document);
+ }
+}
+
+#[cfg(test)]
+mod dense_workflow_paint_maintenance {
+    use super::*;
+    #[test]
+    #[ignore = "paired native offscreen Node Editor UI paint against actual durable city, no GPU"]
+    fn actual_dense_node_editor_read_snapshot_oracle() {
+        let fixture = std::path::PathBuf::from(std::env::var_os("AF_NODE_PAINT_FIXTURE").expect("durable fixture"));
+        let bytes=std::fs::read(&fixture).unwrap();
+        let document=aetherflow_headless::storage::open(&fixture).unwrap();
+        let book=wf::read(&document).unwrap();
+        let active=book.workflows.iter().max_by_key(|w|w.nodes.len()).expect("actual workflow").id.clone();
+        let node_count=book.workflows.iter().find(|w|w.id==active).unwrap().nodes.len();
+        assert!(node_count>0);
+        let mut clone_ms=Vec::new();
+        for _ in 0..10 {let t=Instant::now();drop(std::hint::black_box(document.clone()));clone_ms.push(t.elapsed().as_secs_f64()*1000.);}
+        clone_ms.sort_by(f64::total_cmp);
+        eprintln!("actual fixture workbooks={} layers={} chosen_nodes={} clone_drop_median_ms={:.3}",book.workflows.len(),document.compositions.iter().map(|c|c.layers.len()).sum::<usize>(),node_count,clone_ms[5]);
+        let mut outputs=Vec::new();let mut documents=Vec::new();
+        for old in [true,false] {
+            if old {std::env::set_var("AF_NODE_PAINT_CLONE_ORACLE","1");} else {std::env::remove_var("AF_NODE_PAINT_CLONE_ORACLE");}
+            let (tx,_requests)=mpsc::sync_channel(1);let (_results,rx)=mpsc::sync_channel(1);
+            let mut s=Studio::from_parts(tx,rx,std::env::temp_dir());
+            s.session=Session::new(document.clone()).unwrap();s.ensure_selection();s.sync_fields();
+            s.authoring.nodes.workflows.session=s.session.session_id();
+            s.authoring.nodes.workflows.active=active.clone();
+            s.authoring.nodes.workflows.context=active.clone();
+            let ctx=egui::Context::default();ctx.all_styles_mut(|style|style.animation_time=0.);
+            let screen=Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1500.,900.));
+            // Existing Editor normalizes the opened graph on first paint
+            // (e.g. Viewer insertion). Warm both paths identically, then
+            // check the exact authored result plus steady idle read parity.
+            for _ in 0..2 {let _=ctx.run_ui(egui::RawInput{screen_rect:Some(screen),focused:true,..Default::default()},|ui|s.node_editor(ui));}
+            let before=s.session.snapshot();
+            let mut times=Vec::new();
+            let mut counts=Vec::new();
+            for k in 0..12 {
+                let t=Instant::now();
+                let output=ctx.run_ui(egui::RawInput{screen_rect:Some(screen),focused:true,..Default::default()},|ui|s.node_editor(ui));
+                let shapes=output.shapes.len();
+                let primitives=ctx.tessellate(output.shapes,output.pixels_per_point);
+                let elapsed=t.elapsed().as_secs_f64()*1000.;
+                if k>=2{times.push(elapsed);counts.push((shapes,primitives.len()));}
+            }
+            assert!(s.session.document()==&before.document,"steady idle paint must not edit");
+            documents.push(before.document.clone());
+            assert_eq!(s.session.revision(),before.revision);
+            times.sort_by(f64::total_cmp);
+            eprintln!("node_paint clone_oracle={old} median_ms={:.3} max_ms={:.3} stable_shapes_and_primitives={:?}",times[5],times[9],counts.last());
+            outputs.push(counts);
+        }
+        std::env::remove_var("AF_NODE_PAINT_CLONE_ORACLE");
+        assert!(documents[0]==documents[1],"first-paint normalization exact parity");
+        assert_eq!(outputs[0],outputs[1],"actual paint shape/primitive count parity");
+        assert_eq!(std::fs::read(&fixture).unwrap(),bytes);
+    }
 }

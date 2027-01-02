@@ -6237,7 +6237,7 @@ mod review26_modeling {
                 assert_eq!(p.shape, shape);
                 assert_eq!(p.depth_at(time).unwrap(), 110.);
             }
-            Geometry::WaterSurface(_)|Geometry::ProfileCollection(_)|Geometry::Boolean(_)|Geometry::Deform(_)|Geometry::StoneModifiers(_)|Geometry::CellTerraces(_)|Geometry::Remesh(_)|Geometry::MeshModifiers(_)=>panic!("unexpected live modifier in legacy fixture"),
+            Geometry::WaterSurface(_)|Geometry::VolumeToMesh(_)|Geometry::ProfileCollection(_)|Geometry::Boolean(_)|Geometry::Deform(_)|Geometry::StoneModifiers(_)|Geometry::CellTerraces(_)|Geometry::Remesh(_)|Geometry::MeshModifiers(_)=>panic!("unexpected live modifier in legacy fixture"),
             Geometry::Cube {
                 source: parent,
                 steps,
@@ -6324,4 +6324,96 @@ fn spotlight_barn_door_inspector_toggle_edit_and_undo(){
     let edited=s.session.snapshot();assert_eq!(aetherflow_headless::storage::parse_project(&edited.document.serialize().unwrap()).unwrap(),edited.document);
     for _ in 0..6{s.history(false);}
     assert_eq!(s.session.snapshot().document,before.document);
+}
+
+#[test]
+fn project_panel_offscreen_paint_preserves_visible_rows_and_selection() {
+    let mut s = studio();
+    let mut doc = s.session.snapshot().document;
+    let comp = doc.composition().clone();
+    for index in 0..300 {
+        let mut copy = comp.clone();
+        copy.id = format!("project-row-test-{index:03}");
+        copy.name = format!("Dense Project row {index:03}");
+        copy.layers.clear();
+        doc.compositions.push(copy);
+    }
+    // This fixture tests widget layout only; no GPU request or project mutation.
+    let mut measurements = vec![];
+    for disable in [true, false] {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        ctx.data_mut(|d| d.insert_temp(egui::Id::new("project-disable-paint-culling-test"), disable));
+        s.project_selection.clear();
+        s.ux.project_selected.clear();
+        let draw = |s: &mut Studio| ctx.run_ui(egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(340., 380.))),
+            ..Default::default()
+        }, |root| { egui::CentralPanel::default().show(root, |ui| s.project_contents(ui, &doc)); });
+        let _ = draw(&mut s);
+        let out = draw(&mut s);
+        let rows = ctx.data(|d| d.get_temp::<Vec<String>>(egui::Id::new("project-painted-rows-test"))).unwrap();
+        let total = s.ux.project_visible.clone();
+        let shapes = out.shapes.len();
+        let visible_text = out.shapes.iter().filter_map(|p| {
+            if let egui::Shape::Text(t) = &p.shape {
+                p.clip_rect.contains(t.pos).then(|| (t.galley.text().to_owned(), t.pos))
+            } else { None }
+        }).collect::<Vec<_>>();
+        let ax_labels = out.platform_output.accesskit_update.as_ref().map(|update| update.nodes.len()).unwrap_or(0);
+        measurements.push((rows.len(), total, shapes, visible_text, ax_labels));
+    }
+    let (all, full, whole_shapes, full_text, all_ax) = &measurements[0];
+    let (painted, culled, painted_shapes, culled_text, culled_ax) = &measurements[1];
+    assert!(*all >= 300 && *painted < 30, "{all} total / {painted} painted");
+    assert_eq!(full, culled, "range-selection order must remain complete");
+    assert_eq!(full_text, culled_text, "visible label geometry/content changed");
+    assert_eq!(all_ax, culled_ax, "accessibility widget coverage changed");
+    assert!(*painted_shapes < *whole_shapes);
+    eprintln!("Project expanded rows {all}; painted {painted}; shapes {whole_shapes} -> {painted_shapes}; accessibility nodes {all_ax} -> {culled_ax}");
+}
+
+#[test]
+fn timeline_groups_native_header_disclosure_drag_and_container_delete() {
+    use aetherflow_headless::timeline_groups::{self,Edit};
+    let mut s=studio();
+    let mut doc=editor::blank();
+    for _ in 0..3{doc=aetherflow_headless::primitives::add(&doc,"cube").unwrap().0;}
+    s.session=Session::new(doc.clone()).unwrap();s.deselect_layers();
+    let comp=doc.composition().id.clone();
+    let ids=doc.composition().layer_order.clone();
+    let id="timeline-group-ui".to_owned();
+    s.session.apply(s.session.revision(),&[Command::TimelineGroup{composition:comp.clone(),edit:Edit::Create{id:id.clone(),name:"Folder".into(),layer_ids:vec![ids[0].clone(),ids[2].clone()]}}]).unwrap();
+    let ctx=egui::Context::default();
+    let draw=|s:&mut Studio,events|{let _=ctx.run_ui(egui::RawInput{
+        screen_rect:Some(Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1200.,850.))),events,..Default::default()
+    },|root|{let d=s.session.snapshot().document;egui::CentralPanel::default().show(root,|ui|s.timeline_panel(ui,&ctx,&d));});};
+    let hit=|key:egui::Id|ctx.data(|d|d.get_temp::<Rect>(key)).unwrap().center();
+    let click=|s:&mut Studio,p|{draw(s,vec![egui::Event::PointerMoved(p),button(p,true,false)]);draw(s,vec![button(p,false,false)]);draw(s,vec![]);};
+    let drag=|s:&mut Studio,a,b|{draw(s,vec![egui::Event::PointerMoved(a),button(a,true,false)]);draw(s,vec![egui::Event::PointerMoved(b)]);draw(s,vec![button(b,false,false)]);draw(s,vec![]);};
+    draw(&mut s,vec![]);draw(&mut s,vec![]);
+    let toggle=hit(egui::Id::new(("timeline-group-disclosure",id.as_str())));
+    click(&mut s,toggle);assert!(s.ux.timeline_groups_closed.contains(&(s.session.session_id(),id.clone())));
+    let (_,_,rows)=ctx.data(|d|d.get_temp::<(f32,f32,Vec<(String,Rect,bool)>)>(egui::Id::new("dense-timeline-layout-witness"))).unwrap();
+    assert!(!rows.iter().any(|(l,_,_)|l==&ids[0]||l==&ids[2]));
+    click(&mut s,toggle);assert!(!s.ux.timeline_groups_closed.contains(&(s.session.session_id(),id.clone())));
+    let g=hit(egui::Id::new(("timeline-group-header",id.as_str())));
+    let source=hit(egui::Id::new(("timeline-group-layer-hit",ids[1].as_str())));
+    drag(&mut s,source,g);
+    assert!(timeline_groups::groups(s.session.document(),&comp).unwrap()[0].members.contains(&ids[1]),"{}",s.status);
+    let source=hit(egui::Id::new(("timeline-group-layer-hit",ids[1].as_str())));
+    let detach=hit(egui::Id::new("timeline-group-detach-target"));
+    drag(&mut s,source,detach);
+    assert!(!timeline_groups::groups(s.session.document(),&comp).unwrap()[0].members.contains(&ids[1]));
+    assert_eq!(s.session.document().compositions,doc.compositions);
+    let group=hit(egui::Id::new(("timeline-group-header",id.as_str())));
+    click(&mut s,group);
+    assert!(s.ux.selected_timeline_group.is_some());
+    s.delete_selected_layers();
+    assert_eq!(timeline_groups::groups(s.session.document(),&comp).unwrap().len(),1,"populated header Delete must not delete contents");
+    assert_eq!(s.session.document().compositions,doc.compositions);
+    s.session.apply(s.session.revision(),&[Command::TimelineGroup{composition:comp.clone(),edit:Edit::Move{layer_ids:vec![ids[0].clone(),ids[2].clone()],group_id:None}}]).unwrap();
+    s.delete_selected_layers();
+    assert!(timeline_groups::groups(s.session.document(),&comp).unwrap().is_empty());
+    assert_eq!(s.session.document(),&doc);
 }

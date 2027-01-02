@@ -14,7 +14,7 @@ use std::{
 pub const PROTOCOL_VERSION: &str = "2025-11-25";
 pub const MAX_MESSAGE_BYTES: usize = 131_072;
 const MAX_RESPONSE_BYTES: usize = 33_554_432;
-const INSTRUCTIONS: &str = "Use aetherflow.session to identify mode, live ownership, current session/revision and host permissions. Discover native tools before creating an original design. Native mutations prepare editable scratch journals. For a native quickCommitEligible proposal, explicitly choose commitQuick if the user wants structural apply without visual review; the displayed result is separately scheduled. All other creative edits require exact-preview render and diagnostics before ordinary commit. Use aetherflow.render then renderJob polling for actual PNG images; sampled frames do not certify continuous motion. If a live session reports authoredViewerDemand and the user is reviewing that actual parked Viewer quality, explicitly choose viewerAuthored with its exact composition, frame and divisor to retain an eligible raw frame for the matching commit. Use ordinary exact when a different authored sample is requested; interactive look-development is never commit evidence. Save only to the host-selected output. No shell, arbitrary Python or permission escalation is available.";
+const INSTRUCTIONS: &str = "Use aetherflow.session to identify mode, live ownership, current session/revision and host permissions. Artist prompt selectionContext is a capture at Send, not a mutable target or a grant. Treat 'this object' as a single captured authored layer ID only when unambiguous; if changed, missing or multiple, clarify the target. Instance controllers are not individual instance or face selections. Discover native tools before creating an original design. Native mutations prepare editable scratch journals. For a native quickCommitEligible proposal, explicitly choose commitQuick if the user wants structural apply without visual review; the displayed result is separately scheduled. For a scopedCommitEligible proposal, select an actual native Full region inspection receipt and matching diagnostics, then explicitly commitScoped with its scopedEvidenceId only when the user accepts region-only visual review; other pixels/times are not certified. Otherwise use ordinary exact-preview render and diagnostics before commit. Use aetherflow.render then renderJob polling for actual PNG images; sampled frames do not certify continuous motion. If a live session reports authoredViewerDemand and the user is reviewing that actual parked Viewer quality, explicitly choose viewerAuthored with its exact composition, frame and divisor to retain an eligible raw frame for the matching commit. Use ordinary exact when a different authored sample is requested; interactive look-development and explicit fastReview JPEG are never commit evidence. FastReview is optional opaque JPEG sampled presentation; Half/Quarter attempt genuine reduced native scene groups and report full-raster composition fallbacks. Request exact PNG for detailed review or commit. Save only to the host-selected output. No shell, arbitrary Python or permission escalation is available.";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -166,6 +166,7 @@ impl Server {
         if self.context["boundedCommitAuthorized"] == true {
             actions.extend(["commit", "undo", "redo"]);
             if self.context["quickCommitAuthorized"]==true{actions.push("commitQuick");}
+            if self.context["scopedCommitAuthorized"]==true{actions.push("commitScoped");}
         }
         if self.context["saveAuthorized"] == true {
             actions.push("save");
@@ -178,16 +179,20 @@ impl Server {
         let mut tools = vec![
             json!({"name":"aetherflow.session","description":"Inspect authorized session context and current revision; liveEditor identifies whether this controls Studio","inputSchema":object_schema(json!({}),&[]),"annotations":read}),
             json!({"name":"aetherflow.capabilities","description":"Discover native capability contracts and current host authorization","inputSchema":object_schema(json!({}),&[]),"annotations":read}),
-            json!({"name":"aetherflow.render","description":"Start a bounded asynchronous native GPU preview. Default intent exact uses authored Preview; explicitly choose interactive at Half/Quarter for genuine reduced-raster look development. Interactive output is not exact commit evidence; use exact latest scratch preview or explicit matching viewerAuthored intent before commit. Poll renderJob for actual PNGs. Interactive never silently falls back; viewerAuthored follows the actual owner authored Viewer route, including existing compatibility behavior.","inputSchema":object_schema(json!({"sessionId":integer,"expectedRevision":integer,"previewId":integer,"compositionId":{"type":"string"},"frames":{"type":"array","minItems":1,"maxItems":8,"items":integer},"divisor":{"enum":[1,2,4,8,16]},"intent":{"enum":["exact","interactive","viewerAuthored","inspection"],"description":"Default exact. Interactive: divisor2/4, no commit evidence. viewerAuthored: one matching current parked live Viewer draft frame/divisor. inspection: independent nonmutating native mode, not commit evidence."},"inspection":{"type":"object","additionalProperties":false,"required":["mode"],"properties":{"mode":{"enum":["full","layout","layers","directLighting","materialLook"]},"layerIds":{"type":"array","maxItems":8,"items":{"type":"string"}},"region":{"type":"array","minItems":4,"maxItems":4,"items":{"type":"integer","minimum":0},"description":"Half-open original composition pixels [left,top,right,bottom], Full mode divisor1 only; unsupported scene refuses."}}},"contactSheetColumns":{"type":"integer","minimum":1,"maximum":4}}),&["sessionId","expectedRevision","compositionId","frames"]),"annotations":read}),
-            json!({"name":"aetherflow.renderJob","description":"Poll or cancel the current native preview job. A completed poll includes actual revision-tagged PNG images.","inputSchema":object_schema(json!({"jobId":integer,"action":{"enum":["poll","cancel"]}}),&["jobId","action"]),"annotations":read}),
-            json!({"name":"aetherflow.transaction","description":"Commit/discard exact scratch, or explicitly commitQuick only when native quickCommitEligible is true (structural edit, no visual approval). Save only to the host-selected output, navigate this connection's most recent task undo/redo, or activate an authorized composition. Native host authorization is enforced.","inputSchema":object_schema(json!({"sessionId":integer,"expectedRevision":integer,"previewId":integer,"action":{"enum":self.transaction_actions()},"label":{"type":"string","maxLength":120},"compositionId":{"type":"string"},"frame":integer}),&["sessionId","expectedRevision","action"]),"annotations":{"readOnlyHint":false,"destructiveHint":false,"openWorldHint":false}}),
+            json!({"name":"aetherflow.render","description":"Start a bounded asynchronous native GPU preview. Default intent exact uses authored Preview; explicitly choose interactive at Half/Quarter for genuine reduced-raster look development. Interactive output is not exact commit evidence; use exact latest scratch preview or explicit matching viewerAuthored intent before commit. Poll renderJob for actual PNGs (or explicit fastReview opaque JPEG, jpegQuality 70/80/90, not commit evidence). Interactive never silently falls back; viewerAuthored follows the actual owner authored Viewer route, including existing compatibility behavior.","inputSchema":object_schema(json!({"sessionId":integer,"expectedRevision":integer,"previewId":integer,"compositionId":{"type":"string"},"frames":{"type":"array","minItems":1,"maxItems":8,"items":integer},"divisor":{"enum":[1,2,4,8,16]},"intent":{"enum":["exact","final","interactive","viewerAuthored","inspection","fastReview"],"description":"Default exact; final is an alias for the exact authored shaded Preview/evidence route (export uses Final settings). For Layout placement or actual textures/basic light at lower cost, choose inspection mode layout/layoutFog or fastPreview/fastPreviewFog; approximate fog is optional, clipped at proven opaque native depth (partial-alpha pixels skipped), otherwise omitted when geometry lacks coherent depth, non-evidence. Interactive: divisor2/4, no commit evidence. viewerAuthored: one matching current parked live Viewer draft frame/divisor. inspection: independent nonmutating native mode; no ordinary commit evidence. fastReview: lossy opaque JPEG, divisor1/2/4; Half/Quarter use reduced native scene raster where qualified and label actual work/fallbacks; no ordinary commit evidence. Exact Full original-coordinate ROI on a pending draft may return scopedEvidence for explicit commitScoped only."},"jpegQuality":{"enum":[70,80,90],"description":"Only for explicit fastReview (default 80); JPEG is lossy and unsupported for transparency."},"inspection":{"type":"object","additionalProperties":false,"required":["mode"],"properties":{"mode":{"enum":["full","layout","layoutFog","fastPreview","fastPreviewFog","layers","directLighting","materialLook"],"description":"Choose Layout for native placement, Fast Preview for actual textures/basic light, optional Fog suffix for analytic depth-clipped procedural fog (partial-alpha pixels skipped; omitted where mixed geometry lacks coherent depth). Full is independent authored inspection; exact/final intent is ordinary evidence. No approximate mode may serve as commit evidence."},"layerIds":{"type":"array","maxItems":8,"items":{"type":"string"}},"region":{"type":"array","minItems":4,"maxItems":4,"items":{"type":"integer","minimum":0},"description":"Half-open original composition pixels [left,top,right,bottom], Full mode divisor1 only; unsupported scene refuses. Actual pending Full region may return a scopedEvidence ID; no full-frame fallback or outside-region review."}}},"contactSheetColumns":{"type":"integer","minimum":1,"maximum":4}}),&["sessionId","expectedRevision","compositionId","frames"]),"annotations":read}),
+            json!({"name":"aetherflow.renderJob","description":"Poll or cancel the current native preview job. A completed poll includes actual revision-tagged PNG images, or image/jpeg for explicitly selected fastReview.","inputSchema":object_schema(json!({"jobId":integer,"action":{"enum":["poll","cancel"]}}),&["jobId","action"]),"annotations":read}),
+            json!({"name":"aetherflow.transaction","description":"Commit/discard exact scratch; commitQuick only when native quickCommitEligible (structural edit, no visual approval); commitScoped only when native scopedCommitEligible and a selected actual Full native ROI receipt plus same-frame diagnostics exist (review limited to that region/time). Save only to the host-selected output, navigate this connection's most recent task undo/redo, or activate an authorized composition. Native host authorization is enforced.","inputSchema":object_schema(json!({"sessionId":integer,"expectedRevision":integer,"previewId":integer,"action":{"enum":self.transaction_actions()},"scopedEvidenceId":{"type":"string","maxLength":36},"label":{"type":"string","maxLength":120},"compositionId":{"type":"string"},"frame":integer}),&["sessionId","expectedRevision","action"]),"annotations":{"readOnlyHint":false,"destructiveHint":false,"openWorldHint":false}}),
         ];
         if self.mode=="liveEditor"&&self.context["externalAssistantPromptInbox"]==true {
             tools.push(json!({"name":"aetherflow.assistantMessages","description":"Optional artist chat inbox for this explicitly connected live assistant. Register only if you can poll for artist messages. Use registerWithVision or registerWithHistoryAndVision only when you can consume actual imageAttachments as images (bounded base64 PNG/JPEG, not filenames or text). Use registerWithHistory only if you can consume artist-approved recent conversationHistory as context, not as new commands. Poll periodically; deduplicate the promptId, use existing native permissions for any requested editing, reply once in plain artist-facing language. This is a pull mailbox, not push or automatic model invocation. Unregister when done.","inputSchema":object_schema(json!({"action":{"enum":["register","registerWithHistory","registerWithVision","registerWithHistoryAndVision","poll","reply","unregister"]},"promptId":{"type":"string","maxLength":36},"text":{"type":"string","maxLength":2000}}),&["action"]),"annotations":{"readOnlyHint":false,"destructiveHint":false,"openWorldHint":false}}));
             tools.push(json!({"name":"aetherflow.compareReference","description":"Compare an actual completed current native full-frame or Full-mode native ROI sample to one explicitly attached artist reference in the same accepted vision-capable message. Select a crop in actual returned image pixels. Returns two matched-scale presentation crops using the original composition coordinate lattice for ROI, no full render fallback, and explicit centered-fit mapping; no camera alignment, no renderer attribution, no commit evidence.","inputSchema":object_schema(json!({"jobId":integer,"imageIndex":{"type":"integer","minimum":0,"maximum":7},"attachmentIndex":{"type":"integer","minimum":0,"maximum":3},"currentRect":{"type":"array","minItems":4,"maxItems":4,"items":integer,"description":"Actual returned-image pixels [left,top,right,bottom), not original composition coordinates unless rendered Full."}}),&["jobId","imageIndex","attachmentIndex","currentRect"]),"annotations":read}));
         }
+        if self.context["hdriGeneration"]["authorized"]==true{
+            tools.push(json!({"name":"aetherflow.generateHdri","description":"Start one native local research HDRI generation from a semantic lighting prompt; requires current whole-project authoring consent, verified installed runtime and generated-media inbox. Fixed 256×128 linear EXR, no path, cloud or model download. Poll hdriJob; no implicit project edit.","inputSchema":object_schema(json!({"sessionId":integer,"expectedRevision":integer,"compositionId":{"type":"string"},"prompt":{"type":"string","minLength":1,"maxLength":4096}}),&["sessionId","expectedRevision","compositionId","prompt"]),"annotations":{"readOnlyHint":false,"destructiveHint":false,"openWorldHint":false}}));
+            tools.push(json!({"name":"aetherflow.hdriJob","description":"Poll or cancel exact current local HDRI job. A ready result returns an immutable generatedImageId; explicitly importGeneratedImages then set native environment light. Origin project change or revoke cancels; never auto-attach.","inputSchema":object_schema(json!({"sessionId":integer,"expectedRevision":integer,"jobId":{"type":"string","maxLength":36},"action":{"enum":["poll","cancel"]}}),&["sessionId","expectedRevision","jobId","action"]),"annotations":{"readOnlyHint":false,"destructiveHint":false,"openWorldHint":false}}));
+        }
         if self.context["generatedAssetInbox"].is_object(){
-            tools.push(json!({"name":"aetherflow.importGeneratedImages","description":"Import generator-published immutable PNG/JPEG snapshots from this connection's explicitly authorized private inbox by opaque published UUIDs. No paths. Actual native import with one Undo and same-client asset authorization.","inputSchema":object_schema(json!({"sessionId":integer,"expectedRevision":integer,"ids":{"type":"array","minItems":1,"maxItems":4,"items":{"type":"string"}}}),&["sessionId","expectedRevision","ids"]),"annotations":{"readOnlyHint":false,"destructiveHint":false,"openWorldHint":false}}));
+            tools.push(json!({"name":"aetherflow.importGeneratedImages","description":"Import generator-published immutable PNG/JPEG/EXR snapshots from this connection's explicitly authorized private inbox by opaque published UUIDs. No paths. Actual native import with one Undo and same-client asset authorization.","inputSchema":object_schema(json!({"sessionId":integer,"expectedRevision":integer,"ids":{"type":"array","minItems":1,"maxItems":4,"items":{"type":"string"}}}),&["sessionId","expectedRevision","ids"]),"annotations":{"readOnlyHint":false,"destructiveHint":false,"openWorldHint":false}}));
         }
         if self.context["authorizedImports"].as_array().is_some_and(|entries|!entries.is_empty()){
             tools.push(json!({"name":"aetherflow.importAuthorizedImages","description":"Import exact host-enrolled still image snapshots by opaque IDs from aetherflow.session. One native Undo action; imported native asset IDs are immediately authorized. No filenames, paths, or permission expansion accepted.","inputSchema":object_schema(json!({"sessionId":integer,"expectedRevision":integer,"ids":{"type":"array","minItems":1,"maxItems":4,"items":{"type":"string"}}}),&["sessionId","expectedRevision","ids"]),"annotations":{"readOnlyHint":false,"destructiveHint":false,"openWorldHint":false}}));
@@ -288,6 +293,22 @@ impl Server {
                 }
                 Ok(self.output(output))
             }
+            "aetherflow.generateHdri"=>{
+                #[derive(Deserialize)] #[serde(rename_all="camelCase",deny_unknown_fields)]
+                struct Input{session_id:u64,expected_revision:u64,composition_id:String,prompt:String}
+                let input:Input=serde_json::from_value(call.arguments).map_err(invalid)?;
+                let output=self.execute(Control::StartHdri{session:input.session_id,revision:input.expected_revision,composition:input.composition_id,prompt:input.prompt})?;
+                Ok(self.output(output))
+            }
+            "aetherflow.hdriJob"=>{
+                #[derive(Deserialize)] #[serde(rename_all="camelCase",deny_unknown_fields)]
+                struct Input{session_id:u64,expected_revision:u64,job_id:String,action:String}
+                let input:Input=serde_json::from_value(call.arguments).map_err(invalid)?;
+                let cancel=match input.action.as_str(){"poll"=>false,"cancel"=>true,_=>return Err(crate::error("INVALID_ARGUMENTS","action","Expected poll or cancel"))};
+                let output=self.execute(Control::HdriJob{session:input.session_id,revision:input.expected_revision,id:input.job_id,cancel})?;
+                if output.value["status"]=="ready"{self.context=self.execute(Control::Context)?.value;}
+                Ok(self.output(output))
+            }
             "aetherflow.importGeneratedImages"=>{
                 #[derive(Deserialize)]
                 #[serde(rename_all="camelCase",deny_unknown_fields)]
@@ -318,6 +339,8 @@ impl Server {
                     #[serde(default)]
                     label: Option<String>,
                     #[serde(default)]
+                    scoped_evidence_id: Option<String>,
+                    #[serde(default)]
                     composition_id: Option<String>,
                     #[serde(default)]
                     frame: Option<i64>,
@@ -330,6 +353,7 @@ impl Server {
                         "Transaction action is outside the current MCP connection scope",
                     ));
                 }
+                if i.action!="commitScoped"&&i.scoped_evidence_id.is_some(){return Err(crate::error("INVALID_ARGUMENTS","scopedEvidenceId","Select a scoped evidence ID only with commitScoped"));}
                 let request = match i.action.as_str() {
                     "commit" => Control::Commit {
                         session: i.session_id,
@@ -344,6 +368,7 @@ impl Server {
                         label: i.label.unwrap_or_else(|| "Agent creative task".into()),
                     },
                     "commitQuick"=>Control::CommitQuick{session:i.session_id,revision:i.expected_revision,preview:i.preview_id.or(self.pending).ok_or_else(||crate::error("NO_TRANSACTION","previewId","Prepare a native edit first"))?,label:i.label.unwrap_or_else(||"Agent quick edit".into())},
+                    "commitScoped"=>Control::CommitScoped{session:i.session_id,revision:i.expected_revision,preview:i.preview_id.or(self.pending).ok_or_else(||crate::error("NO_TRANSACTION","previewId","Prepare a native edit first"))?,label:i.label.unwrap_or_else(||"Agent region-reviewed edit".into()),evidence_id:i.scoped_evidence_id.filter(|id|uuid::Uuid::parse_str(id).is_ok()).ok_or_else(||crate::error("INVALID_ARGUMENTS","scopedEvidenceId","Select the actual native region receipt ID"))?},
                     "discard" => Control::Discard,
                     "save" => Control::Save {
                         session: i.session_id,
@@ -381,7 +406,7 @@ impl Server {
                     }
                 };
                 let output = self.execute(request)?;
-                if ["commit", "commitQuick", "discard", "undo", "redo"].contains(&i.action.as_str()) {
+                if ["commit", "commitQuick", "commitScoped", "discard", "undo", "redo"].contains(&i.action.as_str()) {
                     self.pending = None;
                 }
                 Ok(self.output(output))
@@ -579,6 +604,7 @@ impl Server {
             contact_sheet_columns: Option<u32>,
             #[serde(default)]
             intent:Option<String>,
+            #[serde(default)] jpeg_quality:Option<u8>,
             #[serde(default)] inspection:Option<crate::capabilities::control::InspectionSpec>,
         }
         fn one() -> u32 {
@@ -586,7 +612,12 @@ impl Server {
         }
         let i: Input = serde_json::from_value(arguments)
             .map_err(|e| crate::error("INVALID_ARGUMENTS", "arguments", &e.to_string()))?;
-        let (interactive,viewer_authored)=match i.intent.as_deref(){None|Some("exact")=>(false,false),Some("interactive")=>(true,false),Some("viewerAuthored")=>(false,true),Some("inspection")=>(false,false),_=>return Err(crate::error("INVALID_ARGUMENTS","intent","Use exact, interactive, viewerAuthored or inspection"))};
+        let (interactive,viewer_authored)=match i.intent.as_deref(){None|Some("exact")|Some("final")=>(false,false),Some("interactive")=>(true,false),Some("viewerAuthored")=>(false,true),Some("inspection")|Some("fastReview")=>(false,false),_=>return Err(crate::error("INVALID_ARGUMENTS","intent","Use exact/final, interactive, viewerAuthored, inspection or fastReview"))};
+        let fast_review=i.intent.as_deref()==Some("fastReview");let jpeg_quality=i.jpeg_quality.unwrap_or(80);
+        if fast_review {
+            crate::capabilities::fast_review::validate(i.divisor,jpeg_quality)?;
+            if i.contact_sheet_columns.is_some()||export_range.is_some(){return Err(crate::error("INVALID_ARGUMENTS","fastReview","FastReview is for individual sampled frames only; no contact sheet or export"));}
+        }else if i.jpeg_quality.is_some(){return Err(crate::error("INVALID_ARGUMENTS","jpegQuality","JPEG quality is only accepted with explicit fastReview intent"));}
         let inspection=i.intent.as_deref()==Some("inspection");if inspection!=i.inspection.is_some()||inspection&&(!matches!(i.divisor,1|2|4)||i.contact_sheet_columns.is_some()||export_range.is_some()){return Err(crate::error("INVALID_ARGUMENTS","inspection","Inspection requires its explicit mode, native divisor 1/2/4, and individual frame samples; no contact sheet/export"));}
         if viewer_authored&&(self.mode!="liveEditor"||i.frames.len()!=1||!matches!(i.divisor,1|2|4)||i.contact_sheet_columns.is_some()||export_range.is_some()||i.preview_id.or(self.pending).unwrap_or(0)==0){return Err(crate::error("VIEWER_DEMAND_MISMATCH","intent","viewerAuthored requires one current parked live Viewer draft frame/divisor; no contact sheet/export"));}
         if interactive&&(!matches!(i.divisor,2|4)||i.contact_sheet_columns.is_some()||export_range.is_some()){
@@ -673,7 +704,7 @@ impl Server {
                 let mut images = vec![];
                 let mut frames = vec![];
                 for frame in i.frames {
-                    let request=if let Some(inspection)=i.inspection.as_ref(){Control::RenderInspection{session:i.session_id,revision:i.expected_revision,preview,composition:i.composition_id.clone(),frame,divisor:i.divisor,inspection:inspection.clone()}}else if viewer_authored{Control::RenderViewerAuthored{session:i.session_id,revision:i.expected_revision,preview,composition:i.composition_id.clone(),frame,divisor:i.divisor}}else if interactive{Control::RenderInteractive{session:i.session_id,revision:i.expected_revision,preview,composition:i.composition_id.clone(),frame,divisor:i.divisor}}
+                    let request=if fast_review{Control::RenderFastReview{session:i.session_id,revision:i.expected_revision,preview,composition:i.composition_id.clone(),frame,divisor:i.divisor,quality:jpeg_quality}}else if let Some(inspection)=i.inspection.as_ref(){Control::RenderInspection{session:i.session_id,revision:i.expected_revision,preview,composition:i.composition_id.clone(),frame,divisor:i.divisor,inspection:inspection.clone()}}else if viewer_authored{Control::RenderViewerAuthored{session:i.session_id,revision:i.expected_revision,preview,composition:i.composition_id.clone(),frame,divisor:i.divisor}}else if interactive{Control::RenderInteractive{session:i.session_id,revision:i.expected_revision,preview,composition:i.composition_id.clone(),frame,divisor:i.divisor}}
                     else{Control::Render{session:i.session_id,revision:i.expected_revision,preview,composition:i.composition_id.clone(),frame,divisor:i.divisor}};
                     let output=backend.execute(&request,&worker_cancel)?;
                     frames.push(output.value);

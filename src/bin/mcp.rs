@@ -150,7 +150,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         _ => {
             return Err(
-                "usage: afs-mcp --headless-read-only <project> | --headless-create <NEW-directory> | --headless-create-large-journal <NEW-directory> | --live-paired | --live-paired-status | --live-paired-request | --live-paired-render-png | --publish-paired-generated-image <uuid> <displayFilename> <png|jpg|jpeg> | --live <private-endpoint-file> | --live-compact <private-endpoint-file> | --live-status <private-endpoint-file> | --live-request <private-endpoint-file> (one typed JSON request on stdin) | --live-render-png <private-endpoint-file> (renderArtifact JSON stdin, verified PNG stdout, receipt stderr) | --publish-generated-image <private-endpoint-file> <uuid> <displayFilename> <png|jpg|jpeg>"
+                "usage: afs-mcp --headless-read-only <project> | --headless-create <NEW-directory> | --headless-create-large-journal <NEW-directory> | --live-paired | --live-paired-status | --live-paired-request | --live-paired-render-png | --publish-paired-generated-image <uuid> <displayFilename> <png|jpg|jpeg|exr> | --live <private-endpoint-file> | --live-compact <private-endpoint-file> | --live-status <private-endpoint-file> | --live-request <private-endpoint-file> (one typed JSON request on stdin) | --live-render-png <private-endpoint-file> (renderArtifact JSON stdin, verified PNG stdout, receipt stderr) | --publish-generated-image <private-endpoint-file> <uuid> <displayFilename> <png|jpg|jpeg|exr>"
                     .into(),
             )
         }

@@ -10,7 +10,7 @@ pub const BEVEL_CUSTOM_FEATURE:&str="mesh-local-edge-bevel-profile.v1";
 type V=[f64;3];type UV=[f64;2];
 #[derive(Clone,Debug,PartialEq,Serialize,Deserialize)]
 #[serde(tag="kind",rename_all="camelCase",deny_unknown_fields)]
-pub enum Operation{Chip{step:Step},Bevel{step:Step},Smooth{levels:u8,smoothing:f64,crease:f64},Fractal{settings:crate::fractal_deform::Settings},TextureDisplace{settings:crate::texture_displace::Settings}}
+pub enum Operation{Chip{step:Step},Bevel{step:Step},Smooth{levels:u8,smoothing:f64,crease:f64},Fractal{settings:crate::fractal_deform::Settings},TextureDisplace{settings:crate::texture_displace::Settings},UvPlacement{settings:crate::geometry_uv::Settings,raw_cube:bool}}
 #[derive(Clone,Debug,PartialEq,Serialize,Deserialize)]
 #[serde(rename_all="camelCase",deny_unknown_fields)]
 pub struct Stack{pub source:Box<Geometry>,pub steps:Vec<Operation>}
@@ -21,6 +21,14 @@ impl Stack{
  }
  pub fn validate(&self)->Result<()>{
   if self.steps.is_empty()||self.steps.len()>8||matches!(self.source.as_ref(),Geometry::MeshModifiers(_)){return Err(invalid("Use 1–8 ordered mesh operations on one native recipe"))}
+  if let Some(first)=self.steps.iter().position(|op|matches!(op,Operation::UvPlacement{..})){
+    if first==0{self.source.validate()?;}else{Self{source:self.source.clone(),steps:self.steps[..first].to_vec()}.validate()?;}
+    for (i,op) in self.steps.iter().enumerate().skip(first){
+      let Operation::UvPlacement{settings,raw_cube}=op else{return Err(invalid("UV Placement must follow native geometry modeling"));};
+      if *raw_cube&&(i!=0||!matches!(self.source.as_ref(),Geometry::Cube{steps,..} if steps.is_empty())){return Err(invalid("Raw Cube UV source must be unmodified"));}
+      settings.validate()?;
+    }return Ok(())
+  }
   if matches!(self.source.as_ref(),Geometry::Boolean(r) if r.settings.rectilinear){
     self.source.validate()?;
     let Operation::Bevel{step:Step::EdgeBevel{segments,profile:None,..}}=&self.steps[0] else{return Err(invalid("Rectilinear cut-lip needs native Edge Bevel without custom profile"))};
@@ -48,6 +56,7 @@ impl Stack{
     }
     Operation::Smooth{levels,smoothing,crease}=>if !(1..=6).contains(levels)||![smoothing,crease].into_iter().all(|v|(0.0..=1.0).contains(v)){return Err(invalid("Invalid mesh Smooth controls"))},
     Operation::Fractal{settings}=>{if i+1!=self.steps.len(){return Err(invalid("Fractal Deform must be terminal in the native mesh stack"))}settings.validate()?;}
+    Operation::UvPlacement{..}=>unreachable!(),
     Operation::TextureDisplace{settings}=>{if i+1!=self.steps.len(){return Err(invalid("Texture Displace must be terminal in the native mesh stack"))}settings.validate()?;}
   }}Ok(())
  }
@@ -170,6 +179,12 @@ fn apply_chip_guarded(base:&Arc<Evaluated>,step:&Step,protected:&[V])->Result<Ar
 }
 pub fn evaluate(doc:&Document,s:&Stack,time:Time)->Result<Arc<Evaluated>>{
  s.validate()?;
+ if let Some(first)=s.steps.iter().position(|op|matches!(op,Operation::UvPlacement{..})){
+    let Operation::UvPlacement{raw_cube,..}=&s.steps[first] else{unreachable!()};
+    let mut value=if first==0{crate::geometry_uv::source_geometry(doc,&s.source,*raw_cube,time)?}else{evaluate(doc,&Stack{source:s.source.clone(),steps:s.steps[..first].to_vec()},time)?};
+    for op in &s.steps[first..]{let Operation::UvPlacement{settings,..}=op else{unreachable!()};value=crate::geometry_uv::apply(&value,settings)?;}
+    return Ok(value)
+ }
  if let Geometry::Boolean(r)=s.source.as_ref(){if r.settings.rectilinear{
     if let Operation::Bevel{step:Step::EdgeBevel{id,width,segments,bypass,..}}=&s.steps[0]{
         if s.steps.len()==1{
@@ -225,10 +240,17 @@ pub fn evaluate(doc:&Document,s:&Stack,time:Time)->Result<Arc<Evaluated>>{
   Operation::Bevel{..}=>return Err(invalid("Invalid native Mesh Edge Bevel controls")),
   Operation::Smooth{levels,smoothing,crease}=>Arc::new(crate::quad_model::smooth_evaluated(&current,*levels,*smoothing,*crease)?),
   Operation::Fractal{settings}=>crate::fractal_deform::apply(&current,settings)?,
+  Operation::UvPlacement{..}=>unreachable!(),
   Operation::TextureDisplace{settings}=>if settings.amount==0.{current}else{let identity=texture_key.as_ref().ok_or_else(||invalid("Missing Texture Displace image samples"))?;crate::texture_displace::apply(doc,&current,identity,settings)?}
  };i+=1;}
  let mut c=cache.lock().unwrap();if c.len()>=4{c.remove(0);}c.push((base,s.steps.clone(),section,texture_key,current.clone()));Ok(current)
 }
+
+pub(crate) fn uses_uv_placement(g:&Geometry)->bool{match g{
+ Geometry::MeshModifiers(s)=>s.steps.iter().any(|op|matches!(op,Operation::UvPlacement{..}))||uses_uv_placement(&s.source),
+ Geometry::Deform(s)=>matches!(&s.source,crate::deformation::Source::Recipe{geometry} if uses_uv_placement(geometry)),
+ Geometry::Remesh(r)=>uses_uv_placement(&r.source),
+ Geometry::Boolean(r)=>[&r.a,&r.b].into_iter().chain(r.extras.iter()).any(|o|matches!(o,crate::boolean_geometry::Operand::Recipe(g) if uses_uv_placement(g))),_=>false}}
 
 pub(crate) fn uses_mesh_bevel(g:&Geometry)->bool{match g{
  Geometry::MeshModifiers(s)=>s.steps.iter().any(|op|matches!(op,Operation::Bevel{..}))||uses_mesh_bevel(&s.source),

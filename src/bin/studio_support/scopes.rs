@@ -196,7 +196,7 @@ impl Studio {
 mod tests {
     use super::*;
     fn key(frame:i64)->Key{
-        Key{frame:ResidentPreviewFrameKey{guide_overlay:false,session:1,revision:2,frame,divisor:1,stage:preview::AdaptiveStage::Authored,adaptive_reduced:false,layout:false,view:None},
+        Key{frame:ResidentPreviewFrameKey{guide_overlay:false,session:1,revision:2,frame,divisor:1,stage:preview::AdaptiveStage::Authored,adaptive_reduced:false,layout:false,hardware:None,layout_fog:false,layout_contact:[0,10],view:None},
             composition:"comp".into(),settings:Settings::default(),extent:[128,64]}
     }
     #[test]

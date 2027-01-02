@@ -1102,7 +1102,8 @@ impl GpuContext {
             let generated=crate::mesh_texture::evict_idle_shader_map_cache_for_context(self);
             let merged=crate::gpu_material_maps::evict_idle_closed_merge_cache_for_context(self);
             let decoded=crate::gpu_mesh_textures::evict_idle_pressure_decoded_cache(self);
-            masks||recipes||generated||merged||decoded
+            let volumes=crate::volume::evict_sequence_cache_for_context(self);
+            masks||recipes||generated||merged||decoded||volumes
         }else{false};
         if !evicted {
             self.log_transient_pressure(&label,bytes);

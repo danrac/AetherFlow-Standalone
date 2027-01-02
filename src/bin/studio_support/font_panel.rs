@@ -764,7 +764,7 @@ impl Studio {
         canvas: Rect,
         scale: f32,
     ) {
-        if self.authoring.live_session != self.session.snapshot().session_id {
+        if self.authoring.live_session != self.session.session_id() {
             self.authoring.live_layer = None;
             self.authoring.text = None;
         }
@@ -1687,12 +1687,19 @@ mod tests {
         let keyed=after.composition().layers.iter().find(|l|l.id==id).unwrap();
         let alias=after.composition().layers.iter().find(|l|l.id==other).unwrap();
         assert_eq!(ta::authored_at(&after,keyed,s.time()).unwrap(),"Cafe\u{301}");
+        let (_,grown)=ta::layout_at(&after,keyed,s.time()).unwrap();
+        assert!(grown[0]>size[0],"longer direct animated text edit grows native backing bounds");
+        let (_,at_start)=ta::layout_at(&after,keyed,Time::new(0,1).unwrap()).unwrap();
+        assert!(at_start[0]<grown[0],"frame scrub recomputes actual keyed text bounds");
         assert_eq!(ta::authored_at(&after,keyed,Time::new(0,1).unwrap()).unwrap(),"9");
         assert_eq!(ta::authored_at(&after,alias,s.time()).unwrap(),"9");
         assert_eq!(before.assets,after.assets);
         assert_eq!(before.extensions.get(aetherflow_headless::text::EXT),after.extensions.get(aetherflow_headless::text::EXT));
         draw(&mut s,inline_pressed(Z,egui::Modifiers::COMMAND));
         assert_eq!(ta::authored_at(&s.session.snapshot().document,&s.layer().unwrap(),s.time()).unwrap(),"108");
+        let undone=s.session.shared_document();
+        let (_,restored)=ta::layout_at(&undone,&s.layer().unwrap(),s.time()).unwrap();
+        assert_eq!(restored,size,"Undo restores exact native selection/backing bounds");
         draw(&mut s,inline_pressed(Z,egui::Modifiers::COMMAND|egui::Modifiers::SHIFT));
         assert_eq!(ta::authored_at(&s.session.snapshot().document,&s.layer().unwrap(),s.time()).unwrap(),"Cafe\u{301}");
         draw(&mut s,inline_pressed(Escape,egui::Modifiers::NONE));

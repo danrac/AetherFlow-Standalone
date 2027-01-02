@@ -57,7 +57,7 @@ impl Navigation {
             && (2.0..=100000.).contains(&self.distance)
     }
     pub fn from_camera(doc: &Document, layer: &crate::document::Layer, time: Time) -> Result<Self> {
-        let pose = crate::evaluate::object_transform(layer, time)?
+        let pose = crate::rigging::evaluated_transform(doc,layer,time)?
             .ok_or_else(|| crate::error("INVALID_CAMERA", &layer.id, "Missing camera transform"))?;
         let framed = Self::frame(doc, time, None);
         let forward = rotate([0., 0., -1.], pose.rotation);

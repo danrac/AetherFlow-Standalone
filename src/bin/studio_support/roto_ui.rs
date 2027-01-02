@@ -577,6 +577,7 @@ pub struct State {
     // Stamp only an exact, actually painted matte. Never retain a source-only or provisional image.
     painted_matte: Option<(String, u64, String, String, u64, usize, i64)>,
     preview: Option<PendingRotoPreview>,
+    preview_request_key: Option<String>,
     preview_cancel: Option<Arc<AtomicBool>>,
     native_texture: Option<egui::TextureId>,
     native_size: [usize; 2],
@@ -1542,6 +1543,7 @@ impl Studio {
             cancel.store(true, Ordering::Release);
         }
         self.roto.preview = None;
+                    self.roto.preview_request_key = None;
         self.roto.preview_key.clear();
         self.roto.shown_key.clear();
         self.roto.painted_matte = None;
@@ -1864,7 +1866,7 @@ impl Studio {
         let translation_model_available =
             language_status.available(aetherflow_headless::language::Operation::Translate);
         let generation_location = aetherflow_headless::generation::location();
-        let (legacy_image_available, hdri_model_available) = generation_location
+        let (legacy_image_available, _legacy_hdri_available) = generation_location
             .as_ref()
             .ok()
             .map(|(worker, _)| {
@@ -1879,6 +1881,9 @@ impl Studio {
                 )
             })
             .unwrap_or((false, false));
+        let hdri_status=aetherflow_headless::generation::hdri_runtime::status();
+        let hdri_model_available=hdri_status.ready;
+        if hdri_status.message.starts_with("Checking"){ctx.request_repaint_after(std::time::Duration::from_millis(200));}
         let locations = self.roto.runtime_locations.clone();
         let library = self.roto.library_snapshot.clone();
         let enabled_status = |id| {
@@ -1930,7 +1935,7 @@ impl Studio {
                 flux_image_available && flux_enabled == Some(true)
             }
         };
-        let hdri_model_installed = hdri_model_available;
+        let hdri_model_installed = hdri_status.installed;
         let captions_status = enabled_availability(
             runtime_availability(
                 usize::from(language_status.worker_available)
@@ -2098,6 +2103,7 @@ impl Studio {
                         hdri_model_available,
                         "Separate from the selected image provider.",
                     );
+                    ui.small(&hdri_status.message);
                     if ui
                         .button("Select Legacy Package…")
                         .on_hover_text("Choose a verified package already on this Mac.")
@@ -3019,6 +3025,7 @@ impl Studio {
             match rx.try_recv() {
                 Ok((key, result)) => {
                     self.roto.preview = None;
+                    self.roto.preview_request_key = None;
                     self.roto.preview_cancel = None;
                     if key == self.roto.preview_key && self.gpu_device_lost.is_none() {
                         match result {
@@ -3047,6 +3054,7 @@ impl Studio {
                     self.pause_roto_viewer();
                     self.status = "Roto preview worker disconnected".into();
                     self.roto.preview = None;
+                    self.roto.preview_request_key = None;
                     self.roto.preview_cancel = None;
                 }
                 Err(_) => ctx.request_repaint_after(Duration::from_millis(30)),
@@ -3806,6 +3814,7 @@ impl Studio {
             let view = self.roto.view;
             let (tx, rx) = mpsc::sync_channel(1);
             self.roto.preview = Some(rx);
+            self.roto.preview_request_key = Some(key.clone());
             let cancel = Arc::new(AtomicBool::new(false));
             self.roto.preview_cancel = Some(cancel.clone());
             let ctx = ctx.clone();
@@ -3904,6 +3913,9 @@ impl Studio {
                 ctx.request_repaint();
             });
         }
+        let render_pending = self.roto.preview.is_some()
+            && self.roto.preview_request_key.as_ref() == Some(&key) && self.roto.preview_cancel.as_ref()
+            .is_some_and(|c|!c.load(Ordering::Acquire));
         let native_texture = self
             .roto
             .native_texture
@@ -3926,8 +3938,8 @@ impl Studio {
                 }
             })
         else {
-            ui.spinner();
-            if matte_playback { ui.small("Preparing the first exact matte…"); }
+            super::transport::viewer_render_activity(ui.painter(),ui.available_rect_before_wrap(),render_pending);
+            if matte_playback && !render_pending { ui.small("Preparing the first exact matte…"); }
             return;
         };
         if let Some((_,_,entered))=self.roto.entry_prewarm.as_ref() {
@@ -3954,6 +3966,7 @@ impl Studio {
             Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1., 1.)),
             Color32::WHITE,
         );
+        super::transport::viewer_render_activity(&painter,viewport,render_pending);
         self.paint_rulers(ui, outer, viewport, target.min, target.width() / texture_size[0] as f32);
         super::transport::viewer_thirds(ui, viewport, target, self.pen.thirds, self.ux.prefs.guide_appearance.thirds_stroke());
         if let Some(held) = held_frame {

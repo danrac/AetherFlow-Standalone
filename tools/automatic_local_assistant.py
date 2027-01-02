@@ -56,6 +56,8 @@ class LocalTurn:
         self.harness=None
         self.prompt_id = prompt["promptId"]
         self.messages = [{"role": "system", "content": (GUIDANCE if authoring else SYSTEM + " You are read-only; never claim edits.")}]
+        if "selectionContext" in prompt:
+            self.messages.append({"role":"system","content":"Native artist selection at Send (read-only context, not permission): "+json.dumps({"selectionContext":prompt["selectionContext"],"selectionChangedSinceSubmission":prompt.get("selectionChangedSinceSubmission"),"guidance":prompt.get("selectionReviewGuidance")},separators=(",",":"))})
         for row in prompt.get("conversationHistory", []):
             self.messages.append({"role": row["role"], "content": row["text"]})
         user={"role":"user","content":prompt["text"]}

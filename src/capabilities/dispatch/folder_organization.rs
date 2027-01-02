@@ -66,6 +66,9 @@ pub(super) fn inspect(session:&Session,doc:&Document,preview:Option<u64>,input:P
 }
 pub(super) fn prepare(doc:&Document,plan:Plan)->Result<(Document,Value)>{
     if plan.folders.len()>LIMIT||plan.moves.len()>ITEM_LIMIT{return Err(invalid("At most 128 new folders and 256 moves per organization plan"));}
+    prepare_owner_plan(doc,plan)
+}
+fn prepare_owner_plan(doc:&Document,plan:Plan)->Result<(Document,Value)>{
     let mut next=doc.clone();
     let mut f=folders(doc)?;
     let all=items(doc,&f)?;
@@ -130,6 +133,77 @@ pub(super) fn prepare(doc:&Document,plan:Plan)->Result<(Document,Value)>{
     }
     Ok((next,json!({"createdFolders":created,"moves":moved,"physicalFilesMoved":false,"existingItemsPreserved":true})))
 }
+/// Deterministic owner-only native Organize action. Reuses the same
+/// validated virtual Project hierarchy plan as scoped MCP; no external
+/// permission or per-proposal move limit is changed.
+pub(crate) fn prepare_auto(doc:&Document)->Result<(Option<Document>,usize,usize)> {
+    let f=folders(doc)?;
+    let all=items(doc,&f)?;
+    let generic=f.folders.iter().filter(|folder|folder.parent.is_none()&&folder.name.eq_ignore_ascii_case("Assets")).collect::<Vec<_>>();
+    if generic.len()>1{return Err(invalid("Multiple root Assets folders; organize their contents explicitly"));}
+    let generic=generic.first().map(|folder|folder.id.as_str());
+    // Keep all custom folders, workflow-owned items already filed using
+    // organize_workflow_items, and previous explicit category assignments.
+    // Only root items or the generic top-level Assets bin are eligible.
+    let eligible=|id:&str| f.memberships.get(id).is_none_or(|folder|Some(folder.as_str())==generic);
+    let category=|kind:&str,mesh:bool|->&'static str {
+        if mesh {return "3D Objects";}
+        match kind {
+            "solid"=>"Solids",
+            "image"=>"Images",
+            "video"=>"Video",
+            "audio"=>"Audio",
+            "vector"|"shape"=>"Vectors",
+            "text"=>"Text",
+            "camera"=>"Cameras",
+            "light"=>"Lights",
+            "null"=>"Nulls",
+            "adjustment"=>"Adjustments",
+            _=>"Other",
+        }
+    };
+    let mut categories:BTreeMap<&str,Vec<String>>=BTreeMap::new();
+    for a in &doc.assets {
+        if eligible(&a.id){categories.entry(category(&a.kind,a.kind=="mesh"||a.primitive.is_some())).or_default().push(a.id.clone());}
+    }
+    for c in &doc.compositions {
+        if eligible(&c.id){categories.entry("Compositions").or_default().push(c.id.clone());}
+        for l in &c.layers {
+            // Never manufacture extra Project items from timeline instances.
+            if f.layer_items.contains(&l.id)&&eligible(&l.id){
+                // Only actual mesh-backed layers or planar 3D text qualify.
+                let mesh=l.kind=="mesh"||l.extrusion.is_some()||l.source.as_ref().is_some_and(|id|doc.assets.iter().any(|a|&a.id==id&&(a.kind=="mesh"||a.primitive.is_some())));
+                let kind=if l.source.as_ref().is_some_and(|id|crate::text::source(doc,id).is_some()){"text"}else{l.kind.as_str()};
+                categories.entry(category(kind,mesh)).or_default().push(l.id.clone());
+            }
+        }
+    }
+    let mut occupied:BTreeSet<String>=all.keys().cloned()
+        .chain(doc.compositions.iter().flat_map(|c|c.layers.iter().map(|l|l.id.clone())))
+        .chain(f.folders.iter().map(|folder|folder.id.clone())).collect();
+    let mut plan=Plan{folders:vec![],moves:vec![]};
+    let mut skipped=0usize;
+    for (name,ids) in categories {
+        let matches=f.folders.iter().filter(|folder|folder.name.eq_ignore_ascii_case(name)).collect::<Vec<_>>();
+        // Reuse only the root category or the generic Assets' direct child.
+        // A similarly named custom nested folder is not the organizer's bin.
+        let folder=if matches.len()==1&&matches[0].parent.as_deref().is_none_or(|p|Some(p)==generic){
+            matches[0].id.clone()
+        }else if matches.is_empty(){
+            let id=(1..).map(|n|format!("folder-{n}")).find(|id|occupied.insert(id.clone())).unwrap();
+            plan.folders.push(NewFolder{id:id.clone(),name:name.into(),parent_id:generic.map(str::to_owned)});
+            id
+        }else{
+            skipped+=ids.len();continue;
+        };
+        for id in ids {plan.moves.push(Move{item_id:id,folder_id:Some(folder.clone())});}
+    }
+    if plan.moves.is_empty(){return Ok((None,0,skipped));}
+    let moved=plan.moves.len();
+    let (next,_)=prepare_owner_plan(doc,plan)?;
+    Ok((Some(next),moved,skipped))
+}
+
 pub(super) fn schemas(prepared:&Value)->Vec<Value>{
     let id=json!({"type":"string","minLength":1,"maxLength":128});
     let nullable_id=json!({"type":["string","null"],"maxLength":128});

@@ -152,7 +152,7 @@ fn certified_texture_effect(e:&crate::document::Effect)->bool{
     if !crate::workflows::stock_shader_numeric_effect(e)||!crate::effects::valid(e){return false;}
     // image_branch_cache_key already fingerprints these exact native kinds,
     // source rows, registry generation and sampled time. Keep that whitelist.
-    if !matches!(e.kind.as_str(),"gradient"|"voronoi"|"turbulence_noise"|"invert"|"exposure"|"brightness_contrast"|"levels"|"studio.aetherflow.levels"|"com.aetherflow.builtin.gradient"|"com.aetherflow.builtin.voronoi-noise"|"com.aetherflow.builtin.turbulence-noise"|"com.aetherflow.builtin.fractal-noise"){return false;}
+    if !(crate::effects::grid_opaque_mask(e)||matches!(e.kind.as_str(),"gradient"|"voronoi"|"turbulence_noise"|"invert"|"exposure"|"brightness_contrast"|"levels"|"studio.aetherflow.levels"|"com.aetherflow.builtin.gradient"|"com.aetherflow.builtin.voronoi-noise"|"com.aetherflow.builtin.turbulence-noise"|"com.aetherflow.builtin.fractal-noise")){return false;}
     if let Some((plugin,enabled))=crate::plugin_api::external_effect_plugin(&e.kind){
         if !enabled{return false;}let Ok(shader)=crate::plugin_api::load_gpu_effect_shader(&plugin)else{return false;};return crate::plugin_api::matches_shipped_gpu_effect(&plugin,&shader);
     }
@@ -163,7 +163,7 @@ fn collect_texture_source(doc:&Document,id:&str,target:&str,path:&mut BTreeSet<S
     *visits+=1;if *visits>4096{return Err(fail("Live texture dependency traversal budget exceeded"));}
     if deepest.get(&(id.into(),strict)).is_some_and(|depth|*depth>=path.len()){return Ok(());}
     deepest.insert((id.into(),strict),path.len());
-    if let Some(a)=doc.assets.iter().find(|a|a.id==id){if !matches!(a.kind.as_str(),"image"|"video"|"solid"){return Err(fail("Shader source must be image, video, solid or supported 2D composition"));}out.insert(id.into());return Ok(());}
+    if let Some(a)=doc.assets.iter().find(|a|a.id==id){if !matches!(a.kind.as_str(),"image"|"video"|"solid")&&crate::text_animation::material_source_identity(doc,a).is_none(){return Err(fail("Shader source must be image, video, solid or native editable text with a portable outline and installed font"));}out.insert(id.into());return Ok(());}
     let c=doc.compositions.iter().find(|c|c.id==id).ok_or_else(||fail("Shader source does not exist"))?;
     if crate::node_graph::get_for_composition(doc,id).is_some(){return Err(fail("Existing custom composition node graph requires a separate dependency authorization"));}
     let layered=c.layers.iter().any(|l|l.effects.iter().any(|e|e.enabled));
@@ -175,8 +175,8 @@ fn collect_texture_source(doc:&Document,id:&str,target:&str,path:&mut BTreeSet<S
         if l.scene_3d||l.extrusion.is_some()||l.material.is_some()||l.shape.is_some()||l.path_style.is_some()||l.light.is_some()||l.camera.is_some()
             ||!l.expressions.is_empty()||!l.animation_nodes.is_empty()||!l.modifiers.is_empty()||((strict||layered)&&(l.render_time.is_some()||l.guide_layer||l.effects.len()>16))
             ||l.effects.iter().any(|e|e.enabled&&!certified_texture_effect(e)){
-            return Err(fail("Live texture composition accepts native simple 2D image/solid/video layers and certified stock procedural/Levels effects, no 3D, source graphs or expression modifiers"));}
-        if let Some(source)=l.source.as_deref(){collect_texture_source(doc,source,target,path,out,deepest,visits,strict||layered)?;}else if l.kind!="solid"{return Err(fail("Unsupported source composition layer"));}
+            return Err(fail("Live texture composition accepts native simple 2D image/solid/video/editable text layers and certified stock procedural/Levels effects, no 3D, source graphs or expression modifiers"));}
+        if let Some(source)=l.source.as_deref(){if doc.assets.iter().any(|a|a.id==source&&a.kind=="text")&&!crate::text_animation::eligible(doc,l){return Err(fail("Live texture text requires native editable 2D text"));}collect_texture_source(doc,source,target,path,out,deepest,visits,strict||layered)?;}else if l.kind!="solid"{return Err(fail("Unsupported source composition layer"));}
     }
     path.remove(id);out.insert(id.into());Ok(())
 }

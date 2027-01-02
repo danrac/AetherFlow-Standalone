@@ -110,7 +110,7 @@ pub fn surface_samples(doc:Option<&Document>,m:&Modifier,time:Time)->Result<Vec<
     let radius=(0..3).map(|i|(hi[i]-lo[i])*0.5).fold(0.,f64::max).max(1e-9);
     let size=l.size[0].min(l.size[1])*0.32;
     let scale=crate::primitives::source_scale(item);
-    let object=crate::evaluate::object_transform(l,time)?.ok_or_else(fail)?;
+    let object=crate::rigging::evaluated_transform(d,l,time)?.ok_or_else(fail)?;
     let matrix=modifiers::render_matrix(d,l);
     // Same f64 affine/arithmetic as frozen R62 and the native renderer.
     let map=|v:&[f32;3]|{
@@ -324,7 +324,7 @@ fn group_space(d:&Document,l:&Layer,source_layer:&Layer,time:Time)->Result<mat::
     // A guide already supplies world-space positions. Array/Grid instead
     // start at the evaluated source origin and retain their own group offset.
     if mograph::execution_stages(l)?.unwrap_or_default().into_iter().any(|m|m.enabled&&matches!(m.kind.as_str(),"path"|"surface")){Ok(group)}
-    else{let obj=crate::evaluate::object_transform(source_layer,time)?.ok_or_else(fail)?;
+    else{let obj=crate::rigging::evaluated_transform(d,source_layer,time)?.ok_or_else(fail)?;
         Ok(mat::multiply(group,mat::translation(obj.position)))}
 }
 /// source_local is the renderer-provided asset-to-pivot affine. It includes any source
@@ -363,7 +363,7 @@ pub fn plan<'a>(
             if src.timing.as_ref().is_some_and(|t|source_now.compare(t.in_point).is_lt()
                 ||!source_now.compare(t.out_point).is_lt()||source_now.compare(t.start).is_lt()){continue;}
             if path||delay==0.{group}else{
-                let object=crate::evaluate::object_transform(&src,sample)?.ok_or_else(fail)?;
+                let object=crate::rigging::evaluated_transform(d,&src,sample)?.ok_or_else(fail)?;
                 mat::multiply(controller_group,mat::translation(object.position))
             }
         }else{group};
@@ -435,6 +435,33 @@ impl Draw<'_> {
 
 /// Build once before the view, shadow and secondary passes. The held Arc also
 /// pins the exact source across passes if the file changes during the frame.
+/// Descriptor allocation remains defensively bounded, independent from
+/// topology totals. Geometry admission matches the existing full-width world
+/// packets; visible raster clipping, material residency, adapter buffers and
+/// the actual 1 GiB transient budget remain authoritative at render time.
+pub(crate) const NATIVE_PLACEMENT_DESCRIPTOR_BYTES:usize=128;
+const NATIVE_PLACEMENT_DESCRIPTOR_BUDGET:usize=2*1024*1024;
+pub(crate) const MAX_GROUP_INSTANCES:usize=NATIVE_PLACEMENT_DESCRIPTOR_BUDGET/NATIVE_PLACEMENT_DESCRIPTOR_BYTES;
+pub(crate) const MAX_TRANSFORMED_VERTICES:usize=(8*1024*1024)/16; // float4 transform scratch
+const MAX_GROUP_FACES:usize=crate::scene_lights::MAX_OPAQUE_SHADOW_TRIANGLES;
+#[derive(Default)]
+struct GeometryBudget{placements:usize,faces:usize,vertices:usize}
+impl GeometryBudget{
+    fn charge(&mut self,n:usize,mesh:&crate::media::MeshGeometry,owner:&str)->Result<()>{
+        let next=|total:usize,per:usize,limit:usize,what:&str|->Result<usize>{
+            let demand=n.checked_mul(per).and_then(|cost|total.checked_add(cost))
+                .ok_or_else(||error("LIMIT_EXCEEDED",owner,&format!("Native scene {what} demand overflow; maximum {limit}")))?;
+            if demand>limit{
+                return Err(error("LIMIT_EXCEEDED",owner,&format!("Native scene {what} budget exceeded: {demand} requested, {limit} maximum")));
+            }
+            Ok(demand)
+        };
+        self.placements=next(self.placements,1,MAX_GROUP_INSTANCES,"placement descriptors")?;
+        self.faces=next(self.faces,mesh.1.len(),MAX_GROUP_FACES,"evaluated source triangles")?;
+        self.vertices=next(self.vertices,mesh.0.len(),MAX_TRANSFORMED_VERTICES,"transformed vertices")?;
+        Ok(())
+    }
+}
 pub(crate) fn draws<'a>(
     doc: &'a Document,
     layers: &[&'a Layer],
@@ -443,7 +470,8 @@ pub(crate) fn draws<'a>(
 ) -> Result<Vec<Draw<'a>>> {
     let mut draws = Vec::with_capacity(layers.len());
     let mut ids = std::collections::BTreeSet::new();
-    let mut totals = [0usize; 3];
+    let mut budget=GeometryBudget::default();
+    let authored_ids:std::collections::BTreeSet<_>=doc.composition().layers.iter().map(|l|l.id.as_str()).collect();
     let mut assets = std::collections::BTreeMap::new();
     for &owner in layers {
         if !generator(owner) {
@@ -477,11 +505,8 @@ pub(crate) fn draws<'a>(
                 let item=doc.assets.iter().find(|a|a.id==id).ok_or_else(fail)?;
                 if !assets.contains_key(id){assets.insert(id,crate::primitives::source_geometry_at(doc,item,time)?);}
                 let mesh=&assets[id];
-                for ((total,cost),limit) in totals.iter_mut().zip([1,mesh.1.len(),mesh.0.len()]).zip([256,65535,262144]){
-                    *total=total.saturating_add(cost);
-                    if *total>limit{return Err(error("LIMIT_EXCEEDED",&owner.id,"3D MoGraph collection exceeds native instance or geometry budget"))}
-                }
-                if !ids.insert(placement.identity.clone())||doc.composition().layers.iter().any(|l|l.id==placement.identity){
+                budget.charge(1,mesh,&owner.id)?;
+                if !ids.insert(placement.identity.clone())||authored_ids.contains(placement.identity.as_str()){
                     return Err(error("INVALID_MOGRAPH_MESH",&owner.id,"Ambiguous collection occurrence identity"))
                 }
                 let (collection_material_id,collection_material)=collection.material_choice(&placement.identity,placement.ordinal).map_or((None,None),|(id,s)|(Some(id.to_owned()),Some(s)));
@@ -510,23 +535,10 @@ pub(crate) fn draws<'a>(
         }
         let mesh = &assets[batch.source_item];
         let n = batch.placements.len();
-        for ((total, cost), limit) in totals
-            .iter_mut()
-            .zip([1, mesh.1.len(), mesh.0.len()])
-            .zip([256, 65535, 262144])
-        {
-            *total = total.saturating_add(n.saturating_mul(cost));
-            if *total > limit {
-                return Err(error("LIMIT_EXCEEDED",&owner.id,"3D MoGraph group exceeds 256 instances, 65535 faces or 262144 transformed vertices"));
-            }
-        }
+        budget.charge(n,mesh,&owner.id)?;
         for placement in batch.placements {
             if !ids.insert(placement.identity.clone())
-                || doc
-                    .composition()
-                    .layers
-                    .iter()
-                    .any(|l| l.id == placement.identity)
+                || authored_ids.contains(placement.identity.as_str())
             {
                 return Err(error(
                     "INVALID_MOGRAPH_MESH",
@@ -545,12 +557,36 @@ pub(crate) fn draws<'a>(
             });
         }
     }
+    // Legacy direct-only scene admission is unchanged. When entering the
+    // expanded native tier, also account for directly authored native meshes,
+    // sharing source geometry with controllers and sibling rows across all
+    // render passes. Count all live geometry, including off-camera casters;
+    // never drop secondary/reflection/GI geometry to admit more placements.
+    let direct_count=draws.iter().filter(|d|d.placement.is_none()
+        &&modifiers::native_mesh_row(doc,d.layer)&&crate::evaluate::layer_enabled(d.layer,time)).count();
+    let generated=budget.placements;
+    if generated.saturating_add(direct_count)>256{
+        for draw in &draws{
+            let l=draw.layer;
+            if draw.placement.is_some()||!modifiers::native_mesh_row(doc,l)||!crate::evaluate::layer_enabled(l,time){continue;}
+            if cancelled(){return Err(error("CANCELLED",&l.id,"Native geometry preparation cancelled"));}
+            let id=l.source.as_deref().ok_or_else(fail)?;
+            if !assets.contains_key(id){
+                let item=doc.assets.iter().find(|a|a.id==id).ok_or_else(fail)?;
+                assets.insert(id,crate::primitives::source_geometry_at(doc,item,time)?);
+            }
+            budget.charge(1,&assets[id],&l.id)?;
+        }
+        crate::profile_capture::count("3D native evaluated placements",budget.placements as u64);
+        crate::profile_capture::count("3D native evaluated source triangles",budget.faces as u64);
+        crate::profile_capture::count("3D native transformed vertex demand",budget.vertices as u64);
+    }
     if !assets.is_empty() {
         crate::profile_capture::count(
             "MoGraph resolved immutable mesh assets",
             assets.len() as u64,
         );
-        crate::profile_capture::count("MoGraph submitted mesh occurrences", totals[0] as u64);
+        crate::profile_capture::count("MoGraph submitted mesh occurrences", generated as u64);
     }
     for draw in &mut draws {
         if draw.placement.is_none() {
@@ -611,6 +647,10 @@ mod submission_tests {
             .iter()
             .find(|l| l.id == owner)
             .unwrap();
+        assert_eq!(draws(&d,&[l],t,&||false).unwrap().len(),320);
+        let l=d.composition_mut().layers.iter_mut().find(|l|l.id==owner).unwrap();
+        let mut extra=Modifier::new("array","third-axis".into());extra.copies=64;l.modifiers.push(extra);
+        let l=d.composition().layers.iter().find(|l|l.id==owner).unwrap();
         assert!(matches!(draws(&d,&[l],t,&||false),Err(e) if e.code=="LIMIT_EXCEEDED"));
     }
 }

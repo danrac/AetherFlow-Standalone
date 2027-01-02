@@ -40,7 +40,7 @@ pub(super) fn check(
             for (i,op) in operations.iter().enumerate() {
                 check(doc, comp, op, &|id| readable(id) || owned.contains(id),existing_workflow)
                     .map_err(|e|crate::creative::batch_index_error(i,crate::creative::batch_operation_kind(op),e))?;
-                if let Operation::Path { asset_id, .. } | Operation::EditPath { asset_id, .. } | Operation::EditDeformation{asset_id,..} | Operation::EditStoneModifiers{asset_id,..} | Operation::AttachStoneGraph{asset_id,..} | Operation::EditRoundedEdgeRelief{asset_id,..} = op
+                if let Operation::NullLayer{asset_id,..} | Operation::Path { asset_id, .. } | Operation::EditPath { asset_id, .. } | Operation::EditDeformation{asset_id,..} | Operation::EditStoneModifiers{asset_id,..} | Operation::AttachStoneGraph{asset_id,..} | Operation::EditRoundedEdgeRelief{asset_id,..} = op
                 {
                     if !owned.insert(asset_id.clone()) {
                         return Err(error("INVALID_REFERENCE","path.assetId","Choose a unique fresh source asset ID for each path."));
@@ -60,10 +60,16 @@ pub(super) fn check(
                 }
             }
         }
+        Operation::CubeUvPlacement{layer,..}=>{if !doc.compositions.iter().find(|c|c.id==comp).is_some_and(|c|c.layers.iter().any(|l|l.id==*layer)){return Err(error("PERMISSION_DENIED","uvPlacement","Cube UV layer must belong to the authorized composition"));}},
         Operation::WorkflowEdit{edit}=>{
             if existing_workflow(&edit.workflow_id){let scoped=crate::creative::workflow::authorize_existing(doc,comp,&edit.workflow_id,readable)?;crate::creative::workflow::check_scope(&scoped,comp,edit,readable)?;}
             else{crate::creative::workflow::check_scope(doc,comp,edit,readable)?;}
         },
+        Operation::Rigging{layer,constraints}=>{
+            let c=doc.compositions.iter().find(|c|c.id==comp).ok_or_else(||error("PERMISSION_DENIED","rigging","Composition outside scope"))?;
+            if !c.layers.iter().any(|l|l.id==*layer)||constraints.iter().any(|r|!c.layers.iter().any(|l|l.id==r.source())){return Err(error("PERMISSION_DENIED","rigging","Rig destination and every driver/target must belong to the authorized composition"));}
+        },
+        Operation::NullLayer{id,asset_id,..}=>crate::creative::validate_new_path_ids(doc,id,asset_id)?,
         Operation::Path{id,asset_id,..}=>crate::creative::validate_new_path_ids(doc,id,asset_id)?,
         Operation::EditPath{asset_id,..}=>{
             if !crate::primitives::object_id_fresh(doc,asset_id) {
@@ -119,6 +125,7 @@ pub(super) fn check(
         Operation::ExtrudeShape{shape:id,..} | Operation::Instance { source: id, .. } | Operation::Reassign { source: id, .. } => {
             source(id)?
         }
+        Operation::RenderSettings{settings}=>{if let Some(id)=settings.environment.as_ref().and_then(|e|e.source()){source(id)?;}},
         Operation::MappedTextMaterial {material}=>{for id in material.source_ids(){source(id)?;}},
         Operation::LightLinkGroup{settings}=>{settings.settings(comp)?;}
         Operation::GraphMaterial{settings}=>{for id in settings.dependency_sources(doc,comp)?{source(&id)?;}}

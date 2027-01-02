@@ -49,6 +49,7 @@ pub mod gpu_effects;
 pub mod gpu_environment;
 pub(crate) mod gpu_ffprobe_metadata_cache;
 pub mod gpu_frame;
+mod gpu_preview_depth;
 pub(crate) mod gpu_frame_cse;
 pub mod gpu_graph_ops;
 pub mod gpu_histogram;
@@ -66,6 +67,10 @@ pub mod gpu_particles;
 pub mod particles3d;
 pub mod volume;
 pub mod water_surface;
+pub mod volume_to_mesh;
+mod volume_meshing;
+mod fog_density_cpu;
+mod volume_mesh_cache;
 pub mod volume_graph;
 mod volume_shadow_bvh;
 pub mod volume_instance;
@@ -110,6 +115,8 @@ mod scene_stage_cache;
 
 pub mod parenting;
 pub mod parenting3d;
+pub mod rigging;
+pub mod ik;
 
 pub mod text;
 pub mod text_animation;
@@ -173,6 +180,7 @@ mod normal_fans;
 #[cfg(any(test,afs_stone_cap_qualification))]
 pub use closed_displacement::actual_chip_stone_cap_native_topology_cpu;
 pub mod mesh_texture;
+pub mod uv_placement;
 pub mod object_field;
 pub mod triplanar;
 pub mod normal_map;
@@ -192,6 +200,7 @@ pub mod primitive_workflow;
 pub mod curve_profile_workflow;
 pub mod geometry;
 pub mod mesh_modifiers;
+pub mod geometry_uv;
 pub mod fractal_deform;
 pub mod texture_displace;
 mod fractal_deform_kernel;
@@ -209,7 +218,7 @@ pub mod procedural_geometry;
 pub mod profile_solid;
 
 pub mod gpu_scene;
-mod native_render_admission;
+pub mod native_render_admission;
 pub mod caustic_scope;
 mod caustic_plan;
 pub mod caustic_water;
@@ -218,6 +227,7 @@ mod caustic_shader;
 mod gpu_caustic_forward;
 mod gpu_atlas_address;
 pub mod gpu_depth_dof;
+mod gpu_layout_contact;
 mod gpu_scene_batch;
 mod gpu_scene_wavefront_batch;
 mod gpu_scene_wavefront_ring;
@@ -303,3 +313,5 @@ pub mod cloud_provider;
 pub mod material_instance_variation;
 
 pub mod missing_effects;
+
+pub mod timeline_groups;

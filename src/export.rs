@@ -205,6 +205,17 @@ pub fn gpu_image_bytes_profile_tone(
     frame:&crate::gpu_frame::GpuFrame,format:ImageFormat,profile:OutputProfile,tone:ToneMapping,
     origin:Option<&crate::provenance::Origin>,cancelled:&AtomicBool
 )->Result<Vec<u8>>{
+    let packed=gpu_pack_image_profile_tone(frame,format,profile,tone,cancelled)?;
+    image_bytes_packed_profile(&packed,format,profile,origin)
+}
+
+/// Pack the native GPU frame exactly once. The inline review codec may try
+/// another lossless PNG filter on these same bytes but never render, transfer,
+/// resample, or recolor the image again.
+fn gpu_pack_image_profile_tone(
+    frame:&crate::gpu_frame::GpuFrame,format:ImageFormat,profile:OutputProfile,
+    tone:ToneMapping,cancelled:&AtomicBool,
+)->Result<crate::gpu_output::PackedPixels>{
     profile.validate_image(format)?;
     if profile!=OutputProfile::Legacy && !frame.role().is_color() {
         return Err(error("UNSUPPORTED_OUTPUT_PROFILE","export","Color output profiles cannot be applied to numeric data"));
@@ -238,7 +249,7 @@ pub fn gpu_image_bytes_profile_tone(
         ),
     };
     let transfer=if profile==OutputProfile::Legacy {transfer} else {profile.transfer(format)};
-    let packed = crate::gpu_output::pack_rgba_with_tone(
+    crate::gpu_output::pack_rgba_with_tone(
         frame,
         OutputOptions {
             format: format_kind,
@@ -248,8 +259,36 @@ pub fn gpu_image_bytes_profile_tone(
             alpha_zero_rgb: AlphaZeroRgb::Zero,
         },
         tone,cancelled,
-    )?;
-    image_bytes_packed_profile(&packed,format,profile,origin)
+    )
+}
+
+/// Preserve the existing 2 MiB native inline image envelope. On overflow,
+/// attempt just one Fast/Adaptive scanline-filter encode of the already
+/// GPU-packed, encoder-ready RGBA8 bytes (up to the existing 8 MP artifact
+/// extent budget). Never change raster/sample quality or exact commit
+/// evidence. Artifact and durable sequence encoders remain byte-identical.
+pub(crate) const INLINE_PREVIEW_PNG_MAX_BYTES:usize=2*1024*1024;
+pub(crate) fn bounded_inline_preview_png8(
+    frame:&crate::gpu_frame::GpuFrame,tone:ToneMapping,cancelled:&AtomicBool,
+)->Result<(Vec<u8>,bool)>{
+    let packed=gpu_pack_image_profile_tone(frame,ImageFormat::Png8,OutputProfile::Legacy,tone,cancelled)?;
+    bounded_inline_preview_png8_packed(&packed,INLINE_PREVIEW_PNG_MAX_BYTES,cancelled)
+}
+fn bounded_inline_preview_png8_packed(
+    packed:&crate::gpu_output::PackedPixels,limit:usize,cancelled:&AtomicBool,
+)->Result<(Vec<u8>,bool)>{
+    let check=||if cancelled.load(Ordering::Acquire){Err(error("CANCELLED","png","Preview encoding cancelled"))}else{Ok(())};
+    check()?;
+    let mut bytes=image_bytes_packed_profile(packed,ImageFormat::Png8,OutputProfile::Legacy,None)?;
+    check()?;
+    // 8,388,608 RGBA8 pixels maximum; do not retry huge images.
+    let mut adaptive=false;
+    if bytes.len()>limit && packed.bytes.len()<=32*1024*1024 {
+        let retry=image_bytes_packed_profile_codec(packed,ImageFormat::Png8,OutputProfile::Legacy,None,true)?;
+        check()?;
+        if retry.len()<bytes.len(){bytes=retry;adaptive=true;}
+    }
+    Ok((bytes,adaptive))
 }
 
 /// Pinned TIFF codec; straight RGBA with explicit unassociated alpha, standard
@@ -306,6 +345,13 @@ fn image_bytes_packed_profile(
     packed:&crate::gpu_output::PackedPixels,format:ImageFormat,profile:OutputProfile,
     origin:Option<&crate::provenance::Origin>,
 )->Result<Vec<u8>> {
+    image_bytes_packed_profile_codec(packed,format,profile,origin,false)
+}
+
+fn image_bytes_packed_profile_codec(
+    packed:&crate::gpu_output::PackedPixels,format:ImageFormat,profile:OutputProfile,
+    origin:Option<&crate::provenance::Origin>,adaptive_png8:bool,
+)->Result<Vec<u8>> {
     profile.validate_image(format)?;
     use crate::gpu_output::{ByteOrder, OutputFormat};
     let fail = |e: &dyn std::fmt::Display| error("IMAGE_ENCODE", "export", &e.to_string());
@@ -335,6 +381,10 @@ fn image_bytes_packed_profile(
                 } else {png::Encoder::new(&mut bytes,packed.width,packed.height)};
                 encoder.set_color(png::ColorType::Rgba);
                 encoder.set_depth(png::BitDepth::Eight);
+                if adaptive_png8 {
+                    encoder.set_compression(png::Compression::Fast);
+                    encoder.set_adaptive_filter(png::AdaptiveFilterType::Adaptive);
+                }
                 if packed.role.is_color() && matches!(profile,OutputProfile::Legacy|OutputProfile::Srgb) {
                     encoder.set_source_srgb(png::SrgbRenderingIntent::RelativeColorimetric);
                 }
@@ -524,6 +574,7 @@ pub fn sequence_reference(
         last,
         cancelled,
         progress,
+        overlap_png_writes: false,
         profile: color_finishing::output(doc),
         render_and_encode: |doc: &Document, frame: i64, _cancelled: &AtomicBool| {
             let image = render::at_frame(doc, frame)?;
@@ -579,6 +630,9 @@ pub fn sequence_gpu_movie_intermediates_for_codec(
 fn sequence_gpu_profile(
     doc:&Document,revision:u64,destination:&Path,first:i64,last:i64,cancelled:&AtomicBool,progress:impl FnMut(i64),profile:OutputProfile,
 )->Result<Report>{
+    // Exact per-export native volume field/march retention. The guard
+    // releases all optional entries on success, error and cancellation.
+    let _volume_sequence=crate::volume::begin_sequence_cache(doc);
     sequence_with_renderer(SequenceExportRequest {
         doc,
         revision,
@@ -587,6 +641,7 @@ fn sequence_gpu_profile(
         last,
         cancelled,
         progress,
+        overlap_png_writes: true,
         profile,
         render_and_encode: |doc: &Document, frame: i64, cancelled: &AtomicBool| {
             let time = evaluate::frame_time(doc.composition(), frame)?;
@@ -618,7 +673,62 @@ struct SequenceExportRequest<'a, P, R> {
     cancelled: &'a AtomicBool,
     progress: P,
     profile: OutputProfile,
+    overlap_png_writes: bool,
     render_and_encode: R,
+}
+
+/// One writer owns only the previously encoded frame; the renderer stays
+/// on the calling thread (GPU context, volume sequence cache, callbacks).
+/// The rendezvous channel has no queued jobs. A new frame is not published
+/// until the preceding atomic write acknowledges durability, so cancellation
+/// and failures always retain a contiguous acknowledged prefix.
+fn overlap_sequence_frames<R,W,P>(
+    first:i64,last:i64,cancelled:&AtomicBool,mut render:R,mut write:W,mut committed:P,
+)->Result<()>
+where R:FnMut(i64)->Result<Vec<u8>>,W:FnMut(i64,Vec<u8>)->Result<()>+Send,P:FnMut(){
+    std::thread::scope(|scope|{
+        let (jobs,work)=std::sync::mpsc::sync_channel::<(i64,Vec<u8>)>(0);
+        let (done,acks)=std::sync::mpsc::channel::<Result<()>>();
+        let worker=scope.spawn(move||{
+            while let Ok((frame,bytes))=work.recv(){
+                let result=write(frame,bytes);
+                let failed=result.is_err();
+                if done.send(result).is_err()||failed{break;}
+            }
+        });
+        let disconnected=||error("IO_ERROR","export writer","durable sequence writer disconnected");
+        let mut pending=false;
+        let mut acknowledge=||->Result<()>{
+            acks.recv().map_err(|_|disconnected())??;
+            committed();
+            Ok(())
+        };
+        let result:Result<()>=(||{
+            for frame in first..=last{
+                if cancelled.load(Ordering::Acquire){break;}
+                // Even when render fails/cancels, drain the preceding write
+                // and account for its actual durable result FIRST.
+                let rendered=render(frame);
+                if pending{
+                    pending=false;
+                    acknowledge()?;
+                }
+                let bytes=rendered?;
+                // Progress callbacks run above on the original caller and
+                // may cancel. Discard speculative encoded pixels in that case.
+                if cancelled.load(Ordering::Acquire){break;}
+                jobs.send((frame,bytes)).map_err(|_|disconnected())?;
+                pending=true;
+            }
+            Ok(())
+        })();
+        // A cancellation detected before the next render still acknowledges
+        // the already submitted write. No worker can outlive final manifest.
+        let tail=if pending{acknowledge()}else{Ok(())};
+        drop(jobs);
+        let joined=worker.join().map_err(|_|disconnected());
+        result.and(tail).and(joined)
+    })
 }
 
 fn sequence_with_renderer<P, R>(request: SequenceExportRequest<'_, P, R>) -> Result<Report>
@@ -635,6 +745,7 @@ where
         cancelled,
         mut progress,
         profile,
+        overlap_png_writes,
         mut render_and_encode,
     } = request;
     validate_range(doc, first, last)?;
@@ -677,6 +788,20 @@ where
             &storage::portable(doc, &destination.join("Source.aetherflow.json")).serialize()?,
             storage::Fault::None,
         )?;
+        let format=image_format(doc);
+        // The additional encoded CPU frame is bounded to an ordinary PNG
+        // extent; large/HDR/other exports retain the serial lifecycle.
+        let overlap=overlap_png_writes&&last>first&&matches!(format,ImageFormat::Png8|ImageFormat::Png16)
+            &&u64::from(c.width)*u64::from(c.height)*8<=32*1024*1024;
+        if overlap{
+            overlap_sequence_frames(first,last,cancelled,
+                |frame|render_and_encode(doc,frame,cancelled),
+                |frame,bytes|storage::atomic_write(
+                    &destination.join(format!("frame-{frame:06}.{}",format.extension())),
+                    &bytes,storage::Fault::None),
+                ||{report.completed_frames+=1;progress(report.completed_frames);}
+            )?;
+        }else{
         for frame in first..=last {
             if cancelled.load(Ordering::Acquire) {
                 break;
@@ -693,6 +818,7 @@ where
             )?;
             report.completed_frames += 1;
             progress(report.completed_frames);
+        }
         }
         Ok(())
     })();
@@ -827,4 +953,118 @@ pub fn matte_sequence(
     }
     manifest(destination, &report)?;
     Ok(report)
+}
+
+
+#[cfg(test)]
+mod inline_preview_codec_tests {
+    use super::*;
+    use crate::gpu_output::{ByteOrder,OutputFormat,PackedPixels};
+    fn repeated_scanline()->PackedPixels{
+        // Deterministic high-detail row repeated vertically; adaptive Up
+        // filtering encodes it much more compactly than first-pass Sub.
+        let (width,height)=(1024u32,128u32);
+        let mut seed=7u32;
+        let mut row=Vec::with_capacity((width*4)as usize);
+        for _ in 0..width*4 {
+            seed=seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            row.push((seed>>24)as u8);
+        }
+        // Distinct alpha, including actual transparent samples.
+        row[3]=0;row[7]=255;
+        PackedPixels{width,height,row_stride:width*4,format:OutputFormat::Rgba8,
+            byte_order:ByteOrder::LittleEndian,role:crate::render::ImageRole::Color,
+            hdr:false,bytes:row.repeat(height as usize)}
+    }
+    #[test]
+    fn inline_png_retry_preserves_rgba_srgb_and_default_artifact(){
+        let packed=repeated_scanline();let cancel=AtomicBool::new(false);
+        let fast=image_bytes_packed_profile(&packed,ImageFormat::Png8,OutputProfile::Legacy,None).unwrap();
+        let adaptive=image_bytes_packed_profile_codec(&packed,ImageFormat::Png8,OutputProfile::Legacy,None,true).unwrap();
+        assert!(adaptive.len()<fast.len());
+        let (unchanged,used)=bounded_inline_preview_png8_packed(&packed,fast.len(),&cancel).unwrap();
+        assert_eq!(unchanged,fast);assert!(!used);
+        let (recovered,used)=bounded_inline_preview_png8_packed(&packed,adaptive.len(),&cancel).unwrap();
+        assert_eq!(recovered,adaptive);assert!(used);
+        for png in [&fast,&recovered] {
+            let mut decoder=png::Decoder::new(png.as_slice()).read_info().unwrap();
+            assert_eq!(decoder.info().srgb,Some(png::SrgbRenderingIntent::RelativeColorimetric));
+            let mut raw=vec![0;decoder.output_buffer_size()];let info=decoder.next_frame(&mut raw).unwrap();
+            assert_eq!((info.width,info.height),(packed.width,packed.height));
+            assert_eq!(info.color_type,png::ColorType::Rgba);assert_eq!(info.bit_depth,png::BitDepth::Eight);
+            assert_eq!(&raw[..info.buffer_size()],packed.bytes.as_slice());
+        }
+        // A truly oversized result remains oversized. The ordinary native
+        // control path still refuses it; no altered image or cap widening.
+        let (still_oversized,_)=bounded_inline_preview_png8_packed(&packed,1,&cancel).unwrap();
+        assert!(still_oversized.len()>1);
+        cancel.store(true,Ordering::Release);
+        assert_eq!(bounded_inline_preview_png8_packed(&packed,1,&cancel).unwrap_err().code,"CANCELLED");
+    }
+}
+
+#[cfg(test)]
+mod durable_sequence_writer_tests {
+    use super::*;
+    use std::sync::{mpsc,Mutex};
+
+    #[test]
+    fn native_writer_overlaps_render_and_acknowledges_actual_atomic_files(){
+        let root=std::env::temp_dir().join(format!("af-sequence-writer-{}",uuid::Uuid::new_v4()));
+        std::fs::create_dir(&root).unwrap();
+        let cancelled=AtomicBool::new(false);
+        let (writing,started)=mpsc::channel();
+        let (finish,wait)=mpsc::channel();
+        let mut progress=Vec::new();
+        let writer_root=root.clone();
+        overlap_sequence_frames(0,3,&cancelled,
+            |frame|{
+                if frame==1{
+                    started.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
+                    assert!(!root.join("0").exists(),"actual next render while previous writer held");
+                    finish.send(()).unwrap();
+                }
+                Ok(vec![frame as u8;32])
+            },
+            move |frame,bytes|{
+                if frame==0{writing.send(()).unwrap();wait.recv_timeout(std::time::Duration::from_secs(2)).unwrap();}
+                storage::atomic_write(&writer_root.join(frame.to_string()),&bytes,storage::Fault::None)
+            },
+            ||{let frame=progress.len();assert_eq!(std::fs::read(root.join(frame.to_string())).unwrap(),vec![frame as u8;32]);progress.push(frame);}
+        ).unwrap();
+        assert_eq!(progress,vec![0,1,2,3]);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn writer_failure_and_render_failure_drain_only_the_durable_prefix(){
+        for fail_write in [false,true]{
+            let cancelled=AtomicBool::new(false);
+            let writes=Mutex::new(Vec::new());
+            let mut renders=Vec::new();let mut completed=0;
+            let result=overlap_sequence_frames(0,4,&cancelled,
+                |frame|{renders.push(frame);if !fail_write&&frame==1{return Err(error("RENDER_FAILED","test","injected"));}Ok(vec![frame as u8])},
+                |frame,_|{if fail_write{return Err(error("IO_ERROR","test","injected"));}writes.lock().unwrap().push(frame);Ok(())},
+                ||completed+=1);
+            assert!(result.is_err());
+            assert_eq!(renders,vec![0,1],"one speculative frame maximum");
+            assert_eq!(completed,usize::from(!fail_write));
+            assert_eq!(writes.into_inner().unwrap(),if fail_write{vec![]}else{vec![0]});
+        }
+    }
+
+    #[test]
+    fn writer_progress_cancel_discards_speculative_frame_and_drains_inflight(){
+        let cancelled=AtomicBool::new(false);
+        let writes=Mutex::new(Vec::new());let mut renders=Vec::new();let mut completed=0;
+        overlap_sequence_frames(0,4,&cancelled,
+            |frame|{renders.push(frame);Ok(vec![frame as u8])},
+            |frame,_|{writes.lock().unwrap().push(frame);Ok(())},
+            ||{completed+=1;cancelled.store(true,Ordering::Release);}
+        ).unwrap();
+        assert_eq!(renders,vec![0,1]);assert_eq!(completed,1);assert_eq!(writes.into_inner().unwrap(),vec![0]);
+        let mut never=0;
+        overlap_sequence_frames(0,4,&cancelled,|_|{never+=1;Ok(vec![])},|_,_|panic!("cancelled must not write"),||panic!("cancelled progress")).unwrap();
+        assert_eq!(never,0);
+    }
 }

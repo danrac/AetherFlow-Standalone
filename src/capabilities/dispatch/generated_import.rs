@@ -14,7 +14,7 @@ fn io(e:impl std::fmt::Display)->crate::Error{error("ASSET_IO","generatedImages"
 fn cancelled()->crate::Error{error("CANCELLED","generatedImages","Import revoked or cancelled")}
 fn check_id(id:&str)->Result<()>{if uuid::Uuid::parse_str(id).ok().is_none_or(|x|x.to_string()!=id){Err(deny("Use a canonical opaque generated UUID"))}else{Ok(())}}
 fn check_name(name:&str,extension:&str)->Result<()>{
-    if name.is_empty()||name.len()>160||name.contains(['/', '\\'])||name.chars().any(char::is_control)||Path::new(name).file_name().and_then(|n|n.to_str())!=Some(name)||Path::new(name).extension().and_then(|n|n.to_str()).map(str::to_ascii_lowercase).as_deref()!=Some(extension)||!matches!(extension,"png"|"jpg"|"jpeg"){return Err(deny("Use a simple PNG/JPEG display filename matching the generated format"));}
+    if name.is_empty()||name.len()>160||name.contains(['/', '\\'])||name.chars().any(char::is_control)||Path::new(name).file_name().and_then(|n|n.to_str())!=Some(name)||Path::new(name).extension().and_then(|n|n.to_str()).map(str::to_ascii_lowercase).as_deref()!=Some(extension)||!matches!(extension,"png"|"jpg"|"jpeg"|"exr"){return Err(deny("Use a simple PNG/JPEG/EXR display filename matching the generated format"));}
     Ok(())
 }
 #[derive(Clone)]
@@ -112,6 +112,21 @@ pub fn publish(path:&Path,id:&str,name:&str,extension:&str)->Result<Value>{
     }
     Ok(json!({"id":manifest.id,"name":manifest.name,"sha256":manifest.sha256,"bytes":manifest.bytes}))
 }
+/// Capability for a host-owned job, not a caller-selected filesystem path.
+pub(in crate::capabilities) struct HdriPublisher{inbox:Inbox}
+impl HdriPublisher{
+ pub(in crate::capabilities) fn publish_exr(&self,id:&str,bytes:&[u8])->Result<String>{
+  check_id(id)?;self.inbox.active()?;
+  host_import::validate_image_bytes("exr",bytes)?;
+  let dimensions=image::ImageReader::with_format(std::io::Cursor::new(bytes),image::ImageFormat::OpenExr).into_dimensions().map_err(io)?;
+  if dimensions!=(256,128){return Err(deny("Native HDRI research result must be 256×128"));}
+  self.inbox.create_exclusive(&format!("{id}.exr"),bytes)?;
+  let m=Manifest{version:1,id:id.into(),name:format!("HDRI-{id}.exr"),extension:"exr".into(),sha256:crate::creative_knowledge::content_sha256(bytes),bytes:bytes.len() as u64};
+  self.inbox.active()?;
+  self.inbox.create_exclusive(&format!("{id}.json"),&serde_json::to_vec(&m).map_err(io)?)?;
+  Ok(m.sha256)
+ }
+}
 pub(super) struct Scope{inbox:Inbox,snapshots:PathBuf,destination:PathBuf,used:BTreeSet<String>,bytes:u64,published:BTreeMap<String,Manifest>,published_bytes:u64}
 impl Drop for Scope{fn drop(&mut self){self.inbox.revoke();let _=fs::remove_dir(&self.snapshots);}}
 fn private_dir(path:&Path)->Result<()>{
@@ -129,7 +144,12 @@ impl Scope{
         inbox.create_exclusive(MARKER,MARKER_BYTES)?;
         Ok(Self{inbox,snapshots,destination:directory.into(),used:BTreeSet::new(),bytes:0,published:BTreeMap::new(),published_bytes:0})
     }
-    pub(super) fn descriptor(&self)->Value{json!({"directory":self.inbox.path,"filePattern":"<uuid>.png or <uuid>.jpg","publisher":"afs-mcp --publish-generated-image <live-endpoint> <uuid> <displayFilename> <png|jpg|jpeg>","remainingImages":MAX_IMAGES-self.used.len(),"remainingBytes":MAX_BYTES-self.bytes,"remainingPublications":MAX_IMAGES-self.published.len(),"remainingPublicationBytes":MAX_BYTES-self.published_bytes,"published":self.published.values().map(|m|json!({"id":m.id,"name":m.name,"sha256":m.sha256,"bytes":m.bytes,"imported":self.used.contains(&m.id)})).collect::<Vec<_>>(),"maxFileBytes":MAX_ONE,"maxImagesPerImport":4})}
+    pub(super) fn hdri_publisher(&self)->Result<HdriPublisher>{
+        self.inbox.active()?;
+        if self.published.len()>=MAX_IMAGES||self.published_bytes+16*1024*1024>MAX_BYTES{return Err(deny("Generated publication quota insufficient for HDRI job"));}
+        Ok(HdriPublisher{inbox:self.inbox.clone()})
+    }
+    pub(super) fn descriptor(&self)->Value{json!({"directory":self.inbox.path,"filePattern":"<uuid>.png, <uuid>.jpg or <uuid>.exr","publisher":"afs-mcp --publish-generated-image <live-endpoint> <uuid> <displayFilename> <png|jpg|jpeg|exr>","remainingImages":MAX_IMAGES-self.used.len(),"remainingBytes":MAX_BYTES-self.bytes,"remainingPublications":MAX_IMAGES-self.published.len(),"remainingPublicationBytes":MAX_BYTES-self.published_bytes,"published":self.published.values().map(|m|json!({"id":m.id,"name":m.name,"sha256":m.sha256,"bytes":m.bytes,"imported":self.used.contains(&m.id)})).collect::<Vec<_>>(),"maxFileBytes":MAX_ONE,"maxImagesPerImport":4})}
     pub(super) fn register(&mut self,id:&str,expected_sha256:&str)->Result<Value>{
         self.inbox.active()?;check_id(id)?;
         let m=Manifest::from_bytes(id,&self.inbox.read(&format!("{id}.json"),4096)?)?;

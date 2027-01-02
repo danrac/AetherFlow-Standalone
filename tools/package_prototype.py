@@ -36,7 +36,7 @@ if platform.system()=='Darwin':
 def sha(path):return hashlib.sha256(path.read_bytes()).hexdigest()
 source=[]
 for p in sorted(ROOT.rglob('*')):
- if p.name == '.DS_Store' or 'AetherFlow Media' in p.parts:continue
+ if p.name == '.DS_Store' or any(d in p.parts for d in ('AetherFlow Media', 'AetherFlow Assets')):continue
  if not p.is_file() or any(s in {'.git','.tooling','target','out','__pycache__'} for s in p.relative_to(ROOT).parts):continue
  if len(p.relative_to(ROOT).parts)==1 and p.suffix=='.json':continue # do not package working project files
  source.append(p)
@@ -93,7 +93,7 @@ source_archive=ROOT.parent/'afs-008-source-and-evidence.zip'
 with zipfile.ZipFile(source_archive,'w',zipfile.ZIP_DEFLATED,compresslevel=6,strict_timestamps=False) as z:
  for p in source:z.write(p,Path('aetherflow-prototype-source')/p.relative_to(ROOT))
  for p in sorted((ROOT/'out').rglob('*')):
-  if 'compatibility' in p.parts or p.name.startswith('Before ') or any(part == 'AetherFlow Media' or part.startswith('AetherFlow Project ') for part in p.parts):continue
+  if 'compatibility' in p.parts or p.name.startswith('Before ') or any(part in ('AetherFlow Media', 'AetherFlow Assets') or part.startswith('AetherFlow Project ') for part in p.parts):continue
   if any(part.startswith('AetherFlow Export ') or part == 'media-demo-sequence' for part in p.parts) and p.suffix=='.png' and p.name not in {'frame-000000.png','frame-000024.png','frame-000048.png','frame-000095.png'}:continue
   if p.is_file() and APP not in p.parents and p.name!='cargo-metadata.json':z.write(p,Path('aetherflow-prototype-source/out')/p.relative_to(ROOT/'out'))
 for p in [archive,source_archive]:

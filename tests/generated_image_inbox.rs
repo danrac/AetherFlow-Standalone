@@ -173,3 +173,22 @@ fn native_grant_publication_count_quota_and_ungranted_connection(){
     assert_eq!(c["generatedAssetInbox"]["remainingPublications"],0);assert_eq!(c["generatedAssetInbox"]["published"].as_array().unwrap().len(),16);
     assert_eq!(s.revision(),0);assert_eq!(std::fs::read_dir(dest).unwrap().count(),0);
 }
+
+#[test]
+#[cfg(unix)]
+fn actual_generated_exr_private_inbox_preserves_hdr_bytes_and_revocation(){
+    let scratch=Scratch::new();let res=scratch.dir("Resources");let root=scratch.dir("Connection");let dest=scratch.dir("Media");
+    let mut s=Session::new(editor::blank()).unwrap();let sid=s.session_id();let g=grant(&s,&res,&root,&dest);let mut host=Host::default();let client=host.connect(&s,g).unwrap();let inbox=root.join("GeneratedAssets");
+    let id=uuid::Uuid::new_v4().to_string();let path=inbox.join(format!("{id}.exr"));
+    image::DynamicImage::ImageRgb32F(image::Rgb32FImage::from_fn(32,16,|x,_|image::Rgb(if x<16{[4.,0.5,0.25]}else{[0.1,2.,0.25]}))).save_with_format(&path,image::ImageFormat::OpenExr).unwrap();
+    let bytes=std::fs::read(&path).unwrap();
+    let bad=uuid::Uuid::new_v4().to_string();std::fs::write(inbox.join(format!("{bad}.exr")),b"not EXR").unwrap();assert!(publish_generated_image(&inbox,&bad,"fake.exr","exr").is_err());
+    let publication=publish_generated_image(&inbox,&id,"native-hdri.exr","exr").unwrap();
+    assert_eq!(publication["sha256"],aetherflow_headless::creative_knowledge::content_sha256(&bytes));
+    let r=client.register_generated(sid,0,id.clone(),publication["sha256"].as_str().unwrap().into()).unwrap();assert!(wait(&mut host,&mut s,r).is_ok());
+    let r=client.import_generated(sid,0,vec![id]).unwrap();assert!(wait(&mut host,&mut s,r).is_ok());
+    let item=s.document().assets.iter().find(|a|a.name=="native-hdri.exr"||a.path.as_deref().is_some_and(|p|p.ends_with(".exr"))).unwrap();assert_eq!(item.kind,"image");assert_eq!(std::fs::read(item.path.as_ref().unwrap()).unwrap(),bytes);
+    let pixels=aetherflow_headless::media::raster(item,aetherflow_headless::document::Time::new(0,1).unwrap()).unwrap();assert!(pixels.linear.as_ref().unwrap().iter().any(|p|p[0]>3.9));assert!(pixels.linear.as_ref().unwrap().iter().any(|p|p[1]>1.9));
+    let asset_id=item.id.clone();let snapshot=s.document().clone();s.undo(s.revision()).unwrap();assert!(!s.document().assets.iter().any(|a|a.id==asset_id));s.redo(s.revision()).unwrap();assert_eq!(s.document(),&snapshot);assert_eq!(aetherflow_headless::document::Document::parse(&s.document().serialize().unwrap()).unwrap(),snapshot);
+    host.disconnect(client.id());assert!(publish_generated_image(&inbox,&uuid::Uuid::new_v4().to_string(),"revoked.exr","exr").is_err());
+}

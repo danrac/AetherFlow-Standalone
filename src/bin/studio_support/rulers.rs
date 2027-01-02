@@ -72,8 +72,7 @@ pub fn content(outer: Rect, rulers: bool) -> Rect {
 }
 impl Studio {
     pub(super) fn guide_toolbar(&mut self, ui: &mut egui::Ui) {
-        let doc = self.session.snapshot().document;
-        let scope = doc.composition().id.clone();
+        let scope = self.session.document().composition().id.clone();
         self.guide_toolbar_scoped(ui, &scope);
     }
 
@@ -157,9 +156,9 @@ impl Studio {
             self.authoring.guides.drag = None;
             return false;
         }
-        let snap = self.session.snapshot();
+        let (session,revision)=(self.session.session_id(),self.session.revision());
         if self.authoring.guides.drag.as_ref().is_some_and(|d| {
-            d.session != snap.session_id || d.revision != snap.revision || d.composition != scope
+            d.session != session || d.revision != revision || d.composition != scope
         }) {
             self.authoring.guides.drag = None;
         }
@@ -210,7 +209,7 @@ impl Studio {
                                 value: ((p[axis] - origin[axis]) / scale).round() as f64,
                             },
                             index,
-                            session: snap.session_id,
+                            session: session,
                             revision: self.session.revision(),
                             composition: scope.to_owned(),
                         });

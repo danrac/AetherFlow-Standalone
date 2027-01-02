@@ -49,6 +49,7 @@ pub(super) fn apply(doc: &mut Document, command: &Command) -> Result<bool> {
             duration,
         } => {
             doc.compositions.push(Composition {
+                default_camera_reference: None,
                 id: id.clone(),
                 name: name.clone(),
                 width: *width,
@@ -77,12 +78,8 @@ pub(super) fn apply(doc: &mut Document, command: &Command) -> Result<bool> {
             if let Some(v) = &patch.name {
                 c.name = v.clone();
             }
-            if let Some(v) = patch.width {
-                c.width = v;
-            }
-            if let Some(v) = patch.height {
-                c.height = v;
-            }
+            let width=patch.width.unwrap_or(c.width);let height=patch.height.unwrap_or(c.height);
+            let enrolled=crate::scene_render_settings::resize_projection(c,width,height)?;
             if let Some(v) = patch.fps {
                 c.fps = v.validated()?;
             }
@@ -92,6 +89,7 @@ pub(super) fn apply(doc: &mut Document, command: &Command) -> Result<bool> {
             if u64::from(c.width) * u64::from(c.height) > crate::document::MAX_PIXELS as u64 {
                 crate::editor::feature(doc, "gpu-large-canvas.v1");
             }
+            if enrolled {crate::editor::feature(doc,crate::scene_render_settings::CAMERA_RESIZE_FEATURE);}
         }
         Command::RenameLayer {
             composition,

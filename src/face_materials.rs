@@ -134,7 +134,7 @@ pub(crate) fn draw_surfaces(doc:&Document,layer:&Layer,owner:&str,item:Option<&P
         for slot in profile_slots{
             let mut surface=materials::get(doc,&slot.material).ok_or_else(fail)?.resolved(doc)?;
             if !scalar(&surface){return Err(fail())}
-            doc.composition().render_engine.engine.project_surface(&mut surface);
+            crate::scene_render_settings::effective_engine(doc).project_surface(&mut surface);
             surfaces[slot.region.index()]=Some(surface);
         }
         return Ok(Some(g.regions.iter().map(|&r|surfaces[ProfileRegion::from_native(r).index()].clone()).collect()))
@@ -148,7 +148,7 @@ pub(crate) fn draw_surfaces(doc:&Document,layer:&Layer,owner:&str,item:Option<&P
         if !scalar(&surface){return Err(fail());}
         // Geometry normals remain the actual mesh's; material does not own
         // its triangulation or tessellation. Same native engine projection.
-        doc.composition().render_engine.engine.project_surface(&mut surface);
+        crate::scene_render_settings::effective_engine(doc).project_surface(&mut surface);
         surfaces[index(slot.face)]=Some(surface);
     }
     let roots:Vec<Option<Face>>=if let Some(g)=procedural{

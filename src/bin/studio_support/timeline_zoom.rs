@@ -81,7 +81,7 @@ impl Studio {
 
     pub(super) fn sync_timeline_view_context(&mut self, doc: &Document) {
         let context = (
-            self.session.snapshot().session_id,
+            self.session.session_id(),
             doc.composition().id.clone(),
         );
         if self.time_view.context.as_ref() != Some(&context) {

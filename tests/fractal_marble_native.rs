@@ -15,8 +15,8 @@ fn configure(){
  let path=std::path::PathBuf::from(std::env::var_os("AF_FRACTAL_STOCK_EFFECTS").unwrap());af::plugin_api::configure_external_effects(&path,std::collections::BTreeSet::from([ID.to_owned()])).unwrap();
 }
 #[test]fn native_marble_parameter_contract_and_reopen_undo(){
- let(mut d,mut w,id)=fixture();let m=af::plugin_api::shipped_gpu_effect_manifest(ID).unwrap();assert_eq!(m.parameters.len(),46);assert_eq!(m.parameters[0].maximum.as_ref().unwrap().as_f64(),Some(14.));
- assert_eq!(m.parameters.iter().skip(40).map(|p|p.id.as_str()).collect::<Vec<_>>(),vec!["marble_frequency","marble_direction","marble_distortion","marble_width","marble_softness","marble_variation"]);
+ let(mut d,mut w,id)=fixture();let m=af::plugin_api::shipped_gpu_effect_manifest(ID).unwrap();assert_eq!(m.parameters.len(),57);assert_eq!(m.parameters[0].maximum.as_ref().unwrap().as_f64(),Some(15.));
+ assert_eq!(m.parameters.iter().skip(40).take(6).map(|p|p.id.as_str()).collect::<Vec<_>>(),vec!["marble_frequency","marble_direction","marble_distortion","marble_width","marble_softness","marble_variation"]);
  wf::store(&mut d,&wf::Book{version:1,workflows:vec![w.clone()]}).unwrap();assert_eq!(Document::parse(&d.serialize().unwrap()).unwrap(),d);let base=d.clone();
  w.nodes[0].effect.as_mut().unwrap().params.insert("marble_distortion".into(),90.);
  wf::store(&mut d,&wf::Book{version:1,workflows:vec![w.clone()]}).unwrap();let mut session=Session::new(base.clone()).unwrap();session.apply(session.revision(),&[Command::ReplaceDocument{document:d}]).unwrap();session.undo(session.revision()).unwrap();assert_eq!(session.document(),&base);

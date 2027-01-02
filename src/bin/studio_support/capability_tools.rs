@@ -518,6 +518,7 @@ impl Studio {
             .take(if project_wide{self.session.document().assets.len()}else{256})
             .map(|a|a.id.clone()).collect::<Vec<_>>();
         for chunk in sources.chunks(256){grant.allow_asset_sources(&self.session,chunk).map_err(|e|e.to_string())?;}
+        if project_wide&&!folder_organization{grant.allow_owner_project_imports(&self.session).map_err(|e|e.to_string())?;}
         if folder_organization{
             grant.allow_project_folder_organization(&self.session).map_err(|e|e.to_string())?;
             grant.restrict_tools(&["project.folderTree".into(),"project.organizeFolders".into()]).map_err(|e|e.to_string())?;
@@ -575,6 +576,7 @@ impl Studio {
             }
             if !import_paths.is_empty(){grant.allow_host_image_imports(&self.session,&import_paths,&root.join("AuthorizedImageSnapshots"),&destination).map_err(|e|e.to_string())?;}
             if generated_inbox{grant.allow_generated_image_inbox(&self.session,root,&destination).map_err(|e|e.to_string())?;}
+            if generated_inbox&&project_wide&&edit_existing&&task_commit{grant.allow_hdri_generation(&self.session).map_err(|e|e.to_string())?;}
         }
         // Optional operator-authored constraints are captured before exposing a client.
         // Model tool arguments cannot add/remove these criteria or grant permissions.
@@ -587,10 +589,11 @@ impl Studio {
             .host
             .connect(&self.session, grant)
             .map_err(|e| e.to_string())?;
-        let external = match aetherflow_headless::capabilities::ipc::Server::start(
+        let external = match aetherflow_headless::capabilities::ipc::Server::start_with_project_diagnostics(
             client.clone(),
             &root.join("connection.json"),
             self.session.session_id(),
+            &self.session.document().document_id,
         ) {
             Ok(server) => server,
             Err(e) => {
@@ -822,7 +825,10 @@ impl Studio {
         let parked=self.authored_viewer_policy_parked();
         self.capability_tools.host.set_authored_viewer(&self.session,self.frame,preview::divisor(self.ux.prefs.preview_divisor),parked);
         let previous_revision = self.session.revision();
+        self.capability_tools.host.set_native_generation_busy(self.authoring.nodes.workflows.generation.is_running());
         self.capability_tools.host.poll_mut(&mut self.session);
+        if self.capability_tools.host.hdri_generation_busy(){ctx.request_repaint_after(Duration::from_millis(100));}
+
         self.poll_external_assistant_prompt();
         if let Some(frame) = self.capability_tools.host.take_requested_frame() {
             self.frame = frame;
@@ -1264,7 +1270,7 @@ impl Studio {
                 ui.add_enabled(!self.capability_tools.remember_pairing,egui::Checkbox::new(&mut self.capability_tools.external_folder_organization,"Authorize project folder organization only (owner Apply required)"));
                 ui.separator();ui.label("Generated images");
                 ui.checkbox(&mut self.capability_tools.external_generated_inbox,"Authorize a private generated-image inbox");
-                ui.small("Session-private PNG/JPEG only · 16 images / 64 MiB · requires edit and commit.");
+                ui.small("Session-private PNG/JPEG/EXR · 16 images / 64 MiB · requires edit and commit.");
                 ui.separator();ui.label("Existing file rights (this session only)");
                 ui.small(format!("{} exact still images selected. No folder access.",self.capability_tools.external_import_paths.len()));
                 if ui.add_enabled(!self.capability_tools.remember_pairing,egui::Button::new("Choose exact image files…")).clicked(){
@@ -1577,6 +1583,32 @@ mod tests {
         s.session.redo(s.session.revision()).unwrap();assert!(s.session.document().assets.iter().any(|a|a.id==asset));
         s.stop_capability_tools();assert!(!root.join("connection.json").exists());
         std::fs::remove_dir_all(base).unwrap();
+    }
+    #[test]
+    fn actual_owner_exr_import_refreshes_same_project_scope_and_save_only() {
+        if cfg!(windows){return;}
+        let (tx,_)=mpsc::sync_channel(1);let (_,rx)=mpsc::sync_channel(1);let mut s=Studio::from_parts(tx,rx,std::env::temp_dir());
+        let base=std::env::temp_dir().canonicalize().unwrap().join(format!("afs-owner-exr-scope-{}",uuid::Uuid::new_v4()));std::fs::create_dir(&base).unwrap();
+        let project=base.join("project.afp");aetherflow_headless::storage::SaveTarget::new(project.clone()).unwrap().save(s.session.document(),aetherflow_headless::storage::Fault::None).unwrap();s.path=project.display().to_string();s.show_splash=false;
+        let root=base.join("connection");s.start_external_mcp_scoped_mode(&root,true,false,true,false,false,&[],true).unwrap();
+        let client=s.capability_tools.client.as_ref().unwrap().clone();let sid=s.session.session_id();let ctx=egui::Context::default();let before=s.session.snapshot();
+        let path=base.join("owner-picked.exr");image::DynamicImage::ImageRgb32F(image::Rgb32FImage::from_pixel(16,8,image::Rgb([4.,1.,0.25]))).save_with_format(&path,image::ImageFormat::OpenExr).unwrap();
+        // Exact trusted workspace import entry and async managed file install,
+        // not direct mutation of native graph or a model-supplied path.
+        s.import_paths(vec![path.clone()]);let deadline=std::time::Instant::now()+std::time::Duration::from_secs(10);
+        while s.ux.media_import.is_some()&&std::time::Instant::now()<deadline{s.poll_media_import(&ctx);std::thread::sleep(std::time::Duration::from_millis(5));}
+        assert!(s.ux.media_import.is_none());assert_eq!(s.session.revision(),before.revision+1);let asset=s.project_selection.clone();
+        let item=s.session.document().assets.iter().find(|a|a.id==asset).unwrap();assert_eq!(std::fs::read(item.path.as_ref().unwrap()).unwrap(),std::fs::read(&path).unwrap());
+        let committed=s.session.snapshot();let pending=client.context().unwrap();s.poll_capabilities(&ctx);let Response::Inspected(v)=pending.try_recv().unwrap().unwrap()else{panic!("native context")};assert!(v["assets"].as_array().unwrap().iter().any(|a|a["id"]==asset));assert_eq!(v["saveAuthorized"],true);
+        let pending=client.save(sid,s.session.revision()).unwrap();s.poll_capabilities(&ctx);assert!(pending.try_recv().unwrap().is_ok());assert_eq!(aetherflow_headless::storage::open(&root.join("project.afp")).unwrap().assets.iter().find(|a|a.id==asset).unwrap().kind,"image");
+        assert_eq!(s.session.session_id(),sid);assert_eq!(s.capability_tools.external.as_ref().unwrap().client_id(),client.id());
+        s.session.undo(s.session.revision()).unwrap();let pending=client.context().unwrap();s.poll_capabilities(&ctx);let Response::Inspected(v)=pending.try_recv().unwrap().unwrap()else{panic!("native context")};assert!(!v["assets"].as_array().unwrap().iter().any(|a|a["id"]==asset));
+        s.session.redo(s.session.revision()).unwrap();let pending=client.context().unwrap();s.poll_capabilities(&ctx);let Response::Inspected(v)=pending.try_recv().unwrap().unwrap()else{panic!("native context")};assert!(v["assets"].as_array().unwrap().iter().any(|a|a["id"]==asset));
+        // An arbitrary replacement of the same asset ID is not the owner-import receipt.
+        let mut changed=committed.document.clone();changed.assets.iter_mut().find(|a|a.id==asset).unwrap().path=Some(path.to_string_lossy().into_owned());s.replace_project(changed);
+        let pending=client.context().unwrap();s.poll_capabilities(&ctx);let Response::Inspected(v)=pending.try_recv().unwrap().unwrap()else{panic!("native context")};assert!(!v["assets"].as_array().unwrap().iter().any(|a|a["id"]==asset));assert_eq!(v["saveAuthorized"],false);
+        let deny=client.save(sid,s.session.revision()).unwrap();s.poll_capabilities(&ctx);assert_eq!(deny.try_recv().unwrap().err().unwrap().code,"PERMISSION_DENIED");
+        s.stop_capability_tools();assert!(client.context().is_err());assert!(!root.join("connection.json").exists());let _=std::fs::remove_dir_all(base);
     }
     #[test]
     fn external_mcp_transport_survives_hidden_console_and_revoke() {
@@ -1937,5 +1969,40 @@ mod agent_tests {
         assert!(s.capability_tools.agent_log.contains("Cancelled"));
         assert_eq!(s.session.snapshot().document, before);
         assert!(s.session.history().actions.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod large_native_capacity_tests {
+    use super::*;
+    #[test]
+    #[ignore="CPU owner UI harness with exact disposable native dense scene fixture"]
+    fn actual_studio_whole_project_connect_save_and_prepare_beyond_256_mesh_items(){
+        if cfg!(windows){return;}
+        let fixture=PathBuf::from(std::env::var_os("AF_R91_LARGE_STUDIO_FIXTURE").expect("verified disposable large native project"));
+        let original_bytes=std::fs::read(&fixture).unwrap();let before=aetherflow_headless::storage::open(&fixture).unwrap();
+        assert!(before.assets.len()>256);
+        let (tx,_)=mpsc::sync_channel(1);let (_,rx)=mpsc::sync_channel(1);let mut s=Studio::from_parts(tx,rx,std::env::temp_dir());
+        s.session=Session::new(before.clone()).unwrap();s.path=fixture.display().to_string();s.show_splash=false;
+        let base=std::env::temp_dir().canonicalize().unwrap().join(format!("afs-r91-dense-studio-owner-{}",uuid::Uuid::new_v4()));
+        std::fs::create_dir(&base).unwrap();let root=base.join("connection");
+        // Same existing owner-approved normal whole-project Connect path;
+        // not an injected token or grant bypass.
+        s.start_external_mcp_scoped_mode(&root,true,false,true,false,false,&[],true).unwrap();
+        let client=s.capability_tools.client.as_ref().unwrap().clone();let sid=s.session.session_id();let ctx=egui::Context::default();
+        let pending=client.context().unwrap();s.poll_capabilities(&ctx);
+        let Response::Inspected(v)=pending.try_recv().unwrap().unwrap()else{panic!("native context")};
+        assert_eq!(v["saveAuthorized"],true);
+        let last=before.assets.last().unwrap();assert!(v["assets"].as_array().unwrap().iter().any(|a|a["id"]==last.id));
+        let pending=client.save(sid,0).unwrap();s.poll_capabilities(&ctx);assert!(pending.try_recv().unwrap().is_ok());
+        assert_eq!(aetherflow_headless::storage::open(&root.join("project.afp")).unwrap(),before);
+        let comp=before.composition().id.clone();
+        let pending=client.invoke(Invocation{version:1,session_id:sid,expected_revision:0,capability:"creative.edit".into(),arguments:serde_json::json!({"compositionId":comp,"operation":{"kind":"object3d","object":{"id":"studio-r91-actual-mesh","assetId":"studio-r91-actual-mesh-source","name":"Native extra 3D object","geometry":{"kind":"primitive","primitive":"cube"},"position":[400,530,480],"rotation":[0,0,0],"scale":[0.03,0.12,0.03],"surface":{"color":[0.4,0.5,0.6],"roughness":0.5,"metallic":0.0}}}})}).unwrap();
+        s.poll_capabilities(&ctx);
+        let Response::Prepared(v)=pending.try_recv().unwrap().unwrap()else{panic!("native prepared object")};
+        assert_eq!(v["createdLayers"][0]["layerId"],"studio-r91-actual-mesh");
+        assert_eq!(s.session.revision(),0);assert_eq!(s.session.document(),&before);
+        s.stop_capability_tools();assert!(!root.join("connection.json").exists());assert_eq!(std::fs::read(&fixture).unwrap(),original_bytes);
+        std::fs::remove_dir_all(base).unwrap();
     }
 }

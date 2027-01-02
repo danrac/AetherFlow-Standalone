@@ -401,14 +401,14 @@ fn scene_packet_impl(doc:&Document,time:Time,amount:f64,occlude:bool,window:[f64
         .iter()
         .find(|l| l.camera.is_some() && evaluate::layer_active(l, time));
     let view = camera
-        .map(|l| evaluate::object_transform(l, time))
+        .map(|l| crate::rigging::evaluated_transform(doc,l,time))
         .transpose()?
         .flatten();
     let lens = camera.and_then(|l| l.camera.as_ref());
     let offset = lens.map_or([0.; 2], |l| l.projection_offset);
     let pos = view
         .as_ref()
-        .map_or([w / 2., h / 2., focal], |v| v.position);
+        .map_or(crate::scene_render_settings::implicit_camera_position(c,w,h), |v| v.position);
     let rot = view.as_ref().map_or([0.; 3], |v| v.rotation);
     p.extend([w, h, offset[0], offset[1]]);
     p.extend(pos);

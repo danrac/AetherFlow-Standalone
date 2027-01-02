@@ -400,7 +400,7 @@ pub fn isolate_layer_source(doc:&mut Document, layer_id:&str, force:bool)->Resul
     let graph=crate::workflows::read(doc).map_err(|message|invalid(message))?.workflows.iter().flat_map(|w|&w.nodes)
         .any(|n|n.item.as_deref()==Some(source));
     if !force&&refs<=1&&!graph {return Ok(Some(source.to_owned()));}
-    if doc.assets.len()>=256 {
+    if doc.assets.len()>=crate::document::MAX_PROJECT_ITEMS || doc.assets.iter().filter(|a|a.kind!="mesh").count()>=crate::document::MAX_NON_MESH_ITEMS {
         return Err(invalid("Independent Shape requires one project item; the 256-item project limit is reached"));
     }
     let mut fork=asset.clone();

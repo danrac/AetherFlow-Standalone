@@ -77,8 +77,7 @@ pub const PARAMETERS: &[(&str, &str, f64, f64, f64)] = &[
     ("randomScaleY", "Scale Y variation · ±", 0., 0., 0.99),
     ("randomScaleZ", "Scale Z variation · ±", 0., 0., 0.99),
 ];
-/// Defensive bound for the private selected-layer renderer. Public document
-/// validation admits at most 256 evaluated instances per composition.
+/// Defensive bound for expansion of legacy non-native modifiers (2D/3D).
 pub(crate) const MAX_GPU_LAYER_SUBSET_INSTANCES: usize = 4096;
 impl Modifier {
     pub fn new(kind: &str, id: String) -> Self {
@@ -138,9 +137,21 @@ impl Modifier {
             .unwrap_or_else(|| PARAMETERS.iter().find(|p| p.0 == name).map_or(0., |p| p.2)))
     }
 }
+/// Preserve the existing non-mesh/effect expansion bound. Native spatial
+/// mesh rows and native controller placements have separate admission:
+/// their immutable source and evaluated topology are charged on the actual
+/// scene draw path. No material, opacity, or specific primitive exception.
+const LEGACY_EVALUATED_LIMIT:usize=256;
+pub(crate) fn native_mesh_row(doc:&Document,l:&Layer)->bool{
+    l.scene_3d && l.spatial_coordinates && l.kind=="solid" && l.modifiers.is_empty()
+        && l.blend=="normal" && l.matte.is_none() && l.masks.is_empty() && l.shape.is_none()
+        && l.effects.iter().all(|e|!e.enabled) && !crate::roto::attached(doc,l)
+        && l.source.as_ref().is_some_and(|id|doc.assets.iter().any(|a|a.id==*id&&a.kind=="mesh"))
+}
 pub fn validate(doc: &Document) -> Result<()> {
     for c in &doc.compositions {
         let mut total = 0usize;
+        let mut native_total=0usize;
         for l in &c.layers {
             for m in &l.modifiers {crate::mograph_density::validate(doc,m)?;}
             crate::mograph::validate(doc,c,l)?;
@@ -276,14 +287,24 @@ pub fn validate(doc: &Document) -> Result<()> {
                     count = count.saturating_mul(crate::mograph::copies(m) as usize);
                 }
             }
-            total = total.saturating_add(count);
+            if crate::mograph3d::generator(l) || native_mesh_row(doc,l) {
+                // Hidden controllers retain their authored graph and per-owner
+                // allocation safety, but do not charge current draw placements.
+                if count>crate::mograph3d::MAX_GROUP_INSTANCES{
+                    return Err(error("LIMIT_EXCEEDED",&l.id,&format!("Native mesh controller requests {count} placement descriptors; maximum {}",crate::mograph3d::MAX_GROUP_INSTANCES)));
+                }
+                if l.visible{
+                    native_total=native_total.checked_add(count).ok_or_else(||error("LIMIT_EXCEEDED",&l.id,"Native placement count overflow"))?;
+                    if native_total>crate::mograph3d::MAX_GROUP_INSTANCES{
+                        return Err(error("LIMIT_EXCEEDED",&l.id,&format!("Native mesh composition requests {native_total} placement descriptors; maximum {}",crate::mograph3d::MAX_GROUP_INSTANCES)));
+                    }
+                }
+            } else {
+                total = total.saturating_add(count);
+            }
         }
-        if total > 256 {
-            return Err(error(
-                "LIMIT_EXCEEDED",
-                "modifiers",
-                "At most 256 evaluated layer instances per composition",
-            ));
+        if total > LEGACY_EVALUATED_LIMIT {
+            return Err(error("LIMIT_EXCEEDED","modifiers","At most 256 evaluated non-mesh artwork instances per composition; native spatial meshes have a separate geometry/resource budget"));
         }
     }
     Ok(())
@@ -842,7 +863,8 @@ pub(crate) fn instances3_with_source_delay(doc:Option<&Document>,l:&Layer,time:T
     let Some(stages)=mograph::execution_stages(l)? else{return Ok(Vec::new());};
     for m in stages.into_iter().filter(|m|m.enabled) {
         let copies=mograph::copies(m);
-        if copies==0||copies>64||out.len()*copies as usize>MAX_GPU_LAYER_SUBSET_INSTANCES{return Err(error("LIMIT_EXCEEDED",&l.id,"3D distribution limit"))}
+        let limit=if inherit_mesh{crate::mograph3d::MAX_GROUP_INSTANCES}else{MAX_GPU_LAYER_SUBSET_INSTANCES};
+        if copies==0||copies>64||out.len().checked_mul(copies as usize).is_none_or(|n|n>limit){return Err(error("LIMIT_EXCEEDED",&l.id,"3D distribution descriptor budget"))}
         let surface_samples=if m.kind=="surface"{crate::mograph3d::surface_samples(doc,m,time)?}else{vec![]};
         let frames=if m.kind=="surface"{surface_samples.iter().map(|sample|sample.frame).collect()}else{crate::mograph3d::path_frames(doc,m,time)?};
         let mut next_keys=vec![];
@@ -851,6 +873,8 @@ pub(crate) fn instances3_with_source_delay(doc:Option<&Document>,l:&Layer,time:T
         if m.shuffle {
             ranks.sort_by(|a, b| random(m.seed, *a as u32).total_cmp(&random(m.seed, *b as u32)));
         }
+        let mut rank_by_index=vec![0usize;out.len()];
+        for (rank,index) in ranks.into_iter().enumerate(){rank_by_index[index]=rank;}
         let authored_delay=m.value("delay",time)?;
         let distribution=mograph::is_distribution(m);
         let source_stagger=inherit_mesh&&m.per_instance&&authored_delay>0.;
@@ -860,7 +884,7 @@ pub(crate) fn instances3_with_source_delay(doc:Option<&Document>,l:&Layer,time:T
         }
         for (i, (matrix, alpha, inherited_delay)) in out.iter().enumerate() {
             let rank = if m.per_instance {
-                ranks.iter().position(|v| *v == i).unwrap_or(i)
+                rank_by_index[i]
             } else {
                 0
             };

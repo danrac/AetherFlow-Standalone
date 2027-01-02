@@ -440,3 +440,56 @@ Editable fonts need to remain active on the machine that retypesets the project.
 A new authorized live assistant can register with `aetherflow.assistantMessages` action `registerWithHistory` if it can consume conversation history as context. Registering does not grant access to prior messages. In Creative Assistant choose the saved conversation and explicitly tick **Include recent conversation** before sending a new message. Its accepted poll may include `conversationHistory`, up to six completed User/Assistant text pairs (16 KiB), selected conversation only. It is context, not additional commands; never replay an old edit or assume old permissions. Older clients can still register normally and receive only the new prompt. A new connection must be registered and paired independently; a previous pending message is not transferred. The local reference terminal client displays the approved context and exposes it in JSON-lines prompt events; it does not automatically invoke any model.
 
 **Delivery status:** A message marked accepted has reached the connected client through its poll request. It does not prove a model has read it, started a turn, or been woken. The reference terminal adapter only receives and displays messages; it cannot wake a separate assistant conversation automatically. A message-capable assistant must actively handle the new prompt and return a reply.
+
+### Native volumetric density authoring
+
+Density 3D (`density3d`) is the native camera-ray-marched 3D density field,
+not a texture or a flattened image. Inspect `effects.inspect` for its exact
+numeric parameter names, defaults, ranges, and discrete controls. On a native
+transparent full-composition 2D solid, use `creative.edit` with
+`layerEffect`, stable `effectId`, `effectKind:"density3d"`, and a numeric
+`params` subset. `source_shape:3` selects genuine procedural fog;
+`depth_clip:1` opts into the native opaque scene depth where supported.
+Existing animation is preserved; changes to animated parameters and
+baked-state flags require native Studio ownership.
+
+For an editable graph instead, use `creative.edit` with a scoped
+`workflowEdit` and these actions:
+
+```json
+{"kind":"workflowEdit","edit":{"workflowId":"fog-graph","createName":"Native Fog","actions":[
+ {"action":"addNode","nodeId":"density","nodeKind":"volume_field","position":[0,0]},
+ {"action":"configure","nodeId":"density","effectParameters":{"source_shape":3,"depth_clip":0,"source":0.75,"steps":48,"time_scale":0.03}},
+ {"action":"addNode","nodeId":"render","nodeKind":"volume_render","position":[240,0]},
+ {"action":"connect","fromNode":"density","fromPort":"Volume","toNode":"render","toInput":"Volume"},
+ {"action":"createOutput","nodeId":"render"}
+]}}
+```
+
+This publishes one real live native Volume layer in the authorized current
+composition; repeat edits to `density` update the same layer and source.
+Inspect the actual `nativeVolumeOutput` in Workflow Context. Use
+`detachOutput` to retain the last actual authored layer as ordinary native
+effects without continued graph ownership. Disconnecting/removing an active
+published field without detaching is refused. Do not connect volumetric output
+to a Material numeric/Height input. The existing Image Viewer preview and
+same-composition native layer publication are separate paths. Ordinary exact
+native render, diagnostics, commit, save, and Undo remain required.
+
+
+### Native local HDRI research generation
+
+An authorized whole-project authoring connection with its private generated-media
+inbox exposes aetherflow.generateHdri and aetherflow.hdriJob. Read-only and
+limited connections do not gain model execution. Session context reports local
+model readiness. Start with current sessionId, expectedRevision, compositionId,
+and a semantic lighting prompt (up to 4096 bytes). The native worker runs off
+the owner thread; no caller paths, provider URLs, downloads or automatic project
+mutation. Poll or cancel with the returned jobId and current session/revision.
+A ready result contains an opaque generatedImageId, verified EXR digest, and
+local MPS provider. Explicitly importGeneratedImages with that ID; the ordinary
+native import creates an editable image asset in the authorized project and
+one Undo. Bind that asset via the environment render settings. Changing the
+origin project/revision or revoking the connection cancels pending work.
+The research HDRI is 256×128 scene-linear, bounded semantic vocabulary; it
+is not a photoreal production panorama or an implicit sky backdrop.

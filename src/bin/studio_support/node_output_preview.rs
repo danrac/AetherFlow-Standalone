@@ -1,7 +1,23 @@
 //! A node's real native image branch in the existing Item Viewer and Inspector.
 //! All state here is transient; selecting/soloing a socket never edits a graph.
 use super::*;
-use aetherflow_headless::{gpu_display::{GpuDisplayTexture,DisplayChannel}, session::Snapshot};
+use aetherflow_headless::{gpu_display::{GpuDisplayTexture,DisplayChannel}};
+// Exact immutable project revision; UI observation never deep-copies the project.
+pub(super) struct PaintSnapshot {
+    pub(super) session_id:u64,
+    pub(super) revision:u64,
+    pub(super) document:std::sync::Arc<Document>,
+}
+impl PaintSnapshot {
+    fn current(session:&aetherflow_headless::session::Session)->Self {
+        Self {session_id:session.session_id(),revision:session.revision(),document:session.shared_document()}
+    }
+    #[cfg(test)]
+    fn from_owned(snapshot:&aetherflow_headless::session::Snapshot)->Self {
+        Self {session_id:snapshot.session_id,revision:snapshot.revision,document:std::sync::Arc::new(snapshot.document.clone())}
+    }
+}
+
 #[derive(Clone,Debug,PartialEq,Eq)]
 struct Target { workflow:String,node:String,port:String }
 #[derive(Clone,Debug,PartialEq,Eq)]
@@ -59,7 +75,7 @@ struct MapBatch{
     workflow:String,node:String,frame:i64,result:std::collections::BTreeMap<String,Result<(),String>>,
 }
 impl MapBatch{
-    fn matches(&self,snap:&Snapshot,generation:u64,source_stamp:u64,registry:Option<u64>,target:&Target,frame:i64)->bool{
+    fn matches(&self,snap:&PaintSnapshot,generation:u64,source_stamp:u64,registry:Option<u64>,target:&Target,frame:i64)->bool{
         self.session==snap.session_id&&self.revision==snap.revision&&self.generation==generation&&self.source_stamp==source_stamp
             &&self.registry==registry&&self.workflow==target.workflow&&self.node==target.node&&self.frame==frame
     }
@@ -84,7 +100,7 @@ fn map_refresh_ready(w:&wf::Workflow,n:&wf::Node)->bool{
 /// Map selections on Material are inspection targets only; the underlying
 /// typed input's actual native result is rendered, not a new graph socket.
 fn material_preview_source(n:&wf::Node,port:&str)->Option<wf::Link>{
-    if n.kind!="material"||!matches!(port,"Image"|"Normal"|"Roughness"|"Metallic"|"Height"|"Occlusion"){return None;}
+    if n.kind!="material"||!matches!(port,"Image"|"Normal"|"Roughness"|"Metallic"|"Height"|"Occlusion"|aetherflow_headless::lighting::EMISSION_MASK_ROLE){return None;}
     let i=wf::inputs(n).iter().position(|p|*p==port)?;
     n.inputs.get(i)?.clone()
 }
@@ -95,7 +111,7 @@ impl PreviewState{
         #[cfg(test)] {return self.baseline_request;}
         #[cfg(not(test))] {false}
     }
-    pub(super) fn apply_numeric_draft(&mut self,snap:&Snapshot,w:&mut wf::Workflow,selected:Option<&str>,cancelled:bool){
+    pub(super) fn apply_numeric_draft(&mut self,snap:&PaintSnapshot,w:&mut wf::Workflow,selected:Option<&str>,cancelled:bool){
         if self.draft.as_ref().is_some_and(|d|cancelled||d.session!=snap.session_id||d.revision!=snap.revision||d.workflow!=w.id||selected!=Some(d.node.as_str())){
             let old=self.draft.take();
             if cancelled{self.cancelled_drag=old.filter(|d|d.session==snap.session_id&&d.revision==snap.revision);}
@@ -108,7 +124,7 @@ impl PreviewState{
     /// Number widgets can emit one final drag value after focus loss or
     /// Escape. Suppress that single abandoned parameter until mouse-up,
     /// without rolling back any unrelated edit.
-    pub(super) fn discard_cancelled_numeric_edit(&mut self,snap:&Snapshot,before:&wf::Book,after:&mut wf::Book,down:bool){
+    pub(super) fn discard_cancelled_numeric_edit(&mut self,snap:&PaintSnapshot,before:&wf::Book,after:&mut wf::Book,down:bool){
         let Some(d)=self.cancelled_drag.as_ref()else{return;};
         if d.session==snap.session_id&&d.revision==snap.revision{
             let old=before.workflows.iter().find(|w|w.id==d.workflow).and_then(|w|w.nodes.iter().find(|n|n.id==d.node)).and_then(|n|n.effect.as_ref());
@@ -121,7 +137,7 @@ impl PreviewState{
     }
     /// Only a sole numeric parameter of a source-free native stock noise may
     /// be drafted. All other graph mutations follow normal validated commit.
-    pub(super) fn defer_numeric_edit(&mut self,snap:&Snapshot,before:&wf::Book,after:&wf::Book,workflow:&str,selected:Option<&str>,parameter:Option<&str>,down:bool)->bool{
+    pub(super) fn defer_numeric_edit(&mut self,snap:&PaintSnapshot,before:&wf::Book,after:&wf::Book,workflow:&str,selected:Option<&str>,parameter:Option<&str>,down:bool)->bool{
         #[cfg(test)] if self.baseline_request{return false;}
         if !down||self.cancelled_drag.is_some() {self.draft=None;return false;}
         let Some(node)=selected else{self.draft=None;return false;};
@@ -152,7 +168,7 @@ fn ports(node:&wf::Node)->Vec<&'static str>{
     // inspection-only sample invokes its real named graph on native geometry.
     if node.kind=="material" && node.material.is_some(){
         let mut ports=vec!["Shaded sample"];
-        ports.extend(["Image","Normal","Roughness","Metallic","Height","Occlusion"].into_iter().filter(|p|material_preview_source(node,p).is_some()));
+        ports.extend(["Image","Normal","Roughness","Metallic","Height","Occlusion",aetherflow_headless::lighting::EMISSION_MASK_ROLE].into_iter().filter(|p|material_preview_source(node,p).is_some()));
         return ports;
     }
     // Leave existing composition/object editing and transform selection routes
@@ -262,7 +278,7 @@ impl PreviewState{
     }
     fn close_viewer(&mut self){self.viewer=None;self.pinned=false;self.playback=None;self.auto_item_route=false;self.viewer_automatic=false;self.retire_inactive_pending();}
     pub(super) fn cancel_requests(&mut self){self.slots.clear();self.shaded_thumbnail=None;self.playback=None;self.draft=None;self.cancelled_drag=None;self.map_batch=None;}
-    fn file_stamp(&mut self,snap:&Snapshot)->u64{
+    fn file_stamp(&mut self,snap:&PaintSnapshot)->u64{
         use std::hash::{Hash,Hasher};
         if let Some((session,revision,last,stamp))=self.source_stamp{
             if session==snap.session_id&&revision==snap.revision&&last.elapsed()<Duration::from_millis(500){return stamp;}
@@ -279,7 +295,7 @@ impl PreviewState{
         }
         let stamp=hash.finish();self.source_stamp=Some((snap.session_id,snap.revision,Instant::now(),stamp));stamp
     }
-    fn cleanup(&mut self,snap:&Snapshot,generation:u64,registry:Option<u64>,source_stamp:u64){
+    fn cleanup(&mut self,snap:&PaintSnapshot,generation:u64,registry:Option<u64>,source_stamp:u64){
         self.slots.retain(|slot|{
             let current=slot.key.session==snap.session_id&&slot.key.registry==registry
                 &&match &slot.key.dependency{Dependency::Whole{revision,generation:g,source_stamp:stamp}=>*revision==snap.revision&&*g==generation&&*stamp==source_stamp,Dependency::Procedural(_)=>true};
@@ -319,7 +335,7 @@ fn render_output_channel(doc:&Document,w:&wf::Workflow,target:&Target,frame:i64,
         // Authored graph is evaluated at the requested workflow time, while
         // the selected native sample object stays active across that range.
         for l in &mut c.layers{l.timing=None;}
-        aetherflow_headless::render::at_time_gpu_cancelable(&sample,time,cancelled).map_err(|e|e.to_string())?
+        aetherflow_headless::render::at_time_gpu_auxiliary_preview_cancelable(&sample,time,cancelled).map_err(|e|e.to_string())?
     }else{
         let n=w.nodes.iter().find(|n|n.id==target.node).ok_or("Missing selected node output")?;
         if let Some(link)=material_preview_source(n,&target.port){
@@ -371,7 +387,7 @@ impl Studio {
             self.alpha.item_view=true;
         }
     }
-    fn node_output_request(&mut self,ui:&egui::Ui,snap:&Snapshot,w:&wf::Workflow,target:&Target,frame:i64,playing:bool,channel:DisplayChannel)->Option<WorkerResult>{
+    fn node_output_request(&mut self,ui:&egui::Ui,snap:&PaintSnapshot,w:&wf::Workflow,target:&Target,frame:i64,playing:bool,channel:DisplayChannel)->Option<WorkerResult>{
         if self.gpu_render_state.is_none(){return Some(Err("Native GPU display unavailable".into()));}
         let registry=aetherflow_headless::plugin_api::external_effect_generation();
         let generation=self.preview_cache.generation;
@@ -441,7 +457,7 @@ impl Studio {
         state.slots.push(Slot{key,cancel:cancel.clone(),pending:Some(rx),result:None});
         // The source is always the committed snapshot, not an in-progress
         // inspector draft with an old revision cache key.
-        let doc=Arc::new(snap.document.clone());let target=target.clone();let ctx=ui.ctx().clone();let permits=self.render_epochs.clone();
+        let doc=Arc::clone(&snap.document);let target=target.clone();let ctx=ui.ctx().clone();let permits=self.render_epochs.clone();
         let _=w;
         std::thread::spawn(move||{
             let cancelled=||cancel.load(Ordering::Acquire);
@@ -474,7 +490,7 @@ impl Studio {
         }else{renderer.register_native_texture(&gpu.device,output.view(),eframe::wgpu::FilterMode::Linear)};
         *owner=Some(NativePreviewTexture{id,output});Ok(id)
     }
-    fn map_batch_controls(&mut self,ui:&mut egui::Ui,w:&wf::Workflow,n:&wf::Node,snap:&Snapshot,target:&Target,frame:i64){
+    fn map_batch_controls(&mut self,ui:&mut egui::Ui,w:&wf::Workflow,n:&wf::Node,snap:&PaintSnapshot,target:&Target,frame:i64){
         if n.kind!="texture_maps"{return;}
         let generation=self.preview_cache.generation;let registry=aetherflow_headless::plugin_api::external_effect_generation();
         let state=&mut self.authoring.nodes.workflows.node_output;let source_stamp=state.file_stamp(snap);
@@ -511,7 +527,7 @@ impl Studio {
         }
         ui.small("Height is a map, not displacement amount. Metallic at 0 produces black.");
     }
-    pub(super) fn workflow_node_inspector_preview(&mut self,ui:&mut egui::Ui,w:&wf::Workflow,snap:&Snapshot){
+    pub(super) fn workflow_node_inspector_preview(&mut self,ui:&mut egui::Ui,w:&wf::Workflow,snap:&PaintSnapshot){
         let Some(mut target)=self.authoring.nodes.workflows.node_output.inspector.clone()else{
             if self.authoring.nodes.workflows.selected.as_ref().and_then(|id|w.nodes.iter().find(|n|n.id==*id)).is_some_and(|n|n.kind=="material"){
                 ui.small("Material provider · select a connected texture or Mesh Material for a shaded image.");
@@ -582,14 +598,14 @@ impl Studio {
     /// The existing Item Viewer calls this route before project media. No new
     /// dock/window or authored viewer node is created.
     pub(crate) fn workflow_node_item_viewer(&mut self,ui:&mut egui::Ui,space:bool)->bool{
-        let snap=self.session.snapshot();
-        if self.authoring.nodes.workflows.session!=snap.session_id{return false;}
+        if self.authoring.nodes.workflows.session!=self.session.session_id(){return false;}
         let Some(mut target)=self.authoring.nodes.workflows.node_output.viewer.clone()else{return false;};
         // Explicitly inspecting another Project item leaves an unpinned
         // node tab; a pinned node stays visible until Return to Project Item.
         if !self.authoring.nodes.workflows.node_output.pinned&&self.authoring.nodes.workflows.node_output.project_item!=self.project_selection{
             self.authoring.nodes.workflows.node_output.close_viewer();return false;
         }
+        let snap=PaintSnapshot::current(&self.session);
         let Ok(book)=wf::read(&snap.document)else{return false;};
         let Some((w,n))=target.resolve(&book)else{
             self.authoring.nodes.workflows.node_output.close_viewer();return false;
@@ -666,8 +682,12 @@ impl Studio {
                 }
             }
             Some(Err(e))=>{painter.text(area.center(),egui::Align2::CENTER_CENTER,"Node output unavailable",egui::FontId::proportional(13.),Color32::LIGHT_RED);response.on_hover_text(e);}
-            None=>{painter.text(area.center(),egui::Align2::CENTER_CENTER,"Rendering node output…",egui::FontId::proportional(13.),Color32::GRAY);}
+            None=>{}
         }
+        super::transport::viewer_render_activity(&painter,area,
+            self.authoring.nodes.workflows.node_output.slots.iter().any(|slot|
+                slot.key.target==target && slot.key.channel==channel && slot.pending.is_some()
+                && !slot.cancel.load(Ordering::Acquire)));
         true
     }
 }
@@ -928,7 +948,7 @@ mod tests{
         studio.authoring.nodes.workflows.node_output.observe(snap.session_id,&w,Some(&map),0,"");
         let ctx=egui::Context::default();let screen=Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(450.,700.));
         let draw=|studio:&mut Studio,events|{let mut out=ctx.run_ui(egui::RawInput{screen_rect:Some(screen),events,focused:true,..Default::default()},|root|{
-            egui::CentralPanel::default().show(root,|ui|studio.workflow_node_inspector_preview(ui,&w,&snap));
+            egui::CentralPanel::default().show(root,|ui|studio.workflow_node_inspector_preview(ui,&w,&PaintSnapshot::from_owned(&snap)));
         });out.textures_delta.clear();};
         draw(&mut studio,vec![]);let p=ctx.data(|d|d.get_temp::<Rect>(egui::Id::new("generate-native-map-batch"))).unwrap().center();
         let button=|pressed|egui::Event::PointerButton{pos:p,button:egui::PointerButton::Primary,pressed,modifiers:Default::default()};
@@ -977,7 +997,7 @@ mod tests{
         studio.authoring.nodes.workflows.node_output.observe(snap.session_id,&w,Some(&map),0,"");
         let ctx=egui::Context::default();let screen=Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(450.,700.));
         let draw=|studio:&mut Studio,events|{let mut out=ctx.run_ui(egui::RawInput{screen_rect:Some(screen),events,focused:true,..Default::default()},|root|{
-            egui::CentralPanel::default().show(root,|ui|studio.workflow_node_inspector_preview(ui,&w,&snap));
+            egui::CentralPanel::default().show(root,|ui|studio.workflow_node_inspector_preview(ui,&w,&PaintSnapshot::from_owned(&snap)));
         });out.textures_delta.clear();};
         draw(&mut studio,vec![]);let p=ctx.data(|d|d.get_temp::<Rect>(egui::Id::new("generate-native-map-batch"))).unwrap().center();
         let button=|pressed|egui::Event::PointerButton{pos:p,button:egui::PointerButton::Primary,pressed,modifiers:Default::default()};
@@ -1231,7 +1251,7 @@ mod tests{
         let (tx,rx)=mpsc::sync_channel(1);let cancel=Arc::new(AtomicBool::new(false));
         state.slots.push(Slot{key,cancel:cancel.clone(),pending:Some(rx),result:None});
         assert_eq!(state.slots.len(),1,"Same viewer/inspector key owns a single shared preview slot");
-        state.cleanup(&snap,0,None,2);assert!(cancel.load(Ordering::Acquire));assert!(state.slots.is_empty());assert!(tx.send(Err("stale".into())).is_err());
+        state.cleanup(&PaintSnapshot::from_owned(&snap),0,None,2);assert!(cancel.load(Ordering::Acquire));assert!(state.slots.is_empty());assert!(tx.send(Err("stale".into())).is_err());
     }
     #[test]
     fn node_output_existing_item_route_native_panel_no_project_edit(){

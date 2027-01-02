@@ -622,3 +622,20 @@ reopens the project, and records `generation-acceptance-result.json`. It request
 a real native framebuffer capture after completion. An existing result file
 refuses a second run. Normal launches do not read this request or generate anything.
 This is automated native-window acceptance, not a claim of manual mouse testing.
+
+### Local HDRI research discovery
+
+The selected local model library is checked for the active AetherFlow HDRI
+prompt research bundle and its matching installed macOS MPS runtime. Discovery
+runs asynchronously; it never downloads weights or executes a model. The
+existing Select Legacy Package route remains explicit and independent of
+the selected Image Generator/FLUX provider. When the library's active approved
+v0.3.0 research bundle and matching runtime/hdri-research-20261207 package both
+exist, the exact enrolled worker, its runtime dependency tree, model inventory
+and active selection are verified. Generation rechecks these identities and
+is cancellable before process launch. A model without the matching runtime is
+shown as installed but unavailable. Other active versions (including
+v0.4.2-L candidate) are not silently substituted. Generation output remains
+the native 256×128 scene-linear EXR and is not production-quality or
+public-distribution qualified. No model weights or runtime binaries are shipped
+in this source patch.

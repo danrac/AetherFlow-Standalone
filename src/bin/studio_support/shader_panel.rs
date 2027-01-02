@@ -35,6 +35,8 @@ pub(super) struct LinkedGraph {
     pub(super) modeling:bool,
 }
 impl LinkedGraph{
+    /// All exact assigned shader node IDs; a single graph may drive several faces.
+    pub(super) fn node_ids(&self)->&[String]{&self.nodes}
     pub(super) fn target_node(&self)->Option<&str>{
         // A shared workflow can drive multiple face shaders; do not silently
         // pick one of them. One Open Graph action still opens the true graph.
@@ -647,7 +649,7 @@ fn graph_socket_fields(
     for (index, role) in wf::inputs(node).into_iter().enumerate() {
         if !matches!(
             role,
-            "Image" | "Normal" | "Roughness" | "Metallic" | "Occlusion" | "Height" | "Material" | lighting::SSS_STRENGTH_ROLE | lighting::SSS_TINT_ROLE
+            "Image" | "Normal" | "Roughness" | "Metallic" | "Occlusion" | "Height" | "Material" | lighting::SSS_STRENGTH_ROLE | lighting::SSS_TINT_ROLE | lighting::EMISSION_MASK_ROLE
         ) {
             continue;
         }
@@ -943,24 +945,28 @@ pub(super) fn shader_preview_scene(doc: &Document, mut surface: lighting::Surfac
     Ok(d)
 }
 fn sphere_preview(doc: &Document, surface: lighting::Surface) -> Result<Vec<u8>, String> {
-    sphere_preview_with_graph(doc,surface,None)
+    sphere_preview_with_graph(doc,surface,None,&std::sync::atomic::AtomicBool::new(false))
 }
-fn sphere_preview_with_graph(doc:&Document,surface:lighting::Surface,graph:Option<materials::GraphSource>)->Result<Vec<u8>,String>{
+fn sphere_preview_with_graph(doc:&Document,surface:lighting::Surface,graph:Option<materials::GraphSource>,cancel:&std::sync::atomic::AtomicBool)->Result<Vec<u8>,String>{
     use aetherflow_headless::{export,render};
+    let cancelled=||cancel.load(std::sync::atomic::Ordering::Acquire);
+    if cancelled(){return Err("Shader preview superseded".into());}
     let d=shader_preview_scene(doc,surface,graph)?;
-    let frame = render::at_time_gpu_cancelable(
+    let frame = render::at_time_gpu_auxiliary_preview_cancelable(
         &d,
         aetherflow_headless::document::Time::new(0, 1).unwrap(),
-        &|| false,
+        &cancelled,
     )
     .map_err(|e| e.to_string())?;
+    if cancelled(){return Err("Shader preview superseded".into());}
     let bytes = export::gpu_image_bytes(
         &frame,
         export::ImageFormat::Png8,
         None,
-        &std::sync::atomic::AtomicBool::new(false),
+        cancel,
     )
     .map_err(|e| e.to_string())?;
+    if cancelled(){return Err("Shader preview superseded".into());}
     let decoded = image::load_from_memory(&bytes)
         .map_err(|e| e.to_string())?
         .to_rgba8();
@@ -979,6 +985,7 @@ struct PreviewJob {
     revision: (u64, u64),
     key: Entry,
     receiver: mpsc::Receiver<Result<Vec<u8>, String>>,
+    cancel:std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 #[derive(Default)]
 pub(super) struct PreviewCache {
@@ -988,10 +995,16 @@ pub(super) struct PreviewCache {
     job: Option<PreviewJob>,
 }
 impl PreviewCache {
+    pub(super) fn cancel_pending(&mut self){
+        // Keep the receiver until the real worker has exited; don't start
+        // another shader job while stale native work is still draining.
+        if let Some(job)=self.job.as_ref(){job.cancel.store(true,std::sync::atomic::Ordering::Release);}
+    }
     fn poll(&mut self, ctx: &egui::Context, revision: (u64, u64)) {
         // Revision covers the effective surface, all image assets and graph
         // node versions (including undo/redo and document replacement).
         if self.revision != revision {
+            self.cancel_pending();
             self.revision = revision;
             self.cache.clear();
             self.order.clear();
@@ -1003,7 +1016,7 @@ impl PreviewCache {
             Err(mpsc::TryRecvError::Disconnected) => Err("Shader preview worker stopped".into()),
         };
         let job = self.job.take().unwrap();
-        if job.revision != revision {
+        if job.revision != revision || job.cancel.load(std::sync::atomic::Ordering::Acquire) {
             return;
         }
         let result = match result {
@@ -1045,14 +1058,17 @@ impl PreviewCache {
         let doc = doc.clone();
         let (ctx, revision, key) = (ctx.clone(), self.revision, key.clone());
         let (tx, rx) = mpsc::channel();
+        let cancel=std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let worker_cancel=cancel.clone();
         std::thread::spawn(move || {
-            let _ = tx.send(sphere_preview_with_graph(&doc, surface, graph));
+            let _ = tx.send(sphere_preview_with_graph(&doc, surface, graph,&worker_cancel));
             ctx.request_repaint();
         });
         self.job = Some(PreviewJob {
             revision,
             key,
             receiver: rx,
+            cancel,
         });
     }
     fn image(&self, ui: &mut egui::Ui, key: &Entry, size: f32) {
@@ -3149,15 +3165,22 @@ mod tests {
             assert_eq!(full.width(), rect.width());
         }
         let mut cache = PreviewCache::default();
+        cache.revision=(1,1);
         let (tx, rx) = mpsc::channel();
+        let cancel=std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         cache.job = Some(PreviewJob {
             revision: (1, 1),
             key: Entry::Text("a".into()),
             receiver: rx,
+            cancel:cancel.clone(),
         });
+        cache.poll(&egui::Context::default(), (1,2));
+        assert!(cancel.load(std::sync::atomic::Ordering::Acquire));
+        assert!(cache.job.is_some(),"prior worker remains in flight");
         tx.send(Err("stale".into())).unwrap();
         cache.poll(&egui::Context::default(), (1, 2));
         assert!(cache.cache.is_empty() && cache.job.is_none());
+
     }
 
     #[test]

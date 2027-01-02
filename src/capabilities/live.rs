@@ -1,5 +1,6 @@
 //! Bounded in-process requests. Studio alone drains this queue with its live
 //! Session. Workers cannot send approvals, grants, or raw application commands.
+#[path="hdri_jobs.rs"] mod hdri_jobs;
 use super::{
     dispatch::{self, Grant, Invocation, Outcome, PreparedInvocation, PreviewRequest},
     Session,
@@ -65,9 +66,12 @@ enum Request {
         label: String,
     },
     CommitQuick {session:u64,revision:u64,preview:u64,label:String},
+    CommitScoped {session:u64,revision:u64,preview:u64,label:String,evidence_id:String},
     ImportAuthorized {session:u64,revision:u64,ids:Vec<String>},
     ImportGenerated {session:u64,revision:u64,ids:Vec<String>},
     RegisterGenerated {session:u64,revision:u64,id:String,sha256:String},
+    StartHdri{session:u64,revision:u64,composition:String,prompt:String},
+    HdriJob{session:u64,revision:u64,id:String,cancel:bool},
     Save {
         session: u64,
         revision: u64,
@@ -196,6 +200,9 @@ impl Client {
         })
     }
     pub fn commit_task_quick(&self,session:u64,revision:u64,preview:u64,label:String)->Result<Reply>{self.submit(Request::CommitQuick{session,revision,preview,label})}
+    pub fn commit_task_scoped(&self,session:u64,revision:u64,preview:u64,label:String,evidence_id:String)->Result<Reply>{self.submit(Request::CommitScoped{session,revision,preview,label,evidence_id})}
+    pub fn start_hdri(&self,session:u64,revision:u64,composition:String,prompt:String)->Result<Reply>{self.submit(Request::StartHdri{session,revision,composition,prompt})}
+    pub fn hdri_job(&self,session:u64,revision:u64,id:String,cancel:bool)->Result<Reply>{self.submit(Request::HdriJob{session,revision,id,cancel})}
     pub fn register_generated(&self,session:u64,revision:u64,id:String,sha256:String)->Result<Reply>{
         self.submit(Request::RegisterGenerated{session,revision,id,sha256})
     }
@@ -312,6 +319,8 @@ pub struct Host {
     rx: mpsc::Receiver<Envelope>,
     connections: BTreeMap<u64, Connection>,
     generated_imports: BTreeMap<u64,PendingGeneratedImport>,
+    hdri:Option<hdri_jobs::Pending>,
+    native_generation_busy:bool,
     view: Value,
     requested_frame: Option<i64>,
     saved_target: Option<(u64, std::path::PathBuf, crate::storage::SaveTarget)>,
@@ -327,6 +336,7 @@ impl Default for Host {
             rx,
             connections: BTreeMap::new(),
             generated_imports: BTreeMap::new(),
+            hdri:None,native_generation_busy:false,
             view: Value::Null,
             saved_target: None,
             accepted_preview:None,
@@ -341,7 +351,7 @@ impl Host {
     /// Ordinary internal/headless clients do not receive artist prompts.
     pub fn attach_external_prompt(&mut self,client:u64,session:&Session)->Result<()>{
         let c=self.connections.get(&client).ok_or_else(||error("SESSION_CLOSED","externalAssistant","Assistant connection closed"))?;
-        c.grant.check(session)?;self.external_prompt=Some(super::external_prompts::Mailbox::new(client,session));Ok(())
+        c.grant.check(session)?;c.grant.inspect(&session.document().composition().id)?;self.external_prompt=Some(super::external_prompts::Mailbox::new(client,session));Ok(())
     }
     /// Only an explicit full-project read grant may keep the artist mailbox
     /// across composition selection. The mailbox still cancels stale prompts.
@@ -353,20 +363,29 @@ impl Host {
     pub fn external_prompt_status(&mut self,session:&Session)->super::external_prompts::Status{
         self.external_prompt.as_mut().map_or(super::external_prompts::Status::Unavailable,|m|m.status(session,std::time::Instant::now()))
     }
-    pub fn send_external_prompt(&mut self,session:&Session,text:String)->Result<()>{
-        self.external_prompt.as_mut().ok_or_else(||error("ASSISTANT_UNAVAILABLE","externalAssistant","No assistant is waiting for messages"))?.queue(session,text,std::time::Instant::now())
+    fn current_prompt_selection(&self,session:&Session)->Option<super::external_prompts::SelectionContext>{
+        let selection:super::external_prompts::SelectionContext=serde_json::from_value(self.view.get("selectionContext")?.clone()).ok()?;
+        selection.current_origin(session).then_some(selection)
     }
+    fn send_scoped_prompt(&mut self,session:&Session,text:String,history:Vec<super::external_prompts::HistoryMessage>,history_claim:Option<&str>,images:Vec<super::external_prompts::ImageAttachment>,vision_claim:Option<&str>)->Result<()>{
+        let m=self.external_prompt.as_ref().ok_or_else(||error("ASSISTANT_UNAVAILABLE","externalAssistant","No assistant is waiting for messages"))?;
+        let client=self.connections.get(&m.client).ok_or_else(||error("SESSION_CLOSED","externalAssistant","Assistant connection closed"))?;
+        client.grant.check(session)?;client.grant.inspect(&session.document().composition().id)?;
+        let selection=self.current_prompt_selection(session);
+        self.external_prompt.as_mut().unwrap().queue_with_selection(session,text,history,history_claim,images,vision_claim,selection,std::time::Instant::now())
+    }
+    pub fn send_external_prompt(&mut self,session:&Session,text:String)->Result<()>{self.send_scoped_prompt(session,text,vec![],None,vec![],None)}
     pub fn external_prompt_vision_claim(&mut self,session:&Session)->Option<String>{
         self.external_prompt.as_mut()?.vision_claim(session,std::time::Instant::now()).map(str::to_owned)
     }
     pub fn send_external_prompt_with_images(&mut self,session:&Session,text:String,history:Vec<super::external_prompts::HistoryMessage>,history_claim:Option<&str>,images:Vec<super::external_prompts::ImageAttachment>,vision_claim:&str)->Result<()>{
-        self.external_prompt.as_mut().ok_or_else(||error("ASSISTANT_UNAVAILABLE","externalAssistant","No assistant is waiting for messages"))?.queue_with_images(session,text,history,history_claim,images,Some(vision_claim),std::time::Instant::now())
+        self.send_scoped_prompt(session,text,history,history_claim,images,Some(vision_claim))
     }
     pub fn external_prompt_history_claim(&mut self,session:&Session)->Option<String>{
         self.external_prompt.as_mut()?.history_claim(session,std::time::Instant::now()).map(str::to_owned)
     }
     pub fn send_external_prompt_with_history(&mut self,session:&Session,text:String,history:Vec<super::external_prompts::HistoryMessage>,claim:&str)->Result<()>{
-        self.external_prompt.as_mut().ok_or_else(||error("ASSISTANT_UNAVAILABLE","externalAssistant","No assistant is waiting for messages"))?.queue_with_history(session,text,history,Some(claim),std::time::Instant::now())
+        self.send_scoped_prompt(session,text,history,Some(claim),vec![],None)
     }
     pub fn cancel_external_prompt(&mut self){if let Some(m)=self.external_prompt.as_mut(){m.cancel();}}
     pub fn take_external_prompt_terminal(&mut self,session:&Session)->Option<Option<String>>{
@@ -395,12 +414,13 @@ impl Host {
         selection: Vec<String>,
         project_item: Option<String>,
     ) {
-        let identity = serde_json::json!([frame, selection, project_item]);
+        let context=super::external_prompts::SelectionContext::capture(session,frame,&selection);
+        let identity = serde_json::json!([session.revision(),session.document().composition().id,frame,context.as_ref().map(|v|&v.selected_layer_ids)]);
         let mut hash = 14695981039346656037u64;
         for byte in identity.to_string().bytes() {
             hash = (hash ^ u64::from(byte)).wrapping_mul(1099511628211);
         }
-        self.view = serde_json::json!({"sessionId":session.session_id(),"frame":frame,"selectedLayerIds":selection,"projectItemId":project_item,"selectionFingerprint":format!("{hash:016x}")});
+        self.view = serde_json::json!({"sessionId":session.session_id(),"revision":session.revision(),"compositionId":session.document().composition().id,"frame":frame,"selectedLayerIds":selection,"projectItemId":project_item,"selectionFingerprint":format!("{hash:016x}"),"selectionContext":context});
     }
     pub fn connect(&mut self, session: &Session, grant: Grant) -> Result<Client> {
         grant.check(session)?;
@@ -438,12 +458,24 @@ impl Host {
             activity:None,
         })
     }
+    /// Trusted owner UI only: reconcile one completed managed-file import.
+    /// No Request variant can call this, and other scoped clients remain unchanged.
+    pub fn admit_owner_project_imports(&mut self,session:&Session,client:u64,before:&crate::document::Document,revision_before:u64,ids:&[String],directory:&std::path::Path)->Result<()> {
+        let c=self.connections.get_mut(&client).ok_or_else(||error("SESSION_CLOSED","client","Tool connection closed"))?;
+        if c.cancel.load(Ordering::Acquire){return Err(error("SESSION_CLOSED","client","Tool connection closed"));}
+        c.grant.admit_owner_project_imports(session,before,revision_before,ids,directory)?;
+        // Never carry forward stale scratch/visual acceptance across owner revision.
+        if c.pending.as_ref().is_some_and(|p|!p.is_current(session)){c.pending=None;}
+        Ok(())
+    }
     pub fn cancel_all(&mut self) {
+        if let Some(j)=&self.hdri{j.cancel();}
         self.connections.clear();
         self.generated_imports.clear();
         self.external_prompt=None;
     }
     pub fn disconnect(&mut self, id: u64) {
+        if let Some(j)=&self.hdri{if j.client==id{j.cancel();}}
         self.connections.remove(&id);
         self.generated_imports.remove(&id);
         if self.external_prompt.as_ref().is_some_and(|m|m.client==id){self.external_prompt=None;}
@@ -489,6 +521,26 @@ impl Host {
             if let Some(result)=result{let _=pending.reply.try_send(result);}else{self.generated_imports.insert(client,pending);}
         }
     }
+    pub fn set_native_generation_busy(&mut self,busy:bool){self.native_generation_busy=busy;}
+    pub fn hdri_generation_busy(&self)->bool{self.hdri.as_ref().is_some_and(|j|j.busy())}
+    fn poll_hdri(&mut self,owner:&Session){
+        let Some(j)=self.hdri.as_mut() else{return};
+        if !j.busy(){return}
+        let current=owner.session_id()==j.session&&owner.revision()==j.revision&&owner.document().composition().id==j.composition
+            &&self.connections.get(&j.client).is_some_and(|c|!c.cancel.load(Ordering::Acquire)&&c.grant.check(owner).is_ok());
+        if !current{j.cancel();}
+        let Some(result)=j.poll() else{return};
+        if j.cancelled(){j.finish_error("Project changed, connection revoked or generation cancelled".into());return}
+        match result{
+            Ok(done)=>{
+                let Some(c)=self.connections.get_mut(&j.client)else{j.cancel();j.finish_error("Connection closed".into());return};
+                match c.grant.register_generated_publication(owner,&done.id,&done.sha256){
+                    Ok(_)=>j.finish_success(done),Err(e)=>j.finish_error(e.to_string()),
+                }
+            },
+            Err(e)=>j.finish_error(e.to_string()),
+        }
+    }
     /// No blocking receive, model inference, pixel rendering, or commit here.
     pub fn poll(&mut self, session: &Session) -> usize {
         self.poll_owner(Owner::Read(session))
@@ -499,6 +551,7 @@ impl Host {
     fn poll_owner(&mut self, mut owner: Owner<'_>) -> usize {
         if let Some(session)=owner.get_mut(){self.poll_generated_imports(session);}
         let session = owner.get();
+        self.poll_hdri(session);
         if self.external_prompt.as_ref().is_some_and(|m|self.connections.get(&m.client).is_none_or(|c|c.cancel.load(Ordering::Acquire))){self.external_prompt=None;}
         if let Some(m)=self.external_prompt.as_mut(){m.update(session,std::time::Instant::now());}
         if self.accepted_preview.as_ref().is_some_and(dispatch::AcceptedPreview::expired){self.accepted_preview=None;}
@@ -537,7 +590,7 @@ impl Host {
                 Err(error("CANCELLED", "client", "Tool connection cancelled"))
             } else {
                 match request {
-                    request @ (Request::Commit { .. }|Request::CommitQuick { .. }
+                    request @ (Request::Commit { .. }|Request::CommitQuick { .. }|Request::CommitScoped { .. }
                     | Request::ImportAuthorized { .. }
                     | Request::Save { .. }
                     | Request::Undo { .. }
@@ -586,9 +639,26 @@ impl Host {
         match request {
             Request::ExternalPrompt{session:origin,adapter,action}=>{
                 if origin!=session.session_id(){return Err(error("REVISION_CONFLICT","externalAssistant","Assistant project changed"));}
+                c.grant.inspect(&session.document().composition().id)?;
+                let current:Option<super::external_prompts::SelectionContext>=self.view.get("selectionContext").and_then(|v|serde_json::from_value(v.clone()).ok()).filter(|v:&super::external_prompts::SelectionContext|v.current_origin(session));
                 let m=self.external_prompt.as_mut().filter(|m|m.client==id).ok_or_else(||error("PERMISSION_DENIED","externalAssistant","This connection cannot receive artist messages"))?;
-                Ok(Response::Inspected(m.client(session,&adapter,action,std::time::Instant::now())?))
+                Ok(Response::Inspected(m.client_with_selection(session,&adapter,action,current.as_ref(),std::time::Instant::now())?))
             },
+            Request::StartHdri{session:origin,revision,composition,prompt}=>{
+                check_origin(session,origin,revision)?;
+                if c.pending.is_some()||self.native_generation_busy||self.hdri.as_ref().is_some_and(|j|j.busy()){return Err(error("BUSY","hdriGeneration","Wait for native generation or commit/discard pending edit"));}
+                let publisher=c.grant.hdri_publisher(session,&composition)?;
+                let ready=crate::generation::hdri_runtime::status();
+                if !ready.ready{return Err(error("HDRI_NOT_READY","hdriGeneration",&ready.message))}
+                let job=hdri_jobs::Pending::start(id,origin,revision,composition,prompt,publisher,c.cancel.clone())?;
+                let status=job.status();self.hdri=Some(job);Ok(Response::Inspected(status))
+            }
+            Request::HdriJob{session:origin,revision,id:job_id,cancel}=>{
+                check_origin(session,origin,revision)?;
+                let job=self.hdri.as_ref().filter(|j|j.client==id&&j.id==job_id&&j.session==origin).ok_or_else(||error("MISSING_OBJECT","hdriGeneration","No matching job for this connection"))?;
+                if cancel&&job.busy(){job.cancel();}
+                Ok(Response::Inspected(job.status()))
+            }
             Request::RegisterGenerated{session:origin,revision,id,sha256}=>{
                 check_origin(session,origin,revision)?;
                 Ok(Response::Inspected(c.grant.register_generated_publication(session,&id,&sha256)?))
@@ -598,14 +668,16 @@ impl Host {
                 context["pendingPreviewId"] = serde_json::json!(c.pending.as_ref().map(|p| p.id()));
                 if self.external_prompt.as_ref().is_some_and(|m|m.client==id&&m.scoped(session)){context["externalAssistantPromptInbox"]=serde_json::json!(true);}
                 if let Some(d)=owner_capture.as_ref(){context["authoredViewerDemand"]=serde_json::json!({"compositionId":d.composition,"frame":d.frame,"divisor":d.divisor,"mode":"parked-shaded","intent":"viewerAuthored"});}
-                if self.view["sessionId"] == serde_json::json!(session.session_id()) {
-                    for key in [
-                        "frame",
-                        "selectedLayerIds",
-                        "projectItemId",
-                        "selectionFingerprint",
-                    ] {
-                        context[key] = self.view[key].clone();
+                if self.view["sessionId"] == serde_json::json!(session.session_id())
+                    &&self.view["revision"]==serde_json::json!(session.revision())
+                    &&self.view["compositionId"]==serde_json::json!(session.document().composition().id)
+                    &&c.grant.inspect(&session.document().composition().id).is_ok(){
+                    for key in ["frame","selectionFingerprint","selectionContext"] {context[key]=self.view[key].clone();}
+                    context["selectedLayerIds"]=self.view["selectionContext"]["selectedLayerIds"].clone();
+                    // Active project-tree selection is not a prompt target; no
+                    // unrelated asset ID leaks through a limited scope.
+                    if self.view["projectItemId"].as_str().is_some_and(|id|context["assets"].as_array().is_some_and(|a|a.iter().any(|v|v==id||v["id"]==id))){
+                        context["projectItemId"]=self.view["projectItemId"].clone();
                     }
                 }
                 Ok(Response::Inspected(context))
@@ -627,7 +699,7 @@ impl Host {
                 }
                 Ok(Response::Inspected(serde_json::json!({"current":true})))
             }
-            Request::Commit { .. }|Request::CommitQuick { .. }
+            Request::Commit { .. }|Request::CommitQuick { .. }|Request::CommitScoped { .. }
             | Request::ImportAuthorized { .. }
             | Request::ImportGenerated { .. }
             | Request::Save { .. }
@@ -662,6 +734,8 @@ impl Host {
                         | "text.bounds"
                         | "design.diagnostics"
                         | "fonts.inspect"
+                        | "project.revisionDelta"
+                        | "timeline.groups"
                 ) {
                     c.pending = None;
                 }
@@ -671,7 +745,9 @@ impl Host {
                     Outcome::Review(request) => Ok(Response::Review(request)),
                     Outcome::Prepared(edit) => {
                         let mut value = edit.summary();
-                        value["quickCommitEligible"]=serde_json::json!(edit.quick_commit_eligible(session,&c.grant));
+                        let quick=edit.quick_commit_eligible(session,&c.grant);
+                        value["quickCommitEligible"]=serde_json::json!(quick);
+                        value["scopedCommitEligible"]=serde_json::json!(edit.scoped_eligible_after_quick(session,&c.grant,quick));
                         value["nativePrepareWallMs"]=serde_json::json!(native_started.elapsed().as_secs_f64()*1000.);
                         c.pending = Some(edit);
                         Ok(Response::Prepared(value))
@@ -695,7 +771,9 @@ impl Host {
                     Outcome::Review(request) => Ok(Response::Review(request)),
                     Outcome::Prepared(edit) => {
                         let mut value = edit.summary();
-                        value["quickCommitEligible"]=serde_json::json!(edit.quick_commit_eligible(session,&c.grant));
+                        let quick=edit.quick_commit_eligible(session,&c.grant);
+                        value["quickCommitEligible"]=serde_json::json!(quick);
+                        value["scopedCommitEligible"]=serde_json::json!(edit.scoped_eligible_after_quick(session,&c.grant,quick));
                         value["nativePrepareWallMs"]=serde_json::json!(native_started.elapsed().as_secs_f64()*1000.);
                         c.pending = Some(edit);
                         Ok(Response::Prepared(value))
@@ -783,10 +861,11 @@ impl Host {
         }
         c.grant.check(session)?;
         let value = match request {
-            request @ (Request::Commit{..}|Request::CommitQuick{..}) => {
-                let (origin,revision,preview,label,quick)=match request{
-                    Request::Commit{session,revision,preview,label}=>(session,revision,preview,label,false),
-                    Request::CommitQuick{session,revision,preview,label}=>(session,revision,preview,label,true),
+            request @ (Request::Commit{..}|Request::CommitQuick{..}|Request::CommitScoped{..}) => {
+                let (origin,revision,preview,label,quick,scoped_id)=match request{
+                    Request::Commit{session,revision,preview,label}=> (session,revision,preview,label,false,None),
+                    Request::CommitQuick{session,revision,preview,label}=> (session,revision,preview,label,true,None),
+                    Request::CommitScoped{session,revision,preview,label,evidence_id}=>(session,revision,preview,label,false,Some(evidence_id)),
                     _=>unreachable!(),
                 };
                 check_origin(session, origin, revision)?;
@@ -798,13 +877,15 @@ impl Host {
                     ));
                 }
                 let edit = exact(c, preview)?;
-                if quick{edit.check_quick_approval(session,&c.grant,request_cancel)?;}else{edit.check_visual_approval(&c.grant)?;}
+                let scoped=if let Some(id)=scoped_id.as_deref(){Some(edit.check_scoped_approval(session,&c.grant,id,request_cancel)?)}else{
+                    if quick{edit.check_quick_approval(session,&c.grant,request_cancel)?;}else{edit.check_visual_approval(&c.grant)?;}None
+                };
                 let created = edit.created_compositions();
                 let assets = edit.created_assets(session);
                 let edit = c.pending.take().unwrap();
-                let delivered=edit.take_delivered();
+                let delivered=if scoped.is_none(){edit.take_delivered()}else{None};
                 let native_started=std::time::Instant::now();
-                let revision = if quick{dispatch::commit_quick(session,&c.grant,edit,&label,request_cancel)?}else{dispatch::commit(session,&c.grant,edit,&label,&c.cancel)?};
+                let revision = if let Some(id)=scoped_id.as_deref(){dispatch::commit_scoped(session,&c.grant,edit,&label,id,request_cancel)?}else if quick{dispatch::commit_quick(session,&c.grant,edit,&label,request_cancel)?}else{dispatch::commit(session,&c.grant,edit,&label,&c.cancel)?};
                 c.grant.admit_created(session, &created)?;
                 c.grant.allow_asset_sources(session, &assets)?;
                 self.accepted_preview=delivered.and_then(|p|p.committed(session));
@@ -813,6 +894,7 @@ impl Host {
                 c.can_redo = false;
                 let mut result=serde_json::json!({"revision":revision,"committed":true,"nativeCommitWallMs":native_started.elapsed().as_secs_f64()*1000.,"presentation":"Committed native owner document; viewport display separately scheduled"});
                 if quick{result["validation"]=serde_json::json!("native-structural-quick");result["visualApprovalUsed"]=serde_json::json!(false);}
+                if let Some(evidence)=scoped{result["validation"]=serde_json::json!("native-structural-and-selected-region");result["visualApprovalUsed"]=serde_json::json!(true);result["scopedEvidence"]=serde_json::json!(evidence);result["fullFrameReviewed"]=serde_json::json!(false);result["reviewLimit"]=serde_json::json!("Only the selected native region and sampled frame were inspected; other pixels/times and global lighting effects were not reviewed.");}
                 result
             }
             Request::SetFrame {
@@ -1063,4 +1145,21 @@ fn ordinary_inspection_bound_unchanged_and_only_accepted_image_poll_qualifies(){
     assert_eq!(inspected_response_limit(true,&serde_json::json!({"status":"accepted","imageAttachments":[{"mimeType":"image/jpeg","dataBase64":"AAAA"}]})),1024*1024);
     assert_eq!(inspected_response_limit(true,&image),MAILBOX_IMAGE_RESPONSE_BYTES);
     assert!(MAILBOX_IMAGE_RESPONSE_BYTES<12*1024*1024);
+}
+
+
+#[cfg(test)]
+#[test]
+fn selection_context_is_not_published_outside_composition_grant(){
+    let mut d=crate::editor::blank();let active=d.composition().id.clone();let selected=d.composition().layers[0].id.clone();
+    let mut second=d.composition().clone();second.id="selection-ungranted-comp".into();second.layers.clear();second.layer_order.clear();d.compositions.push(second);
+    let mut session=crate::session::Session::new(d).unwrap();let mut host=Host::default();
+    let restricted=dispatch::Grant::read_only(&session,&["selection-ungranted-comp".into()]).unwrap();
+    let client=host.connect(&session,restricted).unwrap();
+    host.set_view(&session,0,vec![selected],None);
+    assert!(host.attach_external_prompt(client.id(),&session).is_err());
+    let req=client.context().unwrap();host.poll_mut(&mut session);
+    let Response::Inspected(value)=req.try_recv().unwrap().unwrap()else{panic!("context")};
+    assert!(value.get("selectionContext").is_none());assert!(value.get("selectedLayerIds").is_none());
+    assert_eq!(session.document().composition().id,active);
 }

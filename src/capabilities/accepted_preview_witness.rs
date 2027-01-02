@@ -97,6 +97,9 @@ impl Witness{
         let bytes=self.dependencies.files.iter().map(FileWitness::byte_len).sum::<u64>();
         std::time::Duration::from_millis(if bytes<=1024*1024{1000}else{2000})
     }
+    pub(super) fn same_capture(&self,other:&Self)->bool{
+        self.demand==other.demand&&self.document==other.document&&self.dependencies==other.dependencies
+    }
     pub(super) fn owner_matches(&self,demand:&Demand,document:&Document)->bool{
         &self.demand==demand&&self.document.as_ref()==document
     }
@@ -122,6 +125,7 @@ fn effect(e:&Effect,ids:&mut BTreeSet<String>)->Option<()>{
         },
         "com.aetherflow.builtin.fractal-noise"|"com.aetherflow.builtin.voronoi-noise"|
         "com.aetherflow.builtin.gradient"|"com.aetherflow.builtin.turbulence-noise"|
+        "com.aetherflow.builtin.grid"|
         "studio.aetherflow.levels"|"studio.aetherflow.invert"|
         "studio.aetherflow.exposure"|"com.aetherflow.builtin.brightness-contrast"=>{
             if e.enabled{ids.insert(e.kind.clone());}
@@ -141,7 +145,12 @@ pub(super) fn capture(doc:&Document,time:Time,authorized_whole_project:bool,canc
         "org.aetherflow.live-geometry-output-layers"|"org.aetherflow.object-layer-geometry"|
         "org.aetherflow.project-browser"|"org.aetherflow.source-color"|
         "org.aetherflow.surface-lighting"|"org.aetherflow.text"|"org.aetherflow.text-materials"|
-        "org.aetherflow.workflows"|"org.aetherflow.layer-labels")){return None;}
+        "org.aetherflow.workflows"|"org.aetherflow.layer-labels"|
+        crate::uv_placement::EXT)){return None;}
+    // Cube-face chart transforms consume only authored finite per-face
+    // affines and native cube topology. Explicitly run the native validator;
+    // a future/unknown chart or shared geometry route cannot be certified.
+    if crate::uv_placement::validate(doc).is_err(){return None;}
     for a in &doc.assets{
         if a.duration.is_some(){return None;}
         match (&*a.kind,&a.path){
@@ -154,16 +163,30 @@ pub(super) fn capture(doc:&Document,time:Time,authorized_whole_project:bool,canc
             _=>return None
         }
     }
+    let book=crate::workflows::read(doc).ok()?;
+    // Only the no-workflow, non-nested active native composition can
+    // ignore unrelated composition render domains. With no composition
+    // graph (extension admission above), no workflow and no active layer
+    // source pointing into another composition, the renderer cannot enter
+    // those timelines through these paths. Whole-document equality, asset
+    // hashing and authorization still apply, even to other compositions.
+    let isolated=book.workflows.iter().all(|w|w.nodes.is_empty())
+        &&!doc.extensions.contains_key("org.aetherflow.object-layer-geometry")
+        &&!doc.extensions.contains_key("org.aetherflow.live-geometry-output-layers")
+        &&!doc.extensions.contains_key("org.aetherflow.geometry-material-bindings")
+        &&doc.assets.iter().all(|a|a.primitive.as_ref().is_none_or(|p|p.geometry.is_none()))
+        &&!doc.composition().layers.iter().any(|l|l.source.as_ref().is_some_and(|id|doc.compositions.iter().any(|c|&c.id==id)));
+    let checked_comps=doc.compositions.iter().filter(|c|!isolated||c.id==doc.composition().id);
     // Font outlines generated at non-base Source Text keys depend on actual
     // installed fonts and a separate decoder cache. Do not fingerprint or
     // open arbitrary metadata font paths. The native text renderer uses its
     // existing portable SVG (no font read) only when current sampled content
     // exactly equals authored source content. Keep this narrow frame-local
     // certificate: no nested comp or temporal remap/motion-blur ambiguity.
-    if crate::node_graph::active(doc)||doc.compositions.iter().any(|c|c.motion_blur.enabled)
-        ||doc.compositions.iter().flat_map(|c|&c.layers).any(|l|l.source.as_ref().is_some_and(|id|doc.compositions.iter().any(|c|&c.id==id))){return None;}
+    if crate::node_graph::active(doc)||checked_comps.clone().any(|c|c.motion_blur.enabled)
+        ||checked_comps.clone().flat_map(|c|&c.layers).any(|l|l.source.as_ref().is_some_and(|id|doc.compositions.iter().any(|c|&c.id==id))){return None;}
     let mut ids=BTreeSet::new();
-    for c in &doc.compositions{for l in &c.layers{
+    for c in checked_comps{for l in &c.layers{
         if crate::text_animation::dynamic(l){
             if c.id!=doc.composition().id||l.timing.is_some()||l.render_time.is_some(){return None;}
             let source=l.source.as_deref().and_then(|id|crate::text::source(doc,id))?;
@@ -174,7 +197,6 @@ pub(super) fn capture(doc:&Document,time:Time,authorized_whole_project:bool,canc
             ||l.render_time.is_some(){return None;}
         for e in &l.effects{effect(e,&mut ids)?;}
     }}
-    let book=crate::workflows::read(doc).ok()?;
     for n in book.workflows.iter().flat_map(|w|&w.nodes){
         if n.agent.is_some()||n.generation.is_some()||n.motion.is_some()||n.density_target.is_some()
             ||n.target_geometry_stage.is_some()||n.object_instances||n.object_mesh_instances
@@ -242,6 +264,75 @@ mod tests{
         assert!(!witness.still_current(&current,&d,true,&||false));
         assert!(!witness.still_current(&current,&d,false,&||false));
         std::fs::remove_dir_all(root).unwrap();
+    }
+    #[cfg(unix)]
+    #[test]
+    fn accepted_openexr_hash_refuses_same_mtime_rewrite_and_symlink(){
+        let root=std::env::temp_dir().canonicalize().unwrap().join(format!("accepted-exr-{}",uuid::Uuid::new_v4()));
+        std::fs::create_dir(&root).unwrap();
+        let path=root.join("environment.exr");
+        let write=|v:f32|{
+            use exr::prelude::{Image,Encoding,SpecificChannels,WritableImage};
+            Image::from_encoded_channels((16,8),Encoding::SMALL_LOSSLESS,
+                SpecificChannels::rgba(|_|(v,0.3f32,0.2f32,1.0f32))).write().to_file(&path).unwrap();
+        };
+        write(1.5f32);
+        // Only the exact accepted tier can admit this EXR. Unchanged
+        // scene-stage cache policy still declines it.
+        let mut d=crate::editor::blank();
+        d.assets.push(crate::document::ProjectItem{
+            path_geometry:None,primitive:None,shape:None,path:Some(path.to_string_lossy().into_owned()),
+            duration:None,id:"environment".into(),name:"environment".into(),kind:"image".into(),size:[16.,8.],color_linear:[1.;4]
+        });
+        assert!(crate::scene_stage_cache::file_witnesses(&d).is_none());
+        let t=Time::new(0,1).unwrap();
+        let demand=Demand::ordinary(1,4,&d,0,1).unwrap();
+        let witness=Witness::capture(demand.clone(),std::sync::Arc::new(d.clone()),true,&||false).expect("single-part scanline EXR witness");
+        assert!(witness.still_current(&demand,&d,true,&||false));
+        let old_mtime=std::fs::metadata(&path).unwrap().modified().unwrap();
+        write(2.0f32);
+        std::fs::File::options().write(true).open(&path).unwrap().set_times(std::fs::FileTimes::new().set_modified(old_mtime)).unwrap();
+        assert!(!witness.still_current(&demand,&d,true,&||false));
+        assert!(!witness.content_current());
+        let valid=root.join("replacement.exr");
+        std::fs::rename(&path,&valid).unwrap();std::os::unix::fs::symlink(&valid,&path).unwrap();
+        assert!(capture(&d,t,true,&||false).is_none());
+        std::fs::remove_file(&path).unwrap();std::fs::rename(&valid,&path).unwrap();
+        // Version flag advertising tiled/multipart/deep formats is outside
+        // the single scanline tier, even if a viewer could open the file.
+        let mut bytes=std::fs::read(&path).unwrap();bytes[5]|=2;std::fs::write(&path,bytes).unwrap();
+        assert!(capture(&d,t,true,&||false).is_none());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn accepted_isolated_active_comp_declines_actual_nested_or_motion_and_revokes_all_document_changes(){
+        let mut d=crate::editor::blank();
+        let mut unrelated=d.composition().clone();unrelated.id="other-c".into();
+        unrelated.name="Other temporal composition".into();
+        unrelated.layers.clear();unrelated.layer_order.clear();unrelated.motion_blur.enabled=true;
+        d.compositions.push(unrelated);crate::editor::feature(&mut d,"motion-blur.v1");
+        d.validate().unwrap();
+        let demand=Demand::ordinary(1,4,&d,0,1).unwrap();
+        let witness=Witness::capture(demand.clone(),std::sync::Arc::new(d.clone()),true,&||false).expect("unused unrelated motion comp");
+        assert!(witness.still_current(&demand,&d,true,&||false));
+        let mut changed=d.clone();changed.compositions[1].motion_blur.enabled=false;
+        assert!(!witness.still_current(&demand,&changed,true,&||false));
+        let mut nested=d.clone();nested.composition_mut().layers[0].source=Some("other-c".into());
+        assert!(capture(&nested,demand.time,true,&||false).is_none());
+        d.composition_mut().motion_blur.enabled=true;
+        assert!(capture(&d,demand.time,true,&||false).is_none());
+    }
+    #[test]
+    fn accepted_raw_cube_chart_validates_authored_affines(){
+        let (d,id)=crate::primitives::add(&crate::editor::blank(),"cube").unwrap();
+        let mut row=crate::uv_placement::Placement::identity(crate::quad_model::Face::Front);
+        row.scale=[1.5,1.];row.offset=[0.1,-0.2];
+        let d=crate::uv_placement::assign(&d,&d.composition().id,&id,vec![row]).unwrap();
+        let t=Time::new(0,1).unwrap();
+        assert!(capture(&d,t,true,&||false).is_some());
+        let mut malformed=d;
+        malformed.extensions.get_mut(crate::uv_placement::EXT).unwrap()[id][0]["scale"]=serde_json::json!([0.,1.]);
+        assert!(capture(&malformed,t,true,&||false).is_none());
     }
     #[test]
     fn unauthorized_or_unknown_dependency_refuses_before_io(){

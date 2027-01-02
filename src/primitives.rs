@@ -45,6 +45,7 @@ pub fn source_scale(item: &ProjectItem) -> [f64; 3] {
 /// update every referencing material, preserving all non-color material settings.
 pub(crate) fn enroll_profile_options(doc:&mut Document,p:&Primitive){
     if p.geometry.is_none()&&p.kind=="plane"{editor::feature(doc,PLANAR_DECAL_FEATURE);}
+    if matches!(&p.geometry,Some(crate::geometry::Geometry::VolumeToMesh(_))){editor::feature(doc,crate::volume_to_mesh::FEATURE);}
     if matches!(&p.geometry,Some(crate::geometry::Geometry::WaterSurface(_))){editor::feature(doc,crate::water_surface::FEATURE);}
     if !doc.required_features.iter().any(|f|f==crate::stone_modifiers::DECORATIVE_BEVEL_PROFILE_FEATURE)&&p.geometry.as_ref().is_some_and(|g|crate::geometry::uses_decorative_bevel_profile(doc,g)){editor::feature(doc,crate::stone_modifiers::DECORATIVE_BEVEL_PROFILE_FEATURE);}
     if p.geometry.as_ref().is_some_and(crate::geometry::uses_custom_bevel_profile){editor::feature(doc,crate::stone_modifiers::CUSTOM_BEVEL_PROFILE_FEATURE);}
@@ -72,6 +73,7 @@ pub(crate) fn enroll_profile_options(doc:&mut Document,p:&Primitive){
     if p.geometry.as_ref().is_some_and(crate::mesh_modifiers::uses_mesh_custom_bevel){editor::feature(doc,crate::mesh_modifiers::BEVEL_CUSTOM_FEATURE);}
     if p.geometry.as_ref().is_some_and(crate::mesh_modifiers::uses_fractal){editor::feature(doc,crate::fractal_deform::FEATURE);}
     if p.geometry.as_ref().is_some_and(crate::mesh_modifiers::uses_fractal_high_detail){editor::feature(doc,crate::fractal_deform::HIGH_DETAIL_FEATURE);}
+    if p.geometry.as_ref().is_some_and(crate::mesh_modifiers::uses_uv_placement){editor::feature(doc,crate::geometry_uv::FEATURE);}
     if p.geometry.as_ref().is_some_and(crate::mesh_modifiers::uses_texture_displace){editor::feature(doc,crate::texture_displace::FEATURE);}
     if p.geometry.as_ref().is_some_and(crate::mesh_modifiers::uses_mesh_bevel){editor::feature(doc,crate::mesh_modifiers::BEVEL_FEATURE);}
     if let Some(crate::geometry::Geometry::MeshModifiers(r))=&p.geometry{
@@ -297,6 +299,7 @@ fn add_source_with_identity(doc:&Document,p:Primitive,identity:Option<(&str,&str
         Some(crate::geometry::Geometry::MeshModifiers(_))=>"Ordered Mesh Modifiers".to_string(),
         Some(crate::geometry::Geometry::ProfileCollection(_))=>"Profile Collection".to_string(),
         Some(crate::geometry::Geometry::WaterSurface(_))=>"Water Surface".to_string(),
+        Some(crate::geometry::Geometry::VolumeToMesh(_))=>"Volume to Mesh".to_string(),
         Some(crate::geometry::Geometry::CellTerraces(_))=>"Cell Terrace Profile".to_string(),
         Some(crate::geometry::Geometry::Remesh(_))=>"Remeshed Geometry".to_string(),
         Some(crate::geometry::Geometry::Solid(s))=>s.form.name().to_owned(),
@@ -434,7 +437,7 @@ fn native_mesh_metrics(doc:&Document,item:&ProjectItem,size:[f64;2],time:crate::
 pub(crate) fn dimensions_inspection(doc:&Document,layer:&crate::document::Layer,time:crate::document::Time)->Result<Option<serde_json::Value>>{
     if !layer.scene_3d {return Ok(None);}
     let Some(item)=layer.source.as_ref().and_then(|id|doc.assets.iter().find(|a|&a.id==id)).filter(|a|a.primitive.is_some())else{return Ok(None);};
-    let Some(t)=crate::evaluate::object_transform(layer,time)?else{return Ok(None);};
+    let Some(t)=crate::rigging::evaluated_transform(doc,layer,time)?else{return Ok(None);};
     let (mesh,factor,source)=native_mesh_metrics(doc,item,layer.size,time)?;
     let local:[f64;3]=std::array::from_fn(|i|source[i]*t.scale[i].abs());
     let world_aabb=if layer.spatial_coordinates&&layer.modifiers.is_empty()

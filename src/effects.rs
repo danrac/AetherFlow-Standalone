@@ -631,7 +631,7 @@ pub fn menu_catalog() -> impl Iterator<Item = (&'static str, &'static str, &'sta
 /// Alternate artist search vocabulary for canonical stock effects. Search
 /// aliases never create a second effect ID or switch a saved mode implicitly.
 pub fn search_aliases(kind:&str)->&'static str{
-    if kind==FRACTAL_NOISE_ID{"marble marbling pitting pits mineral veins"}else{""}
+    if kind==FRACTAL_NOISE_ID{"marble marbling pitting pits mineral veins scratches scratch hairline gouge abrasion"}else{""}
 }
 /// Resolve a user-facing name while retaining the original ID for unavailable custom effects.
 pub fn display_name(kind: &str) -> std::borrow::Cow<'_, str> {
@@ -925,7 +925,7 @@ pub fn default_effect(kind: &str) -> Effect {
     if kind=="density3d"{params.remove("depth_clip");} // preserve legacy default representation
     // New Pitting controls remain implicit until an artist authors one.
     // A newly created ordinary Fractal Noise retains its prior representation.
-    if kind==FRACTAL_NOISE_ID{params.retain(|name,_|!name.starts_with("pit_")&&!name.starts_with("marble_"));}
+    if kind==FRACTAL_NOISE_ID{params.retain(|name,_|!name.starts_with("pit_")&&!name.starts_with("marble_")&&!name.starts_with("scratch_"));}
     // Missing keys on saved Lens Lab instances retain their prior behavior.
     if kind=="rain_glass" {params.insert("flow_coupling".into(),0.9);}
     Effect {
@@ -1314,6 +1314,7 @@ pub fn parameter_requires_hold(kind: &str, name: &str) -> bool {
         || (kind == ELLIPSE_ID && name == "composite")
         || (matches!(kind, CHECKERBOARD_ID | GRID_ID)
             && matches!(name, "size_from" | "blend_mode" | "invert"))
+        || (kind==GRID_ID && matches!(name,"vertical_lines"|"horizontal_lines"|"columns"|"rows"|"noise_cells"|"noise_octaves"|"seed"|"mask_output"|"cell_value_output"))
         || (kind == CIRCLE_ID && matches!(name, "edge" | "invert" | "blend_mode"))
         || (kind == BULGE_ID && matches!(name, "quality" | "pin"))
         || (kind == POLAR_COORDINATES_ID && name == "conversion")
@@ -2341,6 +2342,27 @@ fn glow_extraction_mask(pixel: [f32; 4], threshold: f32, softness: f32) -> f32 {
     let t = ((relative_luminance - lower) / softness).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
 }
+/// Grid 1.1 opt-in controls; old projects need no new marker when they use
+/// precisely the legacy state. Animation/expression keys are authored use.
+pub const GRID_MATERIAL_FEATURE: &str = "grid-material-mask.v1";
+const GRID_CONTROLS: &[(&str, f64)] = &[
+    ("vertical_lines",1.),("horizontal_lines",1.),("vertical_width",-1.),("horizontal_width",-1.),
+    ("vertical_softness",-1.),("horizontal_softness",-1.),("columns",0.),("rows",0.),
+    ("alpha_randomness",0.),("width_randomness",0.),("edge_distortion",0.),("noise_cells",8.),
+    ("noise_octaves",3.),("seed",0.),("mask_output",0.),
+    ("cell_value_output",0.),("cell_min",0.),("cell_max",1.),
+];
+pub fn grid_uses_new_controls(e:&Effect)->bool {
+    e.kind==GRID_ID && GRID_CONTROLS.iter().any(|(k,d)|e.params.get(*k).is_some_and(|v|v!=d)
+        ||e.animation.contains_key(*k)||e.expressions.contains_key(*k))
+}
+/// Certified material Grid has input-independent opaque scalar RGB. Do not
+/// reinterpret legacy premultiplied artistic Grid output as a numeric map.
+pub fn grid_opaque_mask(e:&Effect)->bool {
+    e.kind==GRID_ID&&e.enabled&&(e.params.get("mask_output")==Some(&1.)||e.params.get("cell_value_output")==Some(&1.))
+        &&e.animation.is_empty()&&e.expressions.is_empty()&&valid(e)
+}
+
 pub fn valid(e: &Effect) -> bool {
     if crate::missing_effects::opaque_saved_effect(e){return true;}
     if e.expressions.len() > 64

@@ -20,8 +20,9 @@ struct SplitDrag{
 pub(super) struct State{pub enabled:bool,drag:Option<Drag>,split_drag:Option<SplitDrag>}
 impl Studio{
     pub(super) fn spatial_path_controls(&mut self,ui:&mut egui::Ui){
-        let response=ui.selectable_label(self.authoring.spatial_path.enabled,"Path")
-            .on_hover_text("Motion Path · combined Position Bézier handles or independent X/Y key anchors; hiding overlay retains authored curves");
+        let response=icons::button(ui,icons::Icon::MotionPath,self.authoring.spatial_path.enabled,
+            "Motion Path · combined Position Bézier handles or independent X/Y key anchors; hiding overlay retains authored curves");
+        #[cfg(test)]ui.ctx().data_mut(|d|d.insert_temp(egui::Id::new("composition-path-toolbar-test"),response.rect));
         if response.clicked(){self.authoring.spatial_path.enabled=!self.authoring.spatial_path.enabled;self.authoring.spatial_path.drag=None;self.authoring.spatial_path.split_drag=None;}
         response.context_menu(|ui|{
             ui.small("Motion Path · combined spatial handles or separated X/Y anchors; scalar timing remains independent");

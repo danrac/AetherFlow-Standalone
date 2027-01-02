@@ -377,7 +377,7 @@ fn geometry_recipe_temporal(doc:&Document,g:&aetherflow_headless::geometry::Geom
     let asset=|id:&str|geometry_asset_temporal(doc,id,depth+1);
     let recipe=|g:&Geometry|geometry_recipe_temporal(doc,g,depth+1);
     match g{
-        Geometry::WaterSurface(_)=>true,
+        Geometry::WaterSurface(_)|Geometry::VolumeToMesh(_)=>true,
         Geometry::ProfileCollection(r)=>matches!(&r.operation,Operation::Extrude{animation:Some(_),..})||r.members.iter().any(|m|asset(&m.source)),
         Geometry::Boolean(r)=>[&r.a,&r.b].into_iter().any(|o|match o{Operand::Asset(id)=>asset(id),Operand::Recipe(g)=>recipe(g)}),
         Geometry::Solid(r)=>asset(&r.shape)||r.guide.as_deref().is_some_and(asset),
@@ -484,7 +484,10 @@ fn geometry_inspection_source_raw(doc:&Document,w:&wf::Workflow,node:&str)->Resu
 fn inherit_geometry_sample_pose(doc:&Document,source_comp:&str,source_layer:&str,built:&mut Document,comp:&str,layer:&str,time:Time)->Result<(),String>{
     let c=doc.compositions.iter().find(|c|c.id==source_comp).ok_or("Source Object Layer composition missing")?;
     let original=c.layers.iter().find(|l|l.id==source_layer).ok_or("Source Object Layer missing")?;
-    let pose=evaluate::object_transform(original,time).map_err(|e|e.to_string())?.ok_or("Source Object Layer has no native pose")?;
+    let pose=if !aetherflow_headless::rigging::owns(doc,&original.id){evaluate::object_transform(original,time)}
+        else if doc.composition().id==source_comp{aetherflow_headless::rigging::evaluated_transform(doc,original,time)}
+        else{let mut scoped=doc.clone();scoped.active_composition=Some(source_comp.to_owned());aetherflow_headless::rigging::evaluated_transform(&scoped,original,time)}
+        .map_err(|e|e.to_string())?.ok_or("Source Object Layer has no native pose")?;
     let correction=if aetherflow_headless::parenting3d::link(doc,source_layer).is_none(){aetherflow_headless::parenting3d::IDENTITY}
         else if doc.composition().id==source_comp{aetherflow_headless::parenting3d::correction(doc,original,time).map_err(|e|e.to_string())?}
         else{let mut owner_doc=doc.clone();owner_doc.active_composition=Some(source_comp.to_owned());aetherflow_headless::parenting3d::correction(&owner_doc,original,time).map_err(|e|e.to_string())?};
@@ -1360,7 +1363,7 @@ impl Studio {
                 let selected=|book:&wf::Book|book.workflows.iter().find(|w|w.id==self.authoring.nodes.workflows.active)
                     .is_some_and(|w|selected_geometry_view_route(w,self.authoring.nodes.workflows.selected.as_deref()));
                 self.authoring.nodes.workflows.canvas_state.workflow_book_cache.peek((self.session.session_id(),self.session.revision()))
-                    .map_or_else(||wf::read(self.session.document()).is_ok_and(|b|selected(&b)),selected)
+                    .map_or_else(||wf::shared_book(self.session.document()).is_ok_and(|b|selected(&b)),selected)
             }{
             return true;
         }
@@ -1376,7 +1379,7 @@ impl Studio {
             if doc.required_features.iter().any(|f|f==aetherflow_headless::light_graph::FEATURE)
                 && wf::timeline_bridges(doc).is_ok_and(|b|b.bridges.iter().any(|row|
                     !row.native_lights.is_empty()&&row.workflow_id==self.authoring.nodes.workflows.active&&row.target_composition==doc.composition().id))
-                && wf::read(doc).is_ok_and(|b|b.workflows.iter().find(|w|w.id==self.authoring.nodes.workflows.active)
+                && wf::shared_book(doc).is_ok_and(|b|b.workflows.iter().find(|w|w.id==self.authoring.nodes.workflows.active)
                     .and_then(|w|w.nodes.iter().find(|n|Some(&n.id)==self.authoring.nodes.workflows.selected.as_ref()))
                     .is_some_and(|n|n.light_graph.is_some()||n.kind=="composition"&&n.item.as_ref()==Some(&doc.composition().id))){
                 return false;
@@ -1385,7 +1388,7 @@ impl Studio {
             // not a generated pixel sink. Follow Focus shows the real
             // animated group; explicit Node Viewer/another shader stays separate.
             if doc.required_features.iter().any(|f|f==aetherflow_headless::mograph_spatial_publication::FEATURE){
-                if let (Some(id),Ok(bridges),Ok(book))=(&self.authoring.nodes.workflows.selected,wf::timeline_bridges(doc),wf::read(doc)){
+                if let (Some(id),Ok(bridges),Ok(book))=(&self.authoring.nodes.workflows.selected,wf::timeline_bridges(doc),wf::shared_book(doc)){
                     if let Some(w)=book.workflows.iter().find(|w|w.id==self.authoring.nodes.workflows.active){
                         let attached=bridges.bridges.iter().filter(|b|!b.native_spatial_members.is_empty()&&b.workflow_id==w.id&&b.target_composition==doc.composition().id).any(|b|{
                             let mut cur=b.source_node.as_str();
@@ -1402,11 +1405,11 @@ impl Studio {
                 }
             }
             if aetherflow_headless::live_geometry_output::workflow_in_composition(doc,&self.authoring.nodes.workflows.active,&doc.composition().id){return false;}
-            if aetherflow_headless::workflows::read(doc).is_ok_and(|book|book.workflows.iter().any(|w|
+            if aetherflow_headless::workflows::shared_book(doc).is_ok_and(|book|book.workflows.iter().any(|w|
                 w.id==self.authoring.nodes.workflows.active&&w.nodes.iter().any(|n|n.object_mesh_instances&&n.item.as_ref()==Some(&doc.composition().id))
             )){return false;}
             if doc.extensions.contains_key(aetherflow_headless::modeling_nodes::OBJECT_LAYER_GEOMETRY_EXT)
-                && aetherflow_headless::workflows::read(doc).is_ok_and(|book|book.workflows.iter().any(|w|
+                && aetherflow_headless::workflows::shared_book(doc).is_ok_and(|book|book.workflows.iter().any(|w|
                     w.id==self.authoring.nodes.workflows.active
                     &&w.nodes.iter().any(|n|n.object_geometry&&n.item.as_ref()==Some(&doc.composition().id))
                     &&w.nodes.iter().any(|n|n.kind=="geometry_output"&&aetherflow_headless::modeling_nodes::object_geometry_applied(doc,&w.id,&n.id))
@@ -1811,17 +1814,21 @@ impl Studio {
         }
         let mut tools=super::transport::chrome_cell(ui,"node-geometry-tools",chrome.left,false);
         super::transport::inline_viewer_tools(&mut tools,|ui|{
-            view_navigation::backdrop_button(ui,&mut self.viewer_checker,None);
             if icons::viewer_tool_button(ui,icons::Icon::Fit,false,"Reset orbit and zoom").clicked(){state.orbit.reset_camera();}
             let shaded=ui.selectable_value(&mut state.orbit.shaded,true,"Shaded");
             let layout=ui.selectable_value(&mut state.orbit.shaded,false,"Layout");
-            let wire=ui.checkbox(&mut state.orbit.wireframe,"Wireframe").on_hover_text("Actual native topology · inspection only");
+            let wire=icons::button(ui,icons::Icon::WireSphere,state.orbit.wireframe,"Actual native topology · inspection only");
+            if wire.clicked(){state.orbit.wireframe=!state.orbit.wireframe;}
             #[cfg(test)]
             ui.data_mut(|d|d.insert_temp(egui::Id::new("node-geometry-viewer-style-rects"),(shaded.rect,layout.rect,wire.rect)));
             #[cfg(not(test))]
             let _=(shaded,layout,wire);
             if state.orbit.shaded{state.orbit.light_control(ui);}
             ui.small("Drag to orbit · Scroll to dolly");
+            view_navigation::backdrop_button(ui,&mut self.viewer_checker,None);
+            if profile_node.is_none()&&(matches!(n.kind.as_str(),"extrude_face"|"inset_face")||state.modifier_projection.is_some()){
+                self.viewer_3d_controls_button(ui,state.cap_drag.is_some()||state.modifier_drag.is_some());
+            }
         });
         ui.shrink_clip_rect(chrome.content);
         let time=clock.time(state.frame);
@@ -1839,7 +1846,7 @@ impl Studio {
         if state.cap_drag.as_ref().is_some_and(|g|g.revision!=revision||g.key!=previous_key||Some(g.face)!=active)||ui.input(|i|i.key_pressed(egui::Key::Escape)||!i.focused){
             if state.cap_drag.take().is_some(){state.cap_draft.cancel();state.key=None;state.texture=None;state.displayed=None;}
         }
-        let cap=state.cap_projection.as_ref().filter(|(k,_)|k==&previous_key).and_then(|(_,caps)|caps.iter().find(|c|Some(c.face)==active)).cloned();
+        let cap=state.cap_projection.as_ref().filter(|(k,_)|self.viewport_3d_controls&&k==&previous_key).and_then(|(_,caps)|caps.iter().find(|c|Some(c.face)==active)).cloned();
         let mut cap_uses_pointer=state.cap_drag.is_some();
         if let Some(ref cap)=cap{
             let to_screen=|p:[f64;2]|cap_rect.min+egui::vec2(p[0]as f32,p[1]as f32)*(size/512.);
@@ -1884,7 +1891,7 @@ impl Studio {
         }
         let to_native=|p:egui::Pos2|egui::pos2((p.x-cap_rect.min.x)*512./size,(p.y-cap_rect.min.y)*512./size);
         let to_screen=|p:egui::Pos2|cap_rect.min+p.to_vec2()*(size/512.);
-        if let Some((_,projection))=state.modifier_projection.as_ref().filter(|(k,_)|profile_node.is_none()&&k==&previous_key){
+        if let Some((_,projection))=state.modifier_projection.as_ref().filter(|(k,_)|self.viewport_3d_controls&&profile_node.is_none()&&k==&previous_key){
             let hit=Rect::from_center_size(to_screen(projection.point),egui::vec2(22.,22.));
             let _=ui.interact(hit,ui.id().with(("native-modifier-handle",&n.id)),egui::Sense::drag()).on_hover_text(projection.value.label());
             if !cap_uses_pointer&&state.modifier_drag.is_none()&&inspector_modifier.is_none(){
@@ -2084,7 +2091,7 @@ impl Studio {
         painter.rect_filled(area,0.,Color32::from_gray(18));
         paint_transparency_background(&painter,rect,size/512.,view_navigation::backdrop(self.viewer_checker,None));
         if let Some(texture)=state.modifier_draft.texture.or(state.cap_draft.texture).or_else(||state.modifier_release_hold.as_ref().map(|(_,texture)|*texture)).or(state.texture){painter.image(texture,rect,Rect::from_min_max(egui::pos2(0.,0.),egui::pos2(1.,1.)),Color32::WHITE);}
-        let projected=if profile_node.is_some()||state.profile_held_draft{None}else if state.cap_draft.texture.is_some(){Some(&state.cap_draft.projected)}else{state.cap_projection.as_ref().filter(|(k,_)|k==&key).map(|(_,caps)|caps)};
+        let projected=if !self.viewport_3d_controls||profile_node.is_some()||state.profile_held_draft{None}else if state.cap_draft.texture.is_some(){Some(&state.cap_draft.projected)}else{state.cap_projection.as_ref().filter(|(k,_)|k==&key).map(|(_,caps)|caps)};
         if let Some(cap)=projected.and_then(|caps|caps.iter().find(|c|Some(c.face)==active)){
             let screen=|p:[f64;2]|rect.min+egui::vec2(p[0]as f32,p[1]as f32)*(size/512.);
             let center=screen(cap.center);painter.circle_filled(center,4.,Color32::WHITE);
@@ -2092,7 +2099,7 @@ impl Studio {
                 let p=screen(point);painter.line_segment([center,p],egui::Stroke::new(1.5,color));painter.circle_filled(p,6.,color);painter.text(p+egui::vec2(8.,-7.),egui::Align2::LEFT_BOTTOM,label,egui::FontId::proportional(11.),color);
             }
         }
-        let modifier=if profile_node.is_some()||state.profile_held_draft{None}else if state.modifier_draft.texture.is_some(){state.modifier_draft.projected.as_ref()}else{state.modifier_projection.as_ref().filter(|(k,_)|k==&key).map(|(_,p)|p)};
+        let modifier=if !self.viewport_3d_controls||profile_node.is_some()||state.profile_held_draft{None}else if state.modifier_draft.texture.is_some(){state.modifier_draft.projected.as_ref()}else{state.modifier_projection.as_ref().filter(|(k,_)|k==&key).map(|(_,p)|p)};
         if let Some(m)=modifier{
             let screen=|p:egui::Pos2|rect.min+p.to_vec2()*(size/512.);
             let color=match m.value{ModifierValue::Twist(_)=>Color32::from_rgb(255,181,80),ModifierValue::Bevel(_)=>Color32::LIGHT_BLUE};
@@ -2115,6 +2122,11 @@ impl Studio {
             if state.texture.is_some()&&!notice.starts_with("Live native"){notice.push_str(" · showing last valid mesh");}
             painter.text(rect.left_top()+egui::vec2(8.,8.),egui::Align2::LEFT_TOP,notice,egui::FontId::proportional(12.),Color32::LIGHT_YELLOW);
         }
+        super::transport::viewer_render_activity(&painter,area,
+            (state.pending.is_some() && state.cancel.as_ref().is_some_and(|c|!c.load(Ordering::Acquire)))
+            || state.profile_draft.pending.as_ref().is_some_and(|p|!p.cancel.load(Ordering::Acquire))
+            || state.modifier_draft.pending.as_ref().is_some_and(|p|!p.cancel.load(Ordering::Acquire))
+            || state.cap_draft.pending.as_ref().is_some_and(|p|!p.cancel.load(Ordering::Acquire)));
         #[cfg(test)]ui.data_mut(|d|d.insert_temp(egui::Id::new("profile-derived-view-test"),(state.profile_source.clone(),n.id.clone(),state.profile_held_draft,state.displayed.clone(),state.texture)));
         if let Some(error)=state.modifier_draft.error.as_ref(){ui.label(error);}
         if let Some(error)=state.cap_draft.error.as_ref().or(state.error.as_ref()){ui.label(error);}
@@ -2497,7 +2509,12 @@ impl Studio {
             state.requested = key.clone();
         }
         if let Some(rx) = &state.pending {
-            if let Ok((done, result)) = rx.try_recv() {
+            let received = rx.try_recv();
+            if matches!(received, Err(mpsc::TryRecvError::Disconnected)) {
+                state.pending = None;
+                state.pending_cancel = None;
+                self.status = "Node preview worker disconnected".into();
+            } else if let Ok((done, result)) = received {
                 state.pending = None;
                 state.pending_cancel = None;
                 if state.pending_scene == scene && state.pending_work_scope == work_scope {
@@ -2638,6 +2655,8 @@ impl Studio {
         }
         self.comp_guides(ui, rect);
         self.paint_user_guides_scoped(ui, &built.document, &workflow_scope, rect.min, scale);
+        super::transport::viewer_render_activity(&painter,viewport,
+            state.pending.is_some() && state.pending_cancel.as_ref().is_some_and(|c|!c.load(Ordering::Acquire)));
         if temporary_hand.busy {
             self.paint_rulers(ui,area,viewport,rect.min,scale);
             self.authoring.nodes.workflows.canvas_state=state;

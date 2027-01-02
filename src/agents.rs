@@ -391,6 +391,7 @@ pub struct Run<M: Reasoner> {
     revision: u64,
     composition: String,
     prompt: String,
+    prompt_selection:Option<crate::capabilities::external_prompts::SelectionContext>,
     limits: Limits,
     started: Instant,
     status: Status,
@@ -504,6 +505,7 @@ impl<M: Reasoner> Run<M> {
             revision: session.revision(),
             composition,
             prompt,
+            prompt_selection:None,
             limits,
             started: Instant::now(),
             status: Status::Discovering,
@@ -756,6 +758,12 @@ impl<M: Reasoner> Run<M> {
         Ok(())
     }
     /// Immutable host evidence for read-only story planning. No grant is enlarged.
+    pub fn bind_prompt_selection(&mut self,selection:crate::capabilities::external_prompts::SelectionContext)->Result<(),String>{
+        if selection.session_id!=self.session||selection.origin_revision!=self.revision||selection.composition_id!=self.composition||self.steps!=0{
+            return Err("Selection belongs to a different prompt, composition or revision".into());
+        }
+        self.prompt_selection=Some(selection);Ok(())
+    }
     pub fn use_story_context(
         &mut self,
         transcript: story_plan::Transcript,
@@ -1935,6 +1943,7 @@ impl<M: Reasoner> Run<M> {
             "task":self.prompt,"compositionId":self.composition,"tools":self.tools.iter().map(|t|json!({"id":t["id"],"description":model_tool_description(t,self.creative_planning),"parameters":if self.creative_planning && t["enabled"]==false {json!({})} else {t["parameters"].clone()},"enabled":t["enabled"].as_bool().unwrap_or(true)})).collect::<Vec<_>>(),
             "observations":self.working_observations(),"remainingSteps":self.limits.steps-self.steps,
             "preparedEditsRequireHumanApproval":true,"executionState":{"preparedPreviewId":self.preview.as_ref().map(|p|p.0),"verifiedPreviewId":self.verified_preview,"taskRequiresPreparedEdit":self.require_prepared,"remainingCompositionInspections":self.uninspected_compositions,"visionReviewRequired":self.visual_required,"reviewedPreviewId":self.visual_reviewed,"currentPreparedState":current_prepared_state(&self.observations),"pendingNativeCorrections":self.pending_corrections}});
+        if let Some(selection)=self.prompt_selection.as_ref(){context["selectionContext"]=json!(selection);}
         if self.creative_planning {
             if self.tools.iter().any(|t|t["id"]=="design.library" && t["enabled"]!=false) {
                 context["optionalProfessionalPractice"]=json!({
@@ -4916,7 +4925,7 @@ fn blank_project_offers_native_tools_without_asset_or_nested_batch_routes() {
 }
 
 fn is_creative_read(id: &str) -> bool {
-    matches!(id,"project.inspect"|"project.folderTree"|"project.constructionSnapshot"|"asset.inspect"|"composition.inspect"|"layer.inspect"
+    matches!(id,"project.inspect"|"project.revisionDelta"|"project.folderTree"|"project.constructionSnapshot"|"asset.inspect"|"composition.inspect"|"layer.inspect"
         |"text.bounds"|"fonts.inspect"|"effects.inspect"|"design.library"
         |"creative.operations"|"design.diagnostics")
 }

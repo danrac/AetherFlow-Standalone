@@ -63,6 +63,11 @@ fn actual_native_preview_region_exact_full_crop_and_groups(){
             assert!(gpu_scene::take_used());assert_eq!([im.width,im.height],r.extent());
             assert_eq!(im.pixels,crop(&a,129,rect),"native region differs {rect:?}, {samples}/{gi}/{reflections}");
             let count=|label:&str|report.counters.iter().find(|v|v.label==label).map_or(0,|v|v.sum);
+            // Review92's measured pacing is Preview-only and actual non-GI
+            // packet attested. The GI case keeps the original strict ceiling.
+            let paced=count("3D responsive bounded exact Preview Region dispatch");
+            let ceiling=count("3D bounded resident scene maximum workgroups per submission");
+            if gi{assert_eq!(paced,0);assert!(ceiling<=256);}else{assert_eq!(paced,1);assert_eq!(ceiling,2048);}
             let halo=if gi_filter||reflection_filter{4}else{0};
             let groups=(rect[2].saturating_add(halo).min(129).div_ceil(8)-rect[0].saturating_sub(halo)/8)*(rect[3].saturating_add(halo).min(97).div_ceil(8)-rect[1].saturating_sub(halo)/8);
             assert_eq!(count("3D region actual completed shading workgroups"),u64::from(groups));assert!(groups<129u32.div_ceil(8)*97u32.div_ceil(8));
@@ -250,6 +255,62 @@ fn actual_ordered_mixed_screen_refraction_halo_exact(){
         assert_eq!(n("Region native ordered 3D stages"),2);
         assert!(n("Region exact prior backdrop copied pixels")>0);
         assert!(n("3D region actual completed shading workgroups")<n("3D region full-frame baseline workgroups"));
+    }
+    std::fs::remove_file(path).unwrap();
+}
+
+fn add_levels_adjustments(mut d:Document)->Document{
+    let mut effect=aetherflow_headless::effects::default_effect(aetherflow_headless::plugin_api::BUILTIN_LEVELS_ID);
+    effect.params.insert("rgbGamma".into(),1.17);effect.params.insert("redGamma".into(),0.93);
+    effect.params.insert("rgbClipWhite".into(),0.);effect.params.insert("redClipWhite".into(),0.);
+    effect.params.insert("alphaOutputBlack".into(),0.12);effect.amount=0.8;
+    let mut grade=aetherflow_headless::creative::solid("roi-levels-partial".into(),"Native partial Levels".into(),[129.,97.],[64.5,48.5],[0.;4],None);
+    grade.kind="adjustment".into();grade.opacity=0.57;grade.effects=vec![effect.clone()];
+    let c=d.composition_mut();let index=c.layer_order.iter().position(|id|c.layers.iter().any(|l|&l.id==id&&l.scene_3d&&l.camera.is_none()&&l.light.is_none())).unwrap()+1;
+    c.layer_order.insert(index,grade.id.clone());c.layers.push(grade);
+    effect.params.insert("blueGamma".into(),1.09);effect.amount=1.;
+    let mut last=aetherflow_headless::creative::solid("roi-levels-tail".into(),"Native tail Levels".into(),[129.,97.],[64.5,48.5],[0.;4],None);
+    last.kind="adjustment".into();last.effects=vec![effect];last.opacity=1.;
+    d.composition_mut().layer_order.push(last.id.clone());d.composition_mut().layers.push(last);
+    editor::feature(&mut d,"adjustment-layers.v1");editor::feature(&mut d,"color-effects.v1");editor::feature(&mut d,"image-effects.v1");
+    d.validate().unwrap();d
+}
+fn bits(p:&[[f32;4]])->Vec<u32>{p.iter().flatten().map(|v|v.to_bits()).collect()}
+#[test]
+#[ignore="exclusive native GPU: exact stock Levels adjustment mixed Region 8/16/32, alpha/HDR and partial-opacity parity"]
+fn actual_native_levels_adjustment_region_exact_original_crop(){
+    aetherflow_headless::plugin_api::configure_external_effects_from_user_preferences().unwrap();
+    let (base,_,path)=ordered_mixed();let mut d=add_levels_adjustments(base.clone());let t=Time::new(0,1).unwrap();
+    for depth in [8,16,32]{
+        aetherflow_headless::precision::set(&mut d,depth).unwrap();d.validate().unwrap();
+        let mut ungraded=base.clone();aetherflow_headless::precision::set(&mut ungraded,depth).unwrap();
+        let oracle=full(&d);let before=full(&ungraded);
+        assert!(oracle.iter().zip(&before).any(|(a,b)|bits(&[*a])!=bits(&[*b])),"actual authored grade not applied");
+        assert!(oracle.iter().any(|p|p[3]>0.&&p[3]<1.),"translucent coverage must be exercised");
+        for rect in [[31,21,71,65],[0,0,15,15],[117,83,129,97]]{
+            let r=RegionRect::new(129,97,rect).unwrap();let cap=profile_capture::begin();
+            let im=render::at_time_gpu_preview_region_cancelable(&d,t,r,&||false).unwrap().readback_image().unwrap();let p=cap.finish_report();
+            assert_eq!(bits(&im.pixels),bits(&crop(&oracle,129,rect)),"exact pointwise Levels region depth {depth}, {rect:?}");
+            let n=|k:&str|p.counters.iter().find(|x|x.label==k).map_or(0,|x|x.sum);
+            assert_eq!(n("Region native pointwise Levels adjustment stages"),2);
+            assert_eq!(n("Region native pointwise Levels adjustment pixels"),u64::from(im.width)*u64::from(im.height)*2);
+            assert!(n("3D region actual completed shading workgroups")<n("3D region full-frame baseline workgroups"));
+        }
+        assert_eq!(bits(&full(&d)),bits(&oracle),"ROI must not change ordinary Full");
+    }
+    std::fs::remove_file(path).unwrap();
+}
+#[test]
+fn region_levels_adjustment_refuses_mask_and_unqualified_effect_before_gpu(){
+    aetherflow_headless::plugin_api::configure_external_effects_from_user_preferences().unwrap();
+    let (base,_,path)=ordered_mixed();let d=add_levels_adjustments(base);let t=Time::new(0,1).unwrap();let rect=RegionRect::new(129,97,[31,21,71,65]).unwrap();
+    for mode in 0..2{
+        let mut bad=d.clone();let grade=bad.composition_mut().layers.iter_mut().find(|l|l.id=="roi-levels-tail").unwrap();
+        if mode==0{grade.masks=serde_json::from_value(serde_json::json!([{"shape":{"kind":"rectangle","points":[[8,4],[24,20]]},"mode":"add","enabled":true,"inverted":false,"opacity":0.5}])).unwrap();
+            for feature in ["shape-masks.v1","masked-adjustment-layers.v1"]{editor::feature(&mut bad,feature);}
+        }else{grade.effects=vec![aetherflow_headless::effects::default_effect("invert")];}
+        bad.validate().unwrap();
+        let e=render::at_time_gpu_preview_region_cancelable(&bad,t,rect,&||false).err().unwrap();assert_eq!(e.code,"REGION_UNSUPPORTED");assert!(e.message.contains("Levels"),"{e:?}");
     }
     std::fs::remove_file(path).unwrap();
 }

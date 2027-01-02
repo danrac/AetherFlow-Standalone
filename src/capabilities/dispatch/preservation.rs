@@ -51,9 +51,11 @@ fn value(doc: &Document, target: &Target) -> Result<Value> {
             }
             value
         }
-        Property::Position => json!(layer.position),
+        Property::Position => if let Some(rig)=crate::rigging::preservation_witness(doc,&layer.id){json!({"position":layer.position,"rigging":rig})}else{json!(layer.position)},
         Property::Transform => {
-            json!({"transform":layer.transform,"objectTransform":layer.object_transform,"parenting":crate::parenting::link(doc,&layer.id)})
+            let mut value=json!({"transform":layer.transform,"objectTransform":layer.object_transform,"parenting":crate::parenting::link(doc,&layer.id)});
+            if let Some(rig)=crate::rigging::preservation_witness(doc,&layer.id){value["rigging"]=rig;}
+            value
         }
         Property::Tracks => json!(layer.tracks),
         Property::Effects => json!(layer.effects),

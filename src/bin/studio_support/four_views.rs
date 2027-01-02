@@ -1,13 +1,89 @@
 use super::*;
+use std::collections::HashMap;
+type WorldCage=Arc<aetherflow_headless::scene3d::SelectionGeometry>;
+#[derive(Default)]
+struct PaintCages{cages:HashMap<String,Option<WorldCage>>,coordinates:usize}
+fn cage_cost(cage:&WorldCage)->usize{
+    cage.0.len().saturating_mul(3).saturating_add(cage.1.len().saturating_mul(2))
+}
+
+// Exact authored identity only; not a render/material cache. Retain no
+// document itself and bound retained coordinates. Complex graph/recipe
+// cages are memoized only inside one immutable paint borrow.
+#[derive(Default)]
+struct AuthoredCages {
+    document:std::sync::Weak<Document>,
+    time:Option<Time>,
+    cages:HashMap<String,WorldCage>,
+    coordinates:usize,
+}
+impl AuthoredCages{
+    fn reset_for(&mut self,doc:Option<&Arc<Document>>,time:Time){
+        if let Some(doc)=doc{
+            let weak=Arc::downgrade(doc);
+            if !self.document.ptr_eq(&weak)||self.time!=Some(time){
+                self.cages.clear();self.coordinates=0;self.document=weak;self.time=Some(time);
+            }
+        }else{*self=Self::default();}
+    }
+    fn persistent(doc:&Document,l:&Layer)->bool{
+        l.modifiers.is_empty()&&!aetherflow_headless::mograph3d::generator(l)
+            &&!aetherflow_headless::rigging::owns(doc,&l.id)
+            &&!aetherflow_headless::mograph_spatial_publication::member(doc,&l.id)
+            &&l.source.as_ref().and_then(|id|doc.assets.iter().find(|a|&a.id==id))
+                .is_none_or(|a|aetherflow_headless::geometry::recipe(a).is_none())
+    }
+    fn authored(&mut self,local:&mut PaintCages,doc:&Document,l:&Layer,time:Time)->Option<WorldCage>{
+        if let Some(cage)=local.cages.get(&l.id){return cage.clone();}
+        if let Some(cage)=self.cages.get(&l.id){return Some(cage.clone());}
+        aetherflow_headless::profile_capture::count("Studio / Four Views evaluated cage",1);
+        let value=aetherflow_headless::scene3d::selection_geometry(doc,l,time).ok().map(Arc::new);
+        if let Some(cage)=value.as_ref(){
+            let cost=cage_cost(cage);
+            if self.time==Some(time)&&Self::persistent(doc,l)&&self.cages.len()<4096&&self.coordinates.saturating_add(cost)<=300_000{
+                self.coordinates+=cost;self.cages.insert(l.id.clone(),cage.clone());
+            }
+        }
+        let cost=value.as_ref().map_or(0,cage_cost);
+        if local.cages.len()<4096&&local.coordinates.saturating_add(cost)<=300_000{
+            local.coordinates+=cost;local.cages.insert(l.id.clone(),value.clone());
+        }
+        value
+    }
+}
 #[derive(Default)]
 pub struct State {
     pub enabled: bool,
     pub full_view: Option<usize>,
+    /// Real last-painted viewport rectangles; no guessing from panel or
+    /// previously focused quadrant. Retain the last camera extent when
+    /// only an orthographic view is being displayed.
+    quadrants:[Option<(Rect,egui::LayerId)>;4],
+    camera_points:Option<[f32;2]>,
+    tilde_return_to_dock:bool,
     pub editor: editor_camera_ui::State,
     pub navigation: [view_navigation::Navigation; 4],
     pub focus: usize,
     pub rotate: bool,
     drag: Option<Drag>,
+    authored_cages:AuthoredCages,
+}
+impl State{
+    pub(super) fn transform_drag_active(&self)->bool{self.drag.is_some()}
+    pub(super) fn reset_tilde_layout(&mut self){self.full_view=None;self.tilde_return_to_dock=false;}
+    pub(super) fn camera_points(&self)->Option<[f32;2]>{self.camera_points}
+    pub(super) fn hover_quadrant(&self,ctx:&egui::Context)->Option<usize>{
+        let p=ctx.pointer_hover_pos()?;let layer=ctx.layer_id_at(p)?;
+        self.quadrants.iter().position(|r|r.is_some_and(|(r,l)|l==layer&&r.contains(p)))
+    }
+    /// Called only in maximized Composition. The fourth key always backs
+    /// out to the main dock; it never accidentally solos a quadrant.
+    pub(super) fn tilde_nested(&mut self,ctx:&egui::Context)->bool{
+        if self.full_view.is_some(){self.full_view=None;self.tilde_return_to_dock=true;return true;}
+        if self.tilde_return_to_dock{self.tilde_return_to_dock=false;return false;}
+        let Some(view)=self.hover_quadrant(ctx)else{return false;};
+        self.full_view=Some(view);self.focus=view;true
+    }
 }
 struct Drag {
     layer: Layer,
@@ -20,6 +96,31 @@ struct Drag {
     mesh: bool,
     session: u64,
     revision: u64,
+}
+/// Evaluated world bounds, not raw source size. Volumes resolve their
+/// actual oriented Density domain; selected nulls may be a single pivot.
+fn frame_points(doc:&Document,selected:&std::collections::BTreeSet<String>,time:Time)->Vec<[f64;3]>{
+    let mut out=Vec::new();
+    for layer in doc.composition().layers.iter().filter(|l|selected.contains(&l.id)&&evaluate::layer_enabled_in_scope(doc,l,time)){
+        if let Some(owner)=aetherflow_headless::volume_graph::owner_for_layer(doc,&doc.composition().id,&layer.id){
+            if let(Ok(world),Some(effect))=(aetherflow_headless::volume_graph::world_transform(doc,&owner,time),layer.effects.iter().find(|e|e.enabled&&e.kind=="density3d")){
+                out.extend(world.corners(doc,&aetherflow_headless::effects::animated(effect,time)));
+            }
+        }else if layer.scene_3d&&layer.camera.is_none(){
+            if let Ok((vertices,_,pivot))=aetherflow_headless::scene3d::selection_geometry(doc,layer,time){if vertices.is_empty(){out.push(pivot);}else{out.extend(vertices);}}
+        }
+    }
+    out
+}
+fn fit_points(points:impl Iterator<Item=[f64;2]>,reference:[f64;2],area:Rect,base_scale:f32)->Option<(f32,Vec2)>{
+    let mut low=[f64::INFINITY;2];let mut high=[f64::NEG_INFINITY;2];
+    for p in points.filter(|p|p.iter().all(|v|v.is_finite())){for i in 0..2{low[i]=low[i].min(p[i]);high[i]=high[i].max(p[i]);}}
+    if !low[0].is_finite()||!base_scale.is_finite()||base_scale<=0.{return None;}
+    let span=[(high[0]-low[0]).max(20.) as f32,(high[1]-low[1]).max(20.) as f32];
+    let zoom=(0.78*(area.width()/span[0]).min(area.height()/span[1])/base_scale).clamp(0.1,8.);
+    let center=[(low[0]+high[0])*0.5,(low[1]+high[1])*0.5];
+    let pan=egui::vec2((reference[0]-center[0])as f32,(reference[1]-center[1])as f32)*base_scale*zoom;
+    Some((zoom,pan))
 }
 fn axes(view: usize) -> (usize, usize, usize) {
     match view {
@@ -48,7 +149,7 @@ pub(super) struct LightMarker {
     pub(super) bounds: Rect,
 }
 pub(super) fn light_marker_in_document(doc:&Document,layer:&Layer,time:Time,project:impl Fn([f64;3])->Option<egui::Pos2>)->Option<LightMarker>{
-    if !doc.required_features.iter().any(|f|f==aetherflow_headless::light_graph::FEATURE){
+    if !aetherflow_headless::rigging::owns(doc,&layer.id)&&!doc.required_features.iter().any(|f|f==aetherflow_headless::light_graph::FEATURE){
         return light_marker(layer,time,project);
     }
     let pose=aetherflow_headless::light_graph::world_pose(doc,layer,time).ok()??;
@@ -282,8 +383,32 @@ fn candidate(d: &Drag, time: Time) -> aetherflow_headless::document::ObjectTrans
     object
 }
 impl Studio {
+    /// Frame inspection only. The authored render camera and all other
+    /// quadrants are untouched. No selected geometry -> ordinary Fit reset.
+    fn frame_selected_quadrant(&mut self,doc:&Document,view:usize,content:Rect,focal:f64){
+        if view==0&&self.authoring.views.editor.enabled{self.frame_editor_camera(!self.selected_ids().is_empty());return;}
+        let c=doc.composition();let points=frame_points(doc,&self.selected_ids(),self.time());
+        let fit=if view==0{
+            let scale=(content.width()/c.width as f32).min(content.height()/c.height as f32);
+            fit_points(points.into_iter().filter_map(|p|aetherflow_headless::scene3d::project_point(doc,p,self.time()).ok().flatten()),
+                [c.width as f64*0.5,c.height as f64*0.5],content,scale)
+        }else{
+            let(a,b,_)=axes(view);let center=[c.width as f64*0.5,c.height as f64*0.5,focal*0.5];
+            let scale=(content.width()/((c.width.max(c.height)as f64+focal)*1.25)as f32)
+                .min(content.height()/((c.width.max(c.height)as f64+focal)*1.25)as f32);
+            fit_points(points.into_iter().map(|p|[p[a],p[b]]),[center[a],center[b]],content,scale)
+        };
+        if let Some((zoom,pan))=fit{self.authoring.views.navigation[view].zoom=zoom;self.authoring.views.navigation[view].pan=pan;}
+        else{self.authoring.views.navigation[view]=Default::default();}
+    }
+    pub(super) fn frame_selected_single_camera(&mut self,doc:&Document,content:Rect){
+        let c=doc.composition();let points=frame_points(doc,&self.selected_ids(),self.time());
+        let scale=(content.width()/c.width as f32).min(content.height()/c.height as f32).min(1.5);
+        if let Some((zoom,pan))=fit_points(points.into_iter().filter_map(|p|aetherflow_headless::scene3d::project_point(doc,p,self.time()).ok().flatten()),
+            [c.width as f64*0.5,c.height as f64*0.5],content,scale){self.zoom=zoom;self.alpha.pan=pan;}
+        else{self.zoom=1.;self.alpha.pan=Vec2::ZERO;}
+    }
     pub(super) fn four_view_tools(&mut self, ui: &mut egui::Ui) {
-        self.editor_camera_tools(ui);
         ui.separator();
         if self.layer().is_some_and(|l| l.camera.is_some()) {
             for (rotate, icon, label) in [
@@ -301,12 +426,16 @@ impl Studio {
     }
 
     pub(super) fn four_views(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, doc: &Document) {
+        aetherflow_headless::workflows::with_material_book_scope(doc,|doc|self.four_views_scoped(ui,ctx,doc));
+    }
+    fn four_views_scoped(&mut self, ui:&mut egui::Ui,ctx:&egui::Context,doc:&Document){
         let area = ui.available_rect_before_wrap().intersect(ui.clip_rect());
         ui.allocate_rect(area, egui::Sense::hover());
         self.ux.viewer_rect = Some(area);
         self.ux.viewer_layer = Some(ui.layer_id());
+        self.authoring.views.quadrants=[None;4];
         if self.authoring.views.drag.as_ref().is_some_and(|d| {
-            d.session != self.session.snapshot().session_id || d.revision != self.session.revision()
+            d.session != self.session.session_id() || d.revision != self.session.revision()
         }) || ctx.input(|i| i.key_pressed(egui::Key::Escape))
         {
             self.authoring.views.drag = None;
@@ -318,6 +447,17 @@ impl Studio {
         }
         let c = doc.composition();
         let time = self.time();
+        let source=std::ptr::eq(doc,self.session.document()).then(||self.session.shared_document());
+        let mut authored=std::mem::take(&mut self.authoring.views.authored_cages);
+        authored.reset_for(source.as_ref(),time);
+        let mut cages=PaintCages::default();
+        // Resolve ordered active layers once; a solo Camera need not evaluate
+        // any orthographic cage. Orthographic view projection is per-pane.
+        let ordered_ortho=if self.authoring.views.full_view!=Some(0){
+            let by_id:HashMap<_,_>=c.layers.iter().map(|l|(l.id.as_str(),l)).collect();
+            c.layer_order.iter().filter_map(|id|by_id.get(id.as_str()).copied())
+                .filter(|l|l.scene_3d&&l.camera.is_none()&&evaluate::layer_enabled_in_scope(doc,l,time)).collect::<Vec<_>>()
+        }else{Vec::new()};
         let camera = c
             .layers
             .iter()
@@ -380,6 +520,8 @@ impl Studio {
                 rect.min + egui::vec2(0., 24.),
                 rect.max - egui::vec2(0., 20.),
             );
+            self.authoring.views.quadrants[view]=Some((rect,ui.layer_id()));
+            if view==0{self.authoring.views.camera_points=Some([content.width(),content.height()]);}
             let hovered = ctx
                 .pointer_hover_pos()
                 .is_some_and(|p| rect.contains(p) && ctx.layer_id_at(p) == Some(ui.layer_id()));
@@ -396,29 +538,19 @@ impl Studio {
                 true
             } else if interaction_view.is_some_and(|active| active != view) {
                 false
-            } else if view == 0
-                && (self.authoring.views.editor.enabled
-                    || self.authoring.views.editor.pilot.is_some())
-            {
-                if self.gizmo_active() {
-                    false
-                } else {
-                    self.editor_camera_input(ui, content)
-                }
+            } else if view==0 && self.authoring.views.drag.is_none()&&!self.gizmo_active(){
+                let dedicated=self.authored_camera_input(ui,content);
+                if dedicated||self.authoring.views.editor.enabled||self.authoring.views.editor.pilot.is_some(){dedicated}
+                else{self.authoring.views.navigation[0].interact_without_hand(ui,content,self.alpha.tool)}
             } else if self.authoring.views.drag.is_none() && !self.gizmo_active() {
                 self.authoring.views.navigation[view].interact_without_hand(ui, content, self.alpha.tool)
             } else {
                 false
             };
-            if !(view == 0
-                && (self.authoring.views.editor.enabled
-                    || self.authoring.views.editor.pilot.is_some()))
-                && hovered
-                && self.authoring.views.focus == view
-                && !ctx.egui_wants_keyboard_input()
-                && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F))
-            {
-                self.authoring.views.navigation[view] = Default::default();
+            let focal=camera.and_then(|l|l.camera.as_ref()).map_or(c.width.max(c.height)as f64*1.5,|v|v.zoom);
+            if !(view==0&&self.authoring.views.editor.enabled)&&!navigating&&hovered&&self.authoring.views.focus==view
+                &&!ctx.egui_wants_keyboard_input()&&ctx.input_mut(|i|i.consume_key(egui::Modifiers::NONE,egui::Key::F)){
+                self.frame_selected_quadrant(doc,view,content,focal);
             }
             if self.authoring.views.focus == view {
                 painter.rect_stroke(
@@ -429,15 +561,16 @@ impl Studio {
                 );
             }
             let expand_rect = Rect::from_min_size(
-                egui::pos2(rect.right() - 54., rect.top()),
+                egui::pos2(rect.right() - 27., rect.top()),
                 egui::vec2(25., 22.),
             );
             let expand = ui.put(expand_rect, egui::Button::new(""));
-            icons::paint(ui, expand_rect, icons::Icon::Thirds, Color32::LIGHT_GRAY);
+            icons::paint(ui, expand_rect, icons::Icon::FourViews, Color32::LIGHT_GRAY);
             if expand
                 .on_hover_text("Expand this viewport / restore four views")
                 .clicked()
             {
+                self.authoring.views.tilde_return_to_dock=false;
                 self.authoring.views.full_view = if self.authoring.views.full_view.is_some() {
                     None
                 } else {
@@ -445,36 +578,33 @@ impl Studio {
                 };
             }
             let fit_rect = Rect::from_min_size(
-                egui::pos2(rect.right() - 27., rect.top()),
-                egui::vec2(26., 22.),
+                egui::pos2(rect.right() - 57., rect.top()),
+                egui::vec2(25., 22.),
             );
+            let divider=rect.right()-29.;painter.line_segment([egui::pos2(divider,rect.top()+6.),egui::pos2(divider,rect.top()+16.)],egui::Stroke::new(1.,Color32::from_gray(70)));
             let fit = ui.put(fit_rect, egui::Button::new(""));
             icons::paint(ui, fit_rect, icons::Icon::Fit, Color32::LIGHT_GRAY);
-            if fit.on_hover_text("Fit this view · F").clicked() {
-                if view == 0
-                    && (self.authoring.views.editor.enabled
-                        || self.authoring.views.editor.pilot.is_some())
-                {
-                    self.frame_editor_camera(false);
-                } else {
-                    self.authoring.views.navigation[view] = Default::default();
-                }
+            if fit.on_hover_text("Frame selected objects · F (inspection only)").clicked(){
+                self.frame_selected_quadrant(doc,view,content,focal);
             }
             let zoom = self.authoring.views.navigation[view].zoom;
             let pan = self.authoring.views.navigation[view].pan;
             if view == 0 {
-                let current = self.shown_editor == self.editor_view();
-                let view_doc = match self.preview_camera_document(doc) {
-                    Ok(doc) => doc,
-                    Err(e) => {
-                        painter.text(
-                            content.left_top(),
-                            egui::Align2::LEFT_TOP,
-                            e.to_string(),
-                            egui::FontId::proportional(11.),
-                            Color32::YELLOW,
-                        );
-                        continue;
+                let editor_view=self.editor_view();
+                let current = self.shown_editor == editor_view;
+                // Native render worker already owns the next exact camera
+                // pose. During a camera gesture or mismatched held camera
+                // image there is no valid current-pose hit testing. Do not
+                // clone+validate the entire scene a second time per UI paint.
+                let camera_hold=self.authoring.views.editor.drag.is_some()||!current;
+                let _pane_cpu=aetherflow_headless::profile_capture::scope("Studio / camera pane");
+                let view_doc=if camera_hold||editor_view.is_none(){
+                    std::borrow::Cow::Borrowed(doc)
+                }else{
+                    let _prepare=aetherflow_headless::profile_capture::scope("Studio / camera guide document prepare");
+                    match self.preview_camera_document(doc){
+                        Ok(work)=>std::borrow::Cow::Owned(work),
+                        Err(e)=>{painter.text(content.left_top(),egui::Align2::LEFT_TOP,e.to_string(),egui::FontId::proportional(11.),Color32::YELLOW);continue;}
                     }
                 };
                 if !current {
@@ -503,6 +633,19 @@ impl Studio {
                         Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1., 1.)),
                         Color32::WHITE,
                     );
+                    if camera_hold{
+                        // Keep the last completed actual image and truthful
+                        // activity strip, without stale geometry guides or
+                        // competing overlay renders. Object gestures on a
+                        // stable camera still use the ordinary route below.
+                        aetherflow_headless::profile_capture::count("Studio / camera hold guide evaluations skipped",1);
+                        if let Some(quality)=self.composition_render_activity_quality(){
+                            super::transport::viewer_render_activity_at_quality(&painter,content,quality);
+                        }
+                        continue;
+                    }
+                    self.paint_wireframe_overlay(ui,doc,r,content);
+                    let _guide_cpu=aetherflow_headless::profile_capture::scope("Studio / camera pane guides and picks");
                     self.paint_layer_bounds_inner(
                         &painter.with_clip_rect(content),
                         &view_doc,
@@ -510,21 +653,23 @@ impl Studio {
                         scale,
                         true,
                     );
+                    let selected_ids=self.selected_ids();
+                    let camera_projection=aetherflow_headless::scene3d::SelectionProjection::new(&view_doc,time).ok();
                     for l in c
                         .layers
                         .iter()
                         .filter(|l| {
-                            current
+                            self.viewport_3d_controls&&current
                                 && l.scene_3d
                                 && evaluate::layer_enabled_in_scope(doc,l,time)
-                                && (l.light.is_some() || self.selected_ids().contains(&l.id))
+                                && (l.light.is_some() || selected_ids.contains(&l.id))
                         })
                     {
-                        let selected = self.selected_ids().contains(&l.id);
+                        let selected = self.viewport_3d_controls&&selected_ids.contains(&l.id);
                         if l.light.is_some(){
                             let shown=self.gizmo_candidate(l,ctx);
                             if let Some(marker)=light_marker_in_document(doc,&shown,time,|p|{
-                                aetherflow_headless::scene3d::project_point(&view_doc,p,time).ok().flatten()
+                                camera_projection.as_ref().and_then(|camera|camera.project(p))
                                     .map(|q|r.min+egui::vec2(q[0] as f32,q[1] as f32)*scale)
                             }){
                                 marker.paint(&painter.with_clip_rect(content),selected);
@@ -537,26 +682,14 @@ impl Studio {
                             // The one candidate cage is painted by projected_gizmo.
                             continue;
                         }
-                        if let Ok((vertices, edges, _)) =
-                            aetherflow_headless::scene3d::selection_geometry(doc, l, time)
-                        {
-                            for edge in edges {
-                                let p: Vec<_> = edge
-                                    .iter()
-                                    .filter_map(|i| {
-                                        aetherflow_headless::scene3d::project_point(
-                                            &view_doc,
-                                            vertices[*i],
-                                            time,
-                                        )
-                                        .ok()
-                                        .flatten()
-                                    })
-                                    .map(|p| r.min + egui::vec2(p[0] as f32, p[1] as f32) * scale)
-                                    .collect();
-                                if p.len() == 2 {
+                        if let Some(cage)=authored.authored(&mut cages,doc,l,time){
+                            let (vertices,edges,_)=cage.as_ref();
+                            let points:Vec<_>=vertices.iter().map(|p|camera_projection.as_ref().and_then(|camera|camera.project(*p))
+                                .map(|p|r.min+egui::vec2(p[0] as f32,p[1] as f32)*scale)).collect();
+                            for &[a,b] in edges{
+                                if let(Some(a),Some(b))=(points[a],points[b]){
                                     painter.with_clip_rect(content).line_segment(
-                                        [p[0], p[1]],
+                                        [a,b],
                                         egui::Stroke::new(
                                             if selected { 1.5 } else { 1.0 },
                                             if selected {
@@ -571,7 +704,7 @@ impl Studio {
                         }
                     }
                     self.paint_volume_domain(ui,&view_doc,content,|p|aetherflow_headless::scene3d::project_point(&view_doc,p,time).ok().flatten().map(|q|r.min+egui::vec2(q[0] as f32,q[1] as f32)*scale));
-                    let field_pending=self.has_selected_native_field(doc)&&self.shown!=Some((self.session.session_id(),self.session.revision(),self.frame));
+                    let field_pending=self.viewport_3d_controls&&self.has_selected_native_field(doc)&&self.shown!=Some((self.session.session_id(),self.session.revision(),self.frame));
                     let gizmo_busy = if current && !navigating && field_pending {
                         let held=self.shown.filter(|(sid,rev,_)|*sid==self.session.session_id()&&*rev==self.session.revision()
                             &&self.preview_composition.as_ref()==Some(&c.id)&&self.shown_editor==self.editor_view())
@@ -606,6 +739,13 @@ impl Studio {
                     }
                     if response.clicked() && !navigating && current && !gizmo_busy {
                         if let Some(p) = response.interact_pointer_pos() {
+                            if let Some(id)=self.pick_live_volume_domain(ui,&view_doc,p,false,&|q|{
+                                aetherflow_headless::scene3d::project_point(&view_doc,q,time).ok().flatten()
+                                    .map(|q|r.min+egui::vec2(q[0] as f32,q[1] as f32)*scale)
+                            }){
+                                self.select_with_modifiers(&id,ctx.input(|i|i.modifiers));
+                                continue;
+                            }
                             let point = [
                                 ((p.x - r.left()) / scale) as f64,
                                 ((p.y - r.top()) / scale) as f64,
@@ -633,7 +773,7 @@ impl Studio {
                             }
                         }
                     }
-                }else if !navigating&&self.has_selected_native_field(doc){
+                }else if !camera_hold&&!navigating&&self.has_selected_native_field(doc){
                     let scale=(content.width()/c.width as f32).min(content.height()/c.height as f32)*zoom;
                     let size=egui::vec2(c.width as f32,c.height as f32)*scale;
                     let r=Rect::from_center_size(content.center()+pan,size);
@@ -650,12 +790,13 @@ impl Studio {
                 {
                     self.new_camera();
                 }
+                if let Some(quality)=self.composition_render_activity_quality(){
+                    super::transport::viewer_render_activity_at_quality(&painter, content, quality);
+                }
                 continue;
             }
             let (a, b, _) = axes(view);
-            let focal = camera
-                .and_then(|l| l.camera.as_ref())
-                .map_or(c.width.max(c.height) as f64 * 1.5, |c| c.zoom);
+
             let center = [c.width as f64 * 0.5, c.height as f64 * 0.5, focal * 0.5];
             let scale = (content.width() / ((c.width.max(c.height) as f64 + focal) * 1.25) as f32)
                 .min(content.height() / ((c.width.max(c.height) as f64 + focal) * 1.25) as f32)
@@ -665,43 +806,40 @@ impl Studio {
                     + egui::vec2((p[a] - center[a]) as f32, (p[b] - center[b]) as f32) * scale
                     + pan
             };
+            self.paint_unselected_live_volume_domains(ui,doc,content,&|p|Some(project(p)));
             self.paint_volume_domain(ui,doc,content,|p|Some(project(p)));
-            let mut picks = Vec::new();
-            for l in c
-                .layer_order
-                .iter()
-                .filter_map(|id| c.layers.iter().find(|l| &l.id == id))
-            {
-                if !l.scene_3d || l.camera.is_some() || !evaluate::layer_enabled_in_scope(doc,l,time) {
-                    continue;
-                }
-                let mut shown = self.gizmo_candidate(l, ctx);
-                if let Some(d) = self
-                    .authoring
-                    .views
-                    .drag
-                    .as_ref()
-                    .filter(|d| d.layer.id == l.id)
-                {
-                    shown.object_transform = Some(candidate(d, time));
-                    shown.tracks.retain(|t| !t.property.starts_with("object"));
+            let mut picks = Vec::new();let selected_ids=self.selected_ids();
+            for &l in &ordered_ortho {
+                let mut shown=if self.gizmo_active(){std::borrow::Cow::Owned(self.gizmo_candidate(l,ctx))}
+                    else{std::borrow::Cow::Borrowed(l)};
+                if let Some(d)=self.authoring.views.drag.as_ref().filter(|d|d.layer.id==l.id){
+                    let shown=shown.to_mut();
+                    shown.object_transform=Some(candidate(d,time));
+                    shown.tracks.retain(|t|!t.property.starts_with("object"));
                 }
                 if l.light.is_some(){
+                    if !self.viewport_3d_controls{continue;}
                     if let Some(marker)=light_marker_in_document(doc,&shown,time,|p|Some(project(p))){
-                        marker.paint(&painter.with_clip_rect(content),self.selected_ids().contains(&l.id));
+                        marker.paint(&painter.with_clip_rect(content),selected_ids.contains(&l.id));
                         picks.push((l,marker.bounds));
                         #[cfg(test)]
                         ctx.data_mut(|d|d.insert_temp(egui::Id::new(("light-marker",view,&l.id)),marker.bounds));
                     }
                     continue;
                 }
-                if let Ok((vertices, edges, _pivot)) =
-                    aetherflow_headless::scene3d::selection_geometry(doc, &shown, time)
-                {
-                    let points: Vec<_> = vertices.into_iter().map(project).collect();
+                let cage=if shown.as_ref()==l{authored.authored(&mut cages,doc,l,time)}
+                    else{aetherflow_headless::scene3d::selection_geometry(doc,&shown,time).ok().map(Arc::new)};
+                if let Some(cage)=cage{
+                    let (vertices,edges,_pivot)=cage.as_ref();
+                    let points:Vec<_>=vertices.iter().copied().map(project).collect();
+                    let bounds=points.iter().fold(Rect::NOTHING,|r,p|r.union(Rect::from_center_size(*p,egui::Vec2::splat(1.)))).expand(5.);
+                    // A cage entirely outside the clipped pane cannot be
+                    // seen or picked here. Inside/overlapping cages retain
+                    // their exact authored order and native edge topology.
+                    if !bounds.intersects(content){continue;}
                     let paint = painter.with_clip_rect(content);
-                    let selected = self.selected_ids().contains(&l.id);
-                    for [a, b] in edges {
+                    let selected = self.viewport_3d_controls&&selected_ids.contains(&l.id);
+                    for &[a,b] in edges {
                         if self.gizmo_dragging_layer(&l.id) && !navigating {continue;}
                         paint.line_segment(
                             [points[a], points[b]],
@@ -715,12 +853,6 @@ impl Studio {
                             ),
                         );
                     }
-                    let bounds = points
-                        .iter()
-                        .fold(Rect::NOTHING, |r, p| {
-                            r.union(Rect::from_center_size(*p, egui::Vec2::splat(1.)))
-                        })
-                        .expand(5.);
                     picks.push((l, bounds));
                 }
             }
@@ -754,7 +886,7 @@ impl Studio {
                     && self.authoring.views.drag.is_none()
                 {
                     // Leave existing gizmo hit targets to egui; pick cages elsewhere.
-                    let near_gizmo = self.alpha.tool == alpha::Tool::Select && self.selected_ids().iter().any(|id| {
+                    let near_gizmo = self.viewport_3d_controls&&self.alpha.tool == alpha::Tool::Select && self.selected_ids().iter().any(|id| {
                         c.layers
                             .iter()
                             .find(|l| &l.id == id && evaluate::layer_enabled_in_scope(doc,l,time))
@@ -774,7 +906,9 @@ impl Studio {
                                 .contains(p)
                             })
                     });
-                    if !near_gizmo {
+                    if let Some(id)=self.pick_live_volume_domain(ui,doc,p,true,&|q|Some(project(q))){
+                        self.select_with_modifiers(&id,ctx.input(|i|i.modifiers));
+                    }else if !near_gizmo {
                         if let Some((l, _)) = picks.iter().rev().find(|(_, r)| r.contains(p)) {
                             self.select_with_modifiers(&l.id, ctx.input(|i| i.modifiers));
                         } else {
@@ -783,7 +917,7 @@ impl Studio {
                     }
                 }
             }
-            if let Some(camera) = camera {
+            if let Some(camera) = camera.filter(|_|self.viewport_3d_controls) {
                 let object = self
                     .authoring
                     .views
@@ -791,7 +925,7 @@ impl Studio {
                     .as_ref()
                     .filter(|d| d.layer.id == camera.id)
                     .map_or_else(
-                        || evaluate::object_transform(camera, time).unwrap().unwrap(),
+                        || aetherflow_headless::rigging::evaluated_transform(&doc,camera,time).unwrap().unwrap(),
                         |d| candidate(d, time),
                     );
                 let painter = painter.with_clip_rect(content);
@@ -835,7 +969,7 @@ impl Studio {
                 if response.clicked() && !navigating {
                     self.select_layer(&camera.id);
                 }
-                if self.selected_ids().contains(&camera.id) && !navigating {
+                if self.selected_ids().contains(&camera.id) && !navigating && !aetherflow_headless::rigging::owns(doc,&camera.id) {
                     self.spatial_gizmo(ui, ctx, doc, camera, view, origin, content, scale, time);
                 }
             }
@@ -868,6 +1002,11 @@ impl Studio {
         }
         if self.authoring.views.drag.is_some() {
             ctx.request_repaint();
+        }
+        // If native edits occurred during the paint, discard old authored
+        // entries instead of exposing them to the next revision.
+        if source.as_ref().is_some_and(|d|std::ptr::eq(d.as_ref(),self.session.document()))&&self.time()==time{
+            self.authoring.views.authored_cages=authored;
         }
     }
     #[allow(clippy::too_many_arguments)]
@@ -983,6 +1122,51 @@ impl Studio {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn four_view_authored_cages_reject_new_revision_and_time(){
+        let(doc,id)=aetherflow_headless::primitives::add(&editor::blank(),"cube").unwrap();
+        let doc=Arc::new(doc);let time=Time::new(0,1).unwrap();let mut cache=AuthoredCages::default();
+        cache.reset_for(Some(&doc),time);
+        let layer=doc.composition().layers.iter().find(|l|l.id==id).unwrap();
+        let first=cache.authored(&mut PaintCages::default(),&doc,layer,time).unwrap();
+        let shared=cache.authored(&mut PaintCages::default(),&doc,layer,time).unwrap();
+        assert!(Arc::ptr_eq(&first,&shared));
+        let later=Time::new(1,24).unwrap();cache.reset_for(Some(&doc),later);
+        assert!(cache.cages.is_empty());
+        let later_cage=cache.authored(&mut PaintCages::default(),&doc,layer,later).unwrap();
+        assert!(!Arc::ptr_eq(&first,&later_cage));assert_eq!(*first,*later_cage);
+        let mut edited=doc.as_ref().clone();
+        edited.composition_mut().layers.iter_mut().find(|l|l.id==id).unwrap().object_transform.as_mut().unwrap().position[0]+=300.;
+        let edited=Arc::new(edited);cache.reset_for(Some(&edited),time);assert!(cache.cages.is_empty());
+        let layer=edited.composition().layers.iter().find(|l|l.id==id).unwrap();
+        let moved=cache.authored(&mut PaintCages::default(),&edited,layer,time).unwrap();
+        assert_ne!(first.2,moved.2);
+        cache.reset_for(None,time);assert!(cache.cages.is_empty());
+        let mut local=PaintCages::default();let a=cache.authored(&mut local,&edited,layer,time).unwrap();
+        let b=cache.authored(&mut local,&edited,layer,time).unwrap();
+        assert!(Arc::ptr_eq(&a,&b));assert!(cache.cages.is_empty());
+    }
+    #[test]
+    fn actual_f_key_each_quadrant_frames_native_selection_only(){
+        let(tx,_)=mpsc::sync_channel(8);let(_,rx)=mpsc::sync_channel(8);let mut s=Studio::from_parts(tx,rx,std::env::temp_dir());
+        let(doc,id,camera)=animated_active_camera_safety_fixture();
+        s.session=Session::new(doc.clone()).unwrap();s.select_layer(&id);s.authoring.views.enabled=true;
+        let ctx=egui::Context::default();let before=s.session.snapshot();
+        let draw=|s:&mut Studio,events:Vec<egui::Event>|{let _=ctx.run_ui(egui::RawInput{screen_rect:Some(Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(900.,640.))),events,focused:true,..Default::default()},|ui|s.four_views(ui,&ctx,&doc));};
+        draw(&mut s,vec![]);
+        for view in 0..4{
+            s.authoring.views.navigation[view].zoom=0.15;s.authoring.views.navigation[view].pan=egui::vec2(53.,-28.);
+            let others=std::array::from_fn::<_,4,_>(|i|(s.authoring.views.navigation[i].zoom,s.authoring.views.navigation[i].pan));
+            let p=s.authoring.views.quadrants[view].unwrap().0.center();draw(&mut s,vec![egui::Event::PointerMoved(p)]);
+            let key=|pressed|egui::Event::Key{key:egui::Key::F,physical_key:None,pressed,repeat:false,modifiers:Default::default()};
+            draw(&mut s,vec![key(true)]);draw(&mut s,vec![key(false)]);
+            let after=std::array::from_fn::<_,4,_>(|i|(s.authoring.views.navigation[i].zoom,s.authoring.views.navigation[i].pan));
+            assert_ne!(others[view],after[view],"F did not frame viewport {view}");for i in 0..4{if i!=view{assert_eq!(after[i],others[i]);}}
+            assert_eq!(s.session.revision(),before.revision);assert_eq!(s.session.document(),&before.document);assert!(s.selected_ids().contains(&id));
+            assert_eq!(aetherflow_headless::scene_render_settings::active_camera(s.session.document(),s.time()).unwrap().id,camera);
+        }
+    }
+
     #[test]
     fn actual_four_view_area_light_move_and_extent() {
         use aetherflow_headless::scene_lights::{self,Kind};

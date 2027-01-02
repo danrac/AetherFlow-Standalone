@@ -55,6 +55,7 @@ pub(crate) fn enroll_transport(doc:&mut Document,s:&Surface){
     }
     if s.transmission_roughness!=0. {crate::editor::feature(doc,"rough-entry.v1");}
     if s.subsurface!=0. || !standard_radius(&s.scatter_radius){crate::editor::feature(doc,"subsurface.v1");}
+    if emission_mask(s){crate::editor::feature(doc,EMISSION_MASK_FEATURE);}
     if subsurface_image_maps(s){crate::editor::feature(doc,SUBSURFACE_IMAGE_MAPS_FEATURE);}
     if mapped_subsurface(s){crate::editor::feature(doc,MAPPED_SUBSURFACE_FEATURE);crate::editor::feature(doc,CLOSED_SUBSURFACE_FEATURE);}
     if let Some(field)=s.object_field {
@@ -68,6 +69,19 @@ pub(crate) fn enroll_transport(doc:&mut Document,s:&Surface){
     }
 }
 pub const SUBSURFACE_IMAGE_MAPS_FEATURE:&str="subsurface-image-maps.v1";
+/// Scalar independent emission multiplier; same authored UV/triplanar
+/// sampling as the other material maps, never changes base color/opacity.
+pub const EMISSION_MASK_ROLE:&str="Emission Mask";
+pub const EMISSION_MASK_FEATURE:&str="material-emission-mask.v1";
+pub(crate) fn emission_mask(s:&Surface)->bool{s.maps.workflow.contains_key(EMISSION_MASK_ROLE)}
+pub(crate) fn emission_mask_compatible(s:&Surface)->bool{
+    s.enabled&&s.model==Model::MetallicRoughness&&s.transmission==0.&&s.subsurface==0.
+        &&s.object_field.is_none()&&!s.mapping.has_transparent_border()&&s.filter.is_default()&&s.maps.bump.is_none()
+        &&!s.maps.has_height_source()&&s.maps.displacement==0.
+        &&s.maps.displacement_direction.is_default()&&s.maps.chip_cap_subdivisions.is_none()
+        &&!subsurface_image_maps(s)
+        &&(s.texture.is_some()||s.maps.workflow.contains_key("Image"))
+}
 pub const SSS_STRENGTH_ROLE:&str="Subsurface Strength";
 pub const SSS_TINT_ROLE:&str="Subsurface Tint";
 pub(crate) fn subsurface_image_maps(s:&Surface)->bool{s.maps.workflow.contains_key(SSS_STRENGTH_ROLE)||s.maps.workflow.contains_key(SSS_TINT_ROLE)}
@@ -385,10 +399,17 @@ fn read(doc: &Document) -> Result<State> {
             })
         })
 }
+/// Actual material lookup by stable layer ID. Validated document state is a
+/// JSON map; deserializing every other layer's surface on each draw made
+/// large ordinary-mesh scenes quadratic in material count.
+fn local_surface(doc:&Document,layer:&str)->Option<Surface>{
+    let row=doc.extensions.get(EXT)?.get("materials")?.get(layer)?;
+    serde_json::from_value(row.clone()).ok()
+}
 pub(crate) fn layout_surface(local:Option<&Surface>)->Surface{
     Surface{enabled:true,smooth:local.is_some_and(|s|s.smooth),
         imported_normals:local.is_some_and(|s|s.imported_normals),
-        model:Model::Conventional,color:[0.43;3],roughness:1.,specular:0.,..Default::default()}
+        model:Model::Conventional,color:[0.34;3],roughness:1.,specular:0.,..Default::default()}
 }
 pub fn surface(doc: &Document, layer: &str) -> Option<Surface> {
     // Bypass shared/workflow material resolution, texture/normal/height
@@ -396,7 +417,7 @@ pub fn surface(doc: &Document, layer: &str) -> Option<Surface> {
     // Source mesh and its UVs remain untouched; Layout shows base geometry.
     if crate::scene_render_settings::layout_active(doc)
         && doc.composition().layers.iter().find(|l|l.id==layer).is_some_and(|l|crate::scene_render_settings::layout_geometry(doc,l)){
-        let local=read(doc).ok().and_then(|mut state|state.materials.remove(layer));
+        let local=local_surface(doc,layer);
         return Some(layout_surface(local.as_ref()));
     }
     authored_surface(doc,layer)
@@ -410,14 +431,14 @@ pub(crate) fn authored_surface(doc:&Document,layer:&str)->Option<Surface>{
         let instance = doc.compositions.iter().flat_map(|c| &c.layers).find(|l| l.id == layer);
         if let Some(id) = instance.and_then(|l| l.material.as_ref()) {
             let mut shared = crate::text3d::materials::get(doc,id)?.resolved(doc).ok()?;
-            if let Some(local) = read(doc).ok()?.materials.remove(layer) {
+            if let Some(local) = local_surface(doc,layer) {
                 shared.smooth = local.smooth;
                 shared.imported_normals = local.imported_normals;
             }
             return crate::material_instance_variation::resolved_surface(doc,layer,id,shared);
         }
     }
-    read(doc).ok()?.materials.remove(layer).or_else(|| {
+    local_surface(doc,layer).or_else(|| {
         let source = doc
             .compositions
             .iter()
@@ -459,6 +480,25 @@ pub fn update_source_color(doc: &mut Document, source: &str, new: [f64; 3]) -> R
             .insert(EXT.into(), serde_json::to_value(state).unwrap());
     }
     Ok(())
+}
+/// Exact authored composition environment; no surface, camera, or layer ownership changes.
+pub fn environment_for(doc:&Document,composition:&str)->Result<Option<crate::environment::Environment>>{
+    if !doc.compositions.iter().any(|c|c.id==composition){return Err(error("MISSING_OBJECT","composition","Composition missing"));}
+    Ok(read(doc)?.lights.get(composition).and_then(|l|l.environment.clone()))
+}
+pub(crate) fn set_environment(doc:&mut Document,composition:&str,environment:Option<crate::environment::Environment>)->Result<()> {
+    if !doc.compositions.iter().any(|c|c.id==composition){return Err(error("MISSING_OBJECT","composition","Composition missing"));}
+    if environment.is_none()&&environment_for(doc,composition)?.is_none(){return Ok(());}
+    let mut next=doc.clone();let mut state=read(doc)?;
+    state.lights.entry(composition.into()).or_default().environment=environment.clone();
+    crate::editor::feature(&mut next,"surface-lighting.v1");
+    if let Some(e)=environment.as_ref(){
+        crate::editor::feature(&mut next,"environment-lighting.v1");
+        if e.reflections>0.{crate::editor::feature(&mut next,"environment-reflections.v1");}
+        crate::environment::validate(&next,e)?;
+    }
+    next.extensions.insert(EXT.into(),serde_json::to_value(state).map_err(|e|error("INVALID_VALUE",EXT,&e.to_string()))?);
+    next.validate()?;*doc=next;Ok(())
 }
 pub fn light(doc: &Document) -> Light {
     read(doc)
@@ -728,6 +768,9 @@ pub fn validate(doc: &Document) -> Result<()> {
                     return Err(error("UNSUPPORTED_DISPLACEMENT",id,"Object-field displacement requires an opaque unshared native cube/sphere/cylinder or certified static convex Bevel or Rounded Bevel Profile without modifiers; scene-pixel amount bounded by shortest radius or bevel width. Actual parent/pose checked during rendering"));
                 }
             }
+        }
+        if emission_mask(surface)&&(!emission_mask_compatible(surface)||!doc.required_features.iter().any(|f|f==EMISSION_MASK_FEATURE)){
+            return Err(error("UNSUPPORTED_MATERIAL",id,"Emission Mask requires opaque PBR mesh base, native UV/triplanar mapping, no Height/Bump/displacement, transmission, subsurface or object field"));
         }
         if !surface.maps.workflow.is_empty(){
             let book=crate::workflows::read_material_book(doc).map_err(|e|error("INVALID_REFERENCE",id,&e))?;
@@ -1034,8 +1077,18 @@ pub fn validate(doc: &Document) -> Result<()> {
             "Invalid fill light or missing fill-light.v1",
         ));
     }
+    // Each independently authored native geometry layer legitimately owns
+    // a scalar material record even when its texture resources are shared.
+    // Keep legacy non-mesh records bounded and use project/layer/payload
+    // limits plus real atlas working-set admission for native surfaces.
+    let native_ids:std::collections::BTreeSet<_>=doc.compositions.iter().flat_map(|c|&c.layers)
+        .filter(|l|crate::modifiers::native_mesh_row(doc,l)).map(|l|l.id.as_str()).collect();
+    let distinct_material_rows=state.materials.keys().chain(shared_materials.keys()
+        .filter(|id|!state.materials.contains_key(*id)));
+    let legacy_rows=distinct_material_rows.clone().filter(|id|!native_ids.contains(id.as_str())).count();
     if state.version != 1
-        || state.materials.len()+shared_materials.keys().filter(|id|!state.materials.contains_key(*id)).count() > 256
+        || distinct_material_rows.count() > crate::mograph3d::MAX_GROUP_INSTANCES
+        || legacy_rows > 256
         || state.lights.len() > 32
         || !doc
             .required_features
@@ -1218,7 +1271,7 @@ pub fn at_time(doc: &Document, time: crate::document::Time) -> Result<Light> {
             light.intensity = 0.;
             return Ok(light);
         }
-        let transform = crate::evaluate::object_transform(layer, time)?
+        let transform = crate::rigging::evaluated_transform(doc,layer,time)?
             .ok_or_else(|| error("INVALID_VALUE", id, "3D controller transform missing"))?;
         for (axis, (a, b)) in [(1, 2), (2, 0), (0, 1)].into_iter().enumerate() {
             let (sin, cos) = transform.rotation[axis].to_radians().sin_cos();
@@ -1301,6 +1354,9 @@ pub fn validate_model(doc: &Document, s: &Surface) -> Result<()> {
         !doc.required_features.iter().any(|f|f==CAVITY_FEATURE)){
         return Err(error("INVALID_MATERIAL","cavity","Local Cavity needs an opaque PBR surface, a single Occlusion-slot source, strength 0–1 and local-cavity-visibility.v1"));
     }
+    if emission_mask(s)&&(!emission_mask_compatible(s)||!doc.required_features.iter().any(|f|f==EMISSION_MASK_FEATURE)){
+        return Err(error("UNSUPPORTED_MATERIAL","emissionMask","Emission Mask requires opaque PBR base, bilinear UV/triplanar, no Height/Bump/displacement, transmission, SSS or object field"));
+    }
     if s.mapping.triplanar(){
         s.mapping.validate()?;
         let graph=doc.required_features.iter().any(|f|f=="triplanar-graph.v1");
@@ -1308,11 +1364,11 @@ pub fn validate_model(doc: &Document, s: &Surface) -> Result<()> {
             &&doc.required_features.iter().any(|f|f=="triplanar-height.v1");
         if !doc.required_features.iter().any(|f|f=="triplanar-material.v1")||!s.enabled
             ||s.model!=Model::MetallicRoughness||(s.texture.is_none()&&!s.maps.workflow.contains_key("Image")&&!(scalar_triplanar_height(s)&&doc.required_features.iter().any(|f|f==SCALAR_TRIPLANAR_HEIGHT_FEATURE)))||s.object_field.is_some()
-            ||(s.maps.cavity_strength.is_some()&&!doc.required_features.iter().any(|f|f==TRIPLANAR_CAVITY_FEATURE))||s.transmission!=0.||(s.subsurface!=0.&&!subsurface_maps_compatible(s))||s.emission!=0.
+            ||(s.maps.cavity_strength.is_some()&&!doc.required_features.iter().any(|f|f==TRIPLANAR_CAVITY_FEATURE))||s.transmission!=0.||(s.subsurface!=0.&&!subsurface_maps_compatible(s))||(s.emission!=0.&&!emission_mask(s))
             ||((s.maps.normal.is_some()||s.maps.workflow.contains_key("Normal"))&&!doc.required_features.iter().any(|f|f=="triplanar-normal.v1"))
             ||((s.maps.has_height_source()||s.maps.displacement!=0.||!s.maps.displacement_direction.is_default())&&!closed_height)
             ||(!s.maps.workflow.is_empty()||!s.maps.recipes.is_empty())&&!graph||!s.filter.is_default(){
-            return Err(error("UNSUPPORTED_MATERIAL","triplanar","Triplanar: verified opaque base and optional numeric graph/still maps, bilinear Clamp/Repeat; Height only certified closed outward-normal relief, oriented tangent normal; no alpha overlay, emission or transmission; SSS only on opaque nonmetal without active relief"));
+            return Err(error("UNSUPPORTED_MATERIAL","triplanar","Triplanar: verified opaque base and optional numeric graph/still maps, bilinear Clamp/Repeat; Height only certified closed outward-normal relief, oriented tangent normal; no alpha overlay, unmasked emission or transmission; SSS only on opaque nonmetal without active relief"));
         }
     }
     if let Some(field)=s.object_field {

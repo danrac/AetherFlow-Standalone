@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 
 pub const EXT: &str = "org.aetherflow.parenting-3d-translation";
 pub const FEATURE: &str = "scene-3d-affine-parenting.v1";
+pub const NULL_PARENTING_FEATURE:&str="scene-3d-null-parenting.v1";
 const LEGACY_FEATURE: &str = "scene-3d-translation-parenting.v1";
 pub type Matrix = [f64; 16];
 pub const IDENTITY: Matrix = [
@@ -34,10 +35,16 @@ pub struct Link {
 }
 
 pub fn eligible_child(layer: &Layer) -> bool {
-    layer.scene_3d && layer.camera.is_none() && layer.kind != "null" && layer.kind != "light"
+    layer.scene_3d && layer.camera.is_none() && layer.kind != "light" && (layer.kind!="null"||layer.modifiers.is_empty())
 }
 pub fn eligible_parent(layer: &Layer) -> bool {
-    layer.scene_3d && layer.camera.is_none() && layer.kind != "light"
+    (layer.scene_3d || (layer.kind=="null"&&layer.modifiers.is_empty())) && layer.camera.is_none() && layer.kind != "light"
+}
+/// Embed the actual 2D Null affine XY world transform; Z is untouched.
+fn planar_null_world(doc:&Document,parent:&Layer,time:Time)->Result<Matrix>{
+    if parent.scene_3d||parent.kind!="null"||!parent.modifiers.is_empty(){return Err(error("INVALID_REFERENCE",EXT,"Only a native 2D Null can parent a 3D layer"));}
+    let [a,b,c,d,x,y]=crate::parenting::world(doc,parent,time)?;
+    Ok([a,c,0.,x,b,d,0.,y,0.,0.,1.,0.,0.,0.,0.,1.])
 }
 pub fn multiply(a: Matrix, b: Matrix) -> Matrix {
     std::array::from_fn(|i| {
@@ -145,6 +152,7 @@ fn correction_inner(doc: &Document, layer: &Layer, time: Time, depth: usize) -> 
             "Parent chain exceeds 32 layers",
         ));
     }
+    if let Some(matrix)=crate::ik::correction(doc,layer,time)?{return Ok(matrix);}
     let Some(l) = link(doc, &layer.id) else {
         return Ok(IDENTITY);
     };
@@ -157,7 +165,8 @@ fn correction_inner(doc: &Document, layer: &Layer, time: Time, depth: usize) -> 
         .iter()
         .find(|p| p.id == parent_id)
         .ok_or_else(|| error("INVALID_REFERENCE", EXT, "Parent missing"))?;
-    let parent_local = evaluate::object_transform(parent, time)?
+    if !parent.scene_3d{return Ok(multiply(planar_null_world(doc,parent,time)?,l.offset));}
+    let parent_local = crate::rigging::evaluated_transform(doc,parent,time)?
         .ok_or_else(|| error("INVALID_REFERENCE", EXT, "3D parent transform missing"))?;
     let parent_correction = correction_inner(doc, parent, time, depth + 1)?;
     let parent_world = if doc.required_features.iter().any(|f| f == FEATURE) {
@@ -188,15 +197,11 @@ pub fn assign(
             .iter()
             .find(|l| l.id == id && eligible_parent(l))
             .ok_or_else(|| error("INVALID_REFERENCE", id, "3D parent missing"))?;
-        let parent_transform = evaluate::object_transform(parent, time)?
-            .ok_or_else(|| error("INVALID_REFERENCE", id, "3D transform missing"))?;
-        multiply(
-            inverse(multiply(
-                correction(doc, parent, time)?,
-                local(&parent_transform),
-            ))?,
-            previous,
-        )
+        let world=if parent.scene_3d{
+            let parent_transform=crate::rigging::evaluated_transform(doc,parent,time)?.ok_or_else(||error("INVALID_REFERENCE",id,"3D transform missing"))?;
+            multiply(correction(doc,parent,time)?,local(&parent_transform))
+        }else{planar_null_world(doc,parent,time)?};
+        multiply(inverse(world)?,previous)
     } else {
         previous
     };
@@ -210,6 +215,9 @@ pub fn assign(
     .unwrap();
     if !next.required_features.iter().any(|f| f == FEATURE) {
         next.required_features.push(FEATURE.into());
+    }
+    if child.kind=="null"||parent_id.is_some_and(|id|doc.composition().layers.iter().any(|l|l.id==id&&!l.scene_3d)){
+        crate::editor::feature(&mut next,NULL_PARENTING_FEATURE);
     }
     next.validate()?;
     Ok(next)
@@ -263,6 +271,7 @@ pub fn validate(doc: &Document) -> Result<()> {
                     "Child must be a same-composition 3D layer",
                 )
             })?;
+        if comp.layers.iter().any(|l|l.id==*id&&l.kind=="null")&&!doc.required_features.iter().any(|f|f==NULL_PARENTING_FEATURE){return Err(error("UNSUPPORTED_FEATURE",EXT,"3D Null child requires scene-3d-null-parenting.v1"));}
         let mut seen = std::collections::BTreeSet::from([id.clone()]);
         let mut parent = item.parent;
         while let Some(p) = parent {
@@ -279,6 +288,10 @@ pub fn validate(doc: &Document) -> Result<()> {
                     EXT,
                     "Parent must be a same-composition 3D layer",
                 ));
+            }
+            if comp.layers.iter().any(|l|l.id==p&&!l.scene_3d){
+                if !doc.required_features.iter().any(|f|f==NULL_PARENTING_FEATURE){return Err(error("UNSUPPORTED_FEATURE",EXT,"Planar Null parent requires scene-3d-null-parenting.v1"));}
+                break;
             }
             parent = links
                 .get(&p)

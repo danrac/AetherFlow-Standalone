@@ -38,6 +38,8 @@ pub struct GpuFrame {
     context: Arc<GpuContext>,
     texture: Arc<wgpu::Texture>,
     _logical_texture: Arc<LogicalTextureLease>,
+    // Optional retained-cache ownership moves with every consumer clone.
+    _retained_reservation: Option<Arc<gpu_context::TransientReservation>>,
     width: u32,
     height: u32,
     time: Time,
@@ -92,6 +94,7 @@ impl GpuFrame {
             context,
             texture,
             _logical_texture: logical_texture,
+            _retained_reservation: None,
             width,
             height,
             time,
@@ -109,6 +112,7 @@ impl GpuFrame {
             context: self.context.clone(),
             texture: self.texture.clone(),
             _logical_texture: self._logical_texture.clone(),
+            _retained_reservation: self._retained_reservation.clone(),
             width: self.width,
             height: self.height,
             time,
@@ -116,6 +120,10 @@ impl GpuFrame {
             depth: self.depth,
             hdr: self.hdr,
         })
+    }
+
+    pub(crate) fn with_retained_reservation(mut self,reservation:gpu_context::TransientReservation)->Self {
+        self._retained_reservation=Some(Arc::new(reservation));self
     }
 
     /// Upload an existing CPU frame into a shared RGBA32Float GPU texture.

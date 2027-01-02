@@ -1149,11 +1149,44 @@ pub(super) struct AdaptiveViewport {
     pub presented:bool,
     last_motion:Option<Instant>,
     presented_at:Option<Instant>,
+    direct_interactive:bool,
 }
 impl AdaptiveViewport {
+    /// A dock/viewport resize is a display conversion, not a new scene pose.
+    /// The caller excludes motion, Layout and Wireframe (which have genuine
+    /// raster-dependent render settings). Never adopt a different scene,
+    /// frame, camera, authored quality or zoom as the same demand.
+    pub(super) fn preserve_display_only_resize(&mut self, next: &AdaptiveDemand) {
+        if let Some(old) = self.demand.as_mut() {
+            if old.session==next.session && old.revision==next.revision && old.frame==next.frame
+                && old.view==next.view && old.zoom==next.zoom && old.cap==next.cap
+            {
+                old.viewport=next.viewport;
+            }
+        }
+    }
     pub(super) fn update(&mut self,demand:Option<AdaptiveDemand>,moving:bool,now:Instant) {
+        self.update_for_policy(demand,moving,now,false);
+    }
+    /// Fast Preview and Layout are deliberately cheaper render routes, not
+    /// partial Final render stages. A parked edit is submitted once at the
+    /// user's selected quality. Only real motion uses a low-cost coalesced
+    /// proxy; release immediately retires the proxy for the settled route,
+    /// even if that old proxy hasn't arrived yet.
+    pub(super) fn update_for_policy(&mut self,demand:Option<AdaptiveDemand>,moving:bool,now:Instant,direct_interactive:bool) {
         let Some(demand)=demand else{*self=Self::default();return;};
-        let changed=self.demand.as_ref()!=Some(&demand);
+        let policy_changed=self.direct_interactive!=direct_interactive;
+        self.direct_interactive=direct_interactive;
+        let changed=policy_changed||self.demand.as_ref()!=Some(&demand);
+        if direct_interactive{
+            let desired=if moving{AdaptiveStage::Proxy}else{AdaptiveStage::Authored};
+            if changed||self.stage!=desired{
+                self.stage=desired;self.presented=false;self.presented_at=None;
+            }
+            self.last_motion=moving.then_some(now);
+            self.demand=Some(demand);
+            return;
+        }
         if changed || moving {
             if changed || self.stage!=AdaptiveStage::Proxy {self.stage=AdaptiveStage::Proxy;self.presented=false;self.presented_at=None;}
             self.last_motion=Some(now);
@@ -1173,7 +1206,7 @@ impl AdaptiveViewport {
     }
     pub(super) fn enabled(&self)->bool {self.demand.is_some()}
     pub(super) fn needs_idle_tick(&self)->bool {
-        self.enabled() && self.presented && self.stage!=AdaptiveStage::Authored
+        self.enabled() && !self.direct_interactive && self.presented && self.stage!=AdaptiveStage::Authored
     }
 }
 

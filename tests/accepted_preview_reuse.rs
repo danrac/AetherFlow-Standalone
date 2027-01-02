@@ -13,7 +13,14 @@ fn accepted_native_frame_matches_commit_and_retires_on_revision_change(){
  let thread=std::thread::spawn(move||{
    let cancel=AtomicBool::new(false);let req=|cap:&str,args:serde_json::Value,p|Request::Invoke{invocation:Invocation{version:1,session_id:sid,expected_revision:rev,capability:cap.into(),arguments:args},preview:p};
    let prep=remote.execute(&req("creative.edit",json!({"compositionId":comp,"operation":{"kind":"workflowEdit","edit":{"workflowId":"native","createName":"Native cube","actions":[{"action":"addNode","nodeKind":"primitive_source","nodeId":"cube","position":[0,0]},{"action":"addNode","nodeKind":"geometry_output","nodeId":"out","position":[100,0]},{"action":"connect","fromNode":"cube","fromPort":"Geometry","toNode":"out","toInput":"Geometry"},{"action":"createOutput","nodeId":"out"}]}}}),None),&cancel).unwrap();let p=prep.value["previewId"].as_u64().unwrap();
-   let out=remote.execute(&Request::RenderArtifact{session:sid,revision:rev,preview:p,composition:comp.clone(),frame:0,divisor:1},&cancel).unwrap();let png=af::capabilities::preview_artifact::decode(out.value["artifact"].clone(),&cancel).unwrap();
+   let render=Request::RenderArtifact{session:sid,revision:rev,preview:p,composition:comp.clone(),frame:0,divisor:1};
+   let out=remote.execute(&render,&cancel).unwrap();let png=af::capabilities::preview_artifact::decode(out.value["artifact"].clone(),&cancel).unwrap();
+   assert_eq!(out.value["exactNativeFrameReused"],false);
+   let repeated=remote.execute(&render,&cancel).unwrap();
+   assert_eq!(repeated.value["exactNativeFrameReused"],true);
+   assert_eq!(repeated.value["renderWallMs"],0.0);
+   assert_eq!(af::capabilities::preview_artifact::decode(repeated.value["artifact"].clone(),&cancel).unwrap(),png);
+   eprintln!("exact repeated scratch: native {}ms, retrieval {}ms; actual GPU render skipped",out.value["renderWallMs"],repeated.value["exactRetrievalWallMs"]);
    remote.execute(&req("design.diagnostics",json!({"compositionId":comp,"frames":[0]}),Some(p)),&cancel).unwrap();remote.execute(&Request::Commit{session:sid,revision:rev,preview:p,label:"Accepted preview".into()},&cancel).unwrap();tx.send(png).unwrap();
  });
  let start=Instant::now();let png=loop{h.poll_mut(&mut s);match rx.try_recv(){Ok(p)=>break p,Err(std::sync::mpsc::TryRecvError::Empty)=>{assert!(start.elapsed()<Duration::from_secs(30));std::thread::sleep(Duration::from_millis(5));},Err(e)=>panic!("{e}")}};thread.join().unwrap();

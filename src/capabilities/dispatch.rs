@@ -22,7 +22,9 @@ mod creative_python;
 mod creative_scope;
 pub mod preservation;
 mod project_inspection;
+mod revision_delta;
 mod folder_organization;
+pub(crate) use folder_organization::prepare_auto as prepare_auto_project_folders;
 mod host_import;
 pub(super) mod generated_import;
 pub use generated_import::publish as publish_generated_image;
@@ -86,11 +88,17 @@ impl PreviewAllowance {
         Err(error("LIMIT_EXCEEDED","render",detail))
     }
 }
+/// Owner-side receipt for this exact newly imported managed project file.
+/// File identity includes native path, inode, size and modification/change time;
+/// hash the identity rather than reading large user media again on the UI thread.
+struct OwnerImportedAsset {path:String,kind:String,identity_sha256:String,revision:u64}
 pub struct Grant {
     id: u64,
     session: u64,
     compositions: BTreeSet<String>,
     asset_sources: BTreeSet<String>,
+    owner_import_project:Option<String>,
+    owner_imported_assets:BTreeMap<String,OwnerImportedAsset>,
     rename_layers: BTreeSet<(String, String)>,
     composition_edits: BTreeSet<String>,
     geometry: BTreeSet<(String, String)>,
@@ -111,9 +119,11 @@ pub struct Grant {
     text_attempts: AtomicUsize,
     revoked: Arc<AtomicBool>,
     construction_snapshot: std::sync::Mutex<Option<construction_snapshot::Captured>>,
+    revision_baseline: std::sync::Mutex<Option<revision_delta::Baseline>>,
     project_folder_organization: bool,
     host_image_import: Option<host_import::Enrollment>,
     generated_image_import: Option<generated_import::Scope>,
+    hdri_generation:bool,
 }
 impl Drop for Grant {
     fn drop(&mut self) {
@@ -130,6 +140,8 @@ impl Grant {
             session: session.session_id(),
             compositions: compositions.iter().cloned().collect(),
             asset_sources: BTreeSet::new(),
+            owner_import_project:None,
+            owner_imported_assets:BTreeMap::new(),
             rename_layers: BTreeSet::new(),
             composition_edits: BTreeSet::new(),
             geometry: BTreeSet::new(),
@@ -150,9 +162,11 @@ impl Grant {
             text_attempts: AtomicUsize::new(8),
             revoked: Arc::new(AtomicBool::new(false)),
             construction_snapshot: std::sync::Mutex::new(None),
+            revision_baseline: std::sync::Mutex::new(None),
             project_folder_organization: false,
             host_image_import: None,
             generated_image_import: None,
+            hdri_generation:false,
         })
     }
     /// Owner-authorized persistent desktop MCP connection only. Does not
@@ -263,6 +277,18 @@ impl Grant {
         self.generated_image_import=Some(generated_import::Scope::new(root,destination)?);
         Ok(())
     }
+    /// Host-only inclusion in explicit whole-project authoring consent, with
+    /// private generated-media inbox already authorized. Never remote-enrolled.
+    pub fn allow_hdri_generation(&mut self,session:&Session)->Result<()> {
+        self.require_project_read(session)?;
+        if self.owner_import_project.as_deref()!=Some(session.document().document_id.as_str())||!self.task_commit||self.generated_image_import.is_none()||self.project_folder_organization||!session.document().compositions.iter().all(|c|self.authoring.contains_key(&c.id))||!self.tool_allowed("aetherflow.generateHdri")||!self.tool_allowed("aetherflow.hdriJob"){return Err(denied("HDRI generation requires authorized project authoring and a private generated-image inbox"));}
+        self.hdri_generation=true;Ok(())
+    }
+    pub(super) fn hdri_publisher(&self,session:&Session,composition:&str)->Result<generated_import::HdriPublisher>{
+        self.check(session)?;self.inspect(composition)?;
+        if !self.hdri_generation||!self.tool_allowed("aetherflow.generateHdri")||!self.tool_allowed("aetherflow.hdriJob")||!self.authoring.contains_key(composition)||session.document().composition().id!=composition{return Err(denied("HDRI generation is not authorized for this active project composition"));}
+        self.generated_image_import.as_ref().ok_or_else(||denied("Generated-image inbox revoked"))?.hdri_publisher()
+    }
     pub(super) fn register_generated_publication(&mut self,session:&Session,id:&str,sha256:&str)->Result<Value>{
         self.check(session)?;
         if !self.tool_allowed("aetherflow.importGeneratedImages"){return Err(denied("Generated image imports excluded by scoped tool policy"));}
@@ -287,20 +313,60 @@ impl Grant {
     /// Host-selected project assets that may be instanced but never overwritten.
     pub fn allow_asset_sources(&mut self, session: &Session, ids: &[String]) -> Result<()> {
         self.check(session)?;
-        if ids.len() > 256 {
+        if ids.len() > crate::document::MAX_PROJECT_ITEMS {
             return Err(error(
                 "LIMIT_EXCEEDED",
                 "assets",
-                "At most 256 explicit sources",
+                "Explicit host-selected sources exceed the authored project item budget",
             ));
         }
-        for id in ids {
-            if !session.document().assets.iter().any(|a| a.id == *id) {
-                return Err(error("MISSING_OBJECT", "assetId", "Host asset missing"));
-            }
-            self.asset_sources.insert(id.clone());
+        // Every ID still must be an actual existing project asset under the
+        // host's authority. Large mesh projects need an ordinary whole-project
+        // Connect/Save route; do not broaden the asset set from a client.
+        let actual:BTreeSet<_>=session.document().assets.iter().map(|a|a.id.as_str()).collect();
+        if ids.iter().any(|id|!actual.contains(id.as_str())){
+            return Err(error("MISSING_OBJECT","assetId","Host asset missing"));
         }
+        self.asset_sources.extend(ids.iter().cloned());
         Ok(())
+    }
+    /// Host-only opt-in for same-project managed imports under whole-project consent.
+    /// A partial/scoped grant may not widen itself. Never called by Request.
+    pub fn allow_owner_project_imports(&mut self,session:&Session)->Result<()> {
+        self.require_project_read(session)?;
+        if self.owner_import_project.is_some() || self.project_folder_organization || self.tools.is_some(){return Err(denied("Owner import continuation requires an ordinary whole-project connection"));}
+        self.owner_import_project=Some(session.document().document_id.clone());Ok(())
+    }
+    /// Only exact fresh IDs from a completed trusted UI import transaction.
+    pub(super) fn admit_owner_project_imports(&mut self,session:&Session,before:&Document,revision_before:u64,ids:&[String],directory:&Path)->Result<()> {
+        if self.owner_import_project.is_none(){return Ok(());}
+        self.check(session)?;let doc=session.document();
+        if self.owner_import_project.as_deref()!=Some(doc.document_id.as_str())||before.document_id!=doc.document_id||revision_before.checked_add(1)!=Some(session.revision()){
+            return Err(denied("Owner import is not the same project and next native revision"));
+        }
+        if ids.is_empty()||ids.len()>4096||directory.canonicalize().ok().as_deref()!=Some(directory)||!directory.is_dir(){return Err(denied("Managed owner import receipt is not a bounded canonical batch"));}
+        let mut receipts=BTreeMap::new();
+        for id in ids{
+            if before.assets.iter().any(|a|a.id==*id)||self.asset_sources.contains(id)||receipts.contains_key(id){return Err(denied("Owner import receipt must introduce fresh project assets"));}
+            let a=doc.assets.iter().find(|a|a.id==*id).ok_or_else(||denied("Owner import asset missing from committed project"))?;
+            let path=a.path.as_ref().ok_or_else(||denied("Managed owner import source missing"))?;let p=Path::new(path);
+            // Managed imports may have child assets (GLB textures). Canonical path
+            // must remain inside the owner-selected Media directory, never escape a link.
+            if !p.starts_with(directory)||p.canonicalize().ok().as_deref()!=Some(p)||!p.is_file(){return Err(denied("Owner import must be a regular managed project file"));}
+            let key=crate::media::gpu_source_cache_key(p)?;
+            receipts.insert(id.clone(),OwnerImportedAsset{path:path.clone(),kind:a.kind.clone(),identity_sha256:crate::creative_knowledge::content_sha256(key.as_bytes()),revision:session.revision()});
+        }
+        if self.owner_imported_assets.len().saturating_add(receipts.len())>8192{return Err(denied("Owner import receipt capacity exceeded"));}
+        self.owner_imported_assets.extend(receipts);Ok(())
+    }
+    fn asset_source_allowed(&self,doc:&Document,id:&str)->bool{
+        if self.asset_sources.contains(id){return true;}
+        if self.owner_import_project.as_deref()!=Some(doc.document_id.as_str()){return false;}
+        let Some(w)=self.owner_imported_assets.get(id)else{return false;};
+        let Some(item)=doc.assets.iter().find(|a|a.id==id)else{return false;};
+        if item.kind!=w.kind||item.path.as_deref()!=Some(w.path.as_str())||w.revision==0{return false;}
+        let p=Path::new(&w.path);
+        p.is_file()&&p.canonicalize().ok().as_deref()==Some(p)&&crate::media::gpu_source_cache_key(p).is_ok_and(|k|crate::creative_knowledge::content_sha256(k.as_bytes())==w.identity_sha256)
     }
     pub fn protect(&mut self, session: &Session, target: preservation::Target) -> Result<()> {
         self.check(session)?;
@@ -386,7 +452,7 @@ impl Grant {
             .collect();
         doc.compositions.iter().all(|c| readable(&c.id))
             && doc.assets.iter().all(|a| {
-                self.asset_sources.contains(&a.id)
+                self.asset_source_allowed(doc,&a.id)
                     || sources.contains(a.id.as_str())
                     || extra_assets.contains(&a.id)
             })
@@ -434,7 +500,7 @@ impl Grant {
             .flat_map(|c| c.layers.iter().filter_map(|layer| layer.source.as_deref()))
             .collect();
         doc.assets.iter().filter(move |asset| {
-            sources.contains(asset.id.as_str()) || self.asset_sources.contains(&asset.id)
+            sources.contains(asset.id.as_str()) || self.asset_source_allowed(doc,&asset.id)
         })
     }
     fn context_header(
@@ -452,6 +518,7 @@ impl Grant {
             .collect::<Vec<_>>();
         let mut header=json!({"sessionId":session.session_id(),"revision":session.revision(),"dirty":session.dirty(),"documentId":doc.document_id,"activeCompositionId":doc.composition().id,"compositionIds":ids,"protectedProperties":self.preservation.iter().map(|p|p.target()).collect::<Vec<_>>(),"renderRequestsRemaining":self.preview_budget.remaining(),"sequenceFramesRemaining":self.export_budget.load(Ordering::Acquire),"boundedCommitAuthorized":self.task_commit,"saveAuthorized":self.save_path.is_some()&&self.project_readable(doc,&ids,extra_assets)});
         header["quickCommitAuthorized"]=json!(self.task_commit&&!self.require_vision);
+        header["scopedCommitAuthorized"]=json!(self.task_commit&&!self.require_vision);
         if self.preview_budget.is_persistent(){header["renderRequestsRefillSeconds"]=json!(PREVIEW_REFILL_SECONDS);header["renderRequestsBurstLimit"]=json!(PREVIEW_BURST);}
         Ok(header)
     }
@@ -460,6 +527,10 @@ impl Grant {
             self.context_header(session, session.document(), &self.compositions, &[])?;
         if self.tool_allowed("aetherflow.importAuthorizedImages"){if let Some(enrollment)=&self.host_image_import{context["authorizedImports"]=enrollment.descriptors();}}
         if self.tool_allowed("aetherflow.importGeneratedImages"){if let Some(scope)=&self.generated_image_import{context["generatedAssetInbox"]=scope.descriptor();}}
+        if self.hdri_generation&&self.tool_allowed("aetherflow.generateHdri")&&self.tool_allowed("aetherflow.hdriJob")&&self.generated_image_import.is_some(){
+            let state=crate::generation::hdri_runtime::status();
+            context["hdriGeneration"]=json!({"authorized":true,"installed":state.installed,"ready":state.ready,"message":state.message,"width":256,"height":128,"quality":"research"});
+        }
         context["assets"] = json!(self
             .readable_assets(session.document(), &self.compositions)
             .collect::<Vec<_>>());
@@ -595,6 +666,7 @@ impl Grant {
     pub fn revoke(&mut self) {
         self.revoked.store(true, Ordering::Release);
         if let Ok(mut snapshot)=self.construction_snapshot.lock() {*snapshot=None;}
+        if let Ok(mut baseline)=self.revision_baseline.lock(){*baseline=None;}
     }
     pub(super) fn check(&self, session: &Session) -> Result<()> {
         if self.revoked.load(Ordering::Acquire) {
@@ -612,7 +684,7 @@ impl Grant {
         layer(session.document(), comp, id)?;
         Ok(())
     }
-    fn inspect(&self, id: &str) -> Result<()> {
+    pub(super) fn inspect(&self, id: &str) -> Result<()> {
         if !self.compositions.contains(id) {
             return Err(denied("Composition is outside the granted scope"));
         }
@@ -686,6 +758,8 @@ struct InspectCompositionInput {
     composition_id: String,
     #[serde(default)]
     vision_candidates: Option<VisionCandidatesInput>,
+    #[serde(default)]
+    spatial_blueprint: Option<crate::capabilities::spatial_blueprint::Input>,
     #[serde(default)]
     include_layer_context: bool,
     #[serde(default)]
@@ -876,6 +950,17 @@ impl AcceptedPreview{
         });
     }
 }
+/// The server, not the client, creates this receipt only after a successful
+/// actual native Full-authored ROI render and PNG encoding. It is attached to
+/// the immutable proposal, never a reusable global or ordinary render flag.
+#[derive(Clone,Debug,serde::Serialize)]
+#[serde(rename_all="camelCase")]
+pub(crate) struct ScopedEvidence {
+    pub id:String, pub session_id:u64, pub revision:u64, pub preview_id:u64,
+    pub composition_id:String, pub frame:i64, pub region:[u32;4],
+    pub mode:&'static str, pub divisor:u32, pub quality:&'static str,
+}
+type ScopedEvidenceStore=Arc<std::sync::Mutex<Vec<ScopedEvidence>>>;
 pub struct PreparedInvocation {
     delivered:Arc<std::sync::Mutex<Option<AcceptedPreview>>>,
     id: u64,
@@ -892,6 +977,8 @@ pub struct PreparedInvocation {
     reviewed_once: bool,
     rendered: Arc<AtomicUsize>,
     diagnosed: Arc<AtomicBool>,
+    scoped_evidence: ScopedEvidenceStore,
+    scoped_diagnostics: std::sync::Mutex<BTreeSet<(String,i64)>>,
 }
 /// Created/changed identities are measured from the immediately preceding
 /// native document, never inferred from names or a truncated inventory.
@@ -904,17 +991,23 @@ fn operation_identity_delta(before:&Document,after:&Document,target:&str)->Value
     for c in &after.compositions{
         let prior=before.compositions.iter().find(|p|p.id==c.id);
         if c.id!=target&&prior.is_some(){continue;}
+        // R91 permits 4096 authored layers. Index stable IDs once instead
+        // of scanning all authored rows again for every stacking-order entry.
+        // Keep the exact prior result order, identity fields, and limits.
+        let after_by_id:BTreeMap<_,_>=c.layers.iter().map(|l|(l.id.as_str(),l)).collect();
+        let prior_by_id:BTreeMap<_,_>=prior.into_iter().flat_map(|p|p.layers.iter()).map(|l|(l.id.as_str(),l)).collect();
         for id in &c.layer_order{
-            let Some(l)=c.layers.iter().find(|l|&l.id==id)else{continue;};
-            match prior.and_then(|p|p.layers.iter().find(|a|a.id==l.id)){
+            let Some(l)=after_by_id.get(id.as_str()).copied()else{continue;};
+            match prior_by_id.get(l.id.as_str()).copied(){
                 None=>created.push(describe(c,l)),
                 Some(old) if old!=l=>changed.push(describe(c,l)),
                 _=>{}
             }
         }
-        if let Some(prior)=prior{for l in &prior.layers{if !c.layers.iter().any(|a|a.id==l.id){removed.push(describe(prior,l));}}}
+        if let Some(prior)=prior{for l in &prior.layers{if !after_by_id.contains_key(l.id.as_str()){removed.push(describe(prior,l));}}}
     }
-    let asset_ids=after.assets.iter().filter(|a|!before.assets.iter().any(|p|p.id==a.id)).map(|a|a.id.as_str()).collect::<Vec<_>>();
+    let before_assets:BTreeSet<_>=before.assets.iter().map(|a|a.id.as_str()).collect();
+    let asset_ids=after.assets.iter().filter(|a|!before_assets.contains(a.id.as_str())).map(|a|a.id.as_str()).collect::<Vec<_>>();
     // Up to one composition's complete native layer cap per identity category;
     // explicit counts distinguish any omitted multi-composition result.
     json!({"createdLayers":created.iter().take(256).collect::<Vec<_>>(),"createdLayerCount":created.len(),"changedLayers":changed.iter().take(256).collect::<Vec<_>>(),"changedLayerCount":changed.len(),"removedLayers":removed.iter().take(256).collect::<Vec<_>>(),"removedLayerCount":removed.len(),"createdAssetIds":asset_ids.iter().take(256).collect::<Vec<_>>(),"createdAssetCount":asset_ids.len()})
@@ -1156,9 +1249,103 @@ impl PreparedInvocation {
     /// An explicit quick commit is a structural edit certificate, not a visual
     /// review. Only current native existing-layer commands, never model labels,
     /// qualify. All commands in an extended/atomic journal must be eligible.
+    fn routine_3d_eligible(&self,session:&Session,grant:&Grant,allow_new_light:bool)->bool{
+        if !grant.task_commit||grant.require_vision||self.vision_required||self.script_used||!self.is_current(session)
+            ||self.edit().commands.is_empty()||self.edit().commands.len()>16{return false}
+        if !self.edit().commands.iter().any(|c|matches!(c,Command::CreativeSurfaceSettings{..})||matches!(c,Command::InComposition{command,..} if matches!(command.as_ref(),Command::Transform3d{..}|Command::AddSceneLight{..}))){return false}
+        let before=session.document();let comp=before.composition();let cid=&comp.id;
+        let after=self.edit().scratch_document();
+        let Some(next)=after.compositions.iter().find(|c|&c.id==cid)else{return false};
+        if !self.permissions.iter().all(|p|matches!(p,Permission::Author(id) if id==cid))
+            ||before.assets!=after.assets||before.compositions.len()!=after.compositions.len()
+            ||before.compositions.iter().zip(&after.compositions).any(|(a,b)|a.id!=b.id||(a.id!=*cid&&a!=b)){return false}
+        let created=next.layers.iter().filter(|l|!comp.layers.iter().any(|old|old.id==l.id)).collect::<Vec<_>>();
+        let new=match created.as_slice(){[]=>None,[l] if allow_new_light&&l.light.as_ref().is_some_and(|v|v.kind==crate::scene_lights::Kind::Point)=>Some(l.id.as_str()),_=>return false};
+        if comp.layers.iter().any(|l|!next.layers.iter().any(|v|v.id==l.id))
+            ||next.layer_order.iter().filter(|id|new!=Some(id.as_str())).ne(comp.layer_order.iter()){return false}
+        let find=|id:&str|comp.layers.iter().find(|l|l.id==id);
+        let static_3d=|id:&str|find(id).is_some_and(|l|l.scene_3d&&l.object_transform.is_some()&&l.camera.is_none()
+            &&l.tracks.is_empty()&&l.animation_nodes.is_empty()&&l.expressions.is_empty()&&l.modifiers.is_empty()
+            &&(l.light.is_some()||l.source.as_ref().is_some_and(|id|before.assets.iter().any(|a|a.id==*id&&a.kind=="mesh"))));
+        let mut added=0usize;let mut poses=BTreeSet::new();let mut lights=BTreeSet::new();let mut surfaces=BTreeSet::new();
+        for command in &self.edit().commands{
+            match command{
+                Command::InComposition{composition,command} if composition==cid=>match command.as_ref(){
+                    Command::Transform3d{layer,..} if static_3d(layer)||(new==Some(layer.as_str())&&added==1)=>{poses.insert(layer.as_str());},
+                    Command::AddSceneLight{kind:crate::scene_lights::Kind::Point} if new.is_some()&&added==0=>{added+=1;},
+                    Command::LightSettings{layer,value}=>{
+                        let mut expected=if new==Some(layer.as_str())&&added==1{
+                            crate::scene_lights::Source{kind:crate::scene_lights::Kind::Point,..Default::default()}
+                        }else{let Some(old)=find(layer).and_then(|l|l.light.as_ref())else{return false};old.clone()};
+                        expected.intensity=value.intensity;expected.color=value.color;expected.distance=value.distance;
+                        if new==Some(layer.as_str()){expected.shadows=value.shadows;}
+                        if &expected!=value{return false}lights.insert(layer.as_str());
+                    },
+                    _=>return false,
+                },
+                Command::CreativeSurfaceSettings{composition,layer,settings} if composition==cid&&static_3d(layer)=>{
+                    if crate::creative::scene_controls::direct_mesh_surface(before,cid,layer).is_err(){return false}
+                    // Native scalar/color changes only. Never maps, displacement,
+                    // topology, source identity, shared shader or optics flags.
+                    let Ok(fields)=serde_json::to_value(settings)else{return false};
+                    if !fields.as_object().is_some_and(|m|!m.is_empty()&&m.keys().all(|k|matches!(k.as_str(),"color"|"roughness"|"metallic"|"specular"|"emission"|"emissionColor"))){return false}
+                    surfaces.insert(layer.as_str());
+                },
+                _=>return false,
+            }
+        }
+        if added!=usize::from(new.is_some()){return false}
+        // Demonstrate actual preservation in addition to command typing.
+        // Only the known pose fields, native light source fields, and direct
+        // surface records may differ; normalize those before comparing.
+        let mut normalized=after.clone();
+        let c=normalized.compositions.iter_mut().find(|c|&c.id==cid).unwrap();
+        if let Some(id)=new{c.layers.retain(|l|l.id!=id);c.layer_order.retain(|l|l!=id);}
+        for l in &mut c.layers{
+            let Some(old)=find(&l.id)else{return false};
+            if poses.contains(l.id.as_str()){
+                let (Some(now),Some(prior))=(l.object_transform.as_mut(),old.object_transform.as_ref())else{return false};
+                now.position=prior.position;now.rotation=prior.rotation;now.scale=prior.scale;
+            }
+            if lights.contains(l.id.as_str()){l.light=old.light.clone();}
+        }
+        if !surfaces.is_empty(){
+            let ext=crate::lighting::EXT;
+            let default_state=||json!({"version":1,"materials":{},"lights":{}});
+            let mut actual=normalized.extensions.get(ext).cloned().unwrap_or_else(default_state);
+            let prior=before.extensions.get(ext).cloned().unwrap_or_else(default_state);
+            let Some(records)=actual["materials"].as_object_mut()else{return false};
+            for id in surfaces{
+                if let Some(old)=prior["materials"].get(id){records.insert(id.into(),old.clone());}else{records.remove(id);}
+            }
+            if actual!=prior{return false}
+            if let Some(old)=before.extensions.get(ext){normalized.extensions.insert(ext.into(),old.clone());}else{normalized.extensions.remove(ext);}
+        }
+        if before.required_features.iter().any(|f|!after.required_features.contains(f)){return false}
+        normalized.required_features=before.required_features.clone();
+        &normalized==before
+    }
+    pub(crate) fn scoped_commit_eligible(&self,session:&Session,grant:&Grant)->bool{
+        self.scoped_eligible_after_quick(session,grant,self.quick_commit_eligible(session,grant))
+    }
+    pub(super) fn scoped_eligible_after_quick(&self,session:&Session,grant:&Grant,quick:bool)->bool{
+        quick||self.routine_3d_eligible(session,grant,true)
+    }
+    pub(crate) fn check_scoped_approval(&self,session:&Session,grant:&Grant,id:&str,cancel:&AtomicBool)->Result<ScopedEvidence>{
+        self.check(session,grant,cancel)?;
+        if !self.scoped_commit_eligible(session,grant){return Err(error("SCOPED_COMMIT_UNAVAILABLE","preview","This journal needs ordinary exact visual validation"))}
+        let evidence=self.scoped_evidence.lock().ok().and_then(|v|v.iter().find(|e|e.id==id).cloned()).ok_or_else(||error("SCOPED_EVIDENCE_REQUIRED","preview","Render an actual Full native region on this exact pending draft and select its scoped evidence ID"))?;
+        if evidence.session_id!=session.session_id()||evidence.revision!=session.revision()||evidence.preview_id!=self.id
+            ||evidence.composition_id!=session.document().composition().id
+            ||!self.scoped_diagnostics.lock().is_ok_and(|v|v.contains(&(evidence.composition_id.clone(),evidence.frame))){
+            return Err(error("SCOPED_EVIDENCE_REQUIRED","preview","Run native diagnostics for the same exact composition and sampled frame"));
+        }
+        Ok(evidence)
+    }
     pub(crate) fn quick_commit_eligible(&self,session:&Session,grant:&Grant)->bool{
         if !grant.task_commit||grant.require_vision||self.vision_required||self.script_used||!self.is_current(session)
             ||self.edit().commands.is_empty()||self.edit().commands.len()>16{return false}
+        if self.routine_3d_eligible(session,grant,false){return true}
         let doc=session.document();let comp=doc.composition();let cid=&comp.id;
         if !self.permissions.iter().all(|p|matches!(p,Permission::Author(id) if id==cid)){return false}
         if self.edit().commands.iter().any(|c|matches!(c,Command::InComposition{command,..} if matches!(command.as_ref(),Command::AddSceneLight{..}))){
@@ -1200,7 +1387,7 @@ impl PreparedInvocation {
     }
     pub(crate) fn check_quick_approval(&self,session:&Session,grant:&Grant,cancel:&AtomicBool)->Result<()> {
         self.check(session,grant,cancel)?;
-        if !self.quick_commit_eligible(session,grant){return Err(error("QUICK_COMMIT_UNAVAILABLE","preview","This journal needs ordinary exact visual validation; quick commit supports only existing simple 2D values, light color/intensity/falloff, one new simple point light, or native text baseline edits"))}
+        if !self.quick_commit_eligible(session,grant){return Err(error("QUICK_COMMIT_UNAVAILABLE","preview","This journal needs ordinary exact visual validation; quick commit supports only existing simple 2D values, light color/intensity/falloff, one new simple point light, native text baseline edits, or static native 3D pose/direct scalar material edits"))}
         Ok(())
     }
     pub(crate) fn check_visual_approval(&self, grant: &Grant) -> Result<()> {
@@ -1379,6 +1566,7 @@ impl PreparedInvocation {
             frame,
             divisor,
             rendered: self.rendered.clone(),
+            scoped_evidence: Some(self.scoped_evidence.clone()),
             alive: self.alive.clone(),
             revoked: grant.revoked.clone(),
             export_policy: grant.preview_policy(grant.project_readable(
@@ -1408,6 +1596,7 @@ pub struct PreviewRequest {
     export_policy: Option<(PathBuf, Arc<AtomicUsize>)>,
     rendered: Arc<AtomicUsize>,
     sample_budget: Arc<PreviewAllowance>,
+    scoped_evidence: Option<ScopedEvidenceStore>,
 }
 /// Content-free stage for the experimental reduced scratch review.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
@@ -1484,6 +1673,36 @@ impl PreviewRequest {
         if self.preview_id==0||self.document.composition().id!=self.composition_id
             ||!policy.matches(self.session_id,self.base_revision,&self.composition_id,self.frame,self.divisor){return None;}
         super::accepted_preview_witness::Demand::authored_viewer(self.session_id,self.base_revision,&self.document,self.frame,self.divisor)
+    }
+    /// Retrieval of a previously delivered exact owner scratch frame.
+    /// It is never a new visual-evidence event: the same immutable pending
+    /// transaction already had a successful actual native render, before
+    /// the first delivery. Recheck the complete certified dependencies now.
+    /// This permits e.g. inline PNG followed by artifact retrieval without
+    /// submitting a duplicate scene raster. Inspection/interactive/JPEG
+    /// never call this route, nor can mismatched divisor/frame/route borrow it.
+    pub(super) fn reuse_exact_delivery(&self,viewer_authored:bool,cancel:&AtomicBool)
+        ->Option<(super::accepted_preview_witness::Witness,crate::gpu_frame::GpuFrame,&'static str)>{
+        if self.is_cancelled(cancel)||self.rendered.load(Ordering::Acquire)==0{return None;}
+        let demand=self.requested_viewer_demand()?;
+        use super::accepted_preview_witness::Route;
+        if !viewer_authored&&demand.route!=Route::OrdinaryAuthored{return None;}
+        let slot=self.delivered.as_ref()?;
+        let (witness,gpu,delivered)={
+            let guard=slot.lock().ok()?;
+            let p=guard.as_ref()?;
+            if p.expired()||p.witness.demand!=demand{return None;}
+            (p.witness.clone(),p.gpu.clone(),p.delivered)
+        };
+        if !witness.still_current(&demand,&self.document,true,&||self.is_cancelled(cancel))
+            ||!gpu.context().logical_texture_usage().is_ok_and(|u|u.current_bytes<=256*1024*1024){return None;}
+        // Don't revive a replaced/expired packet while bounded files are
+        // being hashed. Revocation and proposal cancellation remain live.
+        let guard=slot.lock().ok()?;
+        let p=guard.as_ref()?;
+        if p.expired()||p.delivered!=delivered||!Arc::ptr_eq(&p.gpu,&gpu)||self.is_cancelled(cancel){return None;}
+        let route=match demand.route{Route::OrdinaryAuthored=>"ordinary-authored",Route::NativeProjected=>"auto-authored-native",Route::AutoCompatibilityOrdinary=>"auto-authored-ordinary-fallback"};
+        Some((witness,gpu.as_ref().clone(),route))
     }
     pub(super) fn begin_exact_delivery(&self,viewer_authored:bool,cancel:&AtomicBool)->Option<super::accepted_preview_witness::Witness>{
         if self.delivered.is_none()||self.is_cancelled(cancel){return None;}
@@ -1893,13 +2112,44 @@ impl PreviewRequest {
     }
     /// Explicit assistant inspection never advances scratch rendered/diagnosed
     /// counters or captures an owner frame. Authored data remains immutable.
-    pub(crate) fn render_inspection(&self,spec:&super::control::InspectionSpec,cancel:&AtomicBool)->Result<crate::gpu_frame::GpuFrame>{
+    pub(crate) fn inspection_source_extent(&self)->[u32;2]{
+        self.document.compositions.iter().find(|c|c.id==self.composition_id).map_or([0,0],|c|[c.width,c.height])
+    }
+    pub(crate) fn render_inspection(&self,spec:&super::control::InspectionSpec,cancel:&AtomicBool)->Result<(crate::gpu_frame::GpuFrame,Option<crate::render::FastReviewRasterWork>)>{
         let cancelled=||self.is_cancelled(cancel);if cancelled(){return Err(error("CANCELLED","inspection","Inspection cancelled or invalidated"));}
         let mut doc=self.document.as_ref().clone();doc.active_composition=Some(self.composition_id.clone());
         let region=inspection_projection(&mut doc,spec,self.divisor)?;
         let time=crate::evaluate::frame_time(doc.composition(),self.frame)?;
-        let frame=if let Some(region)=region{crate::render::at_time_gpu_preview_region_cancelable(&doc,time,region,&cancelled)?}else{crate::render::at_time_gpu_preview_cancelable(&doc,time,self.divisor,&cancelled)?};
-        if cancelled(){return Err(error("CANCELLED","inspection","Inspection cancelled or invalidated"));}Ok(frame)
+        let result=crate::native_render_admission::with_assistant_preview(&doc,||if crate::scene_render_settings::hardware_requested(&doc).is_some(){
+            crate::render::at_time_gpu_hardware_preview_cancelable(&doc,time,self.divisor,&cancelled).map(|(frame,work)|(frame,Some(work)))
+        }else if crate::scene_render_settings::layout_requested(&doc)&&self.divisor>1{
+            crate::render::at_time_gpu_fast_review_cancelable(&doc,time,self.divisor,&cancelled).map(|(frame,work)|(frame,Some(work)))
+        }else if let Some(region)=region{crate::render::at_time_gpu_preview_region_cancelable(&doc,time,region,&cancelled).map(|frame|(frame,None))}
+        else{crate::render::at_time_gpu_preview_cancelable(&doc,time,self.divisor,&cancelled).map(|frame|(frame,None))})?;
+        if cancelled(){return Err(error("CANCELLED","inspection","Inspection cancelled or invalidated"));}Ok(result)
+    }
+    /// Explicit non-evidence review route. Use actual reduced ordered
+    /// native scene groups where supported; output records fallback work.
+    pub(crate) fn render_fast_review(&self,cancel:&AtomicBool)->Result<(crate::gpu_frame::GpuFrame,crate::render::FastReviewRasterWork)> {
+        let cancelled=||self.is_cancelled(cancel);
+        if cancelled(){return Err(error("CANCELLED","fastReview","Review invalidated"));}
+        let mut doc=self.document.as_ref().clone();doc.active_composition=Some(self.composition_id.clone());
+        let spec=super::control::InspectionSpec{mode:super::control::InspectionMode::Full,layer_ids:vec![],region:None};
+        inspection_projection(&mut doc,&spec,self.divisor)?;
+        let time=crate::evaluate::frame_time(doc.composition(),self.frame)?;
+        let result=crate::native_render_admission::with_assistant_preview(&doc,||if self.divisor==1 {
+            crate::render::at_time_gpu_preview_cancelable(&doc,time,1,&cancelled).map(|frame|(frame,Default::default()))
+        }else{crate::render::at_time_gpu_fast_review_cancelable(&doc,time,self.divisor,&cancelled)})?;
+        if cancelled(){return Err(error("CANCELLED","fastReview","Review invalidated"));}
+        Ok(result)
+    }
+    /// Called only by the native control renderer after successful bounded PNG
+    /// encoding. The receipt is not an ordinary full-frame approval.
+    pub(crate) fn record_scoped_evidence(&self,spec:&super::control::InspectionSpec,cancel:&AtomicBool)->Option<ScopedEvidence>{
+        if self.is_cancelled(cancel)||self.preview_id==0||self.divisor!=1||spec.mode!=super::control::InspectionMode::Full||!spec.layer_ids.is_empty(){return None}
+        let region=spec.region?;let mut store=self.scoped_evidence.as_ref()?.lock().ok()?;
+        let evidence=ScopedEvidence{id:uuid::Uuid::new_v4().to_string(),session_id:self.session_id,revision:self.base_revision,preview_id:self.preview_id,composition_id:self.composition_id.clone(),frame:self.frame,region,mode:"full",divisor:1,quality:"native-authored-preview-region"};
+        if store.len()>=8{store.remove(0);}store.push(evidence.clone());Some(evidence)
     }
     /// Look-development output never advances the exact render evidence used
     /// by autonomous commit. Same live grant/revision/preview cancellation.
@@ -1908,7 +2158,7 @@ impl PreviewRequest {
         if cancelled(){return Err(error("CANCELLED","preview","Preview cancelled or invalidated"));}
         let mut doc=self.document.as_ref().clone();doc.active_composition=Some(self.composition_id.clone());
         let time=crate::evaluate::frame_time(doc.composition(),self.frame)?;
-        let frame=crate::render::at_time_gpu_interactive_preview_cancelable(&doc,time,self.divisor,&cancelled)?;
+        let frame=crate::native_render_admission::with_assistant_preview(&doc,||crate::render::at_time_gpu_interactive_preview_cancelable(&doc,time,self.divisor,&cancelled))?;
         if cancelled(){return Err(error("CANCELLED","preview","Preview cancelled or invalidated"));} Ok(frame)
     }
     /// Explicit actual current parked Viewer authored quality. Unlike the
@@ -1925,7 +2175,7 @@ impl PreviewRequest {
             Route::NativeProjected=>{crate::render::request_adaptive_native_viewport(&mut doc);"auto-authored-native"},
             Route::AutoCompatibilityOrdinary=>{crate::render::request_adaptive_native_viewport(&mut doc);"auto-authored-ordinary-fallback"},
         };
-        let frame=crate::render::at_time_gpu_preview_cancelable(&doc,demand.time,demand.divisor,&cancelled)?;
+        let frame=crate::native_render_admission::with_assistant_preview(&doc,||crate::render::at_time_gpu_preview_cancelable(&doc,demand.time,demand.divisor,&cancelled))?;
         if cancelled(){return Err(error("CANCELLED","preview","Preview cancelled or invalidated"));}
         if [frame.width(),frame.height()]!=demand.extent||frame.time()!=demand.time{return Err(error("RENDER_FAILED","preview","Authored Viewer raster mismatch"));}
         self.rendered.fetch_add(1,Ordering::AcqRel);Ok((frame,route))
@@ -1946,8 +2196,7 @@ impl PreviewRequest {
         let mut doc = self.document.as_ref().clone();
         doc.active_composition = Some(self.composition_id.clone());
         let time = crate::evaluate::frame_time(doc.composition(), self.frame)?;
-        let frame =
-            crate::render::at_time_gpu_preview_cancelable(&doc, time, self.divisor, &cancelled)?;
+        let frame=crate::native_render_admission::with_assistant_preview(&doc,||crate::render::at_time_gpu_preview_cancelable(&doc,time,self.divisor,&cancelled))?;
         if cancelled() {
             return Err(error(
                 "CANCELLED",
@@ -1975,7 +2224,13 @@ fn inspection_projection(doc:&mut Document,spec:&super::control::InspectionSpec,
     if u64::from(w)*u64::from(h)>2_097_152{return Err(invalid("Choose Half or Quarter inspection (at most 2,097,152 pixels)"));}
     match spec.mode{
         InspectionMode::Full=>{},
-        InspectionMode::Layout=>{crate::scene_render_settings::request_layout_viewport(doc);doc.composition_mut().motion_blur.enabled=false;},
+        InspectionMode::Layout|InspectionMode::LayoutFog=>{
+            crate::scene_render_settings::request_layout_viewport(doc);crate::scene_render_settings::request_layout_fog_preview(doc,spec.mode==InspectionMode::LayoutFog);doc.composition_mut().motion_blur.enabled=false;
+        },
+        InspectionMode::FastPreview|InspectionMode::FastPreviewFog=>{
+            if !crate::scene_render_settings::hardware_scene(doc){return Err(invalid("Fast Preview requires a native 3D composition or its visible parent composition"))}
+            crate::scene_render_settings::request_hardware_viewport(doc,spec.mode==InspectionMode::FastPreviewFog);
+        },
         InspectionMode::Layers=>{
             let ids=spec.layer_ids.iter().collect::<BTreeSet<_>>();if ids.is_empty()||ids.len()!=spec.layer_ids.len()||ids.len()>8{return Err(invalid("Choose one to eight distinct existing layer IDs"));}
             for id in &ids{
@@ -2031,6 +2286,7 @@ pub fn preview_current(
             &[],
         ))?,
         sample_budget: grant.preview_budget.clone(),
+        scoped_evidence:None,
     })
 }
 fn composition<'a>(doc: &'a Document, id: &str) -> Result<&'a crate::document::Composition> {
@@ -2119,6 +2375,10 @@ fn inspect_layer(doc: &Document, session: &Session, comp: &str, id: &str) -> Res
         })?;
     let mut value=json!({"sessionId":session.session_id(),"revision":session.revision(),"compositionId":comp,"layerId":l.id,"stackIndex":stack_index,"name":l.name,"shape":l.shape,"masks":l.masks,"sourceId":l.source,"nativePrimitive":l.source.as_ref().and_then(|id|doc.assets.iter().find(|a|&a.id==id)).and_then(|a|a.primitive.as_ref()),"nativeObjectDimensions":crate::primitives::dimensions_inspection(doc,l,crate::document::Time{num:0,den:1}).ok().flatten(),
         "type":l.kind,"scene3d":l.scene_3d,"objectTransform":l.object_transform,"camera":l.camera,"light":l.light,"lightSettings":l.light.as_ref().map(crate::scene_lights::settings_inspection),"lightPasses":l.light.as_ref().map(|_|{let pass=&doc.compositions.iter().find(|c|c.id==comp).unwrap().render_engine;json!({"previewDirectLights":pass.preview.direct_lights,"previewDirectShadows":pass.preview.direct_shadows,"finalDirectLights":pass.final_render.direct_lights,"finalDirectShadows":pass.final_render.direct_shadows,"scope":"Read only inspection; scope-authorized creative.edit renderSettings or artist Render Engine Properties changes pass controls"})}),"extrusion":l.extrusion,"material":crate::lighting::surface(doc,&l.id),"timing":l.timing,"blend":l.blend,"pathStyle":l.path_style,"pathGeometry":l.source.as_ref().and_then(|id|doc.assets.iter().find(|a|a.id==*id)).and_then(|a|a.path_geometry.as_ref()),"modifiers":l.modifiers,"propertyNames":{"transforms2d":["position","opacity","anchor","scale","rotation"],"transforms3d":crate::document::OBJECT_PROPERTIES,"lights":crate::scene_lights::PROPERTIES},"visible":l.visible,"opacity":l.opacity,"edgeFeather":l.edge_feather,"canFeatherShapeEdge":crate::document::can_feather_shape_edge(doc,l),"colorLinear":crate::evaluate::source_material(doc,l).1,"size":l.size,"position":l.position,"transform":l.transform,"tracks":l.tracks,"expressions":l.expressions,"matte":l.matte,"parenting":crate::parenting::link(doc,&l.id),"effects":l.effects,"sourceSize":crate::evaluate::source_material(doc,l).0,"text":l.source.as_ref().and_then(|id|crate::text::source(doc,id))});
+    value["parenting3d"]=json!(crate::parenting3d::link(doc,&l.id));
+    if crate::rigging::owns(doc,&l.id){value["rigging"]=json!(crate::rigging::constraints(doc,&l.id));let mut scope=doc.clone();scope.active_composition=Some(comp.into());value["evaluatedRigPoseAtTimeZero"]=json!(crate::rigging::evaluated_transform(&scope,l,crate::document::Time{num:0,den:1}).ok().flatten());}
+    if let Some(ik)=crate::ik::inspection(doc,&l.id){value["twoBoneIK"]=ik;}
+    if crate::uv_placement::eligible(doc,l){value["cubeUvPlacement"]=json!(crate::uv_placement::placements(doc,&l.id));value["nativeCubeUvChart"]=json!(crate::uv_placement::chart(doc,l).ok().map(|v|(*v).clone()));value["cubeUvFaceOrder"]=json!(crate::quad_model::FACES);}
     if let Some(group)=crate::light_linking::membership(doc,&l.id){value["lightLinkGroup"]=group;}
     if let Some(materials)=crate::creative::scene_controls::text_region_inspection(doc,l){value["textRegionMaterials"]=materials;}
     if let Some(surface)=crate::creative::scene_controls::mesh_surface_inspection(doc,comp,&l.id){value["meshSurfaceSettings"]=surface;}
@@ -2188,7 +2448,7 @@ fn invoke_view(
     if let Some(previous) = previous {
         previous.check(session, grant, cancel)?;
         if previous.permissions.iter().any(|p|matches!(p,Permission::Organization{..}))
-            && !matches!(request.capability.as_str(),"project.folderTree"|"project.inspect"|"asset.inspect"){
+            && !matches!(request.capability.as_str(),"project.folderTree"|"project.inspect"|"asset.inspect"|"project.revisionDelta"){
             return Err(denied("Folder organization is an isolated plan. Inspect it, then Apply or discard before another edit."));
         }
         if previous.edit().commands.len() >= grant.journal_limit()
@@ -2196,7 +2456,9 @@ fn invoke_view(
                 request.capability.as_str(),
                 "composition.inspect"
                     | "project.inspect"
+                    | "project.revisionDelta"
                     | "project.folderTree"
+                    | "timeline.groups"
                     | "asset.inspect"
                     | "layer.inspect"
                     | "text.bounds"
@@ -2262,6 +2524,42 @@ fn invoke_view(
             let permission=Permission::Organization{composition:document.composition().id.clone(),summary};
             permission_check(&permission)?;
             (permission,Command::ReplaceDocument{document:next})
+        }
+        "timeline.groups" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all="camelCase",deny_unknown_fields)]
+            struct Input{composition_id:String,group_id:Option<String>,#[serde(default)] offset:usize}
+            let i:Input=decode(&request.arguments)?;
+            inspect_scope(&i.composition_id)?;
+            let groups=crate::timeline_groups::groups(document,&i.composition_id)?;
+            let result=if let Some(id)=i.group_id {
+                if i.offset!=0{return Err(error("INVALID_ARGUMENTS","offset","Group member query does not accept an offset"))}
+                let g=groups.iter().find(|g|g.id==id).ok_or_else(||error("MISSING_OBJECT","groupId","Timeline group not found"))?;
+                json!({"group":g,"organizationalOnly":true})
+            }else{
+                if i.offset>groups.len(){return Err(error("INVALID_ARGUMENTS","offset","Group offset exceeds count"))}
+                let end=(i.offset+16).min(groups.len());
+                json!({"groups":groups[i.offset..end].iter().map(|g|json!({"id":g.id,"name":g.name,"memberCount":g.members.len()})).collect::<Vec<_>>(),"totalGroups":groups.len(),"nextOffset":if end<groups.len(){Some(end)}else{None},"organizationalOnly":true})
+            };
+            return Ok(Outcome::Inspected(json!({"sessionId":session.session_id(),"revision":session.revision(),"compositionId":i.composition_id,"previewId":previous.map(|p|p.id),"timelineGroups":result})));
+        }
+        "timeline.groupEdit" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all="camelCase",deny_unknown_fields)]
+            struct Input{composition_id:String,edit:crate::timeline_groups::Edit}
+            if request.arguments["edit"]["action"]=="move"&&request.arguments["edit"].get("groupId").is_none(){
+                return Err(error("INVALID_ARGUMENTS","groupId","Specify exact destination group ID or explicit null to detach"));
+            }
+            let i:Input=decode(&request.arguments)?;
+            let p=Permission::Composition(i.composition_id.clone());
+            permission_check(&p)?;
+            (p,Command::TimelineGroup{composition:i.composition_id,edit:i.edit})
+        }
+        "project.revisionDelta" => {
+            if grant.compositions.is_empty() && grant.asset_sources.is_empty() && !grant.create {
+                return Err(denied("Delta inspection requires host-granted read scope"));
+            }
+            return Ok(Outcome::Inspected(revision_delta::inspect(session,grant,document,previous,decode(&request.arguments)?,cancel)?));
         }
         "project.inspect" | "asset.inspect" => {
             if grant.compositions.is_empty() && grant.asset_sources.is_empty() && !grant.create {
@@ -2334,7 +2632,7 @@ fn invoke_view(
                     })?;
                 let range = crate::effects::range(&kind);
                 vec![
-                    json!({"id":kind,"name":name,"group":group,"runtime":runtime(&kind),"headlessLayerEffectSupported":crate::creative::headless_stock_image_effect(&kind),"defaults":crate::effects::new_effect(&kind),"amountRange":[range.start(),range.end()],"parameters":crate::effects::parameters(&kind).into_iter().map(|(id,name,default,min,max)|json!({"id":id,"name":name,"default":default,"minimum":min,"maximum":max,"integer":crate::effects::parameter_is_integer(&kind,id),"requiresHold":crate::effects::parameter_requires_hold(&kind,id)})).collect::<Vec<_>>()}),
+                    json!({"id":kind,"name":name,"group":group,"runtime":runtime(&kind),"headlessLayerEffectSupported":kind==crate::volume::KIND||crate::creative::headless_stock_image_effect(&kind),"defaults":crate::effects::new_effect(&kind),"amountRange":[range.start(),range.end()],"parameters":crate::effects::parameters(&kind).into_iter().map(|(id,name,default,min,max)|json!({"id":id,"name":name,"default":default,"minimum":min,"maximum":max,"integer":crate::effects::parameter_is_integer(&kind,id),"requiresHold":crate::effects::parameter_requires_hold(&kind,id)})).collect::<Vec<_>>()}),
                 ]
             } else {
                 crate::effects::menu_catalog()
@@ -2439,7 +2737,7 @@ fn invoke_view(
                 .ok_or_else(|| denied("Creative resources were not granted"))?;
             let readable=|source:&str| {
                 if document.compositions.iter().any(|c|c.id==source){return inspect_scope(source).is_ok();}
-                grant.asset_sources.contains(source)
+                grant.asset_source_allowed(document,source)
                     || document.compositions.iter().any(|c| {
                         inspect_scope(&c.id).is_ok()
                             && c.layers.iter().any(|l| l.source.as_deref() == Some(source))
@@ -2641,6 +2939,9 @@ fn invoke_view(
                     .is_some_and(|issues| issues.iter().any(|i| i["severity"] == "error"))
                 {
                     p.diagnosed.store(true, Ordering::Release);
+                    if let Ok(mut scoped)=p.scoped_diagnostics.lock(){
+                        for frame in &i.frames{if scoped.len()<128{scoped.insert((i.composition_id.clone(),*frame));}}
+                    }
                 }
             }
 
@@ -2801,7 +3102,10 @@ fn invoke_view(
             )
         }
         "composition.inspect" => {
-            let i: InspectCompositionInput = decode(&request.arguments)?;
+            let i: InspectCompositionInput = {
+                let _parse=request.arguments.get("spatialBlueprint").map(|_|crate::profile_capture::scope("Blueprint / parse typed request"));
+                decode(&request.arguments)?
+            };
             inspect_scope(&i.composition_id)?;
             let c = composition(document, &i.composition_id)?;
             if request
@@ -2851,6 +3155,26 @@ fn invoke_view(
                     return Err(error("LIMIT_EXCEEDED","visionCandidates","Native candidate response exceeds its limit; select fewer layers"));
                 }
             }
+            if let Some(blueprint)=i.spatial_blueprint.as_ref(){
+                let scoped=if document.composition().id==i.composition_id{None}else{let mut scene=document.clone();scene.active_composition=Some(i.composition_id.clone());Some(scene)};
+                let mut report=crate::capabilities::spatial_blueprint::inspect(scoped.as_ref().unwrap_or(document),blueprint,&||cancel.load(Ordering::Acquire))?;
+                let _serialize=crate::profile_capture::scope("Blueprint / provenance and serialization budget");
+                report["sessionId"]=json!(session.session_id());report["revision"]=json!(session.revision());report["previewId"]=json!(previous.map(|p|p.id));
+                // A native Collection override can select a source item not
+                // directly referenced by the inspected layer. Its cage is
+                // part of the authorized comp, but its item identity must
+                // obey the same existing source grant as workflow context.
+                if let Some(rows)=report["rows"].as_array_mut(){for row in rows {
+                    let Some(source)=row["sourceId"].as_str() else{continue;};
+                    let readable=if document.compositions.iter().any(|c|c.id==source){inspect_scope(source).is_ok()}else{
+                        grant.asset_source_allowed(document,source)||document.compositions.iter().any(|c|inspect_scope(&c.id).is_ok()&&c.layers.iter().any(|l|l.source.as_deref()==Some(source)))};
+                    row["sourceAuthorized"]=json!(readable);if !readable{row["sourceId"]=Value::Null;}
+                }}
+                if serde_json::to_vec(&report).map_err(|_|error("INVALID_ARGUMENTS","spatialBlueprint","Unable to encode spatial query"))?.len()>64*1024{
+                    return Err(error("LIMIT_EXCEEDED","spatialBlueprint","Choose a smaller page or narrower candidate query"));
+                }
+                value["spatialBlueprint"]=report;
+            }
             if i.state_only || i.target_layer_id.is_some() {
                 let mut state = execution_state::inspect(document, c, i.target_layer_id.as_deref());
                 // Only resources already granted to this composition can supply a
@@ -2876,12 +3200,14 @@ fn invoke_view(
                 value["omittedOrderCount"] = json!(c.layer_order.len().saturating_sub(32));
             }
             if i.include_workflow_context {
-                let readable=|source:&str|if document.compositions.iter().any(|c|c.id==source){inspect_scope(source).is_ok()}else{grant.asset_sources.contains(source)||document.compositions.iter().any(|c|inspect_scope(&c.id).is_ok()&&c.layers.iter().any(|l|l.source.as_deref()==Some(source)))};
+                let readable=|source:&str|if document.compositions.iter().any(|c|c.id==source){inspect_scope(source).is_ok()}else{grant.asset_source_allowed(document,source)||document.compositions.iter().any(|c|inspect_scope(&c.id).is_ok()&&c.layers.iter().any(|l|l.source.as_deref()==Some(source)))};
                 let scoped=grant.authoring.get(&i.composition_id).map(|r|r.scope_document(document,&i.composition_id,&readable)).transpose()?.flatten();
                 let (workflows,page)=crate::creative::workflow::inspect_page(scoped.as_ref().unwrap_or(document),&i.composition_id,&readable,wo,wl)?;
                 value["nativeWorkflows"]=workflows;value["workflowContextPage"]=page;
             }
-            if i.include_render_settings {value["renderSettings"]=crate::creative::scene_controls::render_inspection(&c.render_engine);value["renderSettings"]["editOperation"]=json!("renderSettings");value["renderSettings"]["schemaDiscovery"]=json!("creative.operations kinds:[renderSettings]");}
+            if i.include_render_settings {value["renderSettings"]=crate::creative::scene_controls::render_inspection(&c.render_engine);let env=crate::lighting::environment_for(document,&i.composition_id)?;
+                value["renderSettings"]["environment"]=match env{Some(e) if grant.asset_source_allowed(document,&e.source)||document.compositions.iter().any(|c|inspect_scope(&c.id).is_ok()&&c.layers.iter().any(|l|l.source.as_deref()==Some(e.source.as_str())))=>json!({"source":e.source,"intensity":e.intensity,"rotation":e.rotation,"reflections":e.reflections}),Some(_)=>json!({"sourceAuthorized":false}),None=>Value::Null};
+                value["renderSettings"]["editOperation"]=json!("renderSettings");value["renderSettings"]["schemaDiscovery"]=json!("creative.operations kinds:[renderSettings]");}
             if i.include_layer_context {
                 value["layerContext"] =
                     creative_layer_context(document, composition(document, &i.composition_id)?,lo,ll);
@@ -3063,6 +3389,8 @@ fn invoke_view(
         reviewed_once: previous.is_some_and(|p| p.reviewed_once),
         rendered: Arc::new(AtomicUsize::new(0)),
         diagnosed: Arc::new(AtomicBool::new(false)),
+        scoped_evidence: Default::default(),
+        scoped_diagnostics: Default::default(),
     }))
 }
 /// The only structural addition admitted to quick commit: create exactly one
@@ -3124,6 +3452,11 @@ pub(crate) fn commit_quick(session:&mut Session,grant:&Grant,mut prepared:Prepar
     prepared.check_quick_approval(session,grant,cancel)?;
     let edit=prepared.edit.take().unwrap();super::commit_named(session,edit,label)
 }
+/// Explicit native region review; not equivalent to reviewing the frame outside it.
+pub(crate) fn commit_scoped(session:&mut Session,grant:&Grant,mut prepared:PreparedInvocation,label:&str,id:&str,cancel:&AtomicBool)->Result<u64>{
+    prepared.check_scoped_approval(session,grant,id,cancel)?;
+    let edit=prepared.edit.take().unwrap();super::commit_named(session,edit,label)
+}
 /// Host-only reconstruction of an eligible resource-free project into a new
 /// disposable editable Session. The original session is never edited or saved.
 pub fn reconstruct_construction_draft(session:&Session,grant:&Grant,snapshot_id:&str)->Result<Session>{
@@ -3135,6 +3468,16 @@ pub fn reconstruct_construction_draft(session:&Session,grant:&Grant,snapshot_id:
 pub fn discover(session: &Session, grant: &Grant) -> Result<Value> {
     grant.check(session)?;
     let mut value = contract();
+    // Read-only native render guidance; actual request authorization and
+    // revision checks remain unchanged. Models choose the cheapest sufficient
+    // view rather than follow a forced or provider-specific pipeline.
+    if !grant.compositions.is_empty(){
+        value["reviewModes"]=json!([
+            {"name":"Layout","nativeRequest":"renderInspection","mode":"layout","optionalFogMode":"layoutFog","use":"Placement, silhouettes, native geometry/contrast; no material proof","commitEvidence":false},
+            {"name":"Fast Preview","nativeRequest":"renderInspection","mode":"fastPreview","optionalFogMode":"fastPreviewFog","use":"Actual base textures/colors and basic direct/environment diffuse; no accurate optics, AO, GI, shadows or reflections","volume":"Optional analytic fog clips at proven opaque native depth; partial-alpha pixels skipped and unsupported mixed depth scopes omit fog; simulated volumes omitted; 2D/rain retained","commitEvidence":false,"rasterWork":"Reduced native scene groups and full-raster fallback counts"},
+            {"name":"Final","nativeRequest":"render","mcpIntent":"exact (final alias)","use":"Exact authored shaded Preview for current draft review/ordinary commit evidence; Final export uses authored Final settings","independentRegion":"renderInspection with full mode and divisor 1, explicit scoped evidence only when admitted"}
+        ]);
+    }
     value["limits"]["journalCommands"] = json!(grant.journal_limit());
     for capability in value["capabilities"].as_array_mut().unwrap() {
         if capability["limits"].is_object() {
@@ -3147,11 +3490,11 @@ pub fn discover(session: &Session, grant: &Grant) -> Result<Value> {
         .unwrap()
         .retain(|e| match e["id"].as_str() {
             Some(
-                "composition.inspect" | "layer.inspect" | "text.bounds" | "design.diagnostics",
+                "composition.inspect" | "timeline.groups" | "layer.inspect" | "text.bounds" | "design.diagnostics",
             ) => !grant.compositions.is_empty(),
             Some("project.constructionSnapshot"|"project.folderTree") => grant.project_readable(session.document(), &[], &[]),
             Some("project.organizeFolders") => grant.project_folder_organization && grant.project_readable(session.document(), &[], &[]),
-            Some("project.inspect" | "asset.inspect") => {
+            Some("project.inspect" | "asset.inspect" | "project.revisionDelta") => {
                 !grant.compositions.is_empty() || !grant.asset_sources.is_empty() || grant.create
             }
             Some("design.library" | "effects.inspect") => {
@@ -3171,7 +3514,7 @@ pub fn discover(session: &Session, grant: &Grant) -> Result<Value> {
             Some("creative.edit") => !grant.authoring.is_empty() || grant.new_authoring.is_some(),
             Some("creative.python") => grant.creative_python && creative_python::available() && grant.tool_allowed("creative.edit"),
             Some("layer.rename") => !grant.rename_layers.is_empty(),
-            Some("composition.update") => {
+            Some("composition.update"|"timeline.groupEdit") => {
                 !grant.composition_edits.is_empty()
                     || !grant.authoring.is_empty()
                     || grant.new_authoring.is_some()
@@ -3355,6 +3698,8 @@ mod vision_approval_tests {
             reviewed_once: false,
             rendered: Arc::new(AtomicUsize::new(0)),
             diagnosed: Arc::new(AtomicBool::new(false)),
+        scoped_evidence: Default::default(),
+        scoped_diagnostics: Default::default(),
         };
         assert_eq!(
             pending.check_visual_approval(&g).unwrap_err().code,
@@ -3460,5 +3805,61 @@ mod scoped_command_budget_tests {
             .unwrap();
         assert!(grant.allow_scoped_command_budget(&session, 100).is_err());
         assert_eq!(grant.journal_limit(), 64);
+    }
+}
+
+
+#[cfg(test)]
+mod revision_identity_index_tests{
+    use super::*;
+    #[test]
+    fn identity_index_retains_exact_old_order_counts_truncation_and_noop(){
+        // Fixture uses native direct document rows; identity-only projection
+        // does not render or alter document/owner/authorization state.
+        let (mut before,original)=crate::primitives::add(&crate::editor::blank(),"cube").unwrap();
+        let prototype=before.composition().layers.iter().find(|l|l.id==original).unwrap().clone();
+        let base_asset=before.assets.iter().find(|a|Some(&a.id)==prototype.source.as_ref()).unwrap().clone();
+        for i in 0..300{
+            let mut l=prototype.clone();l.id=format!("identity-old-{i}");l.name=l.id.clone();
+            before.composition_mut().layer_order.push(l.id.clone());before.composition_mut().layers.push(l);
+        }
+        let target=before.composition().id.clone();
+        let mut after=before.clone();
+        for i in 0..300{
+            let l=after.composition_mut().layers.iter_mut().find(|l|l.id==format!("identity-old-{i}")).unwrap();l.name.push_str(" moved");
+        }
+        after.composition_mut().layers.retain(|l|l.id!="identity-old-19");
+        after.composition_mut().layer_order.retain(|id|id!="identity-old-19");
+        for i in 0..300{
+            let mut a=base_asset.clone();a.id=format!("identity-new-source-{i}");a.name=a.id.clone();
+            let mut l=prototype.clone();l.id=format!("identity-new-{i}");l.name=l.id.clone();l.source=Some(a.id.clone());
+            after.assets.push(a);after.composition_mut().layer_order.push(l.id.clone());after.composition_mut().layers.push(l);
+        }
+        after.composition_mut().layer_order.reverse();
+        fn former(before:&Document,after:&Document,target:&str)->Value{
+            let describe=|c:&crate::document::Composition,l:&crate::document::Layer|json!({
+                "compositionId":c.id,"layerId":l.id,"sourceId":l.source,"name":l.name,
+                "kind":if l.camera.is_some(){"camera"}else if l.light.is_some(){"light"}else{l.kind.as_str()}
+            });
+            let mut created=vec![];let mut changed=vec![];let mut removed=vec![];
+            for c in &after.compositions{
+                let prior=before.compositions.iter().find(|p|p.id==c.id);
+                if c.id!=target&&prior.is_some(){continue;}
+                for id in &c.layer_order{
+                    let Some(l)=c.layers.iter().find(|l|&l.id==id)else{continue;};
+                    match prior.and_then(|p|p.layers.iter().find(|a|a.id==l.id)){
+                        None=>created.push(describe(c,l)),Some(old) if old!=l=>changed.push(describe(c,l)),_=>{}
+                    }
+                }
+                if let Some(prior)=prior{for l in &prior.layers{if !c.layers.iter().any(|a|a.id==l.id){removed.push(describe(prior,l));}}}
+            }
+            let assets=after.assets.iter().filter(|a|!before.assets.iter().any(|p|p.id==a.id)).map(|a|a.id.as_str()).collect::<Vec<_>>();
+            json!({"createdLayers":created.iter().take(256).collect::<Vec<_>>(),"createdLayerCount":created.len(),"changedLayers":changed.iter().take(256).collect::<Vec<_>>(),"changedLayerCount":changed.len(),"removedLayers":removed.iter().take(256).collect::<Vec<_>>(),"removedLayerCount":removed.len(),"createdAssetIds":assets.iter().take(256).collect::<Vec<_>>(),"createdAssetCount":assets.len()})
+        }
+        assert_eq!(operation_identity_delta(&before,&after,&target),former(&before,&after,&target));
+        assert_eq!(operation_identity_delta(&before,&before,&target),former(&before,&before,&target));
+        let counts=operation_identity_delta(&before,&after,&target);
+        assert_eq!(counts["createdLayerCount"],300);assert_eq!(counts["changedLayerCount"],299);assert_eq!(counts["removedLayerCount"],1);assert_eq!(counts["createdAssetCount"],300);
+        assert_eq!(counts["createdLayers"].as_array().unwrap().len(),256);assert_eq!(counts["changedLayers"].as_array().unwrap().len(),256);
     }
 }

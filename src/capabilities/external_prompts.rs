@@ -108,8 +108,43 @@ pub enum ClientAction { Register, RegisterWithHistory, RegisterWithVision, Regis
 pub enum Status { Unavailable, Ready, Pending, Accepted, Replied, Cancelled }
 #[derive(Clone,Debug)]
 struct Claim { adapter:String, last_poll:Option<Instant>, registered:Instant,history:bool,vision:bool,consent_id:String }
+/// The actual owner selection at the moment Send is pressed, never a
+/// mutable selector or permission grant. Layer IDs are the only authoritative
+/// Viewer/timeline pick today; controller selection is not occurrence or face.
+#[derive(Clone,Debug,PartialEq,Eq,Serialize,Deserialize)]
+#[serde(rename_all="camelCase",deny_unknown_fields)]
+pub struct SelectionContext{
+ pub session_id:u64,pub origin_revision:u64,pub composition_id:String,pub frame:i64,
+ pub selection_kind:String,pub selected_layer_ids:Vec<String>,pub selected_count:usize,
+ pub targets:Vec<SelectionTarget>,pub complete:bool,pub guidance:String,
+}
+#[derive(Clone,Debug,PartialEq,Eq,Serialize,Deserialize)]
+#[serde(rename_all="camelCase",deny_unknown_fields)]
+pub struct SelectionTarget{pub layer_id:String,pub name:String,pub kind:String}
+impl SelectionContext{
+ pub fn capture(s:&Session,frame:i64,selected:&[String])->Option<Self>{
+  let c=s.document().composition();crate::evaluate::frame_time(c,frame).ok()?;
+  let ids=selected.iter().collect::<std::collections::BTreeSet<_>>();
+  let complete=ids.len()<=24&&ids.iter().all(|id|c.layers.iter().any(|l|&l.id==*id));
+  let targets=if complete{c.layer_order.iter().filter(|id|ids.contains(id)).filter_map(|id|c.layers.iter().find(|l|&l.id==id)).map(|l|SelectionTarget{
+   layer_id:l.id.clone(),name:l.name.chars().take(128).collect(),
+   kind:if crate::mograph3d::generator(l){"instanceController"}else if l.camera.is_some(){"camera"}else if l.light.is_some(){"light"}else if l.kind=="null"{"null"}else if l.scene_3d{"authored3dLayer"}else{"authored2dLayer"}.into()
+  }).collect::<Vec<_>>()}else{vec![]};
+  let selection_kind=if !complete{"unresolved"}else{match targets.len(){0=>"none",1=>"single",_=>"multiple"}};
+  Some(Self{session_id:s.session_id(),origin_revision:s.revision(),composition_id:c.id.clone(),frame,selection_kind:selection_kind.into(),
+    selected_layer_ids:targets.iter().map(|t|t.layer_id.clone()).collect(),selected_count:ids.len(),targets,complete,
+    guidance:"Captured authored timeline/Viewer selection at Send. For 'this object' use the single selected authored layer ID only if unambiguous; none/multiple/unresolved require clarification when the requested target cannot be determined. Controller IDs are not individual occurrence or face picks. This data is not permission or review evidence; verify IDs at the current revision before editing.".into()})
+ }
+ pub fn current_origin(&self,s:&Session)->bool{
+  self.session_id==s.session_id()&&self.origin_revision==s.revision()&&self.composition_id==s.document().composition().id&&
+   crate::evaluate::frame_time(s.document().composition(),self.frame).is_ok()
+ }
+ pub fn same_targets(&self,other:&Self)->bool{
+  self.session_id==other.session_id&&self.composition_id==other.composition_id&&self.frame==other.frame&&self.complete&&other.complete&&self.selected_layer_ids==other.selected_layer_ids
+ }
+}
 #[derive(Clone,Debug)]
-struct Prompt { id:String, revision:u64, text:String,history:Vec<HistoryMessage>, images:Vec<ImageAttachment>, queued:Instant, accepted:Option<Instant>, reply:Option<String>, cancelled:bool }
+struct Prompt { id:String, revision:u64, text:String,history:Vec<HistoryMessage>, images:Vec<ImageAttachment>, selection:Option<SelectionContext>, queued:Instant, accepted:Option<Instant>, reply:Option<String>, cancelled:bool }
 pub(crate) struct Mailbox { pub client:u64,session:u64,composition:String,project_wide:bool,claim:Option<Claim>,prompt:Option<Prompt> }
 fn fail(code:&str,msg:&str)->crate::Error{error(code,"externalAssistant",msg)}
 fn valid_text(s:&str)->bool{!s.trim().is_empty()&&s.len()<=TEXT_BYTES&&s.chars().count()<=2000&&!s.chars().any(|c|c.is_control()&&!matches!(c,'\n'|'\r'|'\t'))}
@@ -129,9 +164,9 @@ impl Mailbox{
   }
   if let Some(p)=self.prompt.as_mut().filter(|p|p.reply.is_none()&&!p.cancelled){
    if !scoped || (p.accepted.is_none()&&(p.revision!=s.revision()||now.saturating_duration_since(p.queued)>PENDING_LIMIT))
-    || p.accepted.is_some_and(|at|now.saturating_duration_since(at)>ACCEPTED_LIMIT){p.cancelled=true;p.text.clear();p.history.clear();p.images.clear();}
+    || p.accepted.is_some_and(|at|now.saturating_duration_since(at)>ACCEPTED_LIMIT){p.cancelled=true;p.text.clear();p.history.clear();p.images.clear();p.selection=None;}
   }
-  if !scoped{self.claim=None;if let Some(p)=self.prompt.as_mut(){p.cancelled=true;p.text.clear();p.history.clear();p.images.clear();p.reply=None;}}
+  if !scoped{self.claim=None;if let Some(p)=self.prompt.as_mut(){p.cancelled=true;p.text.clear();p.history.clear();p.images.clear();p.selection=None;p.reply=None;}}
   else if !self.active()&&self.claim.as_ref().is_some_and(|c|now.saturating_duration_since(c.last_poll.unwrap_or(c.registered))>POLL_LEASE){self.claim=None;}
  }
  pub fn status(&mut self,s:&Session,now:Instant)->Status{
@@ -153,18 +188,25 @@ impl Mailbox{
   self.queue_with_images(s,text,history,claim,vec![],None,now)
  }
  pub fn queue_with_images(&mut self,s:&Session,text:String,history:Vec<HistoryMessage>,claim:Option<&str>,images:Vec<ImageAttachment>,vision_claim:Option<&str>,now:Instant)->Result<()> {
+  self.queue_with_selection(s,text,history,claim,images,vision_claim,None,now)
+ }
+ pub fn queue_with_selection(&mut self,s:&Session,text:String,history:Vec<HistoryMessage>,claim:Option<&str>,images:Vec<ImageAttachment>,vision_claim:Option<&str>,selection:Option<SelectionContext>,now:Instant)->Result<()> {
+  if selection.as_ref().is_some_and(|v|!v.current_origin(s)){return Err(fail("REVISION_CONFLICT","Selected target changed. Send the message again."));}
   if self.status(s,now)!=Status::Ready{return Err(fail("ASSISTANT_UNAVAILABLE","The connected assistant is not waiting for a message."));}
   if !valid_text(&text){return Err(fail("INVALID_ARGUMENTS","Enter a nonempty message within 2000 characters."));}
   if !history.is_empty()&&(!valid_history(&history)||claim.is_none()||self.history_claim(s,now)!=claim){return Err(fail("PERMISSION_DENIED","Recent conversation is unavailable for this assistant connection."));}
   if !valid_images(&images){return Err(fail("LIMIT_EXCEEDED","Select up to four images, no more than 8 MB in total."));}
   if !images.is_empty()&&(vision_claim.is_none()||self.vision_claim(s,now)!=vision_claim){return Err(fail("PERMISSION_DENIED","This assistant connection cannot receive images."));}
-  self.prompt=Some(Prompt{id:uuid::Uuid::new_v4().to_string(),revision:s.revision(),text,history,images,queued:now,accepted:None,reply:None,cancelled:false});Ok(())
+  self.prompt=Some(Prompt{id:uuid::Uuid::new_v4().to_string(),revision:s.revision(),text,history,images,selection,queued:now,accepted:None,reply:None,cancelled:false});Ok(())
  }
- pub fn cancel(&mut self){if let Some(p)=self.prompt.as_mut(){p.cancelled=true;p.text.clear();p.history.clear();p.images.clear();p.reply=None;}}
+ pub fn cancel(&mut self){if let Some(p)=self.prompt.as_mut(){p.cancelled=true;p.text.clear();p.history.clear();p.images.clear();p.selection=None;p.reply=None;}}
  pub fn take_terminal(&mut self,s:&Session,now:Instant)->Option<Option<String>>{
   match self.status(s,now){Status::Cancelled=>{self.prompt=None;Some(None)},Status::Replied=>self.prompt.take().map(|p|p.reply),_=>None}
  }
  pub fn client(&mut self,s:&Session,adapter:&str,action:ClientAction,now:Instant)->Result<Value>{
+  self.client_with_selection(s,adapter,action,None,now)
+ }
+ pub fn client_with_selection(&mut self,s:&Session,adapter:&str,action:ClientAction,current:Option<&SelectionContext>,now:Instant)->Result<Value>{
   self.update(s,now);
   if !self.scoped(s)||uuid::Uuid::parse_str(adapter).is_err(){return Err(fail("PERMISSION_DENIED","The assistant is not connected to this project and composition."));}
   if matches!(action,ClientAction::Register|ClientAction::RegisterWithHistory|ClientAction::RegisterWithVision|ClientAction::RegisterWithHistoryAndVision){
@@ -187,6 +229,11 @@ impl Mailbox{
     if let Some(p)=self.prompt.as_mut().filter(|p|!p.cancelled&&p.reply.is_none()){
      let first=p.accepted.is_none();if first{p.accepted=Some(now);}
      let mut response=json!({"status":"accepted","new":first,"promptId":p.id,"text":p.text,"sessionId":self.session,"compositionId":self.composition,"originRevision":p.revision,"currentRevision":s.revision()});
+     if let Some(selected)=p.selection.as_ref(){
+      response["selectionContext"]=json!(selected);
+      response["selectionChangedSinceSubmission"]=json!(current.filter(|v|v.current_origin(s)).map(|now|!selected.same_targets(now)));
+      response["selectionReviewGuidance"]=json!("Use captured stable targets, never the current mutable selection. If changed or unresolved and the artist used a deictic target, confirm ambiguity before editing. Verify the captured layer still exists in the authorized current revision.");
+     }
      if claim.history&&!p.history.is_empty(){response["conversationHistory"]=json!(p.history);}
      if claim.vision&&!p.images.is_empty(){response["imageAttachments"]=json!(p.images);}
      return Ok(response);
@@ -197,7 +244,7 @@ impl Mailbox{
     if !valid_text(&text){return Err(fail("INVALID_ARGUMENTS","Reply must be nonempty readable text within 2000 characters."));}
     let p=self.prompt.as_mut().filter(|p|p.id==prompt_id&&!p.cancelled&&p.accepted.is_some()).ok_or_else(||fail("REVISION_CONFLICT","This message is no longer awaiting a reply."))?;
     if p.reply.is_some(){return Err(fail("REVISION_CONFLICT","A reply was already recorded."));}
-    p.reply=Some(text);p.text.clear();p.history.clear();p.images.clear();claim.last_poll=Some(now);Ok(json!({"status":"replied"}))
+    p.reply=Some(text);p.text.clear();p.history.clear();p.images.clear();p.selection=None;claim.last_poll=Some(now);Ok(json!({"status":"replied"}))
    }
   }
  }
@@ -206,6 +253,29 @@ impl Mailbox{
 #[cfg(test)]
 mod tests{
  use super::*;
+ #[test]
+ fn prompt_selection_snapshot_is_immutable_none_multiple_and_controller_are_explicit(){
+  let base=crate::editor::blank();let(d,a)=crate::primitives::add(&base,"cube").unwrap();let(d,b)=crate::primitives::add(&d,"cube").unwrap();
+  let(mut d,owner)=crate::mograph3d::create(&d,&b).unwrap();
+  d.composition_mut().layers.iter_mut().find(|l|l.id==b).unwrap().visible=false;
+  let s=Session::new(d).unwrap();let now=Instant::now();let mut m=Mailbox::new(1,&s);let adapter=uuid::Uuid::new_v4().to_string();
+  m.client(&s,&adapter,ClientAction::Register,now).unwrap();m.client(&s,&adapter,ClientAction::Poll,now).unwrap();
+  let single=SelectionContext::capture(&s,0,&[a.clone()]).unwrap();
+  let other=SelectionContext::capture(&s,0,&[owner.clone()]).unwrap();
+  assert_eq!(other.targets[0].kind,"instanceController");
+  let none=SelectionContext::capture(&s,0,&[]).unwrap();assert_eq!(none.selection_kind,"none");
+  let multiple=SelectionContext::capture(&s,0,&[a.clone(),owner.clone()]).unwrap();assert_eq!(multiple.selection_kind,"multiple");
+  let invalid=SelectionContext::capture(&s,0,&["not-an-authorized-layer".into()]).unwrap();assert!(!invalid.complete);assert!(invalid.selected_layer_ids.is_empty());
+  m.queue_with_selection(&s,"Move this object left.".into(),vec![],None,vec![],None,Some(single.clone()),now).unwrap();
+  let got=m.client_with_selection(&s,&adapter,ClientAction::Poll,Some(&other),now).unwrap();
+  assert_eq!(got["selectionContext"]["selectedLayerIds"],json!([a]));
+  assert_eq!(got["selectionChangedSinceSubmission"],true);
+  assert_eq!(got["selectionContext"]["originRevision"],s.revision());
+  let again=m.client_with_selection(&s,&adapter,ClientAction::Poll,Some(&none),now).unwrap();assert_eq!(again["selectionContext"],got["selectionContext"]);
+  m.cancel();assert_eq!(m.take_terminal(&s,now),Some(None));
+  m.queue_with_selection(&s,"Move this object.".into(),vec![],None,vec![],None,Some(multiple),now).unwrap();
+  let got=m.client_with_selection(&s,&adapter,ClientAction::Poll,None,now).unwrap();assert_eq!(got["selectionContext"]["selectionKind"],"multiple");assert!(got["selectionChangedSinceSubmission"].is_null());
+ }
  fn synthetic_png(rgb:[u8;3])->Vec<u8>{
   let mut data=vec![];
   {let mut encoder=png::Encoder::new(&mut data,3,2);encoder.set_color(png::ColorType::Rgb);encoder.set_depth(png::BitDepth::Eight);let mut writer=encoder.write_header().unwrap();writer.write_image_data(&rgb.repeat(6)).unwrap();}

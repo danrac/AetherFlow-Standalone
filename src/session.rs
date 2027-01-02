@@ -17,6 +17,7 @@ pub struct Snapshot {
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "op", rename_all = "camelCase", deny_unknown_fields)]
 pub enum Command {
+    TimelineGroup {composition:String,edit:crate::timeline_groups::Edit},
     SetEditorialProxyOriginal {
         proxy: String,
         original: Option<String>,
@@ -48,6 +49,11 @@ pub enum Command {
         #[serde(default)]
         replace: bool,
     },
+    CreateNativeNull{composition:String,layer_id:String,asset_id:String,name:String,spatial:bool},
+    SetAnchor3d{composition:String,layer:String,anchor:[f64;3],time:Time},
+    SetRigging{composition:String,layer:String,constraints:Vec<crate::rigging::Constraint>},
+    SetTwoBoneIk{composition:String,layer:String,constraint:Option<crate::ik::Constraint>},
+    SetCubeUvPlacement{composition:String,layer:String,placements:Vec<crate::uv_placement::Placement>},
     ParentLayer {
         composition: String,
         layer: String,
@@ -498,6 +504,22 @@ impl Session {
         self.redo.clear();self.document=Arc::new(next);self.revision=revision;
         Ok(Some(revision))
     }
+    /// Artist-triggered Project panel organization, not a render edit.
+    /// This exact document candidate has already been validated by the
+    /// existing folder planner. Do not route through ReplaceDocument
+    /// normalization, which may materialize/repair unrelated legacy data.
+    pub fn organize_project_folders(&mut self, expected:u64)->Result<(usize,usize)>{
+        self.expect(expected)?;
+        let (next,moved,skipped)=crate::capabilities::dispatch::prepare_auto_project_folders(&self.document)?;
+        let Some(next)=next else{return Ok((0,skipped));};
+        let revision=self.next_revision()?;
+        self.undo.push(Change{group:None,label:"Organize Project".into(),before:self.document.as_ref().clone(),after:next.clone()});
+        if self.undo.len()>HISTORY_LIMIT{self.undo.remove(0);}
+        self.redo.clear();
+        self.document=Arc::new(next);
+        self.revision=revision;
+        Ok((moved,skipped))
+    }
     pub fn apply(&mut self, expected: u64, commands: &[Command]) -> Result<u64> {
         self.apply_grouped(expected, commands, None)
     }
@@ -575,6 +597,7 @@ impl Session {
                 crate::editor::feature(&mut next, "transform-2d.v1");
             }
             match command {
+                Command::TimelineGroup{composition,edit}=>{crate::timeline_groups::apply(&mut next,composition,edit)?;continue;}
                 Command::SetEditorialProxyOriginal { proxy, original } => {
                     let result = if let Some(original) = original {
                         crate::editorial_media::set_proxy_original(&mut next, proxy, original)
@@ -755,13 +778,13 @@ impl Session {
                 } => {
                     let c = next.composition_mut();
                     c.name = name.clone();
-                    c.width = *width;
-                    c.height = *height;
+                    let enrolled=crate::scene_render_settings::resize_projection(c,*width,*height)?;
                     c.fps = fps.validated()?;
                     c.duration = duration.validated()?;
                     if u64::from(*width) * u64::from(*height) > crate::document::MAX_PIXELS as u64 {
                         crate::editor::feature(&mut next, "gpu-large-canvas.v1");
                     }
+                    if enrolled {crate::editor::feature(&mut next,crate::scene_render_settings::CAMERA_RESIZE_FEATURE);}
                     continue;
                 }
                 Command::LayerOrder { value } => {
@@ -771,6 +794,7 @@ impl Session {
                 Command::ReplaceDocument { document } => {
                     let mut candidate=document.clone();
                     crate::light_linking::prune_deleted(&mut candidate,&next)?;
+                    crate::uv_placement::prune_deleted(&mut candidate)?;
                     crate::stone_modifiers::enroll_curved_profiles(&mut candidate);
                     crate::text_animation::enroll_masks(&mut candidate);
                     candidate.validate()?;
@@ -997,6 +1021,7 @@ impl Session {
             }
         }
         crate::light_linking::prune_deleted(&mut next,&self.document)?;
+        crate::uv_placement::prune_deleted(&mut next)?;
         crate::lighting::prune(&mut next);
         crate::footage_time::prune(&mut next);
         if let Some(catchers) = next
@@ -1013,6 +1038,7 @@ impl Session {
         if organize_project {
             crate::project_folders::organize_generated_items(&self.document, &mut next)?;
         }
+        crate::timeline_groups::reconcile(&mut next)?;
         crate::stone_modifiers::enroll_curved_profiles(&mut next);
         crate::text_animation::enroll_masks(&mut next);
         next.validate()?;
@@ -1118,6 +1144,12 @@ fn relocate_particle_bakes(
 }
 
 fn action_label(before: &Document, after: &Document, commands: &[Command]) -> String {
+    if matches!(commands,[Command::TimelineGroup{..}]){return "Organize timeline group".into();}
+    if matches!(commands,[Command::CreateNativeNull{..}]){return "Create Null".into();}
+    if matches!(commands,[Command::SetRigging{..}]){return "Edit 3D rig constraints".into();}
+    if matches!(commands,[Command::SetTwoBoneIk{..}]){return "Edit two-bone IK".into();}
+    if matches!(commands,[Command::SetAnchor3d{..}]){return "Move 3D anchor point".into();}
+    if matches!(commands,[Command::SetCubeUvPlacement{..}]){return "Edit Cube UV placement".into();}
     if matches!(commands,[Command::CreativeCameraDofMethod{..}]) {return "Change camera depth of field method".into();}
     if matches!(commands,[Command::CreativeRenderSettings{..}]) {return "Edit native render passes".into();}
     if matches!(commands,[Command::CreativeMappedTextMaterial{..}]) {return "Create and assign mapped text material".into();}

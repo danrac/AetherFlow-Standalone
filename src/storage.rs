@@ -59,10 +59,17 @@ pub(crate) fn open_with_base_bytes(bytes: &[u8], base: &Path) -> Result<Document
     let mut doc = parse_project(bytes)?;
     crate::roto::migrate_effects(&mut doc);
     doc.validate()?;
+    // All fallback work across an open is bounded. Valid recorded paths
+    // require no hashing. Only a missing absolute reference enrolled by the
+    // new managed import route can attempt a single exact sibling candidate.
+    let mut relocation_bytes = crate::media::MANAGED_RELOCATION_LIMIT;
     for item in &mut doc.assets {
         if let Some(path) = &mut item.path {
-            if Path::new(path).is_relative() {
-                *path = base.join(&*path).display().to_string();
+            let recorded = Path::new(path);
+            if recorded.is_relative() {
+                *path = resolve_recorded_asset_path(base, recorded)?.display().to_string();
+            } else if let Some(relocated) = relocate_missing_enrolled_asset(base, recorded, &mut relocation_bytes) {
+                *path = relocated.display().to_string();
             }
         }
     }
@@ -80,6 +87,67 @@ pub(crate) fn open_with_base_bytes(bytes: &[u8], base: &Path) -> Result<Document
     }
     Ok(doc)
 }
+/// Resolve only the recorded relative path, never a basename search. Missing
+/// assets stay offline, so no similarly named file can be substituted. New
+/// project-owned Assets paths cannot escape their adjacent real directory.
+fn resolve_recorded_asset_path(base: &Path, recorded: &Path) -> Result<PathBuf> {
+    use std::path::Component;
+    if recorded.components().next() == Some(Component::Normal(std::ffi::OsStr::new(crate::media::PROJECT_ASSETS_DIR))) {
+        let mut resolved=base.to_path_buf();
+        let mut components=recorded.components().peekable();
+        while let Some(component)=components.next() {
+            let Component::Normal(segment)=component else {
+                return Err(error("INVALID_PATH", "asset", "Managed asset path must stay inside AetherFlow Assets"));
+            };
+            resolved.push(segment);
+            match fs::symlink_metadata(&resolved) {
+                Ok(meta) if meta.file_type().is_symlink() => return Err(error("INVALID_PATH", "asset", "Managed asset paths must not contain symlinks")),
+                Ok(meta) if components.peek().is_some() && !meta.is_dir() => return Err(error("INVALID_PATH","asset","Managed asset parent must be a directory")),
+                Ok(_) => {},
+                Err(e) if e.kind()==std::io::ErrorKind::NotFound => {},
+                Err(e) => return Err(ioerr(e)),
+            }
+        }
+        return Ok(resolved);
+    }
+    // Preserve old project paths including legacy AetherFlow Media, Collect's
+    // Media, and any explicit external link recorded by the artist.
+    Ok(base.join(recorded))
+}
+
+/// Safe relocation is deliberately not a directory search: the managed
+/// imported filename in the AFP binds a unique recorded basename plus SHA256.
+/// Only one candidate in the conventional adjacent directory can qualify.
+fn relocate_missing_enrolled_asset(base: &Path, recorded: &Path, remaining: &mut u64) -> Option<PathBuf> {
+    if recorded.parent()?.file_name()? != crate::media::PROJECT_ASSETS_DIR ||
+        !matches!(fs::symlink_metadata(recorded), Err(e) if e.kind() == std::io::ErrorKind::NotFound) { return None; }
+    let stem = recorded.file_stem()?.to_str()?;
+    let (prefix, expected) = stem.rsplit_once("-sha256-")?;
+    if prefix.is_empty() || expected.len()!=64 || !expected.bytes().all(|b| b.is_ascii_hexdigit()) { return None; }
+    let relative=Path::new(crate::media::PROJECT_ASSETS_DIR).join(recorded.file_name()?);
+    let candidate=resolve_recorded_asset_path(base,&relative).ok()?;
+    let before=fs::symlink_metadata(&candidate).ok()?;
+    if !before.file_type().is_file() || before.len() > *remaining { return None; }
+    // Charge attempts even if content mismatch or a later read fails.
+    *remaining -= before.len();
+    let identity=crate::media::fingerprint_file_identity(&before).ok()?;
+    let mut file=File::open(&candidate).ok()?;
+    if crate::media::fingerprint_file_identity(&file.metadata().ok()?).ok()? != identity { return None; }
+    let mut sha=crate::media::FileSha256::new();
+    let mut buffer=[0u8; 65_536];
+    let mut count=0u64;
+    loop {
+        let n=file.read(&mut buffer).ok()?;
+        if n==0 { break; }
+        count=count.checked_add(n as u64)?;
+        if count>before.len() { return None; }
+        sha.update(&buffer[..n]);
+    }
+    if count!=before.len() || crate::media::fingerprint_file_identity(&fs::symlink_metadata(&candidate).ok()?).ok()? != identity { return None; }
+    let actual=sha.finish().iter().map(|b| format!("{b:02x}")).collect::<String>();
+    (actual==expected).then_some(candidate)
+}
+
 pub const PROJECT_MAGIC: &[u8] = b"AETHERFLOW PROJECT 1\n";
 pub fn parse_project(bytes: &[u8]) -> Result<Document> {
     if let Some(json) = bytes.strip_prefix(PROJECT_MAGIC) {

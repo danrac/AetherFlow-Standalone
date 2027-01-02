@@ -333,6 +333,8 @@ struct RasterPiece {
 #[derive(Default)]
 pub(crate) struct RasterPlan {
     pub(crate) depth_dof_preview:Option<crate::gpu_depth_dof::Params>,
+    pub(crate) layout_contact:Option<crate::gpu_layout_contact::Params>,
+    pub(crate) fog_depth_capture:bool,
     pub(crate) bounded_scene_dispatch:bool,
     pub(crate) wavefront_diffuse_gi:bool,
     pub(crate) wavefront_banded_residency:bool,
@@ -1111,7 +1113,7 @@ fn same_ray_packet(a:&crate::ray_scene::ReflectionTriangle,b:&crate::ray_scene::
     a.material.emission_follows_texture==b.material.emission_follows_texture &&
     exact_numeric_f32(&a.texture_info,&b.texture_info) &&
     exact_numeric_f32(&a.texture_mapping,&b.texture_mapping) &&
-    a.dielectric_id==b.dielectric_id && a.mapped_scatter==b.mapped_scatter && a.optical_info==b.optical_info &&
+    a.dielectric_id==b.dielectric_id && a.mapped_scatter==b.mapped_scatter && a.optical_info==b.optical_info && a.emission_mask==b.emission_mask &&
     match (&a.dielectric_normals,&b.dielectric_normals) {
         (Some(a),Some(b))=>exact_numeric_f64(a.as_flattened(),b.as_flattened()),
         (None,None)=>true,
@@ -1173,7 +1175,7 @@ fn append_reflection_geometry_qualified(words:&mut Vec<u32>, start:usize, geomet
     };
     crate::profile_capture::count("3D reflection/refraction BVH nodes",(tree.len()/SHADOW_NODE_WORDS) as u64);
     words[start+3]=offset as u32;
-    let extras=ordered.iter().map(|r|if let Some(t)=&r.triplanar{(if t.normal.is_some(){32}else{16})+if t.bump[0]!=0.{8}else{0}}else if let Some(m)=&r.mapped{20+if m.residual!=[0.;2]{4}else{0}}else{0}).sum::<usize>()+4*ordered.iter().filter(|r|r.mapped_scatter.is_some()).count()+4*ordered.iter().filter(|r|r.optical_info.is_some()).count();
+    let extras=ordered.iter().map(|r|if let Some(t)=&r.triplanar{(if t.normal.is_some(){32}else{16})+if t.bump[0]!=0.{8}else{0}}else if let Some(m)=&r.mapped{20+if m.residual!=[0.;2]{4}else{0}}else{0}).sum::<usize>()+4*ordered.iter().filter(|r|r.mapped_scatter.is_some()).count()+4*ordered.iter().filter(|r|r.optical_info.is_some()).count()+4*ordered.iter().filter(|r|r.emission_mask.is_some()).count();
     let fixed=offset+4+40*ordered.len();
     words.extend([ordered.len() as u32,(fixed+extras) as u32,0,0]);
     let mut auxiliary=Vec::with_capacity(extras);
@@ -1199,6 +1201,7 @@ fn append_reflection_geometry_qualified(words:&mut Vec<u32>, start:usize, geomet
         }
         if let Some(mut s)=record.mapped_scatter {if record.optical_info.is_some(){s[3]=-s[3];}auxiliary.extend(s.map(f32::to_bits));}
         if let Some(info)=record.optical_info{auxiliary.extend(info.map(f32::to_bits));}
+        if let Some(rgb)=record.emission_mask{auxiliary.extend([rgb[0],rgb[1],rgb[2],0.].map(f32::to_bits));}
         for (index,point) in record.points.into_iter().enumerate() {
             words.extend(point.map(|v|(v as f32).to_bits()));
             // Spare xyz-record padding stores the authored smooth medium
@@ -1216,8 +1219,9 @@ fn append_reflection_geometry_qualified(words:&mut Vec<u32>, start:usize, geomet
         words.push(if record.material.supported {record.receiver_mask.map_or(1f32,|m|2.+m as f32).to_bits()}else{0});
         if record.triplanar.is_some()||record.mapped.is_some(){
             // Record-relative pointer survives BVH sort and packet relocation.
-            // Emission is explicitly unsupported by the triplanar tier.
-            words.extend([relative,record.triplanar.as_ref().map_or(0.,|t|t.cavity).to_bits(),u32::from(record.triplanar.as_ref().is_some_and(|t|t.bump[0]!=0.)),0]);
+            // A distinct optional mask radiance tail in the otherwise
+            // unused material word. Legacy mapped/tri words unchanged.
+            words.extend([relative,record.triplanar.as_ref().map_or(0.,|t|t.cavity).to_bits(),u32::from(record.triplanar.as_ref().is_some_and(|t|t.bump[0]!=0.)),if record.emission_mask.is_some(){1f32.to_bits()}else{0}]);
         }else{
             words.extend(record.material.emission.map(|v|(v as f32).to_bits()));
             words.push(if record.material.emission_follows_texture {1f32.to_bits()}else{0});
@@ -1436,7 +1440,11 @@ fn pack_scene_sections_view_addressing(
                 ||m.residual.iter().any(|v|!v.is_finite()||v.abs()>1e8)||(m.residual!=[0.;2]&&(m.bump[0]==0.||r.mapped_scatter.is_some()||r.optical_info.is_some()))||m.bump.iter().any(|v|!v.is_finite())||m.bump[0].abs()>100.||!(0. ..=1.).contains(&m.bump[1])||(m.bump[0]!=0.&&(!m.has_basis||m.data_info[3]<=0.||!(0.1 ..=8.).contains(&m.bump[2])))
             }) || (crate::ray_scene::mapped_ray_tagged(code)!=r.mapped.is_some());
             let scatter_invalid=r.mapped_scatter.is_some_and(|s|r.dielectric_id<65536||(r.mapped.is_none()&&r.triplanar.is_none())||!s[..3].iter().all(|v|(0.1..=10000.).contains(v))||!(0. ..=1.).contains(&s[3]));
-            invalid || tri_invalid || mapped_invalid || scatter_invalid || r.optical_info.is_some_and(|info|r.mapped_scatter.is_none()||info[3]<=0.||!atlas_ok(info)) || (code<0. && (r.dielectric_id!=0
+            let emission_invalid=r.emission_mask.is_some_and(|rgb|
+                !rgb.iter().all(|v|v.is_finite()&&(0. ..=10000.).contains(v))||r.dielectric_id!=0||r.mapped_scatter.is_some()||r.optical_info.is_some()
+                ||!(r.mapped.as_ref().is_some_and(|m|m.data_info[3]>0.&&atlas_ok(m.data_info)&&m.bump[0]==0.&&m.residual==[0.;2])
+                    ||r.triplanar.as_ref().is_some_and(|t|t.data_info[3]>0.&&atlas_ok(t.data_info)&&t.bump[0]==0.)));
+            invalid || tri_invalid || mapped_invalid || scatter_invalid || emission_invalid || r.optical_info.is_some_and(|info|r.mapped_scatter.is_none()||info[3]<=0.||!atlas_ok(info)) || (code<0. && (r.dielectric_id!=0
                 || crate::object_field::Field::unpack(code,r.texture_mapping).is_none()
                 || r.gpu_uv.iter().flatten().any(|x|x.abs()>1.001)
                 || r.texture_info[..3].iter().any(|x|x.abs()>1.001)))
@@ -1507,6 +1515,9 @@ fn pack_scene_sections_view_addressing(
             return Err(fail("missing environment reflection atlas"));
         }
         let optical=[t.packet[59][2],t.packet[59][3],t.packet[62][3],t.packet[63][3]];
+        if t.packet[9][2]<0.&&(t.packet[9][2]< -100.||t.packet[58][3]<=0.||optical[3]!=0.||t.packet[48][3]>=65536.
+            ||t.packet[69][3]!=0.||t.packet[69][..3].iter().any(|v|!(0. ..=100.).contains(v))){return Err(fail("invalid emission mask packet"));}
+
         let projected_bump=crate::triplanar::tagged(t.packet[18][3])&&optical[3]== -1.;
         if projected_bump {
             if optical[0]==0.||optical[0].abs()>100.||!(0. ..=1.).contains(&optical[1])||!(0.1 ..=8.).contains(&optical[2])
@@ -1866,7 +1877,7 @@ fn scene_gpu_admission(staged:bool,cancelled:&dyn Fn()->bool)->Result<std::sync:
 
 fn automatic_staged_atlas_requested()->bool{crate::gpu_atlas_address::automatic_staged_atlas_requested()}
 #[derive(Clone,Copy,Debug)]
-pub(crate) enum AtlasDemandRequest{Final,Preview(u32),Interactive(u32),FinalRegion([u32;4]),PreviewRegion([u32;4])}
+pub(crate) enum AtlasDemandRequest{Final,Preview(u32),Interactive(u32),FastReview(u32),FinalRegion([u32;4]),PreviewRegion([u32;4])}
 #[derive(Clone,Copy,PartialEq,Eq)]
 struct ExactAtlasDemandKey([u8;32]);
 static EXACT_ATLAS_DEMAND:OnceLock<Mutex<std::collections::VecDeque<ExactAtlasDemandKey>>>=OnceLock::new();
@@ -1879,7 +1890,7 @@ fn exact_atlas_demand_key(doc:&Document,time:crate::document::Time,request:Atlas
     if bytes.len()>2*1024*1024{return None;} // optimization only; ordinary render unchanged
     bytes.extend_from_slice(&time.num.to_le_bytes());bytes.extend_from_slice(&time.den.to_le_bytes());
     bytes.extend_from_slice(&CACHE_EPOCH.load(Ordering::Acquire).to_le_bytes());
-    let (mode,divisor,roi)=match request{AtlasDemandRequest::Final=>(0,1,[0;4]),AtlasDemandRequest::Preview(d)=>(1,d,[0;4]),AtlasDemandRequest::Interactive(d)=>(2,d,[0;4]),AtlasDemandRequest::FinalRegion(r)=>(3,1,r),AtlasDemandRequest::PreviewRegion(r)=>(4,1,r)};
+    let (mode,divisor,roi)=match request{AtlasDemandRequest::Final=>(0,1,[0;4]),AtlasDemandRequest::Preview(d)=>(1,d,[0;4]),AtlasDemandRequest::Interactive(d)=>(2,d,[0;4]),AtlasDemandRequest::FastReview(d)=>(5,d,[0;4]),AtlasDemandRequest::FinalRegion(r)=>(3,1,r),AtlasDemandRequest::PreviewRegion(r)=>(4,1,r)};
     bytes.push(mode);bytes.extend_from_slice(&divisor.to_le_bytes());for v in roi{bytes.extend_from_slice(&v.to_le_bytes());}
     Some(ExactAtlasDemandKey(crate::particle_bake::sha256(&bytes)))
 }
@@ -1898,7 +1909,7 @@ pub(crate) fn with_native_atlas_pressure_retry<T>(doc:&crate::document::Document
     // Preview and interactive render requests are background work in Studio.
     // Final is also used by a legacy synchronous Export Current Frame UI
     // action; leave that route's existing admission/behavior untouched.
-    let _frame_admission=if matches!(request,AtlasDemandRequest::Preview(_)|AtlasDemandRequest::Interactive(_)|AtlasDemandRequest::PreviewRegion(_)){
+    let _frame_admission=if matches!(request,AtlasDemandRequest::Preview(_)|AtlasDemandRequest::Interactive(_)|AtlasDemandRequest::FastReview(_)|AtlasDemandRequest::PreviewRegion(_)){
         Some(crate::native_render_admission::enter(doc,cancelled)?)
     }else{None};
     let explicit=std::env::var_os("AF_EXPERIMENT_STAGE_ATLAS").is_some();
@@ -1975,6 +1986,13 @@ impl StagedAtlas{
         if bytes==0||if paged{!crate::gpu_atlas_address::paged_requested()||crate::gpu_atlas_address::paged_capacity(limits.max_storage_buffer_binding_size,limits.max_buffer_size,limits.max_storage_buffers_per_shader_stage,crate::gpu_context::MAX_GPU_TRANSIENT_BYTES).is_none_or(|cap|capacity>cap)}else{bytes>crate::gpu_context::MAX_GPU_TRANSIENT_BYTES/2}{return Err(fail("staged atlas physical capacity refused"));}
         let head_bytes=bytes.min(single/16*16);
         if head_bytes==0{return Err(fail("staged atlas page has no whole texels"));}
+        // The just-completed independent caster pass may have filled
+        // ordinary generated/merged map caches. Evict only exact idle values
+        // before allocating the pressure atlas; live externally-held values
+        // and outstanding completion reservations remain charged.
+        let generated=crate::mesh_texture::evict_idle_shader_map_cache_for_context(&context);
+        let merged=crate::gpu_material_maps::evict_idle_closed_merge_cache_for_context(&context);
+        if generated||merged{crate::profile_capture::count("3D pressure staged idle producer retirement before atlas allocation",1);}
         // Drain prior completion-accounted guards before re-adopting the
         // same extant raw allocations. No double charge between stages.
         context.device.poll(wgpu::PollType::Wait{submission_index:None,timeout:Some(std::time::Duration::from_secs(5))}).map_err(fail)?;
@@ -2086,6 +2104,8 @@ struct SceneRenderRequest<'a> {
     residual_bump:bool,
     caustic_plan:Option<crate::caustic_plan::Plan>,
     depth_dof_preview:Option<crate::gpu_depth_dof::Params>,
+    layout_contact:Option<crate::gpu_layout_contact::Params>,
+    fog_depth_capture:bool,
     cancelled:&'a dyn Fn()->bool,
 }
 
@@ -2570,7 +2590,7 @@ impl Resources {
             atlas_texel_count,
             cpu_atlas_copies,
             atlas_copies, staged_atlas,
-            ordered_bounds,ordered_capacity,gpu_project_count,project_cameras,static_ranges,local_plan,batch_group_limit,wavefront_stride,wavefront_banded_residency,optical_maps,residual_bump,caustic_plan,depth_dof_preview,cancelled,
+            ordered_bounds,ordered_capacity,gpu_project_count,project_cameras,static_ranges,local_plan,batch_group_limit,wavefront_stride,wavefront_banded_residency,optical_maps,residual_bump,caustic_plan,depth_dof_preview,layout_contact,fog_depth_capture,cancelled,
         } = request;
         if caustic_plan.is_none(){self.caustic_resident=None;}
         if STAGING_ACTIVE.load(Ordering::Acquire)&&staged_atlas.is_none(){return Err(fail("exclusive pressure atlas scene is active; retry ordinary scene"));}
@@ -2725,7 +2745,7 @@ impl Resources {
         }
         let output_size=ring.as_ref().map_or(frame_output_size,|(p,_)|p.one_ring_bytes().unwrap());
         let readback_size=if ring.is_some(){16}else{output_size};
-        let depth_preview=depth_dof_preview.is_some();
+        let depth_preview=depth_dof_preview.is_some()||layout_contact.is_some()||fog_depth_capture;
         if depth_preview&&(ring.is_some()||wavefront_stride.is_some()){return Err(crate::gpu_depth_dof::unsupported("Hardware Depth Blur does not support active wavefront/banded GI capture yet; choose Physical Aperture or explicitly change GI scheduling."));}
         let auxiliary_enabled=denoise||depth_preview;
         let auxiliary_size=if auxiliary_enabled {output_size}else{16};
@@ -2780,7 +2800,8 @@ impl Resources {
         let source_texture_bytes = source_texture_bytes
             .checked_add(retained_camera_bytes).and_then(|v|v.checked_add(ordered_bytes)).and_then(|v|v.checked_add(if auxiliary_enabled {output_size.saturating_mul(2)}else{0}))
             .and_then(|v|v.checked_add(guide_size-auxiliary_size))
-            .and_then(|v|v.checked_add(if depth_preview{frame_output_size.saturating_mul(3)+u64::from(w.div_ceil(16))*u64::from(h.div_ceil(16))*4+48}else{0}))
+            .and_then(|v|v.checked_add(if depth_dof_preview.is_some(){frame_output_size.saturating_mul(3)+u64::from(w.div_ceil(16))*u64::from(h.div_ceil(16))*4+48}else if layout_contact.is_some(){frame_output_size+32}else{0}))
+            .and_then(|v|v.checked_add(if fog_depth_capture{frame_output_size+16}else{0}))
             .and_then(|v|v.checked_add(background_texture_bytes))
             .and_then(|v|v.checked_add(local_plan.map_or(0,|p|p.extra_bytes())))
             .ok_or_else(|| fail("scene source texture/instance size overflow"))?;
@@ -2837,12 +2858,14 @@ impl Resources {
             crate::profile_capture::count("3D wavefront ring admitted boundary staging bytes",plan.staging_readback_bytes().unwrap());
         }
         if !working_set_fits(input_size) {
-            if depth_preview{return Err(crate::gpu_depth_dof::unsupported("Depth preview overscan exceeds existing scene working-set budget"));}
+            if fog_depth_capture{return Err(crate::error("PREVIEW_FOG_DEPTH_UNAVAILABLE","scene3d","Optional scene depth guide exceeds native resource budget"));}
+            if layout_contact.is_some(){return Err(fail("Layout Contact AO depth/output exceeds existing scene working-set budget; disable the optional contact preview or use lower raster resolution"));}
+            if depth_dof_preview.is_some(){return Err(crate::gpu_depth_dof::unsupported("Depth preview overscan exceeds existing scene working-set budget"));}
             if local_plan.is_some(){return Err(crate::gpu_local_raster::unavailable("local indexed working set exceeds GPU preview resource budget"));}
-            if wavefront_stride.is_some()||wavefront_banded_residency{
-                return Err(fail(format!("scene working set exceeds the GPU resource budget (input {input_size}, atlas {atlas_bytes}, source textures {copied_source_texture_bytes} (observed unique {unique_source_texture_bytes}), local packet {local_packet_extra}, ordered {ordered_bytes}, camera {retained_camera_bytes}, background {background_texture_bytes}, output buffer {output_size}, guide buffers {}, readback allocation {readback_size}, full texture {frame_output_size}, ring {})",auxiliary_size.saturating_mul(2),ring.is_some())));
-            }
-            return Err(fail("scene working set exceeds the GPU resource budget"));
+            // The numbers are resource accounting only: no layer names,
+            // paths, prompt text or source content. Always report the unchanged
+            // quota and charged atlas capacity on a real admission refusal.
+            return Err(fail(format!("scene working set exceeds the GPU resource budget (budget {}, input {input_size}, atlas logical {atlas_bytes}, atlas charged {charged_atlas_bytes}, source textures {copied_source_texture_bytes} (observed unique {unique_source_texture_bytes}), local packet {local_packet_extra}, ordered {ordered_bytes}, camera {retained_camera_bytes}, background {background_texture_bytes}, output buffer {output_size}, guide buffers {}, readback allocation {readback_size}, full texture {frame_output_size}, ring {})",crate::gpu_context::MAX_GPU_TRANSIENT_BYTES,auxiliary_size.saturating_add(guide_size),ring.is_some())));
         }
         // In the candidate path reserve the real non-atlas working set as
         // well; existing optional cache pressure eviction remains exact.
@@ -2850,7 +2873,11 @@ impl Resources {
         let mut staged_workspace=if staged_atlas.is_some(){
             let bytes=input_size.checked_add(source_texture_bytes).and_then(|n|n.checked_add(output_size)).and_then(|n|n.checked_add(readback_size)).and_then(|n|n.checked_add(frame_output_size)).ok_or_else(||fail("staged scene workspace overflow"))?;
             staged_atlas.unwrap().reclaim_idle_producers_for(bytes)?;
-            Some(g.context.reserve_transient(bytes,"pressure staged scene other working set")?)
+            // The owned fog guide has its own reservation at publication.
+            // Charge it in peak admission/reclamation above but not twice
+            // in the device-wide ledger while the scene workspace is held.
+            let workspace_bytes=bytes.saturating_sub(if fog_depth_capture{frame_output_size+16}else{0});
+            Some(g.context.reserve_transient(workspace_bytes,"pressure staged scene other working set")?)
         }else{None};
         if let Some(plan)=local_plan{
             let _local_profile=crate::profile_capture::scope("3D local indexed source/instance upload");
@@ -2901,7 +2928,7 @@ impl Resources {
                     wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
                 ),
                 reflection_radiance:buffer("Rough reflection radiance and variance",auxiliary_size,wgpu::BufferUsages::STORAGE),
-                reflection_guides:buffer("Rough reflection guides and optional independent DOF depth",guide_size,wgpu::BufferUsages::STORAGE),
+                reflection_guides:buffer("Rough reflection guides and optional independent preview depth",guide_size,wgpu::BufferUsages::STORAGE|wgpu::BufferUsages::COPY_SRC),
                 filtered:None,
                 denoise:auxiliary_enabled,
                 input_size,
@@ -3366,10 +3393,15 @@ impl Resources {
                         })?;
                     }else{wavefront.render(g,origin,scene_pipeline,&scene_group,cancelled)?;}
                 }else{
-                let responsive=crate::scene_render_settings::preview_detail_active()&&g.context.interactive_optical_batch_active()&&limit>256;
+                let responsive=crate::scene_render_settings::preview_detail_active()&&limit>256
+                    &&(region.is_some()||g.context.interactive_optical_batch_active());
                 let mut planner=if let Some(rect)=region{
                     let halo=if denoise {4}else{0};
-                    let p=crate::gpu_scene_batch::Planner::region(w,h,rect.pixels(),halo,limit).ok_or_else(||crate::region_render::unsupported("Invalid region workgroup extent"))?;
+                    let p=if responsive{
+                        crate::profile_capture::count("3D responsive bounded exact Preview Region dispatch",1);
+                        crate::gpu_scene_batch::Planner::responsive_region(w,h,rect.pixels(),halo,limit)
+                    }else{crate::gpu_scene_batch::Planner::region(w,h,rect.pixels(),halo,limit)}
+                    .ok_or_else(||crate::region_render::unsupported("Invalid region workgroup extent"))?;
                     crate::profile_capture::count("3D region requested original pixels",u64::from(output_w)*u64::from(output_h));
                     crate::profile_capture::count("3D region full-frame baseline workgroups",u64::from(w.div_ceil(8))*u64::from(h.div_ceil(8)));
                     crate::profile_capture::count("3D region native halo pixels",halo as u64);
@@ -3519,6 +3551,12 @@ impl Resources {
         b.world=next_world;
         if !reuse_atlas && disjoint {
             atlas.sources=atlas_copies.iter().map(|copy|(copy.offset,Arc::downgrade(&copy.texture))).collect();
+        }
+        if fog_depth_capture{
+            crate::gpu_preview_depth::publish(&g.context,&b.output,&b.reflection_guides,depth_guide_offset,[w,h],cancelled)?;
+        }
+        if let Some(params)=layout_contact{
+            return crate::gpu_layout_contact::filter(&g.context,&output_texture,&b.reflection_guides,depth_guide_offset,params,time,depth,hdr,cancelled);
         }
         if let Some(params)=depth_dof_preview{
             return crate::gpu_depth_dof::filter(&g.context,&output_texture,&b.reflection_guides,depth_guide_offset,params,time,depth,hdr,cancelled);
@@ -3816,6 +3854,13 @@ fn raster_frame_reflection_view(
     // A reflected off-camera optical material independently selects it too.
     let optical_maps=has_optical_payload(triangles,reflection_geometry);
     let residual_bump=has_residual_bump_payload(triangles,reflection_geometry);
+    // Second, actual payload gate: a future provider path must not accidentally
+    // broaden staged background transmission through an incomplete early
+    // material check. Leave the native feature bit and all shader math intact.
+    if staged_atlas.is_some()&&gpu_background.is_some()&&screen_refraction
+        &&(triangles.iter().any(|t|t.packet[69][3]>0.)||reflection_geometry.iter().any(|t|t.dielectric_id!=0)){
+        return Err(crate::error("GPU_UNSUPPORTED","scene3d","Two-page exact atlas does not admit active background transmission"));
+    }
     let batch_group_limit=if region.is_some()||matches!(triangles,TriangleView::Plan(p) if p.bounded_scene_dispatch) {
         // Quality-scaled upper bound, conservative direct/secondary costs.
         // The estimate never modifies packet values or sample budgets.
@@ -3828,8 +3873,8 @@ fn raster_frame_reflection_view(
                 .saturating_add(1)
         }).max().unwrap_or(1);
         let responsive_optical=crate::scene_render_settings::preview_detail_active()
-            &&crate::gpu_context::shared().is_ok_and(|g|g.interactive_optical_batch_active())
-            &&triangles.iter().all(|t|t.packet[55][3]==0.);
+            &&triangles.iter().all(|t|t.packet[55][3]==0.)
+            &&(region.is_some()||crate::gpu_context::shared().is_ok_and(|g|g.interactive_optical_batch_active()));
         // Legacy non-GI optical Preview submitted the entire native frame.
         // Limit it instead to at most 2,048 workgroups per submission;
         // the measured planner starts at 480, adapts only after completion.
@@ -3850,6 +3895,18 @@ fn raster_frame_reflection_view(
         }else{Some(max_paths)}
     }else{None};
     let depth_dof_preview=match triangles{TriangleView::Plan(p)=>p.depth_dof_preview,_=>None};
+    // Apply only to ordinary native groups without special depth semantics.
+    // The contact compute pass requires actual group output alpha and guide
+    // coverage exactly one at each sampled pixel; this excludes partial
+    // image/mesh coverage without discarding otherwise opaque contacts.
+    // Holdouts, receivers, transmission and baked wire ink still invalidate
+    // the whole guide. No cross compositor stages, 2D effects or volumes.
+    let layout_contact=match triangles{TriangleView::Plan(p)=>p.layout_contact,_=>None}
+      .filter(|_|depth_dof_preview.is_none()&&region.is_none()&&!wavefront_banded_residency&&wavefront_stride.is_none()&&staged_atlas.is_none()
+          &&triangles.iter().all(|t|{let p=&t.packet;p[70][1]<=0.5&&p[69][3]<=0.&&t.wire_edges==0}));
+    if matches!(triangles,TriangleView::Plan(p) if p.layout_contact.is_some())&&layout_contact.is_none(){
+        crate::profile_capture::count("Layout contact AO unsupported group skipped",1);
+    }
     if let Some(params)=depth_dof_preview{
         if !params.valid(w,h){return Err(crate::gpu_depth_dof::unsupported("Hardware Depth Blur has invalid projection or overscan"));}
         if wavefront_stride.is_some()||wavefront_banded_residency {return Err(crate::gpu_depth_dof::unsupported("Hardware Depth Blur cannot share active wavefront/banded GI capture; no scheduling settings were changed"));}
@@ -3885,7 +3942,15 @@ fn raster_frame_reflection_view(
         }
         Some(prepare_caustic_plan(&prefix,triangles,reflection_geometry,transparent_occluders,&config)?)
     }else{None};
-    if depth_dof_preview.is_some(){prefix.or_word(4,32768);}
+    // The fog path uses the already authored native reciprocal depth/coverage
+    // guide; unlike DOF it never filters or crops the scene output.
+    let fog_depth_capture=matches!(triangles,TriangleView::Plan(p) if p.fog_depth_capture)
+        &&region.is_none()&&wavefront_stride.is_none()&&!wavefront_banded_residency&&depth_dof_preview.is_none()
+        // Partial-alpha image/mesh samples are independently excluded using
+        // raw native output alpha and guide coverage in the validation pass.
+        // Keep whole-group refusal for special/noncoherent depth semantics.
+        &&triangles.iter().all(|t|t.packet[70][1]<=0.5&&t.packet[69][3]==0.&&t.wire_edges==0);
+    if depth_dof_preview.is_some()||layout_contact.is_some()||fog_depth_capture{prefix.or_word(4,32768);}
     if let Some(frame) = gpu_background {
         if frame.width() != w || frame.height() != h || frame.depth() != depth || frame.hdr() != hdr
         {
@@ -3919,7 +3984,7 @@ fn raster_frame_reflection_view(
             cpu_atlas_copies,
             atlas_copies, staged_atlas,
             ordered_bounds:ordered_bounds.as_deref(),ordered_capacity:ordered_capacity.unwrap_or(0),
-            gpu_project_count:triangles.iter().filter(|t|t.packet[71][3]>0.5).count(),project_cameras,static_ranges,local_plan,batch_group_limit,wavefront_stride,wavefront_banded_residency,optical_maps,residual_bump,caustic_plan,depth_dof_preview,cancelled,
+            gpu_project_count:triangles.iter().filter(|t|t.packet[71][3]>0.5).count(),project_cameras,static_ranges,local_plan,batch_group_limit,wavefront_stride,wavefront_banded_residency,optical_maps,residual_bump,caustic_plan,depth_dof_preview,layout_contact,fog_depth_capture,cancelled,
         });
     if staged_atlas.is_some(){resource.buffers=None;resource.resident_atlas=None;resource.ordered_bin_buffers=None;resource.project_camera_buffer=None;resource.local_packet_producer=None;}
     let result=result?;

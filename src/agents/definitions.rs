@@ -11,8 +11,9 @@ use std::{
 };
 type AResult<T> = Result<T, String>;
 pub const MODEL: &str = "qwen2.5-coder:7b";
-pub const TOOLS: [&str; 27] = [
+pub const TOOLS: [&str; 30] = [
     "project.inspect",
+    "project.revisionDelta",
     "project.constructionSnapshot",
     "project.folderTree",
     "project.organizeFolders",
@@ -21,6 +22,8 @@ pub const TOOLS: [&str; 27] = [
     "layer.inspect",
     "composition.create",
     "composition.update",
+    "timeline.groups",
+    "timeline.groupEdit",
     "layer.rename",
     "geometry.layerShape",
     "geometry.maskShape",
@@ -146,7 +149,7 @@ impl Package {
                 || m.tools.iter().any(|t| {
                     !matches!(
                         t.as_str(),
-                        "composition.inspect" | "layer.inspect" | "text.bounds"
+                        "composition.inspect" | "timeline.groups" | "layer.inspect" | "text.bounds"
                     )
                 }))
         {
@@ -173,6 +176,7 @@ impl Package {
             ("layer.rename", m.permissions.rename),
             ("composition.create", m.permissions.create_compositions),
             ("composition.update", m.permissions.composition_settings),
+            ("timeline.groupEdit", m.permissions.composition_settings),
             ("geometry.layerShape", m.permissions.geometry),
             ("geometry.maskShape", m.permissions.geometry),
             ("text.content", m.permissions.text_assets),

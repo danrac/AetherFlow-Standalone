@@ -11,10 +11,10 @@ pub const RECORD_WORDS: usize = 112;
 // Indexed source/raster addressing is already full u32. This independent
 // source+transformed vertex bound covers wider visible plans without
 // changing the importer or any procedural modeling topology limit.
-const MAX_VERTICES: usize = 524_288;
+const MAX_VERTICES: usize = crate::mograph3d::MAX_TRANSFORMED_VERTICES;
 const MAX_FACES: usize = crate::gpu_scene::MAX_VISIBLE_RASTER_TRIANGLES;
-const MAX_INSTANCES: usize = 256;
-const DESCRIPTOR_BYTES: u64 = 128;
+const MAX_INSTANCES: usize = crate::mograph3d::MAX_GROUP_INSTANCES;
+const DESCRIPTOR_BYTES: u64 = crate::mograph3d::NATIVE_PLACEMENT_DESCRIPTOR_BYTES as u64;
 const MATRIX_BYTES: u64 = 96;
 
 #[derive(Clone)]
@@ -287,11 +287,7 @@ fn check_target(
             .raster_start
             .checked_add(range.faces)
             .ok_or("raster range overflow")?;
-        if end > raster_count
-            || out_ranges
-                .iter()
-                .any(|r| r.start < end && p.raster_start < r.end)
-        {
+        if end > raster_count {
             return Err("local-raster packet ranges overlap or overflow".into());
         }
         out_ranges.push(p.raster_start..end);
@@ -302,6 +298,12 @@ fn check_target(
         if world > MAX_VERTICES {
             return Err("local-raster transformed vertex budget exceeded".into());
         }
+    }
+    // A sorted half-open interval check replaces quadratic comparison;
+    // stable authored placement/packet order is never changed.
+    out_ranges.sort_unstable_by_key(|r|r.start);
+    if out_ranges.windows(2).any(|r|r[0].end>r[1].start){
+        return Err("local-raster packet ranges overlap or overflow".into());
     }
     Ok(offsets)
 }

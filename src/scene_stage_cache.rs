@@ -136,6 +136,19 @@ fn static_raster(bytes:&[u8],extension:&str)->bool{
         _=>false
     }
 }
+/// Accepted-preview-only self-contained EXR tier. Require the same
+/// single-part, non-tiled, non-deep scanline header used by native HDRI
+/// imports; other EXR variants remain on the normal render path. The
+/// actual native image decode and render must still succeed before any
+/// frame can be retained. Header dimensions are bounded without allocating
+/// a decoded frame; exact opened-file bytes and native decode identity
+/// are compared by the surrounding witness.
+fn accepted_static_exr(bytes:&[u8])->bool{
+    if bytes.get(..8)!=Some(&[0x76,0x2f,0x31,0x01,2,0,0,0][..])
+        ||image::guess_format(bytes).ok()!=Some(image::ImageFormat::OpenExr){return false;}
+    image::ImageReader::with_format(std::io::Cursor::new(bytes),image::ImageFormat::OpenExr)
+        .into_dimensions().is_ok_and(|(w,h)|w>0&&h>0&&w<=8192&&h<=8192&&u64::from(w)*u64::from(h)<=16*1024*1024)
+}
 /// An exact pre/post file witness. Native renderer opens the same still
 /// assets or portable path-only text outline; no video, external SVG image,
 /// font resolution, URL, or unknown decoder. Read bounded bytes through the
@@ -153,6 +166,7 @@ pub(crate) fn file_witnesses_bounded(doc:&Document,max_source:u64,max_total:u64,
         let ext=p.extension()?.to_str()?.to_ascii_lowercase();
         let max=match a.kind.as_str(){
             "image" if a.duration.is_none()&&matches!(ext.as_str(),"png"|"jpg"|"jpeg")=>MAX_SOURCE_BYTES.min(max_source),
+            "image" if strict_path&&a.duration.is_none()&&ext=="exr"=>MAX_SOURCE_BYTES.min(max_source),
             "text" if ext=="svg"=>(2*1024*1024).min(max_source),
             _=>return None
         };
@@ -177,6 +191,8 @@ pub(crate) fn file_witnesses_bounded(doc:&Document,max_source:u64,max_total:u64,
             let xml=std::str::from_utf8(&bytes).ok()?;
             let tree=roxmltree::Document::parse(xml).ok()?;
             if tree.descendants().filter(|n|n.is_element()).any(|n|!matches!(n.tag_name().name(),"svg"|"g"|"path")||n.attributes().any(|a|matches!(a.name(),"href"|"src"|"style")||a.value().to_ascii_lowercase().contains("url("))){return None;}
+        }else if ext=="exr"&&strict_path{
+            if !accepted_static_exr(&bytes){return None;}
         }else if !static_raster(&bytes,&ext){return None;}
         witnesses.push(FileWitness{path,identity,digest:crate::particle_bake::sha256(&bytes),bytes:bytes.len()as u64});
     }
@@ -231,6 +247,7 @@ fn opaque_native_source(doc:&Document,l:&Layer,time:Time,registry:u64,branches:&
     Some(())
 }
 fn stage_key(doc:&Document,layers:&[&Layer],time:Time,nesting:usize)->Option<Key>{
+    if crate::rigging::active(doc){return None;}
     // Unknown dependency domains remain on exact live path. In particular
     // no external file identity guessing and no camera-dependent GI reuse
     // across frames. Refuse adaptive/diagnostic render routes in this tier.
@@ -240,7 +257,7 @@ fn stage_key(doc:&Document,layers:&[&Layer],time:Time,nesting:usize)->Option<Key
         ||crate::lighting::light(doc).environment.is_some()
         ||crate::gpu_local_raster::explicit_diagnostic()||crate::gpu_local_raster::forced_refusal()
         ||crate::render::gpu_projected_this_preview()
-        ||crate::scene_render_settings::layout_active(doc)||crate::scene_render_settings::wireframe_active(doc).is_some()
+        ||crate::scene_render_settings::layout_active(doc)||crate::scene_render_settings::hardware_active(doc)||crate::scene_render_settings::wireframe_active(doc).is_some()
         ||crate::lighting::inspection_light_requested(doc)
         ||!doc.composition().layers.iter().any(|l|compositor_only(l,doc)||post_adjustment_only(l,doc))
     {return None}

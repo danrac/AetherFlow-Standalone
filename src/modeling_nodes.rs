@@ -14,6 +14,7 @@ type Result<T> = std::result::Result<T, String>;
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
 pub enum Settings {
     WaterSurface{recipe:crate::water_surface::Recipe},
+    VolumeToMesh{settings:crate::volume_to_mesh::Settings},
     Guide,
     ProfileCollection{offsets:[[f64;2];4]},
     Boolean{settings:crate::boolean_geometry::Settings},
@@ -54,6 +55,7 @@ pub enum Settings {
     Deform { step:crate::deformation::Step },
     FractalDeform { settings:crate::fractal_deform::Settings },
     TextureDisplace { settings:crate::texture_displace::Settings },
+    UvPlacement { settings:crate::geometry_uv::Settings },
     StoneModifier { step:crate::stone_modifiers::Step },
     Remesh { resolution:u8 },
     SmoothSubdivision {
@@ -67,6 +69,7 @@ pub fn defaults(kind: &str) -> Option<Settings> {
     Some(match kind {
         "curve_guide" => Guide,
         "water_surface"=>WaterSurface{recipe:Default::default()},
+        crate::volume_to_mesh::KIND=>VolumeToMesh{settings:Default::default()},
         "profile_collection"=>ProfileCollection{offsets:[[-180.,0.],[180.,0.],[-180.,180.],[180.,180.]]},
         "boolean_geometry"=>Boolean{settings:Default::default()},
         "fill_profile"=>Surface{form:Form::Fill},
@@ -108,6 +111,7 @@ pub fn defaults(kind: &str) -> Option<Settings> {
         "surface_deform"=>StoneModifier{step:crate::stone_modifiers::Step::deform()},
         "fractal_deform"=>FractalDeform{settings:Default::default()},
         "texture_displace"=>TextureDisplace{settings:Default::default()},
+        "uv_placement"=>UvPlacement{settings:Default::default()},
         "fracture_shoulder"=>StoneModifier{step:crate::stone_modifiers::Step::shoulder()},
         "directional_facet"=>StoneModifier{step:crate::stone_modifiers::Step::facet()},
         "fissure_groove"=>StoneModifier{step:crate::stone_modifiers::Step::fissure()},
@@ -147,9 +151,11 @@ pub fn validate(n: &Node) -> Result<()> {
     }
     match settings {
         WaterSurface{recipe}=>recipe.validate().map_err(str::to_owned)?,
+        VolumeToMesh{settings}=>settings.validate()?,
         ProfileCollection{offsets} if offsets.iter().any(|&v|!crate::profile_collection::valid_offset(v))=>return Err("Collection offsets must be finite ±10000 local px".into()),
         Boolean{settings}=>settings.validate().map_err(|e|e.to_string())?,
         FractalDeform{settings}=>settings.validate().map_err(|e|e.to_string())?,
+        UvPlacement{settings}=>settings.validate().map_err(|e|e.to_string())?,
         TextureDisplace{settings}=>{if !settings.asset.is_empty(){return Err("Texture Displace source must come from its still Image connection".into())}settings.validate_controls().map_err(|e|e.to_string())?;},
         Guide if n.item.is_some() && n.item_kind != "null" => {
             return Err("Choose a Curve3D asset".into())
@@ -408,6 +414,15 @@ fn custom_bevel_source(w:&Workflow,n:&Node)->Result<Option<String>>{
 }
 fn compile<'a>(w: &'a Workflow, mut n: &'a Node) -> Result<Geometry> {
     use Settings::*;
+    if let Some(VolumeToMesh{settings})=&n.modeling{
+        if n.muted{return Err("Volume to Mesh is muted".into());}
+        if w.nodes.iter().any(|v|v.modeling.is_some()&&v.id!=n.id&&v.inputs.iter().flatten().any(|l|l.node==n.id)){return Err("Volume to Mesh first tier supports direct Geometry Output and Set Material; downstream modeling operations need separate qualification".into());}
+        let l=n.inputs.first().and_then(Option::as_ref).filter(|l|l.port=="Volume").ok_or("Connect a Density 3D Field Volume output")?;
+        let f=w.nodes.iter().find(|v|v.id==l.node&&v.kind==crate::volume_graph::FIELD&&!v.muted).ok_or("Connect an active Density 3D Field")?;
+        let effect=f.effect.as_ref().ok_or("Missing Density recipe")?.clone();
+        let r=crate::volume_to_mesh::Recipe{workflow:w.id.clone(),field:f.id.clone(),effect,extent:[w.width,w.height],settings:settings.clone()};
+        r.validate()?;return Ok(Geometry::VolumeToMesh(r));
+    }
     if let Some(WaterSurface{recipe})=&n.modeling{if n.muted{return Err("Water Surface is muted".into());}recipe.validate().map_err(str::to_owned)?;return Ok(Geometry::WaterSurface(recipe.clone()));}
     if let Some(Boolean{settings})=&n.modeling{
         let operand=|index|->Result<crate::boolean_geometry::Operand>{
@@ -431,6 +446,13 @@ fn compile<'a>(w: &'a Workflow, mut n: &'a Node) -> Result<Geometry> {
         return Ok(Geometry::Boolean(recipe));
     }
 
+    if let Some(UvPlacement{settings})=&n.modeling{
+        let previous=input(w,n,0)?;
+        let upstream=if previous.modeling.is_some(){compile(w,previous)?}else{Geometry::Cube{source:source(previous,"mesh")?,steps:vec![]}};
+        if n.muted{return Ok(upstream)}
+        let raw_cube=matches!(&upstream,Geometry::Cube{steps,..} if steps.is_empty());
+        return crate::mesh_modifiers::Stack::append(upstream,crate::mesh_modifiers::Operation::UvPlacement{settings:settings.clone(),raw_cube}).map_err(|e|e.to_string());
+    }
     if let Some(TextureDisplace{settings})=&n.modeling{
         let previous=input(w,n,0)?;let upstream=if previous.modeling.is_some(){compile(w,previous)?}else{Geometry::Cube{source:source(previous,"mesh")?,steps:vec![]}};
         if n.muted{return Ok(upstream)}
@@ -786,6 +808,14 @@ pub(crate) fn live_cube_recipe(doc:&Document,base:&str,size:[f64;2],w:&Workflow,
     if (size[0].min(size[1])-source.size[0].min(source.size[1])).abs()>1e-8{
         return Err("Object Layer size differs from the native source cage; use a matching Cube instance".into());
     }
+    if nodes.first().is_some_and(|n|matches!(&n.modeling,Some(Settings::UvPlacement{..}))){
+        let terminal=nodes.remove(0);let Some(Settings::UvPlacement{settings})=&terminal.modeling else{unreachable!()};
+        let upstream=if nodes.is_empty(){Geometry::Cube{source:base.to_string(),steps:vec![]}}else{live_cube_recipe(doc,base,size,w,base_node,nodes)?};
+        if terminal.muted{return Ok(upstream)}
+        let raw_cube=matches!(&upstream,Geometry::Cube{steps,..} if steps.is_empty());
+        let recipe=crate::mesh_modifiers::Stack::append(upstream,crate::mesh_modifiers::Operation::UvPlacement{settings:settings.clone(),raw_cube}).map_err(|e|e.to_string())?;
+        geometry::evaluate(doc,&recipe,Time{num:0,den:1}).map_err(|e|e.to_string())?;return Ok(recipe)
+    }
     if nodes.first().is_some_and(|n|matches!(&n.modeling,Some(Settings::TextureDisplace{..}))){
         let terminal=nodes.remove(0);let Some(Settings::TextureDisplace{settings})=&terminal.modeling else{unreachable!()};
         let upstream=if nodes.is_empty(){Geometry::Cube{source:base.to_string(),steps:vec![]}}else{live_cube_recipe(doc,base,size,w,base_node,nodes)?};
@@ -894,7 +924,7 @@ pub(crate) fn live_cube_recipe(doc:&Document,base:&str,size:[f64;2],w:&Workflow,
     Ok(recipe)
 }
 pub(crate) fn live_cube_node(n:&Node)->bool{
-    matches!(&n.modeling,Some(Settings::Remesh{..}|Settings::SmoothSubdivision{..}|Settings::InsetFace{..}|Settings::InsetCaps{..}|Settings::ExtrudeFace{..}|Settings::ExtrudeCaps{..}|Settings::Deform{..}|Settings::FractalDeform{..}|Settings::TextureDisplace{..}|Settings::StoneModifier{step:crate::stone_modifiers::Step::EdgeBevel{..}|crate::stone_modifiers::Step::FractureChip{..}}))
+    matches!(&n.modeling,Some(Settings::Remesh{..}|Settings::SmoothSubdivision{..}|Settings::InsetFace{..}|Settings::InsetCaps{..}|Settings::ExtrudeFace{..}|Settings::ExtrudeCaps{..}|Settings::Deform{..}|Settings::FractalDeform{..}|Settings::TextureDisplace{..}|Settings::UvPlacement{..}|Settings::StoneModifier{step:crate::stone_modifiers::Step::EdgeBevel{..}|crate::stone_modifiers::Step::FractureChip{..}}))
 }
 pub(crate) fn live_cube_base(g:&Geometry)->Option<&str>{
     match g{
@@ -1118,6 +1148,17 @@ pub(crate) fn validate_object_layer_geometry(doc:&Document,book:&wf::Book)->Resu
 }
 /// Only disposable graph evaluation proxies read the local pre-model source.
 /// The authored Object Layer and existing Layer/Motion edges remain intact.
+pub fn inspect_uv_input(doc:&Document,w:&Workflow,id:&str,time:Time)->Result<std::sync::Arc<geometry::Evaluated>>{
+    let mut reachable=BTreeSet::new();let mut todo=vec![id.to_string()];
+    while let Some(id)=todo.pop(){if reachable.insert(id.clone()){let n=w.nodes.iter().find(|n|n.id==id).ok_or("Missing UV input node")?;todo.extend(n.inputs.iter().flatten().map(|l|l.node.clone()));}}
+    let lowered=lower_object_geometry_sources(doc,w,&reachable)?;
+    let n=lowered.nodes.iter().find(|n|n.id==id&&n.kind=="uv_placement").ok_or("Missing UV Placement node")?;
+    let previous=input(&lowered,n,0)?;
+    let upstream=if previous.modeling.is_some(){compile(&lowered,previous)?}else{Geometry::Cube{source:source(previous,"mesh")?,steps:vec![]}};
+    let raw_cube=matches!(&upstream,Geometry::Cube{steps,..} if steps.is_empty());
+    crate::geometry_uv::source_geometry(doc,&upstream,raw_cube,time).map_err(|e|e.to_string())
+}
+
 fn lower_object_geometry_sources(doc:&Document,w:&Workflow,reachable:&BTreeSet<String>)->Result<Workflow>{
     let mut lowered=w.clone();
     for source in &w.nodes{

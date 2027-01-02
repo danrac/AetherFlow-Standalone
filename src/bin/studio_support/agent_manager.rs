@@ -47,6 +47,12 @@ impl Default for State {
         }
     }
 }
+fn agent_tool_checkbox(ui:&mut egui::Ui,m:&mut defs::Manifest,tool:&str)->egui::Response {
+    let mut checked=m.tools.iter().any(|t|t==tool);
+    let response=ui.checkbox(&mut checked,tool);
+    if response.changed() {if checked{m.tools.push(tool.into());}else{m.tools.retain(|t|t!=tool);}}
+    response
+}
 impl Studio {
     fn retain_agent_node_log(&mut self, key: &(String, String)) {
         if let Some(run) = &self.capability_tools.agent {
@@ -200,7 +206,7 @@ impl Studio {
                 .manifest
                 .tools
                 .iter()
-                .any(|t| !matches!(t.as_str(), "composition.inspect" | "layer.inspect"))
+                .any(|t| !matches!(t.as_str(), "composition.inspect" | "layer.inspect" | "project.revisionDelta"))
         {
             return Err("Task requires edits, but this package only enables inspection".into());
         }
@@ -367,7 +373,7 @@ impl Studio {
                     }
                 }
                 ui.collapsing("Tools and Rust permissions",|ui|{
-                    for tool in defs::TOOLS {let mut checked=m.tools.iter().any(|t|t==tool);if ui.checkbox(&mut checked,tool).changed(){if checked{m.tools.push(tool.into());}else{m.tools.retain(|t|t!=tool);}}}
+                    for tool in defs::TOOLS { let _ = agent_tool_checkbox(ui,m,tool); }
                     ui.checkbox(&mut m.permissions.creative,"Author entire connected compositions with general creative tools");
                     ui.checkbox(&mut m.permissions.lower_thirds,"Prepare scoped adaptive lower-thirds");
                     ui.checkbox(&mut m.permissions.rename,"Rename connected layers");ui.checkbox(&mut m.permissions.geometry,"Edit connected geometry / masks");ui.checkbox(&mut m.permissions.composition_settings,"Edit composition settings");ui.checkbox(&mut m.permissions.create_compositions,"Create compositions");ui.checkbox(&mut m.permissions.text_assets,"Generate text assets (separate per-run approval)");
@@ -408,6 +414,37 @@ mod tests {
         let (tx, _) = mpsc::sync_channel(1);
         let (_, rx) = mpsc::sync_channel(1);
         Studio::from_parts(tx, rx, std::env::temp_dir())
+    }
+    #[test]
+    fn actual_agent_tool_picker_delta_opt_in_stays_scoped_read_only() {
+        use aetherflow_headless::capabilities::dispatch::{self,Invocation,Outcome};
+        use std::sync::atomic::AtomicBool;
+        let s=studio();let cid=s.session.document().composition().id.clone();
+        assert!(defs::TOOLS.contains(&"project.revisionDelta"));
+        let mut package=defs::examples().remove(0);
+        let before=package.clone();
+        let ctx=egui::Context::default();
+        let mut rect=egui::Rect::NOTHING;
+        let draw=|pkg:&mut Package,events:Vec<egui::Event>,rect:&mut egui::Rect|{
+            let input=egui::RawInput{screen_rect:Some(egui::Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(640.,480.))),events,..Default::default()};
+            let _=ctx.run_ui(input,|ui|{*rect=agent_tool_checkbox(ui,&mut pkg.manifest,"project.revisionDelta").rect;});
+        };
+        draw(&mut package,vec![],&mut rect);let p=rect.center();
+        for pressed in [true,false] {draw(&mut package,vec![egui::Event::PointerMoved(p),egui::Event::PointerButton{pos:p,button:egui::PointerButton::Primary,pressed,modifiers:egui::Modifiers::NONE}],&mut rect);}
+        assert!(package.manifest.tools.iter().any(|t|t=="project.revisionDelta"));
+        assert!(!before.manifest.tools.iter().any(|t|t=="project.revisionDelta"));
+        assert_eq!(package.manifest.permissions,before.manifest.permissions);
+        let reloaded=Package::parse(&serde_json::to_vec(&package).unwrap()).unwrap();
+        assert_eq!(reloaded,package);
+        let grant=package.grant(&s.session,&cid,&[],None).unwrap();
+        let no=before.grant(&s.session,&cid,&[],None).unwrap();
+        let invoke=|cap:&str,args:serde_json::Value|Invocation{version:1,session_id:s.session.session_id(),expected_revision:s.session.revision(),capability:cap.into(),arguments:args};
+        let delta=invoke("project.revisionDelta",serde_json::json!({}));
+        assert!(dispatch::invoke(&s.session,&no,&delta,&AtomicBool::new(false)).is_err());
+        let Outcome::Inspected(v)=dispatch::invoke(&s.session,&grant,&delta,&AtomicBool::new(false)).unwrap() else {panic!("not read only")};
+        assert_eq!(v["status"],"baselineCaptured");
+        assert!(dispatch::invoke(&s.session,&grant,&invoke("composition.inspect",serde_json::json!({"compositionId":"out-of-scope","spatialBlueprint":{"frame":0}})),&AtomicBool::new(false)).is_err());
+        assert!(dispatch::invoke(&s.session,&grant,&invoke("creative.edit",serde_json::json!({})),&AtomicBool::new(false)).is_err());
     }
     #[test]
     fn manager_and_node_repaints_do_not_start_models_or_edit_the_project() {

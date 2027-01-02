@@ -29,7 +29,7 @@ fn attached(mut d:Document,e:af::document::Effect)->Document{
 }
 #[test]fn direct_and_graph_effect_defaults_manifest_and_undo_are_canonical(){
  let d=doc(true);let mut w=wf::new_workflow("parity","Fractal parity");let n=wf::new_node(&w,&format!("effect:{ID}"));
- assert_eq!(n.effect,Some(effects::new_effect(ID)));let m=af::plugin_api::shipped_gpu_effect_manifest(ID).unwrap();assert_eq!(m.parameters.len(),46);assert_eq!(m.parameters[0].maximum.as_ref().unwrap().as_f64(),Some(14.));w.nodes.push(n);
+ assert_eq!(n.effect,Some(effects::new_effect(ID)));let m=af::plugin_api::shipped_gpu_effect_manifest(ID).unwrap();assert_eq!(m.parameters.len(),57);assert_eq!(m.parameters[0].maximum.as_ref().unwrap().as_f64(),Some(15.));w.nodes.push(n);
  let mut s=Session::new(d.clone()).unwrap();let mut changed=direct(d.clone(),effect(14,true));editor::ensure_effect_ids(&mut changed.composition_mut().layers[0]);editor::feature(&mut changed,"effect-identities.v1");
  s.apply(s.revision(),&[Command::ReplaceDocument{document:changed.clone()}]).unwrap();assert_eq!(Document::parse(&changed.serialize().unwrap()).unwrap(),changed);s.undo(s.revision()).unwrap();assert_eq!(s.document(),&d);
 }

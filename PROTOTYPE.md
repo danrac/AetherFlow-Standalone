@@ -335,8 +335,10 @@ Composition → Example: Color Rhythms opens the earlier animated solids example
 The launch example remains the two-layer motion study.
 
 - **Project Item → Import Assets…** (Shift+Cmd+I), or Project → Import, opens a
-  native multi-file chooser. Sources are copied into AetherFlow Media beside the
-  working project. Select a source and **Add to composition** to create a layer.
+  native multi-file chooser. New managed sources are copied into AetherFlow Assets beside the
+  working project. Versioned project files in that folder share recorded assets.
+  Legacy AetherFlow Media and collected Media links continue to open. Save As
+  elsewhere retains original links; Collect Project copies media into a new folder. Select a source and **Add to composition** to create a layer.
 - **Composition → New Composition** (Cmd+N) creates a composition item. Double-click
   a composition in Project to open it, or use the timeline composition selector.
   Select another composition and Add to composition to nest it; cycles are refused.

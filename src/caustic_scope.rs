@@ -162,7 +162,7 @@ pub fn candidates(doc:&Document,composition:&str,kind:&str)->Vec<(String,String)
  }).map(|l|(l.id.clone(),l.name.clone())).collect()
 }
 pub fn requested(doc:&Document)->bool{authored(doc,&doc.composition().id).enabled}
-pub fn effective(doc:&Document)->bool{requested(doc)&&doc.composition().render_engine.engine==crate::scene_render_settings::Engine::Advanced3d&&!crate::scene_render_settings::layout_active(doc)}
+pub fn effective(doc:&Document)->bool{requested(doc)&&doc.composition().render_engine.engine==crate::scene_render_settings::Engine::Advanced3d&&!crate::scene_render_settings::layout_active(doc)&&!crate::scene_render_settings::hardware_active(doc)}
 pub(crate) fn with_authored<T>(doc:&Document,time:crate::document::Time,nesting:usize,render:impl FnOnce()->Result<T>)->Result<T>{
  if active()||!effective(doc){return render();}
  let s=authored(doc,&doc.composition().id);

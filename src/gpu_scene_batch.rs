@@ -34,11 +34,20 @@ impl Planner{
     /// The caller retains the original full-frame camera, seed and tile IDs.
     /// Halo is in native pixels; only the user ROI is subsequently published.
     pub fn region(width:u32,height:u32,rect:[u32;4],halo:u32,limit:u32)->Option<Self>{
+        Self::region_with_pacing(width,height,rect,halo,limit,false)
+    }
+    // Same exact original-coordinate partition; for qualified Preview-only
+    // non-GI work use the existing 150ms measured responsive pacing and
+    // 480-group initial bound. Never bypass the native submission fence.
+    pub fn responsive_region(width:u32,height:u32,rect:[u32;4],halo:u32,limit:u32)->Option<Self>{
+        Self::region_with_pacing(width,height,rect,halo,limit,true)
+    }
+    fn region_with_pacing(width:u32,height:u32,rect:[u32;4],halo:u32,limit:u32,responsive:bool)->Option<Self>{
         let [x0,y0,x1,y1]=rect;
         if x0>=x1||y0>=y1||x1>width||y1>height{return None;}
         let lo=[x0.saturating_sub(halo)/8,y0.saturating_sub(halo)/8];
         let hi=[x1.saturating_add(halo).min(width).div_ceil(8),y1.saturating_add(halo).min(height).div_ceil(8)];
-        let mut p=Self::new(0,0,limit);p.origin=lo;p.cols=hi[0]-lo[0];p.rows=hi[1]-lo[1];Some(p)
+        let mut p=if responsive{Self::responsive(0,0,limit)}else{Self::new(0,0,limit)};p.origin=lo;p.cols=hi[0]-lo[0];p.rows=hi[1]-lo[1];Some(p)
     }
     pub fn next(&mut self)->Option<Chunk>{
         if self.cols==0||self.y>=self.rows{return None;}
@@ -105,6 +114,15 @@ mod tests{
             }
         }
         assert!(Planner::region(100,100,[9,9,9,10],4,10).is_none());assert!(Planner::region(100,100,[9,9,101,10],0,10).is_none());
+    }
+    #[test]fn responsive_region_preserves_halo_bounds_and_adapts_on_completed_work(){
+        let mut p=Planner::responsive_region(1920,1080,[0,720,1920,1080],4,2048).unwrap();
+        let first=p.next().unwrap();assert_eq!(first.origin,[0,89]);assert_eq!(first.groups(),480);
+        p.completed(first,std::time::Duration::from_millis(500));
+        let second=p.next().unwrap();assert!(second.groups()<=144);assert_eq!(second.origin,[0,91]);
+        let mut counts=vec![0u8;240*135];
+        for c in [first,second].into_iter().chain(std::iter::from_fn(||p.next())){assert!(c.groups()<=2048);for y in c.origin[1]..c.origin[1]+c.extent[1]{for x in c.origin[0]..c.origin[0]+c.extent[0]{counts[(y*240+x)as usize]+=1;}}}
+        for y in 0..135{for x in 0..240{assert_eq!(counts[(y*240+x)as usize],u8::from(y>=89));}}
     }
     #[test]fn heavy_quality_has_stricter_bound(){assert!(quality_ceiling(16,128)<quality_ceiling(4,128));assert_eq!(quality_ceiling(64,128),1);}
 }

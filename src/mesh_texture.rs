@@ -313,7 +313,7 @@ fn load_gpu_maps_for_surface_impl(
         ("Roughness", &surface.maps.roughness),
         ("Metallic", &surface.maps.metallic),
         ("Occlusion", &surface.maps.occlusion),
-        ("Height", &surface.maps.height),
+        (if lighting::emission_mask(surface){lighting::EMISSION_MASK_ROLE}else{"Height"}, &surface.maps.height),
     ] {
         if cancelled() {
             return Err(error(
@@ -406,6 +406,9 @@ fn gpu_workflow_map(
     let effective=crate::material_instance_variation::effective_workflow(doc,workflow,reference)?;
     let workflow=effective.as_ref();
     let node=workflow.nodes.iter().find(|n|n.id==node.id).ok_or_else(||error("INVALID_REFERENCE",reference,"Effective Material node missing"))?;
+    if destination_role=="Normal"&&port!="Normal"&&crate::workflows::contains_grid_branch(workflow,&node.id){
+        return Err(error("INVALID_REFERENCE",reference,"Grid is scalar; use Texture Maps Normal output"));
+    }
     if !crate::workflows::image_source_role_compatible(&port,destination_role){
         return Err(error("INVALID_REFERENCE",reference,"Incompatible typed shader image role"));
     }
@@ -413,7 +416,7 @@ fn gpu_workflow_map(
     // Keep the graph reference for edit/Undo provenance, but use the same native
     // source interpretation as the six established material sockets. Rendering
     // an 8x8 still as a 1920x1080 Viewer composition pads it with transparency.
-    if matches!(destination_role,crate::lighting::SSS_STRENGTH_ROLE|crate::lighting::SSS_TINT_ROLE)
+    if matches!(destination_role,crate::lighting::SSS_STRENGTH_ROLE|crate::lighting::SSS_TINT_ROLE|crate::lighting::EMISSION_MASK_ROLE)
         &&port=="Image"&&!node.muted&&matches!(node.kind.as_str(),"object"|"image_generate"|"hdri_generate")
         &&node.instance==crate::workflows::Instance::default()&&!crate::workflows::flux_placeholder(node){
         if let Some(item)=node.item.as_ref().and_then(|id|doc.assets.iter().find(|a|a.id==*id&&a.kind=="image")){
@@ -426,8 +429,8 @@ fn gpu_workflow_map(
     let _evaluation=GpuMapEvaluationGuard::enter(doc,&canonical)?;
     let standalone=port=="Image" && workflow.nodes.iter().find(|n|n.id==node_id)
         .is_some_and(|n|n.inputs.iter().all(Option::is_none)&&n.timeline_inputs.is_empty()&&n.item.is_none()
-          && n.motion.is_none()&&n.effect.as_ref().is_some_and(|e|e.expressions.is_empty() && matches!(e.kind.as_str(),
-             "gradient"|"voronoi"|"turbulence_noise"|"com.aetherflow.builtin.gradient"|"com.aetherflow.builtin.voronoi-noise"|"com.aetherflow.builtin.turbulence-noise"|"com.aetherflow.builtin.fractal-noise")));
+          && n.motion.is_none()&&n.effect.as_ref().is_some_and(|e|e.expressions.is_empty() && (crate::effects::grid_opaque_mask(e)||matches!(e.kind.as_str(),
+             "gradient"|"voronoi"|"turbulence_noise"|"com.aetherflow.builtin.gradient"|"com.aetherflow.builtin.voronoi-noise"|"com.aetherflow.builtin.turbulence-noise"|"com.aetherflow.builtin.fractal-noise"))));
     let key=crate::plugin_api::external_effect_generation().and_then(|registry|{
         let canonical_time=crate::workflows::static_procedural_material_time(doc,workflow,node_id,time,registry);
         if canonical_time.is_some(){crate::profile_capture::count("3D static procedural material time witness",1);}
@@ -998,7 +1001,7 @@ pub(crate) fn opaque_uv_graph_base_for_shadow(doc:&Document,layer:&Layer,time:Ti
 }
 
 fn opaque_workflow_base(doc:&Document,reference:&str,time:Time,resident:bool,strict_triplanar:bool,cancelled:&dyn Fn()->bool)->Result<bool>{
-    let book=crate::workflows::read(doc).map_err(|e|error("INVALID_WORKFLOW",reference,&e))?;
+    let book=crate::workflows::read_material_book(doc).map_err(|e|error("INVALID_WORKFLOW",reference,&e))?;
     let (workflow,node,port)=crate::workflows::resolve_image_reference(&book,reference).map_err(|e|error("INVALID_REFERENCE",reference,&e))?;
     let effective=crate::material_instance_variation::effective_workflow(doc,workflow,reference)?;
     let workflow=effective.as_ref();
@@ -1032,6 +1035,11 @@ pub(crate) fn opaque_base_for_subsurface(doc:&Document,surface:&lighting::Surfac
     opaque_direct_still_for_secondary(item,cancelled)
 }
 
+pub(crate) fn opaque_base_for_emission_mask(doc:&Document,surface:&lighting::Surface,time:Time,resident:bool,cancelled:&dyn Fn()->bool)->Result<bool>{
+    if !lighting::emission_mask_compatible(surface){return Ok(false)}
+    if let Some(reference)=surface.maps.workflow.get("Image"){return opaque_workflow_base(doc,reference,time,resident,surface.mapping.triplanar(),cancelled);}
+    opaque_base_for_mapped_secondary(doc,surface,cancelled)
+}
 pub(crate) fn opaque_base_for_mapped_secondary(doc:&Document,surface:&lighting::Surface,cancelled:&dyn Fn()->bool)->Result<bool>{
     if surface.mapping.has_transparent_border()||surface.maps.workflow.contains_key("Image"){return Ok(false)}
     let Some(id)=surface.texture.as_deref()else{return Ok(true)};
@@ -1256,7 +1264,7 @@ pub(crate) fn load_gpu_normal_source_for_surface(
 fn validate_workflow_image_role(role:crate::render::ImageRole,destination:&str,reference:&str)->Result<()>{
     use crate::render::ImageRole;
     let valid=match destination{
-        "Image"|crate::lighting::SSS_STRENGTH_ROLE|crate::lighting::SSS_TINT_ROLE=>role==ImageRole::Color,
+        "Image"|crate::lighting::SSS_STRENGTH_ROLE|crate::lighting::SSS_TINT_ROLE|crate::lighting::EMISSION_MASK_ROLE=>role==ImageRole::Color,
         "Normal"=>matches!(role,ImageRole::Color|ImageRole::Normal),
         "Roughness"=>matches!(role,ImageRole::Color|ImageRole::Roughness),
         "Metallic"=>matches!(role,ImageRole::Color|ImageRole::Metallic),
@@ -1376,7 +1384,7 @@ pub(crate) fn coordinates(doc: &Document, layer: &Layer, time: Time) -> Result<s
             "Every textured triangle needs complete OBJ UV coordinates",
         ));
     }
-    Ok(uvs)
+    crate::uv_placement::apply(doc,layer,uvs)
 }
 /// Scalar maps use numeric red-channel data, never display-linearized color.
 /// Undo the existing high-bit PNG transfer without quantizing back to eight bits.
@@ -2329,4 +2337,33 @@ mod packed_numeric_sample_tests {
             assert!((0. ..=0.01).contains(&raw[3]));
         }
     }
+}
+
+/// Narrow pre-loader witness for the exact certified file-backed emission
+/// Collection tier. No decoded pixels/GPU references are retained here.
+/// Any graph composition, procedural source, instance variation or unsupported
+/// material role falls through to the ordinary loader.
+pub(crate) fn staged_still_emission_files(doc:&Document,s:&lighting::Surface)->Option<Vec<String>>{
+    if !lighting::emission_mask_compatible(s)||!lighting::emission_mask(s)||s.mapping.triplanar()||s.mapping.has_transparent_border()
+        ||s.maps.workflow.len()!=1||!s.maps.recipes.is_empty()||s.maps.normal.is_some()||s.maps.roughness.is_some()||s.maps.metallic.is_some()
+        ||s.maps.occlusion.is_some()||s.maps.height.is_some()||s.maps.cavity_strength.is_some()||s.maps.bump.is_some()||s.maps.displacement!=0.
+        ||!s.maps.displacement_direction.is_default()||s.maps.chip_cap_subdivisions.is_some()||s.transmission!=0.||s.transmission_roughness!=0.
+        ||s.subsurface!=0.||s.object_field.is_some()||!s.enabled{return None;}
+    let base=s.texture.as_deref()?;
+    let reference=s.maps.workflow.get(lighting::EMISSION_MASK_ROLE)?;
+    if crate::material_instance_variation::is_reference(reference){return None;}
+    let book=crate::workflows::read_material_book(doc).ok()?;
+    let (_,node,port)=crate::workflows::resolve_image_reference(&book,reference).ok()?;
+    // Exact same native direct-still fast route as gpu_workflow_map.
+    if port!="Image"||node.kind!="object"||node.mode!="projectSource"||node.muted
+        ||node.instance!=crate::workflows::Instance::default()||!node.inputs.is_empty()
+        ||!node.timeline_inputs.is_empty()||node.motion.is_some()||node.effect.is_some()
+        ||crate::workflows::flux_placeholder(node){return None;}
+    let mask=node.item.as_deref()?;
+    [base,mask].into_iter().map(|id|{
+        let asset=doc.assets.iter().find(|a|a.id==id&&a.kind=="image")?;
+        let path=asset.path.as_deref()?;
+        let key=crate::media::gpu_source_cache_key(std::path::Path::new(path)).ok()?;
+        Some(format!("{}:{}:{}",id.len(),id,key))
+    }).collect()
 }

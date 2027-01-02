@@ -59,6 +59,7 @@ pub fn create(doc:&Document,workflow:&str,output:&str)->Result<(Document,Owner)>
  if let Some(b)=owner(doc,workflow,output){check_owner(doc,&b)?;return Ok((doc.clone(),b));}
  let book=wf::read(doc)?;let w=book.workflows.iter().find(|w|w.id==workflow).ok_or("Missing workflow")?;
  let primitive=plan(doc,w,output)?;
+ if matches!(&primitive.geometry,Some(crate::geometry::Geometry::VolumeToMesh(_)))&&(w.width!=doc.composition().width||w.height!=doc.composition().height){return Err("Volume to Mesh output requires matching authored workflow and composition dimensions".into());}
  let mut next=doc.clone();crate::editor::feature(&mut next,crate::geometry::FEATURE);
  let(mut next,layer)=primitives::add_source(&next,primitive).map_err(|e|e.to_string())?;
  let composition=next.composition().id.clone();let asset=next.composition().layers.iter().find(|l|l.id==layer).and_then(|l|l.source.clone()).ok_or("Native output layer source missing")?;
@@ -81,6 +82,7 @@ pub(crate) fn sync(doc:&mut Document,book:&Book)->Result<()>{
   check_owner(doc,&b)?;
   let w=book.workflows.iter().find(|w|w.id==b.workflow).ok_or("Detach live 3D Output before removing its workflow")?;
   let p=plan(doc,w,&b.output)?;
+  if matches!(&p.geometry,Some(crate::geometry::Geometry::VolumeToMesh(_)))&&doc.compositions.iter().find(|c|c.id==b.composition).is_none_or(|c|[c.width,c.height]!=[w.width,w.height]){return Err("Volume to Mesh output requires matching authored workflow and composition dimensions".into());}
   primitives::enroll_profile_options(doc,&p);
   crate::editor::feature(doc,crate::geometry::FEATURE);
   doc.assets.iter_mut().find(|a|a.id==b.asset).unwrap().primitive=Some(p);
@@ -96,6 +98,7 @@ pub(crate) fn validate(doc:&Document,book:&Book)->Result<()>{
   check_owner(doc,&b)?;
   let w=book.workflows.iter().find(|w|w.id==b.workflow).ok_or("Missing live Geometry workflow")?;
   let p=plan(doc,w,&b.output)?;
+  if matches!(&p.geometry,Some(crate::geometry::Geometry::VolumeToMesh(_)))&&doc.compositions.iter().find(|c|c.id==b.composition).is_none_or(|c|[c.width,c.height]!=[w.width,w.height]){return Err("Volume to Mesh output requires matching authored workflow and composition dimensions".into());}
   if doc.assets.iter().find(|a|a.id==b.asset).and_then(|a|a.primitive.as_ref())!=Some(&p){return Err("Live Geometry output source and editable graph disagree".into());}
  }
  Ok(())

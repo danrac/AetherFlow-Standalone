@@ -1,4 +1,58 @@
 use super::*;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum RenderActivityQuality {
+    Fixed,
+    Proxy,
+    Refine,
+    Authored,
+    FastSettled,
+    LayoutSettled,
+}
+impl RenderActivityQuality {
+    pub(super) fn tooltip(self)->&'static str{
+        match self{
+            Self::Fixed=>"Fixed-quality preview · rendering",
+            Self::Proxy=>"Interactive proxy · reduced preview quality",
+            Self::Refine=>"Refinement · increased preview quality",
+            Self::Authored=>"Authored preview quality · rendering",
+            Self::FastSettled=>"Fast Preview · selected resolution · non-exact",
+            Self::LayoutSettled=>"Layout · selected resolution · geometry inspection",
+        }
+    }
+    pub(super) fn stripe(self) -> Color32 {
+        // Neutral for fixed work. Red-orange proxy, yellow refinement, green authored.
+        // Stage, not a guessed percentage or promise of native raster size.
+        match self {
+            Self::Fixed => Color32::from_rgb(106,124,141),
+            Self::Proxy => Color32::from_rgb(196,103,66),
+            Self::Refine => Color32::from_rgb(201,175,82),
+            Self::Authored|Self::FastSettled|Self::LayoutSettled => Color32::from_rgb(96,177,111),
+        }
+    }
+}
+/// Paint-only indeterminate activity, never a progress percentage.  No
+/// interaction or layout allocation, and no timer/repaint while idle.
+pub(super) fn viewer_render_activity(painter: &egui::Painter, viewport: Rect, pending: bool) {
+    if pending { viewer_render_activity_at_quality(painter,viewport,RenderActivityQuality::Fixed); }
+}
+pub(super) fn viewer_render_activity_at_quality(painter: &egui::Painter, viewport: Rect, quality: RenderActivityQuality) {
+    let visible = viewport.intersect(painter.clip_rect());
+    if !visible.is_positive() || visible.height() < 4. { return; }
+    let strip = Rect::from_min_max(egui::pos2(visible.left(), visible.bottom() - 3.), visible.right_bottom());
+    let painter = painter.with_clip_rect(strip);
+    painter.rect_filled(strip, 0., Color32::from_rgb(43, 49, 56));
+    // One bounded paint pass at 12 Hz; do not drive the GPU worker clock.
+    let spacing = (strip.width() / 128.).max(9.);
+    let phase = painter.ctx().input(|i| (i.time * 24.).rem_euclid(f64::from(spacing)) as f32);
+    let mut x = strip.left() - spacing + phase;
+    while x <= strip.right() + spacing {
+        painter.line_segment([egui::pos2(x, strip.bottom()), egui::pos2(x + 3., strip.top())],
+            egui::Stroke::new(1.5, quality.stripe()));
+        x += spacing;
+    }
+    painter.ctx().request_repaint_after(std::time::Duration::from_millis(84));
+}
+
 pub(super) struct ViewerChrome {
     pub clock: Rect,
     pub range: Rect,
@@ -159,7 +213,7 @@ fn playback_buttons_with_size(ui: &mut egui::Ui, playing: bool, play_label: &str
 }
 impl Studio {
     pub(super) fn preview_transport(&mut self, ui: &mut egui::Ui) {
-        let doc = self.session.snapshot().document;
+        let doc = self.session.shared_document();
         let frames = editor::timeline_frames(&doc).unwrap_or(1);
         self.time_field(ui, &doc, frames);
         let width = ui.available_width().max(1.);
@@ -260,7 +314,7 @@ impl Studio {
         // Explicit RAM-preview controls keep their existing cache behavior.
         let adaptive_live_3d=!self.alpha.item_view && !self.smart_viewer_is_node()
             && render::adaptive_native_3d_supported(self.session.document());
-        if self.editor_view().is_some() || adaptive_live_3d || self.viewport_layout_for_document(self.session.document()) {
+        if self.editor_view().is_some() || adaptive_live_3d || self.viewport_layout_for_document(self.session.document()) || self.viewport_hardware_for_document(self.session.document()) {
             if self.cache_intent!=preview::CacheIntent::Idle{
                 self.cache_intent=preview::CacheIntent::Idle;
                 self.playing=false;self.preview_cache.warming=false;
@@ -348,8 +402,8 @@ impl Studio {
     }
 
     pub(super) fn toggle_ram_preview(&mut self, doc: &Document) {
-        if self.viewport_layout_for_document(doc){
-            self.status="Switch to Shaded for authored RAM preview · Layout supports live playback".into();
+        if self.viewport_layout_for_document(doc)||self.viewport_hardware_for_document(doc){
+            self.status="Switch to Final for authored RAM preview · Layout and Fast Preview support live playback".into();
             return;
         }
         // Editor camera previews deliberately bypass the composition cache.

@@ -181,6 +181,12 @@ pub(crate) fn validate_new_path_ids(doc:&Document,id:&str,asset_id:&str)->Result
     deny_unknown_fields
 )]
 pub enum Operation {
+    NullLayer{id:String,asset_id:String,name:String,spatial:bool},
+    Anchor3d{layer:String,anchor:[f64;3],time:Time},
+    Rigging{layer:String,constraints:Vec<crate::rigging::Constraint>},
+    TwoBoneIk{layer:String,constraint:crate::ik::Constraint},
+    RemoveTwoBoneIk{layer:String},
+    CubeUvPlacement{layer:String,placements:Vec<crate::uv_placement::Placement>},
     WorkflowEdit { edit: Box<workflow::Edit> },
     Path {
         id: String,
@@ -379,7 +385,7 @@ pub enum Operation {
 pub fn headless_stock_image_effect(kind:&str)->bool {
     use crate::effects as e;
     let native_scalar=matches!(kind,"exposure"|"contrast"|"saturation"|"hue"|"grayscale"|"invert"|"tint"|"curves"|"studio.aetherflow.color-gain"|"studio.aetherflow.invert"|"studio.aetherflow.exposure"|"studio.aetherflow.grayscale"|"studio.aetherflow.contrast"|"studio.aetherflow.saturation"|"studio.aetherflow.tint"|"studio.aetherflow.curves");
-    let stock_extra=matches!(kind,"studio.aetherflow.levels"|"studio.aetherflow.hue-saturation"|e::COLOR_BALANCE_ID|e::BRIGHTNESS_CONTRAST_ID|e::VIBRANCE_ID|e::FRACTAL_NOISE_ID|e::GRADIENT_PACKAGE_ID|"com.aetherflow.builtin.voronoi-noise"|"com.aetherflow.builtin.turbulence-noise");
+    let stock_extra=matches!(kind,"studio.aetherflow.levels"|"studio.aetherflow.hue-saturation"|e::COLOR_BALANCE_ID|e::BRIGHTNESS_CONTRAST_ID|e::VIBRANCE_ID|e::FRACTAL_NOISE_ID|e::GRID_ID|e::GRADIENT_PACKAGE_ID|"com.aetherflow.builtin.voronoi-noise"|"com.aetherflow.builtin.turbulence-noise");
     if !native_scalar&&!stock_extra{return workflow::stock_effect(kind).is_ok();}
     // Match Studio's actual backend availability. A known GPU legacy alias
     // requires its registered, enabled exact shipped package, not CPU fallback.
@@ -696,6 +702,46 @@ fn track_has_value_change(track:&Track)->bool {
             a.len()==b.len() && a.iter().zip(&b).any(|(x,y)|(x-y).abs()>1e-9)))
 }
 
+/// Independent absolute translations of existing raw native meshes do not
+/// need a separate full-document scratch clone/validation for every move.
+/// Certify the exact narrow subset, validate the whole batch once, and fall
+/// back to the original sequential path on any uncertainty or rejection.
+/// This changes preparation only; owner grant, commit/Undo, review, and
+/// final native validation stay on their existing routes.
+fn independent_translation_batch(doc:&Document,comp:&str,operations:&[Operation])->Option<Vec<Command>>{
+    if operations.len()<2{return None;}
+    let c=doc.compositions.iter().find(|c|c.id==comp)?;
+    let mut selected=std::collections::BTreeSet::new();
+    let mut batch=Vec::with_capacity(operations.len());
+    for op in operations{
+        let Operation::Transform3d{layer,position,rotation,scale}=op else{return None;};
+        if !selected.insert(layer.as_str()){return None;}
+        let l=c.layers.iter().find(|l|l.id==*layer)?;
+        let t=l.object_transform.as_ref()?;
+        if !l.scene_3d||l.camera.is_some()||l.light.is_some()||l.kind=="null"
+            ||t.rotation!=*rotation||t.scale!=*scale||!l.tracks.is_empty()||!l.expressions.is_empty()
+            ||!l.animation_nodes.is_empty()||!l.modifiers.is_empty()||!l.effects.is_empty()
+            ||l.source.as_ref().and_then(|id|doc.assets.iter().find(|a|a.id==*id)).is_none_or(|a|a.kind!="mesh"||a.primitive.as_ref().is_none_or(|p|p.geometry.is_some()))
+            ||crate::parenting3d::link(doc,layer).is_some()||crate::parenting::link(doc,layer).is_some()
+            ||crate::rigging::owns(doc,layer)||crate::rigging::references(doc,layer)||crate::ik::participants(doc,layer)
+            ||crate::mograph_spatial_publication::member(doc,layer){return None;}
+        batch.push(scoped(comp,Command::Transform3d{layer:layer.clone(),position:*position,rotation:*rotation,scale:*scale}));
+    }
+    for l in &c.layers{
+        if crate::parenting3d::link(doc,&l.id).and_then(|p|p.parent).is_some_and(|p|selected.contains(p.as_str()))
+            ||crate::parenting::link(doc,&l.id).and_then(|p|p.parent).is_some_and(|p|selected.contains(p.as_str()))
+            ||l.modifiers.iter().any(|m|matches!(&m.node,Some(crate::mograph::Node::Input(crate::mograph::Source::Layer(id))|crate::mograph::Node::Path{layer:id,..}|crate::mograph::Node::Surface{layer:id}) if selected.contains(id.as_str()))){return None;}
+    }
+    // Graph Object Layer owners and consumers may make individual placements
+    // dependent. Inspect only the stored ID fields, not arbitrary graph data.
+    if let Some(rows)=doc.extensions.get(crate::workflows::EXT).and_then(|v|v.get("workflows")).and_then(Value::as_array){
+        if rows.iter().filter_map(|w|w.get("nodes").and_then(Value::as_array)).flatten().any(|n|n.get("object_layer").or_else(||n.get("objectLayer")).and_then(Value::as_str).is_some_and(|id|selected.contains(id))){return None;}
+    }
+    let mut scratch=crate::session::Session::new(doc.clone()).ok()?;
+    scratch.apply(scratch.revision(),&batch).ok()?;
+    crate::profile_capture::count("Creative independent translation batches",1);
+    Some(batch)
+}
 pub fn commands(
     doc: &Document,
     comp: &str,
@@ -708,7 +754,7 @@ pub fn commands(
         .find(|c| c.id == comp)
         .ok_or_else(|| error("MISSING_OBJECT", "compositionId", "Composition missing"))?;
     let created_id = match &operation {
-        Operation::Path { id, .. }
+        Operation::NullLayer{id,..}|Operation::Path { id, .. }
         | Operation::Instance { id, .. }
         | Operation::Shape { id, .. }
         | Operation::AdjustmentLayer { id, .. }
@@ -827,6 +873,7 @@ pub fn commands(
                     "Use 1..32 operations, without nested batches",
                 ));
             }
+            if let Some(batch)=independent_translation_batch(doc,comp,&operations){return Ok(batch);}
             let mut scratch = crate::session::Session::new(doc.clone())?;
             let mut batch = Vec::new();
             for (i,operation) in operations.into_iter().enumerate() {
@@ -1043,10 +1090,11 @@ pub fn commands(
                 let mut new=crate::effects::new_effect(kind);new.id=Some(effect_id.clone());effects.push(new);effects.last_mut().unwrap()
             };
             if effect.simulation_bake.is_some()||effect.sprite_source.is_some()||effect.emitter_source.is_some()||effect.curve_emitter.is_some()||effect.particle_appearance.is_some()||effect.particle_over_life.is_some()||!effect.rain_inputs.is_empty(){return Err(error("UNSUPPORTED_PROPERTY","effectKind","Stateful or resource-bound effect cannot be modified by the shared static Image bridge"));}
-            if !headless_stock_image_effect(&effect.kind){return Err(error("UNSUPPORTED_PROPERTY","effectKind","Choose an exact enrolled single-Image stock effect; inspect effects.inspect for exact IDs"));}
+            if effect.kind!=crate::volume::KIND&&!headless_stock_image_effect(&effect.kind){return Err(error("UNSUPPORTED_PROPERTY","effectKind","Choose an exact enrolled stock Image effect or native Density 3D; inspect effects.inspect for exact IDs"));}
             if let Some(v)=enabled{effect.enabled=v;}
             if let Some(v)=amount{if effect.animation.contains_key("amount")||effect.expressions.contains_key("amount"){return Err(error("UNSUPPORTED_PROPERTY","amount","Animated/expression-driven parameter cannot be overwritten by a parked edit"));}effect.amount=v;}
-            for (key,value) in params{if effect.animation.contains_key(&key)||effect.expressions.contains_key(&key){return Err(error("UNSUPPORTED_PROPERTY","params","Animated/expression-driven parameter cannot be overwritten by a parked edit"));}effect.params.insert(key,value);}
+            for key in params.keys(){if effect.animation.contains_key(key)||effect.expressions.contains_key(key){return Err(error("UNSUPPORTED_PROPERTY","params","Animated/expression-driven parameter cannot be overwritten by a parked edit"));}}
+            if effect.kind==crate::volume::KIND{workflow::volume_parameters(effect,&params)?;}else{effect.params.extend(params);}
             if !crate::effects::valid(effect){return Err(error("INVALID_VALUE","params","Outside exact native effect parameter ranges; inspect effect defaults and bounds"));}
             return Ok(vec![Command::SetCreativeStack{composition:comp.into(),layer,masks:None,effects:Some(effects)}]);
         }
@@ -1155,6 +1203,28 @@ pub fn commands(
             }
         }
         Operation::Order { layers } => Command::LayerOrder { value: layers },
+        Operation::NullLayer{id,asset_id,name,spatial}=>{
+            validate_new_path_ids(doc,&id,&asset_id)?;
+            if name.trim().is_empty()||name.chars().count()>256||name.chars().any(char::is_control){return Err(error("INVALID_VALUE","name","Choose a visible native Null name"));}
+            return Ok(vec![Command::CreateNativeNull{composition:comp.into(),layer_id:id,asset_id,name,spatial}]);
+        }
+        Operation::Rigging{layer,constraints}=>{
+            existing(&layer)?;for r in &constraints{existing(r.source())?;}
+            return Ok(vec![Command::SetRigging{composition:comp.into(),layer,constraints}]);
+        }
+        Operation::TwoBoneIk{layer,constraint}=>{
+            existing(&layer)?;existing(&constraint.middle)?;existing(&constraint.target)?;existing(&constraint.pole)?;
+            return Ok(vec![Command::SetTwoBoneIk{composition:comp.into(),layer,constraint:Some(constraint)}]);
+        }
+        Operation::RemoveTwoBoneIk{layer}=>{
+            existing(&layer)?;
+            return Ok(vec![Command::SetTwoBoneIk{composition:comp.into(),layer,constraint:None}]);
+        }
+        Operation::Anchor3d{layer,anchor,time}=>{
+            existing(&layer)?;
+            return Ok(vec![Command::SetAnchor3d{composition:comp.into(),layer,anchor,time}]);
+        }
+        Operation::CubeUvPlacement{layer,placements}=>{existing(&layer)?;return Ok(vec![Command::SetCubeUvPlacement{composition:comp.into(),layer,placements}]);}
         Operation::Parent {
             layer,
             parent,
@@ -1737,6 +1807,25 @@ pub fn apply(doc: &mut Document, command: &Command) -> Result<bool> {
             if !asset.style.gap_adjustments.is_empty(){crate::editor::feature(doc,crate::text::GAP_FEATURE);}
             if !asset.style.synthesis.is_default(){crate::editor::feature(doc,crate::text::SYNTHESIS_FEATURE);}
         }
+        Command::CreateNativeNull{composition,layer_id,asset_id,name,spatial}=>{
+            let old=doc.active_composition.clone();let mut scoped=doc.clone();
+            if !scoped.compositions.iter().any(|c|c.id==*composition){return Err(error("MISSING_OBJECT","composition","Composition missing"));}
+            scoped.active_composition=Some(composition.clone());
+            if name.trim().is_empty()||name.chars().count()>256||name.chars().any(char::is_control){return Err(error("INVALID_VALUE","name","Choose a visible native Null name"));}
+            let (_,Command::ReplaceDocument{document:mut next})=crate::editor::new_null_named(&scoped,asset_id,layer_id,name)?else{unreachable!()};
+            if *spatial{next=crate::scene3d::toggle(&next,std::slice::from_ref(layer_id),true)?;}
+            next.active_composition=old;*doc=next;
+        }
+        Command::SetRigging{composition,layer,constraints}=>{*doc=crate::rigging::assign(doc,composition,layer,constraints.clone())?;}
+        Command::SetTwoBoneIk{composition,layer,constraint}=>{*doc=crate::ik::assign(doc,composition,layer,constraint.clone())?;}
+        Command::SetAnchor3d{composition,layer,anchor,time}=>{
+            let old=doc.active_composition.clone();let mut scoped=doc.clone();
+            if !scoped.compositions.iter().any(|c|c.id==*composition){return Err(error("MISSING_OBJECT","composition","Composition missing"));}
+            scoped.active_composition=Some(composition.clone());
+            let mut next=crate::scene3d::set_anchor_preserving_pose(&scoped,layer,*anchor,*time)?;
+            next.active_composition=old;*doc=next;
+        }
+        Command::SetCubeUvPlacement{composition,layer,placements}=>{*doc=crate::uv_placement::assign(doc,composition,layer,placements.clone())?;}
         Command::ParentLayer {
             composition,
             layer,
@@ -1746,7 +1835,8 @@ pub fn apply(doc: &mut Document, command: &Command) -> Result<bool> {
             let old = doc.active_composition.clone();
             let mut next = doc.clone();
             next.active_composition = Some(composition.clone());
-            next = crate::parenting::assign(&next, layer, parent.as_deref(), *time)?;
+            let child=next.compositions.iter().find(|c|c.id==*composition).and_then(|c|c.layers.iter().find(|l|l.id==*layer)).ok_or_else(||error("MISSING_OBJECT","layer","Layer missing"))?;
+            next=if child.scene_3d{crate::parenting3d::assign(&next,layer,parent.as_deref(),*time)?}else{crate::parenting::assign(&next,layer,parent.as_deref(),*time)?};
             next.active_composition = old;
             *doc = next;
         }
@@ -1770,6 +1860,7 @@ pub fn apply(doc: &mut Document, command: &Command) -> Result<bool> {
             if banded{crate::editor::feature(doc,crate::scene_render_settings::WAVEFRONT_BANDED_RESIDENCY_FEATURE);}
             if local_shadow{crate::editor::feature(doc,crate::scene_render_settings::LOCAL_OPAQUE_SHADOW_FEATURE);}
             if diffuse_paths{crate::editor::feature(doc,crate::scene_render_settings::DIFFUSE_PATH_SAMPLES_FEATURE);}
+            if let Some(e)=&settings.environment{e.apply(doc,composition)?;}
         }
         Command::CreativeMappedTextMaterial {composition,material}=>{
             *doc=scene_controls::bind_text_material(doc,composition,material)?;
@@ -1816,6 +1907,15 @@ pub fn apply(doc: &mut Document, command: &Command) -> Result<bool> {
                 crate::editor::ensure_effect_ids(l);
                 if had_roto != has_roto {
                     crate::roto::detach_layer_subjects(doc, composition, layer)?;
+                }
+            }
+            if let Some(v)=effects{
+                // Match the real native UI authoring feature admission, not a
+                // document-parser exception. The actual typed effect is still
+                // validated by the normal document transaction.
+                for effect in v.iter().filter(|e|crate::volume::uses_new_controls(e)){
+                    let mut checked=effect.clone();workflow::volume_parameters(&mut checked,&effect.params)?;
+                    crate::editor::admit_particle_appearance_features(doc,effect);
                 }
             }
             if effects.is_some() {

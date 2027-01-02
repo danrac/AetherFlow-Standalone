@@ -1,7 +1,7 @@
 {
   "apiVersion": 1,
   "id": "com.aetherflow.builtin.fractal-noise",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "name": "Fractal Noise",
   "category": "Generate",
   "description": "Deterministic monochrome fractal textures with classic families, regular noise, ridged/billow/hybrid multi-fractals, seamless tiling, editable octave, tone and evolution controls. Pitting generates sparse irregular depressions on a white height field. Marble generates flowing mineral veins with multi-octave distortion, independent width, directional control and seamless tiling.",
@@ -32,9 +32,9 @@
       "valueType": "integer",
       "default": 0,
       "minimum": 0,
-      "maximum": 14,
+      "maximum": 15,
       "units": "choice",
-      "description": "0 Basic fBm, 1\u20138 original families, 9 Regular single octave, 10 Ridged Multifractal, 11 Billow, 12 Hybrid Multifractal. 13 Pitting. 14 Marble."
+      "description": "0 Basic fBm, 1\u20138 original families, 9 Regular single octave, 10 Ridged Multifractal, 11 Billow, 12 Hybrid Multifractal. 13 Pitting. 14 Marble. 15 Scratches."
     },
     {
       "id": "noise_type",
@@ -485,6 +485,116 @@
       "maximum": 100,
       "units": "percent",
       "description": "Seeded variation in vein width, branching fine veins and pale mineral body."
+    },
+    {
+      "id": "scratch_density",
+      "name": "Scratch Density",
+      "valueType": "number",
+      "default": 60,
+      "minimum": 0,
+      "maximum": 100,
+      "units": "percent",
+      "description": "Independent probability of one scratch per jittered cell; zero is exactly white."
+    },
+    {
+      "id": "scratch_length",
+      "name": "Scratch Length",
+      "valueType": "number",
+      "default": 90,
+      "minimum": 5,
+      "maximum": 140,
+      "units": "percent",
+      "description": "Mean length as percent of lattice cell, with bounded complete neighbor stencil."
+    },
+    {
+      "id": "scratch_length_variation",
+      "name": "Length Randomness",
+      "valueType": "number",
+      "default": 55,
+      "minimum": 0,
+      "maximum": 100,
+      "units": "percent",
+      "description": "Stable per-scratch length variation without changing placement."
+    },
+    {
+      "id": "scratch_width",
+      "name": "Scratch Width",
+      "valueType": "number",
+      "default": 1.5,
+      "minimum": 0.1,
+      "maximum": 20,
+      "units": "percent",
+      "description": "Full groove width as percent of cell; fine hairlines to broad gouges."
+    },
+    {
+      "id": "scratch_width_variation",
+      "name": "Width Randomness",
+      "valueType": "number",
+      "default": 65,
+      "minimum": 0,
+      "maximum": 100,
+      "units": "percent",
+      "description": "Stable per-scratch width variation independent of length and density."
+    },
+    {
+      "id": "scratch_direction",
+      "name": "Direction",
+      "valueType": "number",
+      "default": 25,
+      "minimum": -360,
+      "maximum": 360,
+      "units": "degrees",
+      "description": "Direction of scratch tangent in lattice space; rotation also applies."
+    },
+    {
+      "id": "scratch_scatter",
+      "name": "Direction Scatter",
+      "valueType": "number",
+      "default": 18,
+      "minimum": 0,
+      "maximum": 180,
+      "units": "degrees",
+      "description": "Stable per-scratch angular deviation around Direction."
+    },
+    {
+      "id": "scratch_curvature",
+      "name": "Curvature",
+      "valueType": "number",
+      "default": 15,
+      "minimum": 0,
+      "maximum": 100,
+      "units": "percent",
+      "description": "Bends each finite groove by a stable signed arc."
+    },
+    {
+      "id": "scratch_irregularity",
+      "name": "Irregularity",
+      "valueType": "number",
+      "default": 25,
+      "minimum": 0,
+      "maximum": 100,
+      "units": "percent",
+      "description": "Bounded smooth longitudinal deviations and edge width undulation."
+    },
+    {
+      "id": "scratch_depth",
+      "name": "Depth",
+      "valueType": "number",
+      "default": 65,
+      "minimum": 0,
+      "maximum": 100,
+      "units": "percent",
+      "description": "Dark groove amount on white Height field. Zero is exactly white."
+    },
+    {
+      "id": "scratch_softness",
+      "name": "Edge Softness",
+      "valueType": "number",
+      "default": 35,
+      "minimum": 0,
+      "maximum": 100,
+      "units": "percent",
+      "description": "Soft edges versus narrow sharply defined cuts; subpixel coverage preserved."
     }
   ],
   "preconditions": [
@@ -513,4 +623,3 @@
     "abi": "rgba32f-effect.v1"
   }
 }
-

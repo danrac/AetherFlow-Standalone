@@ -194,10 +194,12 @@ impl Studio{
         let label=if let Some((_,e))=self.region_viewer.failed.as_ref().filter(|(k,_)|k==&key){format!("Region unavailable · {e}")}
             else if self.timeline_scrub||self.region_viewer.gesture.is_some(){format!("Region {w}×{h} · release to render")}
             else if self.region_viewer.texture.as_ref().is_some_and(|(k,_)|k==&key){format!("Region {w}×{h} · Preview passes")}
-            else{format!("Region {w}×{h} · Rendering (held background)")};
+            else{format!("Region {w}×{h}")};
         let pos=clip.min+Vec2::new(7.,7.);let text=painter.layout_no_wrap(label,egui::FontId::proportional(11.),Color32::WHITE);
         painter.rect_filled(Rect::from_min_size(pos-Vec2::splat(3.),text.size()+Vec2::splat(6.)),2.,Color32::from_black_alpha(220));painter.galley(pos,text,Color32::WHITE);
         self.comp_guides(ui,full);self.paint_user_guides(ui,origin,scale);
+        super::transport::viewer_render_activity(ui.painter(),ui.clip_rect(),
+            self.region_viewer.job.as_ref().is_some_and(|job|job.key==key&&!job.cancel.load(Ordering::Acquire)));
     }
 }
 

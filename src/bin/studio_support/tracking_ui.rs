@@ -1608,9 +1608,11 @@ impl Studio {
             };
             settings(ui);
         }
+        let mut render_viewport=None;
         if viewer {
             let outer = ui.available_rect_before_wrap().intersect(ui.clip_rect());
             let viewport = super::rulers::content(outer, self.authoring.guides.rulers);
+            render_viewport=Some(viewport);
             ui.allocate_rect(outer, egui::Sense::hover());
             let navigating=self.tracking
                 .navigation
@@ -1640,20 +1642,9 @@ impl Studio {
                 );
             }
             let exact_frame = self.tracking.displayed.as_ref().is_some_and(|old| old.same_request(&ticket));
-            if !exact_frame {
-                painter.text(
-                    viewport.left_top() + egui::vec2(10., 10.),
-                    egui::Align2::LEFT_TOP,
-                    if self.tracking.texture.is_some() {
-                        "Loading frame… showing previous frame"
-                    } else if self.tracking.preview_key == key && !busy {
-                        "No current frame · see status, or scrub to retry"
-                    } else {
-                        "Loading tracking frame…"
-                    },
-                    egui::FontId::proportional(13.),
-                    Color32::WHITE,
-                );
+            if !exact_frame && self.tracking.preview_key == key && !busy && self.tracking.texture.is_none() {
+                painter.text(viewport.left_top()+egui::vec2(10.,10.),egui::Align2::LEFT_TOP,
+                    "No current frame · see status, or scrub to retry",egui::FontId::proportional(13.),Color32::WHITE);
             }
             if exact_frame {
             let map = |p: [f64; 2]| rect.min + egui::vec2(p[0] as f32, p[1] as f32) * zoom;
@@ -1986,6 +1977,12 @@ impl Studio {
                     Arc::new(display),
                 ))
             });
+        }
+        if let Some(viewport)=render_viewport {
+            super::transport::viewer_render_activity(ui.painter(),viewport,
+                self.tracking.job.as_ref().is_some_and(|job|
+                    job.preview_ticket.as_ref().is_some_and(|p|p.same_view(&ticket))
+                    && !job.cancel.load(Ordering::Acquire)));
         }
     }
 

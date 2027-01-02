@@ -512,6 +512,15 @@ pub(crate) fn instance_authored_relief_surface(doc:&Document,owner:&str)->Option
     materials::get(doc,&id)?.resolved(doc).ok().filter(|s|instance_relief_admitted(doc,owner,s))
 }
 pub(crate) fn instance_draw_surface(doc:&Document,owner:&str,source:&crate::document::Layer,cancelled:&dyn Fn()->bool)->crate::Result<Option<crate::lighting::Surface>>{
+    instance_draw_surface_inner(doc,owner,source,false,cancelled)
+}
+/// Geometry-depth inspection is deliberately independent of material alpha.
+/// Resolve actual provider metadata and its Height eligibility without decoding
+/// color merely to prove opaque appearance. Never use this for a scene render.
+pub(crate) fn instance_wire_surface(doc:&Document,owner:&str,source:&crate::document::Layer,cancelled:&dyn Fn()->bool)->crate::Result<Option<crate::lighting::Surface>>{
+    instance_draw_surface_inner(doc,owner,source,true,cancelled)
+}
+fn instance_draw_surface_inner(doc:&Document,owner:&str,source:&crate::document::Layer,geometry_only:bool,cancelled:&dyn Fn()->bool)->crate::Result<Option<crate::lighting::Surface>>{
     let fallback=crate::scene_render_settings::surface(doc,&source.id);
     if owner==source.id||crate::scene_render_settings::layout_active(doc){return Ok(fallback)}
     let fail=|e:&str|crate::error("INVALID_INSTANCE_MATERIAL",owner,e);
@@ -522,9 +531,9 @@ pub(crate) fn instance_draw_surface(doc:&Document,owner:&str,source:&crate::docu
     if surface.maps.displacement!=0.&&!instance_relief_admitted(doc,owner,&surface){return Err(fail("Independent Instance closed Height source/feature no longer certified"))}
     // Triplanar proves the exact drawn material at current sample time in
     // scene3d, including bounded graph Image alpha. Legacy UV stays unchanged.
-    if surface.subsurface==0.&&!surface.mapping.triplanar()&&!face_materials::scalar(&surface)&&!crate::mesh_texture::opaque_base_for_mapped_secondary(doc,&surface,cancelled)?{return Err(fail("Independent Instance UV base image must be an actual fully opaque still"))}
+    if !geometry_only&&surface.subsurface==0.&&!surface.mapping.triplanar()&&!face_materials::scalar(&surface)&&!crate::mesh_texture::opaque_base_for_mapped_secondary(doc,&surface,cancelled)?{return Err(fail("Independent Instance UV base image must be an actual fully opaque still"))}
     if let Some(source)=fallback{surface.smooth=source.smooth;surface.imported_normals=source.imported_normals;}
-    doc.composition().render_engine.engine.project_surface(&mut surface);surface.maps.suppress_inactive_closed_height();Ok(Some(surface))
+    crate::scene_render_settings::effective_engine(doc).project_surface(&mut surface);surface.maps.suppress_inactive_closed_height();Ok(Some(surface))
 }
 pub(crate) fn instance_draw_slots(doc:&Document,owner:&str,source:&str)->crate::Result<(Vec<Slot>,Vec<ProfileSlot>)>{
     let mut faces=face_materials::slots(doc,source);let mut regions=face_materials::profile_slots(doc,source);

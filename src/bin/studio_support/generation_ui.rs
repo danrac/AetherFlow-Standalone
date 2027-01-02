@@ -748,6 +748,9 @@ impl Studio {
             }
         } else if n.kind == "hdri_generate" {
             ui.small("Research HDRI · 256×128 · semantic lighting model, limited vocabulary · not production accepted");
+            let hdri=generation::hdri_runtime::status();
+            ui.small(&hdri.message);
+            if hdri.message.starts_with("Checking"){ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));}
         } else {
             if let Some(workflow) =
                 image_workflow_from_snapshot(s, self.cached_runtime_locations_snapshot())
@@ -809,8 +812,9 @@ impl Studio {
                             (input.supported || !connected) && (!input.required || connected)
                         })
                 }));
+        let hdri_ready=n.kind!="hdri_generate"||generation::hdri_runtime::status().ready;
         let generate = ui
-            .add_enabled(!active && image_size_ready, egui::Button::new("Generate"))
+            .add_enabled(!active && image_size_ready && hdri_ready, egui::Button::new("Generate"))
             .clicked();
         if active && ui.button("Cancel generation").clicked() {
             self.authoring.nodes.workflows.generation.stop();
@@ -831,6 +835,7 @@ impl Studio {
         generate
     }
     pub(super) fn start_generation(&mut self, workflow: &str, node: &str) {
+        if self.capability_tools.host.hdri_generation_busy(){self.authoring.nodes.workflows.generation.message="Wait for the active local HDRI generation job".into();return;}
         self.start_generation_using(workflow, node, generation::start);
     }
     fn start_generation_using(

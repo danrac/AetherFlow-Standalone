@@ -7,6 +7,7 @@ use muda::{
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::mpsc;
+use std::path::PathBuf;
 
 pub struct Menus {
     _root: Menu,
@@ -14,6 +15,9 @@ pub struct Menus {
     enabled: RefCell<HashMap<String, bool>>,
     text: RefCell<HashMap<String, String>>,
     events: mpsc::Receiver<String>,
+    recent: Submenu,
+    recent_entries: RefCell<Vec<(String, PathBuf, MenuItem)>>,
+    recent_enabled: std::cell::Cell<bool>,
 }
 impl Menus {
     pub fn new(ctx: egui::Context) -> muda::Result<Self> {
@@ -70,6 +74,7 @@ impl Menus {
             Some((cmd, Code::KeyQ)),
         )?;
         let file = Submenu::new("File", true);
+        let recent = Submenu::new("Open Recent", false);
         for (id, label, key) in [
             ("new", "New Project", None),
             ("project_settings", "Project Settings…", None),
@@ -89,6 +94,7 @@ impl Menus {
                 file.append(&Native::separator())?;
             }
             item(&file, &mut items, id, label, key)?;
+            if id == "open" { file.append(&recent)?; }
         }
         item(
             &file,
@@ -200,6 +206,7 @@ impl Menus {
             None,
         )?;
         item(&layer, &mut items, "new_null", "New Null", None)?;
+        item(&layer, &mut items, "new_null_3d", "New 3D Null", None)?;
         item(&layer, &mut items, "new_text", "New Text Layer", None)?;
         item(&layer, &mut items, "new_rectangle_shape", "New Rectangle Shape Layer", None)?;
         item(&layer, &mut items, "new_ellipse_shape", "New Ellipse Shape Layer", None)?;
@@ -411,10 +418,39 @@ impl Menus {
             enabled: RefCell::new(HashMap::new()),
             text: RefCell::new(HashMap::new()),
             events,
+            recent,
+            recent_entries: RefCell::new(Vec::new()),
+            recent_enabled: std::cell::Cell::new(false),
         })
     }
     pub fn drain(&self) -> Vec<String> {
         self.events.try_iter().collect()
+    }
+    pub fn update_recent_projects(&self, paths: &[PathBuf], blocked: bool) {
+        let mut entries = self.recent_entries.borrow_mut();
+        if !entries.iter().map(|(_, p, _)| p).eq(paths.iter()) {
+            for (_, _, item) in entries.iter() { let _ = self.recent.remove(item); }
+            entries.clear();
+            for path in paths {
+                let id = format!("recent_project:{}", uuid::Uuid::new_v4());
+                // Full path distinguishes same-named projects on different volumes.
+                let label = path.display().to_string().replace("&", "&&");
+                let item = MenuItem::with_id(&id, &label, true, None);
+                if self.recent.append(&item).is_ok() {
+                    entries.push((id, path.clone(), item));
+                }
+            }
+        }
+        let enabled = !blocked && !entries.is_empty();
+        if self.recent_enabled.get() != enabled {
+            self.recent.set_enabled(enabled);
+            self.recent_enabled.set(enabled);
+        }
+    }
+    /// IDs belong to individual current entries, never an array index. A
+    /// delayed event for a replaced menu generation cannot open another file.
+    pub fn recent_project(&self, id: &str) -> Option<PathBuf> {
+        self.recent_entries.borrow().iter().find(|(key, _, _)|key==id).map(|(_, path, _)|path.clone())
     }
     pub fn update(&self, state: State) {
         let State {

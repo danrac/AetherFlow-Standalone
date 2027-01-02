@@ -26,9 +26,13 @@ pub enum Icon {
     Pen,
     Points,
     Tangent,
+    MotionPath,
     Safe,
     LayerBounds,
     Thirds,
+    FourViews,
+    Controls3d,
+    WireSphere,
     Transparency,
     Text,
     Select,
@@ -60,6 +64,7 @@ pub enum Icon {
     Composition,
     Solid,
     Folder,
+    Organize,
     Settings,
     Eye,
     EyeOff,
@@ -367,6 +372,18 @@ pub fn paint(ui: &egui::Ui, rect: Rect, icon: Icon, color: Color32) {
                 s,
             ));
         }
+        Icon::MotionPath => {
+            // Curved trajectory with three actual key anchors. Unlike Pen
+            // and tangent mode, this is a display toggle, not a drawing tool.
+            let anchors=[point(-7.,5.),point(0.,-3.),point(7.,2.)];
+            for curve in [
+                [anchors[0],point(-6.,-2.),point(-3.,-5.),anchors[1]],
+                [anchors[1],point(3.,-2.),point(3.,5.),anchors[2]],
+            ] {
+                p.add(egui::epaint::CubicBezierShape::from_points_stroke(curve,false,Color32::TRANSPARENT,s));
+            }
+            for anchor in anchors{p.circle_filled(anchor,1.65,color);}
+        }
         Icon::Tangent => {
             line((-7., 5.), (0., -5.));
             line((0., -5.), (7., 5.));
@@ -406,6 +423,25 @@ pub fn paint(ui: &egui::Ui, rect: Rect, icon: Icon, color: Color32) {
                 if (x+y)%2==0 {p.rect_filled(cell,0.,color);}
                 else {p.rect_stroke(cell,0.,egui::Stroke::new(1.,color),egui::StrokeKind::Inside);}
             }}
+        }
+        Icon::Controls3d => {
+            // Orthogonal axis arrows: visually distinct from wire sphere and
+            // quadrant layout. Same compact icon button and active tint.
+            line((0.,5.),(0.,-8.));line((-2.5,-5.),(0.,-8.));line((2.5,-5.),(0.,-8.));
+            line((0.,5.),(8.,1.));line((4.5,0.5),(8.,1.));line((6.5,4.5),(8.,1.));
+            line((0.,5.),(-8.,1.));line((-4.5,0.5),(-8.,1.));line((-6.5,4.5),(-8.,1.));
+        }
+        Icon::FourViews => {
+            p.rect_stroke(Rect::from_min_max(point(-8.,-8.),point(8.,8.)),0.,s,egui::StrokeKind::Inside);
+            line((0.,-8.),(0.,8.));line((-8.,0.),(8.,0.));
+        }
+        Icon::WireSphere => {
+            p.circle_stroke(center,6.8,s);
+            for (rx,ry) in [(3.3,8.),(8.,3.3)]{
+                let points=(0..=24).map(|i|{let a=i as f32*std::f32::consts::TAU/24.;point(rx*a.cos(),ry*a.sin())}).collect::<Vec<_>>();
+                p.add(egui::Shape::line(points,s));
+            }
+            line((-8.,0.),(8.,0.));
         }
         Icon::Thirds => {
             for v in [-3., 3.] {
@@ -526,6 +562,16 @@ pub fn paint(ui: &egui::Ui, rect: Rect, icon: Icon, color: Color32) {
                 ],
                 s,
             ));
+        }
+        Icon::Organize => {
+            // Three aligned bins and a short sorting arrow.
+            for y in [-5., 0., 5.] {
+                line((-2.,y),(7.,y));
+                p.circle_filled(point(-5.,y),1.1,color);
+            }
+            line((-8.,-3.),(-8.,4.));
+            line((-10.,2.),(-8.,4.));
+            line((-6.,2.),(-8.,4.));
         }
         Icon::Settings => {
             p.circle_stroke(center, 5., s);
@@ -682,6 +728,10 @@ fn button_with_width(ui: &mut egui::Ui, icon: Icon, selected: bool, label: &str,
     if matches!(icon, Icon::FreezeMatte | Icon::PropagateMatte) {
         ui.data_mut(|data| data.insert_temp(egui::Id::new(("matte-inline-control", matches!(icon, Icon::PropagateMatte))),
             (response.rect, ui.clip_rect())));
+    }
+    #[cfg(test)]
+    if matches!(icon,Icon::FourViews|Icon::Thirds|Icon::WireSphere|Icon::Region|Icon::Transparency|Icon::Controls3d|Icon::MotionPath){
+        ui.data_mut(|d|d.insert_temp(egui::Id::new(("viewer-icon-rect",format!("{icon:?}"))),response.rect));
     }
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
     paint(

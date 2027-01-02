@@ -6,6 +6,7 @@ use serde::{Serialize,Deserialize};
 use std::collections::BTreeSet;
 pub const FEATURE:&str="mograph-instance-collections.v1";
 pub const MAPPED_FEATURE:&str="mograph-mapped-material-collections.v1";
+pub const EMISSION_COLLECTION_FEATURE:&str="mograph-emission-mask-collections.v1";
 pub const EXPANDED_FEATURE:&str="mograph-expanded-collection-sockets.v1";
 #[derive(Clone,Copy,Debug,Default,PartialEq,Eq,Serialize,Deserialize)]
 #[serde(rename_all="camelCase")]
@@ -90,11 +91,11 @@ impl<'a> Resolved<'a>{
     pub fn material(&self,identity:&str,ordinal:usize)->Option<Surface>{self.material_choice(identity,ordinal).map(|(_,s)|s)}
 }
 fn mapped_supported(s:&Surface)->bool{
-    crate::geometry_material::instance_whole_supported(s)&&s.subsurface==0.&&s.transmission==0.&&s.transmission_roughness==0.
+    (crate::geometry_material::instance_whole_supported(s)||crate::lighting::emission_mask(s)&&crate::lighting::emission_mask_compatible(s))&&s.subsurface==0.&&s.transmission==0.&&s.transmission_roughness==0.
         &&!s.maps.has_height_displacement()&&s.maps.displacement==0.&&s.object_field.is_none()
 }
 pub(crate) fn enroll_mapped(doc:&mut Document,b:&Book)->Result<()>{
-    let mut used=false;
+    let mut used=false;let mut emission=false;
     let time=Time::new(0,1).map_err(|e|e.to_string())?;
     for w in &b.workflows{for n in &w.nodes{
         if !crate::mograph_instance_source::is_node(n)||n.collection_seeds.is_none(){continue}
@@ -104,11 +105,12 @@ pub(crate) fn enroll_mapped(doc:&mut Document,b:&Book)->Result<()>{
             let s=wf::material_surface(doc,w,p)?;
             if !crate::face_materials::scalar(&s){
                 if !mapped_supported(&s){return Err("Unsupported Material Collection mapped provider".into())}
-                used=true;
+                used=true;emission|=crate::lighting::emission_mask(&s);
             }
         }
     }}
     if used{crate::editor::feature(doc,MAPPED_FEATURE)}
+    if emission{crate::editor::feature(doc,EMISSION_COLLECTION_FEATURE)}
     Ok(())
 }
 fn resolve<'a>(doc:&'a Document,w:&Workflow,n:&Node,time:Time)->Result<Option<Resolved<'a>>>{
@@ -160,6 +162,7 @@ fn resolve<'a>(doc:&'a Document,w:&Workflow,n:&Node,time:Time)->Result<Option<Re
         if !crate::face_materials::scalar(&s){
             if !mapped_supported(&s){return Err("Material Collection admits opaque scalar or certified opaque UV/triplanar maps; SSS, transmission and geometric Height remain outside this tier".into())}
             if !doc.required_features.iter().any(|f|f==MAPPED_FEATURE){return Err("Mapped Material Collection requires its declared feature marker".into())}
+            if crate::lighting::emission_mask(&s)&&!doc.required_features.iter().any(|f|f==EMISSION_COLLECTION_FEATURE){return Err("Emission Mask Collection requires its declared feature marker".into())}
         }
         materials.push((format!("{}:{}",w.id,p.id),s));
     }

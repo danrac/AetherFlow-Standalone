@@ -90,6 +90,19 @@ fn approved_font(path:&Path)->Result<(PathBuf,std::fs::Metadata)>{
     if !meta.is_file()||meta.len()>64*1024*1024{return Err(bad("Dynamic text font must be a regular file at most 64 MiB"));}
     Ok((canonical,meta))
 }
+/// Native text source can participate in a live material only when its
+/// portable outline and the installed face have an explicit bounded identity.
+/// The existing project item remains the transitive permission principal.
+pub(crate) fn material_source_identity(doc:&Document,asset:&crate::document::ProjectItem)->Option<(String,String)>{
+    if asset.kind!="text"||asset.path_geometry.is_some()||asset.shape.is_some()||asset.primitive.is_some(){return None;}
+    let style=crate::text::source(doc,&asset.id)?;
+    let svg=Path::new(asset.path.as_deref()?);
+    if !svg.extension()?.to_str()?.eq_ignore_ascii_case("svg"){return None;}
+    let metadata=std::fs::metadata(svg).ok()?;
+    if !metadata.is_file()||metadata.len()==0||metadata.len()>2*1024*1024{return None;}
+    let (font,_)=approved_font(Path::new(&style.font)).ok()?;
+    Some((crate::media::gpu_source_cache_key(svg).ok()?,crate::media::gpu_source_cache_key(&font).ok()?))
+}
 #[derive(Debug)]
 pub(crate) struct Outline {key:String,pub bytes:Vec<u8>,pub size:[f64;2],pub offset:[f64;2]}
 type OutlineCache=VecDeque<Arc<Outline>>;
@@ -120,7 +133,8 @@ pub(crate) fn outline_at(doc:&Document,layer:&Layer,time:Time,cancelled:&dyn Fn(
     let extent=[doc.composition().width,doc.composition().height];
     let modified=meta.modified().ok().and_then(|t|t.duration_since(std::time::UNIX_EPOCH).ok()).map(|t|t.as_nanos());
     let serial=serde_json::to_string(&base).map_err(|e|bad(e))?;
-    let key=format!("{serial}|{}|{}|{}|{modified:?}|{content}",extent[0],extent[1],meta.len());
+    let identity=crate::media::gpu_source_cache_key(&font)?;
+    let key=format!("{serial}|{}|{}|{}|{modified:?}|{identity}|{content}",extent[0],extent[1],meta.len());
     let cache=OUTLINES.get_or_init(Default::default);
     if let Ok(mut c)=cache.lock(){if let Some(i)=c.iter().position(|v|v.key==key){
         let value=c.remove(i).unwrap();c.push_back(value.clone());return Ok(Some(value));}}

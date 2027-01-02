@@ -107,7 +107,7 @@ fn detail_overlay_matches(
 
 impl Studio {
     pub(super) fn detail_preview_is_suppressed(&mut self, doc: &Document) -> bool {
-        self.viewport_layout_for_document(doc) || !detail_render_allowed(
+        self.viewport_layout_for_document(doc) || self.viewport_hardware_for_document(doc) || !detail_render_allowed(
             self.playing,
             self.timeline_scrub,
             self.detail
@@ -136,10 +136,11 @@ impl Studio {
         if self.gpu_device_lost.is_some() {
             return;
         }
-        let snapshot = self.session.snapshot();
-        let doc = &snapshot.document;
-        if self.viewport_layout_for_document(doc){self.suppress_detail_preview();return;}
-        let scope = (snapshot.session_id, snapshot.revision);
+        let owned=self.session.shared_document();
+        let doc=owned.as_ref();
+        let (session,revision)=(self.session.session_id(),self.session.revision());
+        if self.viewport_layout_for_document(doc)||self.viewport_hardware_for_document(doc){self.suppress_detail_preview();return;}
+        let scope = (session, revision);
         if !detail_render_allowed(
             self.playing,
             self.timeline_scrub,
@@ -158,7 +159,7 @@ impl Studio {
         if density <= 1. {
             return;
         }
-        let key = (snapshot.session_id, snapshot.revision, self.frame);
+        let key = (session, revision, self.frame);
         let mut view = View {
             origin: [
                 ((canvas.left() - origin.x) / scale) as f64,
@@ -249,7 +250,7 @@ impl Studio {
             self.detail.pending_ticket = Some(ticket);
             let cancel = Arc::new(AtomicBool::new(false));
             self.detail.pending_cancel = Some(cancel.clone());
-            let d = doc.clone();
+            let d = owned.clone();
             let ctx = ui.ctx().clone();
             std::thread::spawn(move || {
                 let cancelled = || cancel.load(Ordering::Acquire);

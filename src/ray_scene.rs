@@ -15,6 +15,7 @@ pub(crate) struct ReflectionMaterial {
 pub(crate) const MAPPED_RAY_TAG:f32=512.;
 pub(crate) fn mapped_ray_tagged(code:f32)->bool{(MAPPED_RAY_TAG..MAPPED_RAY_TAG+64.).contains(&code)}
 pub(crate) fn mapped_surface_eligible(s:&Surface)->bool{
+    if crate::lighting::emission_mask(s){return !s.mapping.triplanar()&&crate::lighting::emission_mask_compatible(s)}
     s.enabled&&s.model==Model::MetallicRoughness&&s.transmission==0.&&s.subsurface==0.
         &&s.emission==0.&&s.object_field.is_none()&&!s.mapping.triplanar()&&!s.mapping.has_transparent_border()
         &&s.maps.workflow.keys().all(|k|k=="Height"||s.maps.active_bump().is_some()&&matches!(k.as_str(),"Normal"|"Roughness"|"Metallic"|"Occlusion"))
@@ -106,6 +107,8 @@ pub(crate) struct ReflectionTriangle {
     pub dielectric_id:u32,
     pub mapped_scatter:Option<[f32;4]>,
     pub optical_info:Option<[f32;4]>,
+    /// Independent emitted RGB times strength; fourth scalar-map lane holds mask.
+    pub emission_mask:Option<[f32;3]>,
     pub dielectric_normals:Option<[[f64;3];3]>,
 }
 impl ReflectionTriangle {
@@ -125,7 +128,7 @@ impl ReflectionTriangle {
         })
     }
     pub fn new(points:Occluder,material:ReflectionMaterial)->Self {
-        Self{caustic_tag:None,receiver_mask:None,receiver_sh0:None,mapped:None,triplanar:None,points,material,uv:[[0.;2];3],gpu_uv:[[0.;2];3],texture_info:[0.;4],texture_mapping:[0.;4],cpu_texture:None,dielectric_id:0,mapped_scatter:None,optical_info:None,dielectric_normals:None}
+        Self{caustic_tag:None,receiver_mask:None,receiver_sh0:None,mapped:None,triplanar:None,points,material,uv:[[0.;2];3],gpu_uv:[[0.;2];3],texture_info:[0.;4],texture_mapping:[0.;4],cpu_texture:None,dielectric_id:0,mapped_scatter:None,optical_info:None,emission_mask:None,dielectric_normals:None}
     }
 }
 

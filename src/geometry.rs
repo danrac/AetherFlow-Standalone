@@ -15,6 +15,7 @@ pub const FEATURE: &str = "procedural-geometry.v1";
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub enum Geometry {
     WaterSurface(crate::water_surface::Recipe),
+    VolumeToMesh(crate::volume_to_mesh::Recipe),
     ProfileCollection(crate::profile_collection::Recipe),
     Boolean(crate::boolean_geometry::Recipe),
     Solid(crate::profile_solid::Solid),
@@ -33,6 +34,7 @@ impl Geometry {
     pub fn validate(&self) -> Result<()> {
         match self {
             Self::WaterSurface(r)=>r.validate().map_err(invalid),
+            Self::VolumeToMesh(r)=>r.validate().map_err(|e|invalid(&e)),
             Self::ProfileCollection(s)=>s.validate(),
             Self::Boolean(s)=>s.validate(),
             Self::Solid(s) => s.validate(),
@@ -332,6 +334,7 @@ pub fn evaluate(doc: &Document, g: &Geometry, time: Time) -> Result<Arc<Evaluate
             return Ok(value);
         }
         Geometry::WaterSurface(r)=>return crate::water_surface::evaluate(r,time),
+        Geometry::VolumeToMesh(r)=>return crate::volume_to_mesh::evaluate(r,time),
         Geometry::ProfileCollection(s)=>return crate::profile_collection::evaluate(doc,s,time),
         Geometry::Boolean(s)=>return crate::boolean_geometry::evaluate(doc,s,time),
         Geometry::Solid(s) => return crate::profile_solid::evaluate(doc, s, time),

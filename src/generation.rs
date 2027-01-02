@@ -10,6 +10,8 @@ use std::{
     },
 };
 type R<T> = Result<T, String>;
+#[path = "generation_hdri_runtime.rs"]
+pub mod hdri_runtime;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Version {
@@ -1011,6 +1013,17 @@ impl Job {
         request: serde_json::Value,
         expected_digest: String,
     ) -> Self {
+        Self::pending_with_hdri_verification(worker,models,directory,request,expected_digest,None)
+    }
+
+    fn pending_with_hdri_verification(
+        worker: PathBuf,
+        models: PathBuf,
+        directory: PathBuf,
+        request: serde_json::Value,
+        expected_digest: String,
+        hdri_library:Option<PathBuf>,
+    ) -> Self {
         let (tx, rx) = mpsc::sync_channel(1);
         let cancelled = Arc::new(AtomicBool::new(false));
         let thread_cancelled = Arc::clone(&cancelled);
@@ -1018,6 +1031,10 @@ impl Job {
             let result = (|| {
                 if thread_cancelled.load(Ordering::Acquire) {
                     return Err("Cancelled".into());
+                }
+                if let Some(library)=hdri_library {
+                    let verified=hdri_runtime::verify_library(&library,&thread_cancelled)?;
+                    if worker!=verified.join("afs-generation/afs-generation")||models!=verified.join("models"){return Err("HDRI runtime route changed before launch".into())}
                 }
                 let verified_identity = verify_worker_digest(&worker, &expected_digest)?;
                 if thread_cancelled.load(Ordering::Acquire) {
@@ -1656,6 +1673,10 @@ pub fn start(kind: &str, settings: &Settings, directory: &Path) -> R<Job> {
             } => start_flux_node(settings, directory, model_root, python),
         };
     }
+    if kind=="hdri_generate" {
+        let (root,library)=hdri_runtime::resolve()?;
+        return start_in_package_checked(&root,kind,settings,directory,library);
+    }
     let (worker, _) = location()?;
     let root = worker
         .parent()
@@ -1871,10 +1892,24 @@ fn start_flux_node(
     ))
 }
 
+/// MCP background research route. Unlike general legacy node package selection,
+/// this accepts only the enrolled active model library, reverified in native
+/// pending admission before launch. It accepts no caller-selected runtime path.
+pub(crate) fn start_hdri_background(settings:&Settings,directory:&Path)->R<Job>{
+    let library=crate::runtime_locations::library_root()?.ok_or("Choose the local HDRI model library")?;
+    let root=library.join("runtime/hdri-research-20261207");
+    let (selected,_)=hdri_runtime::resolve()?;
+    if selected!=root{return Err("MCP HDRI requires the enrolled active local model library runtime".into())}
+    start_in_package_checked(&root,"hdri_generate",settings,directory,Some(library))
+}
+
 /// Start one accepted operation from an already selected package root. Runtime
 /// uses `start`; this entrypoint also lets isolated lifecycle tests exercise the
 /// same manifest, worker digest, model path, cancellation, and launch checks.
 pub fn start_in_package(root: &Path, kind: &str, settings: &Settings, directory: &Path) -> R<Job> {
+    start_in_package_checked(root,kind,settings,directory,None)
+}
+fn start_in_package_checked(root: &Path,kind:&str,settings:&Settings,directory:&Path,hdri_library:Option<PathBuf>)->R<Job>{
     if !settings.valid()
         || settings.prompt.trim().is_empty()
         || !["image_generate", "hdri_generate"].contains(&kind)
@@ -1907,12 +1942,13 @@ pub fn start_in_package(root: &Path, kind: &str, settings: &Settings, directory:
             "Model missing: {model}. Update the installed generation package."
         ));
     }
-    Ok(Job::pending(
+    Ok(Job::pending_with_hdri_verification(
         worker,
         models,
         directory.to_path_buf(),
         serde_json::json!({"version":1,"kind":kind,"prompt":settings.prompt,"seed":settings.seed,"width":settings.width,"height":settings.height}),
         expected_digest,
+        hdri_library,
     ))
 }
 /// Called only after the UI verifies the captured session/revision. One normal edit owns all changes.

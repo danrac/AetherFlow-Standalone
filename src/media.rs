@@ -15485,8 +15485,8 @@ pub fn import(path: &Path, directory: &Path, id: String) -> Result<ProjectItem> 
     let extension=path.extension().and_then(|s|s.to_str()).unwrap_or("").to_lowercase();
     let kind=item.kind.clone();
     let limit=if kind=="video"||kind=="audio"{64_u64*1024*1024*1024}else{512_u64*1024*1024};
-    std::fs::create_dir_all(directory).map_err(fail)?;
-    let destination = directory.join(format!(
+    ensure_managed_asset_directory(directory)?;
+    let mut destination = directory.join(format!(
         "{}-{}.{}",
         item.id,
         std::time::SystemTime::now()
@@ -15503,7 +15503,26 @@ pub fn import(path: &Path, directory: &Path, id: String) -> Result<ProjectItem> 
         .write(true)
         .open(&destination)
         .map_err(fail)?;
-    let copied = std::io::copy(&mut input, &mut output).and_then(|count| {
+    // For new project-managed ordinary sources up to the bounded relocation
+    // size, record a strong content identity in the unique stored filename.
+    // Hash in the existing copy pass; never re-read the original to enroll it.
+    let digest = (directory.file_name().is_some_and(|n| n == PROJECT_ASSETS_DIR)
+        && metadata.len() <= MANAGED_RELOCATION_LIMIT).then(FileSha256::new);
+    let mut digest = digest;
+    let copied = (|| -> std::io::Result<u64> {
+        use std::io::Write;
+        if digest.is_none() { return std::io::copy(&mut input, &mut output); }
+        let mut buffer = vec![0u8; 65_536];
+        let mut count = 0u64;
+        loop {
+            let n = input.read(&mut buffer)?;
+            if n == 0 { break; }
+            count += n as u64;
+            output.write_all(&buffer[..n])?;
+            digest.as_mut().unwrap().update(&buffer[..n]);
+        }
+        Ok(count)
+    })().and_then(|count| {
         let after = std::fs::metadata(path)?;
         if count != metadata.len()
             || after.len() != metadata.len()
@@ -15516,6 +15535,22 @@ pub fn import(path: &Path, directory: &Path, id: String) -> Result<ProjectItem> 
     if let Err(e) = copied {
         let _ = std::fs::remove_file(&destination);
         return Err(fail(e));
+    }
+    drop(output);
+    if let Some(digest) = digest {
+        let digest = digest.finish().iter().map(|v| format!("{v:02x}")).collect::<String>();
+        let final_path = destination.with_file_name(format!("{}-sha256-{}.{}",
+            destination.file_stem().unwrap_or_default().to_string_lossy(), digest, extension));
+        // The initial unique import is already complete. Publish the
+        // digest-bearing name exclusively on enrolled Unix filesystems;
+        // if unavailable, keep that original recorded path (no fallback
+        // enrollment). Never overwrite another version's asset.
+        #[cfg(unix)]
+        if crate::model_library::rename_directory_noreplace(&destination, &final_path).is_ok() {
+            destination = final_path;
+        }
+        #[cfg(not(unix))]
+        let _ = final_path;
     }
     item.path = Some(
         destination
@@ -15547,6 +15582,7 @@ enum PreparedImportPayload {
 }
 impl PreparedImport {
     pub fn prepare(path: &Path, directory: &Path) -> Result<Self> {
+        ensure_managed_asset_directory(directory)?;
         let payload=if path.extension().is_some_and(|e|e.eq_ignore_ascii_case("glb")) {
             PreparedImportPayload::ManagedMesh(crate::glb_import::prepare(path,directory)?)
         } else if path.extension().is_some_and(|e|e.eq_ignore_ascii_case("obj")) {
@@ -15619,11 +15655,34 @@ impl Drop for PreparedImport {
     }
 }
 
+/// Managed sources are separate from the project file and shared by versions
+/// saved beside one another. Existing recorded legacy paths are not migrated.
+pub const PROJECT_ASSETS_DIR: &str = "AetherFlow Assets";
+pub(crate) const MANAGED_RELOCATION_LIMIT: u64 = 512 * 1024 * 1024;
+pub(crate) fn ensure_managed_asset_directory(directory: &Path) -> Result<()> {
+    // A project-owned folder must not silently redirect an import to another
+    // volume or unrelated tree. Explicit caller-chosen scratch/Collect roots
+    // retain their existing semantics and authority checks.
+    let managed = directory.file_name().is_some_and(|n| n == PROJECT_ASSETS_DIR);
+    if managed {
+        match std::fs::symlink_metadata(directory) {
+            Ok(m) if !m.file_type().is_dir() => return Err(fail("AetherFlow Assets must be a real directory, not a symlink or file")),
+            Ok(_) => {},
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {},
+            Err(e) => return Err(fail(e)),
+        }
+    }
+    std::fs::create_dir_all(directory).map_err(fail)?;
+    if managed && !std::fs::symlink_metadata(directory).map_err(fail)?.file_type().is_dir() {
+        return Err(fail("AetherFlow Assets must be a real directory"));
+    }
+    Ok(())
+}
 pub fn media_directory(project: &str) -> PathBuf {
     Path::new(project)
         .parent()
         .unwrap_or(Path::new("."))
-        .join("AetherFlow Media")
+        .join(PROJECT_ASSETS_DIR)
 }
 
 /// Perspective object projection with per-pixel depth, independent per instance.

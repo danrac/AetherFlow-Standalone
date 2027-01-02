@@ -1814,8 +1814,14 @@ fn load_external_effect_startup(
         None => None,
     };
     let mut directories = Vec::new();
-    if let Some(directory) = configured_directory {
-        directories.push(directory);
+    if let Some(directory)=configured_directory{
+        if effect_destination_is_protected(&directory,bundled_directory)?{
+            // Headless remains strictly read-only. Use the same managed root as
+            // Studio when safe and the independent verified shipped overlay.
+            if let Some(managed)=preference_path.parent().map(|p|p.join("Effects")){
+                if !effect_destination_is_protected(&managed,bundled_directory)?{directories.push(managed);}
+            }
+        }else{directories.push(directory);}
     }
     if let Some(directory) = bundled_directory {
         if !directories.iter().any(|entry| entry == directory) {
@@ -1975,6 +1981,38 @@ struct DiscoveredInstalledPackage {
     tree_sha256: String,
 }
 
+/// Canonical target even when final directory has not yet been created. Never
+/// create a path while deciding if it belongs to immutable app resources.
+fn prospective_effect_destination(path:&Path)->Result<PathBuf,RegistryError>{
+    if path.as_os_str().is_empty(){return Err(RegistryError::Io("Effect directory is empty".into()));}
+    let absolute=if path.is_absolute(){path.to_path_buf()}else{std::env::current_dir().map_err(|e|RegistryError::Io(e.to_string()))?.join(path)};
+    let mut missing=Vec::new();let mut current=absolute.as_path();
+    let existing=loop{match fs::canonicalize(current){
+        Ok(value)=>break value,
+        Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{
+            // Existing dangling aliases must not be treated as prospective files.
+            if fs::symlink_metadata(current).is_ok(){return Err(RegistryError::Io("Cannot resolve effect directory alias".into()));}
+            let name=current.file_name().ok_or_else(||RegistryError::Io("Cannot resolve effect directory".into()))?;
+            if name==".."||name=="."{return Err(RegistryError::Io("Cannot resolve effect directory traversal".into()));}
+            missing.push(name.to_os_string());current=current.parent().ok_or_else(||RegistryError::Io("Cannot resolve effect directory parent".into()))?;
+        }
+        Err(e)=>return Err(RegistryError::Io(format!("Resolve Effects directory: {e}"))),
+    }};
+    Ok(missing.into_iter().rev().fold(existing,|p,n|p.join(n)))
+}
+/// App bundles and the bundle source tree are never writable effect roots.
+/// Covers a symlink alias, missing descendant, exact same path or ancestor.
+/// Other legitimate custom effect directories are not reclassified.
+pub fn effect_destination_is_protected(destination:&Path,bundled:Option<&Path>)->Result<bool,RegistryError>{
+    let target=prospective_effect_destination(destination)?;
+    if target.components().any(|c|c.as_os_str().to_string_lossy().to_ascii_lowercase().ends_with(".app")){return Ok(true);}
+    if let Some(source)=bundled{let source=prospective_effect_destination(source)?;if target.starts_with(&source)||source.starts_with(&target){return Ok(true);}}
+    Ok(false)
+}
+fn reject_protected_effect_destination(destination:&Path,bundled:Option<&Path>)->Result<(),RegistryError>{
+    if effect_destination_is_protected(destination,bundled)?{return Err(RegistryError::Io("Signed application resources and bundled effect source are read-only; choose a writable Effects directory".into()));}Ok(())
+}
+
 /// Refresh bundled packages while preserving packages the user changed or
 /// installed independently. Previously copied bundles are owned only when
 /// their bytes match the local ownership ledger or an exact historic shipped
@@ -2015,8 +2053,10 @@ pub fn restore_bundled_effect_package(
     plugin_id: &str,
 ) -> Result<PathBuf, RegistryError> {
     let bundled_directory = bundled_directory.as_ref();
+    reject_protected_effect_destination(destination.as_ref(),Some(bundled_directory))?;
     let destination = fs::canonicalize(destination.as_ref())
         .map_err(|error| RegistryError::Io(format!("resolve Effects directory: {error}")))?;
+    reject_protected_effect_destination(&destination,Some(bundled_directory))?;
     let installed = discover_installed_effect_packages(&destination)?;
     let current = installed.get(plugin_id).ok_or_else(|| {
         RegistryError::Worker(format!("no installed package found for {plugin_id}"))
@@ -2176,10 +2216,12 @@ fn synchronize_bundled_effect_packages_reporting(
     if !bundled_directory.is_dir() {
         return Ok(BundledEffectPackageSync::default());
     }
+    reject_protected_effect_destination(destination,Some(bundled_directory))?;
     fs::create_dir_all(destination)
         .map_err(|error| RegistryError::Worker(format!("create Effects directory: {error}")))?;
     let destination = fs::canonicalize(destination)
         .map_err(|error| RegistryError::Worker(format!("resolve Effects directory: {error}")))?;
+    reject_protected_effect_destination(&destination,Some(bundled_directory))?;
     let ledger_path = destination.join(BUNDLED_EFFECT_OWNERSHIP_FILE);
     let mut ledger = read_bundled_effect_ownership_ledger(&ledger_path)?;
     let mut installed_by_id = discover_installed_effect_packages(&destination)?;

@@ -7,19 +7,19 @@ use std::collections::BTreeSet;
 pub const FIELD:&str="volume_field";
 pub const RENDER:&str="volume_render";
 pub const FEATURE:&str="workflow-volume-field.v1";
-pub fn is_node(n:&Node)->bool{matches!(n.kind.as_str(),FIELD|RENDER)}
-pub fn inputs(n:&Node)->Option<Vec<&'static str>>{match n.kind.as_str(){FIELD=>Some(vec![]),RENDER=>Some(vec!["Volume"]),_=>None}}
-pub fn outputs(n:&Node)->Option<Vec<&'static str>>{match n.kind.as_str(){FIELD=>Some(vec!["Volume"]),RENDER=>Some(vec!["Image"]),_=>None}}
+pub fn is_node(n:&Node)->bool{matches!(n.kind.as_str(),FIELD|RENDER|crate::volume_to_mesh::KIND)}
+pub fn inputs(n:&Node)->Option<Vec<&'static str>>{match n.kind.as_str(){FIELD=>Some(vec![]),RENDER|crate::volume_to_mesh::KIND=>Some(vec!["Volume"]),_=>None}}
+pub fn outputs(n:&Node)->Option<Vec<&'static str>>{match n.kind.as_str(){FIELD=>Some(vec!["Volume"]),RENDER=>Some(vec!["Image"]),crate::volume_to_mesh::KIND=>Some(vec!["Geometry"]),_=>None}}
 pub fn check(w:&Workflow)->Result<(),String>{
  for n in &w.nodes{
   if n.kind==FIELD{
    if !n.inputs.is_empty()||!n.timeline_inputs.is_empty()||!n.effect.as_ref().is_some_and(|e|e.kind==crate::volume::KIND&&crate::effects::valid(e)){
     return Err("Density 3D Field requires the native volume recipe and no image input".into());
    }
-  }else if n.kind==RENDER{
-   if n.effect.is_some()||n.inputs.len()!=1||!n.timeline_inputs.is_empty(){return Err("Render Volume requires one typed Volume input".into());}
+  }else if n.kind==RENDER||n.kind==crate::volume_to_mesh::KIND{
+   if n.effect.is_some()||n.inputs.len()!=1||!n.timeline_inputs.is_empty(){return Err("Volume consumer requires one typed Volume input".into());}
    if let Some(l)=n.inputs[0].as_ref(){
-    if l.port!="Volume"||!w.nodes.iter().any(|s|s.id==l.node&&s.kind==FIELD){return Err("Render Volume requires a Density 3D Field output".into());}
+    if l.port!="Volume"||!w.nodes.iter().any(|s|s.id==l.node&&s.kind==FIELD){return Err("Volume consumer requires a Density 3D Field output".into());}
    }
   }
  }Ok(())
@@ -27,7 +27,8 @@ pub fn check(w:&Workflow)->Result<(),String>{
 pub fn has_branch(w:&Workflow,output:&str)->bool{
  let mut seen=BTreeSet::new();let mut pending=vec![output];
  while let Some(id)=pending.pop(){if !seen.insert(id){continue}if let Some(n)=w.nodes.iter().find(|n|n.id==id){
-  if is_node(n){return true;}pending.extend(n.inputs.iter().flatten().map(|l|l.node.as_str()));
+  if n.kind==RENDER{return true;}
+  if n.kind==crate::volume_to_mesh::KIND{continue;}pending.extend(n.inputs.iter().flatten().map(|l|l.node.as_str()));
  }}false
 }
 pub(crate) fn lower(w:&Workflow,output:&str)->Result<Workflow,String>{
@@ -65,6 +66,12 @@ fn put(doc:&mut Document,list:&[Owner])->Result<(),String>{
  Ok(())
 }
 pub fn owner(doc:&Document,w:&str,n:&str)->Option<Owner>{owners(doc).ok()?.into_iter().find(|o|o.workflow==w&&o.output==n)}
+/// Exact authored live volume owner. Visibility remains a normal layer
+/// command; the full-frame carrier's ordinary 2D transform is not a volume
+/// world transform. UI callers can route to the bound field graph directly.
+pub fn owner_for_layer(doc:&Document,composition:&str,layer:&str)->Option<Owner>{
+ owners(doc).ok()?.into_iter().find(|o|o.composition==composition&&o.layer==layer)
+}
 fn recipe(w:&Workflow,output:&str)->Result<Effect,String>{
  let n=w.nodes.iter().find(|n|n.id==output&&n.kind==RENDER&&!n.muted).ok_or("Select an active Render Volume node")?;
  let l=n.inputs.first().and_then(Option::as_ref).filter(|l|l.port=="Volume").ok_or("Connect a Density 3D Field")?;
@@ -111,4 +118,105 @@ pub(crate) fn validate(doc:&Document,book:&crate::workflows::Book)->Result<(),St
  for b in list{if !layers.insert(b.layer.clone())||!assets.insert(b.asset.clone())||!outputs.insert((b.workflow.clone(),b.output.clone())){return Err("Duplicate live Volume owner".into());}
  let l=owner_layer(doc,&b)?;let w=book.workflows.iter().find(|w|w.id==b.workflow).ok_or("Missing live Volume workflow")?;let mut e=recipe(w,&b.output)?;e.id=l.effects[0].id.clone();if l.effects[0]!=e{return Err("Live Volume effect and graph disagree".into());}}
  Ok(())
+}
+
+/// Native world coordinates (not the carrier's 2D Position/Scale).
+#[derive(Clone,Copy,Debug,PartialEq)]
+pub struct WorldTransform {
+    pub center:[f64;3],
+    pub extent:[f64;3],
+    /// Euler X, Y, Z in degrees; same order as the volume shader.
+    pub rotation:[f64;3],
+}
+const WORLD_FIELDS:[&str;9]=["center_x","center_y","center_z","span","aspect_x","aspect_z","pitch","yaw","bank"];
+impl WorldTransform {
+    pub fn from_effect(doc:&Document,e:&Effect)->Self{
+        let c=doc.composition();
+        let get=|name:&str| e.params.get(name).copied().unwrap_or_else(||crate::volume::CONTROLS.iter().find(|p|p.0==name).unwrap().2);
+        let h=c.height as f64*get("span")/100.;
+        Self{center:[c.width as f64*get("center_x")/100.,c.height as f64*get("center_y")/100.,get("center_z")],
+            extent:[h*get("aspect_x"),h,h*get("aspect_z")],rotation:[get("pitch"),get("yaw"),get("bank")]}
+    }
+    fn params(self,doc:&Document)->[f64;9]{
+        let c=doc.composition();
+        [self.center[0]*100./c.width as f64,self.center[1]*100./c.height as f64,self.center[2],
+         self.extent[1]*100./c.height as f64,self.extent[0]/self.extent[1],self.extent[2]/self.extent[1],
+         self.rotation[0],self.rotation[1],self.rotation[2]]
+    }
+    pub fn corners(self,doc:&Document,sampled:&Effect)->[[f64;3];8]{
+        let mut e=sampled.clone();
+        for (name,value) in WORLD_FIELDS.into_iter().zip(self.params(doc)){e.params.insert(name.into(),value);}
+        crate::volume::domain_corners(doc,&e)
+    }
+}
+pub fn owners_in_composition(doc:&Document,composition:&str)->Vec<Owner>{
+    owners(doc).unwrap_or_default().into_iter().filter(|o|o.composition==composition).collect()
+}
+/// Resolve an exclusive, enabled graph field bound to the exact active carrier.
+/// No detached/instanced volume, shared field or foreign composition is written.
+fn exclusive_field(doc:&Document,b:&Owner)->Result<(String,Effect),String>{
+    if b.composition!=doc.composition().id||owner_for_layer(doc,&b.composition,&b.layer).as_ref()!=Some(b){
+        return Err("Volume graph ownership changed".into());
+    }
+    let carrier=owner_layer(doc,b)?;
+    let book=crate::workflows::shared_book(doc)?;
+    let w=book.workflows.iter().find(|w|w.id==b.workflow).ok_or("Missing Volume graph")?;
+    let e=recipe(w,&b.output)?;
+    let mut expected=e.clone();expected.id=carrier.effects[0].id.clone();
+    if expected!=carrier.effects[0]||!e.enabled{return Err("Inactive or inconsistent Density graph".into());}
+    let field=w.nodes.iter().find(|n|n.id==b.output).and_then(|n|n.inputs.first()?.as_ref()).ok_or("Missing Density field")?.node.clone();
+    // Each field edit must have precisely the intended consumer. A shared
+    // field is deliberately still edited in the graph, not through a cage.
+    let consumers=w.nodes.iter().flat_map(|n|n.inputs.iter().flatten()).filter(|link|link.node==field).count();
+    if consumers!=1{return Err("Density field is shared; edit the graph directly".into());}
+    Ok((field,e))
+}
+pub fn world_transform(doc:&Document,b:&Owner,time:crate::document::Time)->Result<WorldTransform,String>{
+    let (_,e)=exclusive_field(doc,b)?;
+    Ok(WorldTransform::from_effect(doc,&crate::effects::animated(&e,time)))
+}
+/// Exact native graph/owner transaction. The only changes are the bound
+/// field's effect and the published carrier's same effect. All other graph
+/// records and carrier properties remain byte-for-byte authored, including
+/// visibility, position, size, source, tracks and the render flags.
+pub fn set_world_transform(doc:&Document,b:&Owner,time:crate::document::Time,next:WorldTransform)->Result<Document,String>{
+    let (field,mut effect)=exclusive_field(doc,b)?;
+    if next.extent.iter().any(|v|!v.is_finite()||*v<=0.)||next.center.iter().chain(&next.rotation).any(|v|!v.is_finite()){
+        return Err("Volume world transform must be finite with positive dimensions".into());
+    }
+    let sampled=crate::effects::animated(&effect,time);
+    let old=WorldTransform::from_effect(doc,&sampled).params(doc);
+    let values=next.params(doc);
+    let mut changed=false;
+    for ((name,old),mut value) in WORLD_FIELDS.into_iter().zip(old).zip(values){
+        if (value-old).abs()<=1e-9*old.abs().max(1.){continue;}
+        let range=crate::volume::CONTROLS.iter().find(|p|p.0==name).map(|p|p.3..=p.4).ok_or("Unknown native world parameter")?;
+        if !value.is_finite()||value<*range.start()-1e-8||value>*range.end()+1e-8{
+            return Err(format!("Volume {name} is outside its native range"));
+        }
+        value=value.clamp(*range.start(),*range.end());
+        if effect.expressions.get(name).is_some_and(|e|e.enabled){return Err(format!("Volume {name} is expression-driven; edit its graph"));}
+        if let Some(track)=effect.animation.get_mut(name){
+            if let Some(key)=track.keys.iter_mut().find(|k|k.time.compare(time).is_eq()){key.value=serde_json::json!(value);}
+            else{track.keys.push(crate::document::Key{time,value:serde_json::json!(value),tangents:None});track.keys.sort_by(|a,b|a.time.compare(b.time));}
+        }else{effect.params.insert(name.into(),value);}
+        changed=true;
+    }
+    if !changed{return Ok(doc.clone());}
+    if !crate::effects::valid(&effect){return Err("Invalid native Density transform".into());}
+    let mut result=doc.clone();
+    // Do not run unrelated geometry/material graph synchronization for a
+    // single volume field: the existing typed book/owner validator verifies
+    // the exact two writes, with unchanged unrelated raw graph JSON.
+    let book=result.extensions.get_mut(crate::workflows::EXT).ok_or("Missing authored graph book")?;
+    let node=book.get_mut("workflows").and_then(|v|v.as_array_mut())
+        .and_then(|ws|ws.iter_mut().find(|v|v.get("id").and_then(|v|v.as_str())==Some(b.workflow.as_str())))
+        .and_then(|w|w.get_mut("nodes")).and_then(|v|v.as_array_mut())
+        .and_then(|ns|ns.iter_mut().find(|v|v.get("id").and_then(|v|v.as_str())==Some(field.as_str())))
+        .ok_or("Missing authored Density field record")?;
+    *node.get_mut("effect").ok_or("Missing authored Density effect")?=serde_json::to_value(&effect).map_err(|e|e.to_string())?;
+    let layer=result.composition_mut().layers.iter_mut().find(|l|l.id==b.layer).ok_or("Missing Volume carrier")?;
+    effect.id=layer.effects[0].id.clone();layer.effects[0]=effect;
+    result.validate().map_err(|e|e.to_string())?;
+    Ok(result)
 }

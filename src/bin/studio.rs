@@ -166,6 +166,8 @@ mod timeline_zoom;
 mod tracking_ui;
 #[path = "studio_support/transport.rs"]
 mod transport;
+#[path = "studio_support/wireframe_viewer.rs"]
+mod wireframe_viewer;
 #[path = "studio_support/ux.rs"]
 mod ux;
 #[path = "studio_support/view_navigation.rs"]
@@ -228,6 +230,38 @@ struct PreviewRequestContext {
     native_reduced_supported:bool,
     interaction:bool,
     reason:&'static str,
+    deferrable_refinement:bool,
+}
+/// Complete, immutable render-work recipe. The camera transform is applied
+/// to the exact source revision only on the worker for a captured foreground
+/// gesture. The eager path uses exactly this helper; no quality, dependency
+/// or document validation bypass and no accepted-preview enrollment.
+#[derive(Clone,Copy)]
+struct PreviewWorkRecipe{
+    stage:preview::AdaptiveStage,interaction:bool,hardware:Option<bool>,layout:bool,layout_fog:bool,layout_contact:[u8;2],
+    layout_motion_lod:Option<f64>,adaptive_native_authored:bool,resident_stage:bool,
+}
+impl PreviewWorkRecipe{
+    fn prepare(self,source:&Document,view:Option<&aetherflow_headless::editor_camera::Navigation>)->aetherflow_headless::Result<Document>{
+        let mut work=match view{Some(nav)=>aetherflow_headless::editor_camera::preview_document(source,nav)?,None=>source.clone()};
+        self.stage.apply(&mut work);
+        if self.stage==preview::AdaptiveStage::Proxy&&self.interaction{
+            aetherflow_headless::scene_render_settings::request_closed_relief_motion(&mut work);
+        }
+        if let Some(fog)=self.hardware{aetherflow_headless::scene_render_settings::request_hardware_viewport(&mut work,fog);}
+        if self.layout{
+            aetherflow_headless::scene_render_settings::request_layout_viewport(&mut work);
+            aetherflow_headless::scene_render_settings::request_layout_fog_preview(&mut work,self.layout_fog);
+            aetherflow_headless::scene_render_settings::request_layout_contact(&mut work,self.layout_contact[0],self.layout_contact[1]);
+            if let Some(zoom)=self.layout_motion_lod{aetherflow_headless::scene_render_settings::request_layout_motion_lod(&mut work,zoom);}
+            if self.interaction&&self.stage==preview::AdaptiveStage::Proxy{
+                aetherflow_headless::scene_render_settings::request_layout_motion_raster(&mut work);
+            }
+        }
+        if self.adaptive_native_authored{render::request_adaptive_native_viewport(&mut work);}
+        render::configure_resident_scene_stage_preview(&mut work,self.resident_stage);
+        Ok(work)
+    }
 }
 struct RenderRequest {
     guide_overlay: bool,
@@ -240,11 +274,39 @@ struct RenderRequest {
     priority: RenderPriority,
     ticket: RenderTicket,
     generation: u64,
-    doc: Document,
+    /// Exact prepared work document, or immutable source revision while
+    /// deferred_camera is present. Only the native worker can materialize
+    /// the deferred source before rendering.
+    doc: Arc<Document>,
+    deferred_camera:Option<PreviewWorkRecipe>,
     revision: u64,
     frame: i64,
     session: u64,
     started: Instant,
+}
+impl RenderRequest{
+    fn materialize_deferred_camera(&mut self,cancelled:&dyn Fn()->bool)->Result<(),String>{
+        let Some(recipe)=self.deferred_camera.take() else{return Ok(());};
+        if cancelled(){return Err("preview render superseded".into());}
+        if self.priority!=RenderPriority::Foreground||self.view.is_none()||!recipe.interaction
+            ||recipe.stage!=preview::AdaptiveStage::Proxy||recipe.resident_stage
+            ||self.accepted.is_some()||self.resident_frame.is_some(){
+            return Err("Invalid deferred camera preview envelope".into());
+        }
+        let _profile=aetherflow_headless::profile_capture::scope("Studio worker / deferred camera work-document preparation");
+        let prepared=recipe.prepare(&self.doc,self.view.as_ref()).map_err(|e|e.to_string())?;
+        if cancelled(){return Err("preview render superseded".into());}
+        self.doc=Arc::new(prepared);
+        Ok(())
+    }
+}
+/// Captured only after the actual foreground channel accepts the request.
+#[derive(Clone, Copy)]
+struct PendingRenderActivity {
+    key: (u64,u64,i64),
+    ticket: RenderTicket,
+    generation: u64,
+    quality: transport::RenderActivityQuality,
 }
 struct RenderResult {
     divisor: u32,
@@ -475,6 +537,9 @@ struct RenderScopeKey {
     stage: preview::AdaptiveStage,
     adaptive_reduced:bool,
     layout:bool,
+    hardware:Option<bool>,
+    layout_fog:bool,
+    layout_contact:[u8;2],
     wireframe:bool,
     display_extent: [u32; 2],
     view: Option<aetherflow_headless::editor_camera::Navigation>,
@@ -486,7 +551,7 @@ impl RenderScopeKey {
     fn same_worker_scope(&self,other:&Self)->bool {
         self.session==other.session && self.revision==other.revision
             && self.divisor==other.divisor && self.stage==other.stage
-            && self.adaptive_reduced==other.adaptive_reduced && self.layout==other.layout && self.wireframe==other.wireframe && self.display_extent==other.display_extent
+            && self.adaptive_reduced==other.adaptive_reduced && self.layout==other.layout && self.hardware==other.hardware && self.layout_fog==other.layout_fog && self.layout_contact==other.layout_contact && self.wireframe==other.wireframe && self.display_extent==other.display_extent
             && self.camera_motion==other.camera_motion
             && self.scrub_motion==other.scrub_motion && self.guide_overlay==other.guide_overlay
             && (self.camera_motion.is_some() || self.view==other.view)
@@ -502,6 +567,9 @@ struct ResidentPreviewFrameKey {
     stage: preview::AdaptiveStage,
     adaptive_reduced:bool,
     layout:bool,
+    hardware:Option<bool>,
+    layout_fog:bool,
+    layout_contact:[u8;2],
     view: Option<aetherflow_headless::editor_camera::Navigation>,
 }
 impl ResidentPreviewFrameKey {
@@ -819,6 +887,7 @@ struct Studio {
     tx: RenderSenders,
     rx: RenderResultReceiver,
     requested: Option<(u64, u64, i64)>,
+    pending_render_activity: Option<PendingRenderActivity>,
     background_requested: Option<(u64, u64, i64)>,
     foreground_demand: Option<(u64, u64, i64)>,
     render_scope: Option<RenderScopeKey>,
@@ -847,10 +916,17 @@ struct Studio {
     preview_composition: Option<String>,
     preview_divisor: u32,
     preview_display_extent: [u32; 2],
+    preview_display_zoom: f32,
     preview_cache_display_extent:[u32;2],
     adaptive_viewport:preview::AdaptiveViewport,
     viewport_layout:bool,
+    viewport_hardware:bool,
+    viewport_hardware_fog:bool,
+    viewport_layout_fog:bool,
+    viewport_layout_contact:[u8;2],
     viewport_wireframe:bool,
+    viewport_3d_controls:bool,
+    wireframe_overlay:wireframe_viewer::State,
     viewport_layout_lod:bool,
     preview_editor: Option<aetherflow_headless::editor_camera::Navigation>,
     shown_editor: Option<aetherflow_headless::editor_camera::Navigation>,
@@ -965,6 +1041,7 @@ impl Studio {
         self.preview_cache.purge();
         self.detail.cancel_pending();
         self.project_preview.cancel_pending();
+        self.shader_previews.cancel_pending();
         self.authoring.nodes.workflows.cancel_gpu_preview();
         self.chroma.clear_gpu_preview();
         self.color_adjustments.cancel_gpu_work();
@@ -1017,10 +1094,11 @@ impl Studio {
         }
     }
 
-    fn take_native_previews(&mut self) -> [Option<NativePreviewTexture>; 18] {
+    fn take_native_previews(&mut self) -> [Option<NativePreviewTexture>; 19] {
         [
             self.capability_tools.texture.take(),
             self.region_viewer.reset(),
+            self.wireframe_overlay.reset(),
             self.native_preview.take(),
             self.native_node_preview.take(),
             self.native_workflow_preview.take(),
@@ -1261,7 +1339,7 @@ fn render_preview_worker_frame_with_guide(
     let (degraded,missing)=aetherflow_headless::missing_effects::effective_preview(doc);
     let doc=degraded.as_ref().unwrap_or(doc);
     // Never adopt/cache a raw authored frame as this degraded result.
-    let resident_frame=if missing.is_empty(){resident_frame}else{None};
+    let resident_frame=if missing.is_empty()&&aetherflow_headless::scene_render_settings::hardware_requested(doc).is_none(){resident_frame}else{None};
 
     let profile_started = Instant::now();
     let resource_context = aetherflow_headless::gpu_context::shared().ok();
@@ -1301,12 +1379,24 @@ fn render_preview_worker_frame_with_guide(
     let source_counters_before = aetherflow_headless::media::gpu_media_source_counters();
     let source_frame_reused = resident_frame.is_some();
     let render_started = Instant::now();
+    let mut hardware_work=None;
+    let mut layout_fog_work=None;
+    let mut layout_motion_work=None;
     let frame = match resident_frame {
         Some(frame) => frame,
-        None => Arc::new(
-            render::at_time_gpu_preview_cancelable(doc, time, divisor, cancelled)
-                .map_err(|error| error.to_string())?,
-        ),
+        None if aetherflow_headless::scene_render_settings::hardware_requested(doc).is_some()=>{
+            let (frame,work)=render::at_time_gpu_hardware_preview_cancelable(doc,time,divisor,cancelled).map_err(|error|error.to_string())?;
+            hardware_work=Some(work);Arc::new(frame)
+        }
+        None if aetherflow_headless::scene_render_settings::layout_motion_raster_requested(doc)&&matches!(divisor,2|4)=>{
+            let (frame,work)=render::at_time_gpu_layout_motion_preview_cancelable(doc,time,divisor,cancelled).map_err(|error|error.to_string())?;
+            layout_motion_work=Some(work);Arc::new(frame)
+        }
+        None if aetherflow_headless::scene_render_settings::layout_requested(doc)=>{
+            let (frame,stats)=render::at_time_gpu_preview_with_fog_report(doc,time,divisor,cancelled).map_err(|error|error.to_string())?;
+            layout_fog_work=Some(stats);Arc::new(frame)
+        }
+        None => Arc::new(render::at_time_gpu_preview_cancelable(doc, time, divisor, cancelled).map_err(|error| error.to_string())?),
     };
     let render_wall_ms = if source_frame_reused {
         0.0
@@ -1416,6 +1506,17 @@ fn render_preview_worker_frame_with_guide(
             effects.join(", "),
         )
     };
+    let backend=if let Some(work)=hardware_work{
+        format!("Fast Preview · {backend} · {} reduced native groups · {} full-raster fallbacks · fog {} · non-exact",
+            work.native_scene_groups,work.full_raster_fallbacks,
+            if aetherflow_headless::scene_render_settings::hardware_requested(doc)==Some(true){format!("{} depth-clipped · {} no geometry · {} omitted (no coherent depth)",work.fog.clipped,work.fog.no_geometry,work.fog.omitted_no_coherent_depth)}else{"off".into()})
+    }else if let Some(work)=layout_motion_work{
+        format!("Layout motion · {backend} · {} reduced native groups · {} native raster pixels · {} ordinary-route fallbacks · fog {}",
+            work.native_scene_groups,work.native_scene_pixels,work.full_raster_fallbacks,
+            if doc.extensions.get("org.aetherflow.layout-volume-preview").and_then(|v|v.as_bool())==Some(true){format!("{} depth-clipped · {} no geometry · {} omitted",work.fog.clipped,work.fog.no_geometry,work.fog.omitted_no_coherent_depth)}else{"off".into()})
+    }else if let Some(fog)=layout_fog_work.filter(|f|f.clipped+f.no_geometry+f.omitted_no_coherent_depth>0){
+        format!("Layout · {backend} · fog {} depth-clipped · {} no geometry · {} omitted (no coherent native depth)",fog.clipped,fog.no_geometry,fog.omitted_no_coherent_depth)
+    }else{backend};
     let target_frame_bytes = (target_width as u64)
         .saturating_mul(target_height as u64)
         .saturating_mul(16);
@@ -1603,26 +1704,39 @@ fn worker_with_profiler(ctx: egui::Context, capture: Arc<profiler::Capture>) -> 
     let worker_epochs = epochs.clone();
     std::thread::spawn(move || {
         while let Some(mut r) = requests.recv() {
+            let deferrable=r.accepted.is_none()&&r.preview_context.as_ref()
+                .is_some_and(|p|p.route=="timeline"&&p.reason!="cached_transport"&&!p.interaction
+                    &&(r.priority==RenderPriority::Background||p.deferrable_refinement));
+            // Latch a cooperative yield even if the assistant finishes before
+            // the worker returns. Only the corresponding speculative ticket
+            // is retired; foreground/explicit RAM and existing accepted-frame
+            // ownership checks are unchanged.
+            let yielded=std::cell::Cell::new(false);
             let result = if !worker_epochs.is_work_current(r.ticket) {
                 RenderOutcome::Superseded
             } else {
-                let rendered = (|| {
-                    let cancelled = || !worker_epochs.is_work_current(r.ticket);
+                let rendered = aetherflow_headless::native_render_admission::with_background_viewer(deferrable,|| {
+                    let ticket=r.ticket;
+                    let cancelled = || {
+                        if aetherflow_headless::native_render_admission::background_should_yield(){yielded.set(true);}
+                        yielded.get()||!worker_epochs.is_work_current(ticket)
+                    };
                     let _preview_permit = worker_epochs
                         .acquire_preview_job(&cancelled)
                         .ok_or_else(|| "preview render superseded".to_owned())?;
                     if cancelled() {
                         return Err("preview render superseded".into());
                     }
-                    let time = evaluate::frame_time(r.doc.composition(), r.frame)
-                        .map_err(|e| e.to_string())?;
                     let profile_ticket = capture.ticket();
                     let queued_ms = profile_ticket.map(|_| r.started.elapsed().as_secs_f64() * 1000.);
                     let stage_capture = profile_ticket.map(|_| aetherflow_headless::profile_capture::begin());
+                    r.materialize_deferred_camera(&cancelled)?;
+                    let time = evaluate::frame_time(r.doc.composition(), r.frame)
+                        .map_err(|e| e.to_string())?;
                     let worker_stats_before =
                         aetherflow_headless::plugin_api::cpu_effect_worker_stats();
                     let interactive_optics=r.priority==RenderPriority::Foreground&&r.preview_context.as_ref()
-                        .is_some_and(|p|p.route=="timeline"&&p.reason!="cached_transport"&&p.mode!="layout");
+                        .is_some_and(|p|p.route=="timeline"&&p.reason!="cached_transport"&&p.mode!="layout"&&p.mode!="fast_preview");
                     // Revalidate the exact raw accepted frame on the native
                     // worker, never a UI/cross-owner render bypass. Its Guide
                     // and color presentation are prepared through the same
@@ -1690,8 +1804,9 @@ fn worker_with_profiler(ctx: egui::Context, capture: Arc<profiler::Capture>) -> 
                             backend.telemetry, stages);
                     }
                     Ok((display, backend.status, resident_frame,accepted))
-                })();
-                if !worker_epochs.is_scope_current(r.ticket) {
+                });
+                if yielded.get(){RenderOutcome::Superseded}
+                else if !worker_epochs.is_scope_current(r.ticket) {
                     RenderOutcome::Superseded
                 } else {
                     match rendered {
@@ -1706,7 +1821,7 @@ fn worker_with_profiler(ctx: egui::Context, capture: Arc<profiler::Capture>) -> 
                     }
                 }
             };
-            if matches!(&result, RenderOutcome::Superseded) {
+            if matches!(&result, RenderOutcome::Superseded)&&!yielded.get() {
                 continue;
             }
             let pending = RenderResult {
@@ -1920,6 +2035,7 @@ impl Studio {
             tx: tx.into(),
             rx: rx.into(),
             requested: None,
+            pending_render_activity: None,
             background_requested: None,
             foreground_demand: None,
             render_scope: None,
@@ -1948,10 +2064,17 @@ impl Studio {
             preview_composition: None,
             preview_divisor: 1,
             preview_display_extent: [0, 0],
+            preview_display_zoom: 0.,
             preview_cache_display_extent:[0,0],
             adaptive_viewport:Default::default(),
             viewport_layout:false,
+            viewport_hardware:false,
+            viewport_hardware_fog:false,
+            viewport_layout_fog:false,
+            viewport_layout_contact:[0,10],
             viewport_wireframe:false,
+            viewport_3d_controls:true,
+            wireframe_overlay:Default::default(),
             viewport_layout_lod:false,
             preview_editor: None,
             shown_editor: None,
@@ -2311,7 +2434,7 @@ impl Studio {
             "make_source" => self.make_source(),
             "edit_item" => self.edit_item(),
             "new_comp" => self.open_composition_dialog(true),
-            "new_null" => match editor::new_null(&self.session.snapshot().document) {
+            "new_null"|"new_null_3d" => match if id=="new_null_3d"{editor::new_null_3d(&self.session.snapshot().document)}else{editor::new_null(&self.session.snapshot().document)} {
                 Ok((id, command)) => {
                     self.apply(vec![command]);
                     self.selected = id;
@@ -2348,6 +2471,7 @@ impl Studio {
                 self.detail.cancel_pending();
                 self.detail = Default::default();
                 self.project_preview.cancel_pending();
+                self.shader_previews.cancel_pending();
                 self.project_preview = Default::default();
                 self.texture = None;
                 self.shown = None;
@@ -2518,9 +2642,16 @@ impl Studio {
         });
     }
 
-    fn composition_viewer_options(
-        &mut self, ui: &mut egui::Ui, mut graph_view: Option<(&mut f32, &mut Vec2)>, guide_scope: Option<&str>,
-    ) {
+    /// Shared display-only toggle; an active native edit gesture must finish
+    /// before its hit targets can disappear. Nothing enters scene identity.
+    fn viewer_3d_controls_button(&mut self,ui:&mut egui::Ui,busy:bool){
+        let response=ui.add_enabled_ui(!busy,|ui|icons::button(ui,icons::Icon::Controls3d,self.viewport_3d_controls,
+            "3D Controls · show/hide viewport manipulators and transform controls; selection and render unchanged")).inner;
+        #[cfg(test)]ui.ctx().data_mut(|d|d.insert_temp(egui::Id::new("controls-3d-actual-hit-test"),(response.rect,ui.clip_rect())));
+        if response.clicked(){self.viewport_3d_controls=!self.viewport_3d_controls;ui.ctx().request_repaint();}
+    }
+
+    fn composition_zoom_controls(&mut self,ui:&mut egui::Ui,mut graph_view:Option<(&mut f32,&mut Vec2)>){
                     if icons::button(ui, icons::Icon::Fit, false, "Fit composition").clicked() {
                         if let Some((zoom, pan)) = graph_view.as_mut() {
                             **zoom = 1.;
@@ -2540,28 +2671,32 @@ impl Studio {
                     } else {
                         &mut self.zoom
                     };
-                    ui.add(
-                        icons::Number::new(zoom)
-                            .fixed_width(44.)
-                            .range(0.1..=8.)
-                            .speed(0.05)
-                            .suffix("×"),
-                    )
-                    .on_hover_text("Composition zoom");
-                    if icons::button(
-                        ui,
-                        icons::Icon::Thirds,
-                        self.authoring.views.enabled,
-                        "Toggle four-view 3D workspace",
-                    )
-                    .clicked()
-                    {
-                        self.authoring.views.enabled = !self.authoring.views.enabled;
+                    // The authored navigation scale remains 0.1–8.0. Present
+                    // a spacious editable percentage rather than clipped ratio.
+                    let mut percentage=*zoom as f64*100.;
+                    let response=ui.add(icons::Number::new(&mut percentage).fixed_width(72.)
+                        .range(10. ..=800.).speed(5.).suffix("%"))
+                        .on_hover_text("Composition zoom · click to type percentage");
+                    if response.changed(){*zoom=(percentage/100.) as f32;}
+                    #[cfg(test)]ui.ctx().data_mut(|d|d.insert_temp(egui::Id::new("composition-zoom-field-test"),(response.rect,ui.clip_rect(),response.id)));
+
+    }
+
+    fn composition_viewer_options(
+        &mut self, ui: &mut egui::Ui, mut graph_view: Option<(&mut f32, &mut Vec2)>, guide_scope: Option<&str>,
+    ) {
+        if let Some((zoom,pan))=graph_view.as_mut(){self.composition_zoom_controls(ui,Some((&mut **zoom,&mut **pan)));}
+        else{self.composition_zoom_controls(ui,None);}
+        self.composition_viewer_options_after_zoom(ui,graph_view,guide_scope);
+    }
+
+    fn composition_viewer_options_after_zoom(
+        &mut self,ui:&mut egui::Ui,graph_view:Option<(&mut f32,&mut Vec2)>,guide_scope:Option<&str>,
+    ){
+                    if graph_view.is_none()&&!self.alpha.item_view{
+                        self.editor_camera_tools(ui);
                     }
-                    if self.authoring.views.enabled {
-                        self.four_view_tools(ui);
-                    }
-                    if graph_view.is_none()&&!self.authoring.views.enabled {self.spatial_path_controls(ui);}
+                    if self.authoring.views.enabled&&self.viewport_3d_controls { self.four_view_tools(ui); }
                     let old_quality = self.ux.prefs.preview_divisor;
                     egui::ComboBox::from_id_salt("composition-quality")
                         .width(62.)
@@ -2577,33 +2712,58 @@ impl Studio {
                         })
                         .response
                         .on_hover_text(
-                            "Preview resolution · 3D interaction automatically uses a Quarter proxy, then refines to this selected quality when parked. Static 2D, explicit RAM preview and exports keep their established quality paths.",
+                            "Preview resolution · Final refinements follow selected quality. Fast Preview and Layout render selected resolution directly when parked; motion may use a temporary reduced proxy. Static 2D, RAM preview and exports keep their own paths.",
                         );
                     if old_quality != self.ux.prefs.preview_divisor {
                         self.save_preferences();
                     }
                     if graph_view.is_none() && !self.alpha.item_view
-                        && aetherflow_headless::scene_render_settings::layout_scene(self.session.document()){
-                        let mut layout=self.viewport_layout;
-                        let old_lod=self.viewport_layout_lod;
-                        egui::ComboBox::from_id_salt("composition-viewport-render-mode").width(76.)
-                            .selected_text(if layout{"Layout"}else{"Shaded"})
+                        && aetherflow_headless::scene_render_settings::hardware_scene(self.session.document()){
+                        let layout_available=aetherflow_headless::scene_render_settings::layout_scene(self.session.document());
+                        let mut mode=if self.viewport_hardware{1}else if self.viewport_layout&&layout_available{2}else{0};
+                        let old_mode=mode;
+                        let old_lod=self.viewport_layout_lod;let old_hardware_fog=self.viewport_hardware_fog;let old_layout_fog=self.viewport_layout_fog;let old_contact=self.viewport_layout_contact;
+                        egui::ComboBox::from_id_salt("composition-viewport-render-mode").width(105.)
+                            .selected_text(match mode{1=>"Fast Preview",2=>"Layout",_=>"Final"})
                             .show_ui(ui,|ui|{
-                                ui.selectable_value(&mut layout,false,"Shaded");
-                                ui.selectable_value(&mut layout,true,"Layout");
-                                if layout{ui.checkbox(&mut self.viewport_layout_lod,"Motion LOD (preview)");}
-                            }).response.on_hover_text("Layout: neutral geometry, including certified closed displacement relief. During motion, closed relief uses a reduced true geometry tier; parked shows full relief. No material shading, shadows, AO, reflections or refraction. Legacy World-Z/planar displacement is omitted in Layout. 2D and exports unchanged.");
-                        if layout!=self.viewport_layout{self.set_viewport_layout(layout);}
-                        else if layout&&old_lod!=self.viewport_layout_lod{
-                            // Reset all rendered/draft keys without editing document.
-                            self.set_viewport_layout(false);self.set_viewport_layout(true);
+                                ui.selectable_value(&mut mode,0,"Final").on_hover_text("Exact authored shaded Preview. Final export still uses the composition Final settings.");
+                                ui.selectable_value(&mut mode,1,"Fast Preview").on_hover_text("Actual textures and basic lighting; advanced shadows/GI/AO/reflections/refraction, physical lens and motion blur omitted. No exact render evidence.");
+                                ui.add_enabled_ui(layout_available,|ui|ui.selectable_value(&mut mode,2,"Layout")).inner.on_hover_text("Native neutral geometry in the active 3D composition, not material evidence.");
+                                if mode==2{ui.checkbox(&mut self.viewport_layout_lod,"Motion LOD (preview)");ui.checkbox(&mut self.viewport_layout_fog,"Approx. depth fog");
+                                    let mut on=self.viewport_layout_contact[0]>0;
+                                    if ui.checkbox(&mut on,"Contact AO (screen space)").on_hover_text("Layout-only approximate contact shadows using visible native depth. Only actual fully opaque native pixels; partial alpha and special depth groups are excluded. No hidden/cross-group contacts. Independent wireframe overlays remain separate. Never exported.").changed(){self.viewport_layout_contact[0]=if on{90}else{0};}
+                                    if on{ui.add(egui::Slider::new(&mut self.viewport_layout_contact[0],1..=100).text("Strength"));ui.add(egui::Slider::new(&mut self.viewport_layout_contact[1],1..=24).text("Radius (raster px)"));}}
+                                if mode==1{ui.checkbox(&mut self.viewport_hardware_fog,"Approx. depth fog");}
+                            }).response.on_hover_text("Viewer-only: Final = authored shaded Preview; Fast Preview = textured/basic lighting; Layout = neutral geometry. Optional homogeneous fog clips at proven opaque native geometry; partial-alpha/coverage pixels are left unchanged. Fog is omitted where native geometry has no coherent depth guide. It is not full volume; 2D/rain can retain their actual cost. Exports unchanged.");
+                        if mode!=old_mode{
+                            if mode==1{self.set_viewport_hardware(true);}else if mode==2{self.set_viewport_layout(true);}else{self.set_viewport_hardware(false);self.set_viewport_layout(false);}
+                        }else if old_lod!=self.viewport_layout_lod||old_layout_fog!=self.viewport_layout_fog||old_contact!=self.viewport_layout_contact||old_hardware_fog!=self.viewport_hardware_fog{
+                            self.clear_viewport_mode_cache();
                         }
-                        let mut wire=self.viewport_wireframe;
-                        if ui.checkbox(&mut wire,"Wireframe").on_hover_text("Viewport overlay only · actual visible post-displacement triangle edges; independent of Layout/Shaded. Never exported.").changed(){self.set_viewport_wireframe(wire);}
                     }
                     // Selected parked resolution is the control; the
                     // effective adaptive stage belongs in the Profiler.
-                    ui.separator();
+                    // Right-side review and guide tools. When the dock is narrow,
+                    // the existing horizontal toolbar scrolling keeps their order.
+                    let comp_tools=graph_view.is_none();
+                    let show_wire=comp_tools&&!self.alpha.item_view&&aetherflow_headless::scene_render_settings::hardware_scene(self.session.document());
+                    let show_path=comp_tools&&!self.authoring.views.enabled;
+                    if comp_tools {
+                        // Exact fixed icon widths, including Motion Path;
+                        // only positive spare space in a wide dock is used.
+                        let count=5+usize::from(show_path)+usize::from(show_wire)+1+1+1+usize::from(show_wire||self.authoring.views.enabled);
+                        let reserve=count as f32*23.+36.
+                            +ui.spacing().item_spacing.x*(count as f32+7.)+8.;
+                        let spare=ui.clip_rect().right()-ui.next_widget_position().x-reserve;
+                        if spare.is_finite()&&spare>0.{ui.add_space(spare);}
+                    }
+                    let group_divider=|ui:&mut egui::Ui,width:f32|{
+                        let (r,_)=ui.allocate_exact_size(egui::vec2(width,20.),egui::Sense::hover());
+                        let x=r.center().x;let y=r.center().y;
+                        ui.painter().line_segment([egui::pos2(x,y-6.),egui::pos2(x,y+6.)],
+                            egui::Stroke::new(1.,ui.visuals().widgets.noninteractive.bg_stroke.color.gamma_multiply(0.7)));
+                    };
+                    if comp_tools{group_divider(ui,6.);}else{ui.separator();}
                     ui.add_enabled_ui(!self.authoring.views.enabled, |ui| {
                         if let Some(scope) = guide_scope {
                             self.guide_toolbar_scoped(ui, scope)
@@ -2644,12 +2804,40 @@ impl Studio {
                     {
                         self.pen.thirds = !self.pen.thirds;
                     }
-                    if graph_view.is_none(){self.region_toolbar(ui);}
+                    if comp_tools{
+                        if show_path||show_wire{group_divider(ui,6.);}
+                        if show_path{self.spatial_path_controls(ui);}
+                        if show_wire{
+                        let wire_control=icons::button(ui,icons::Icon::WireSphere,self.viewport_wireframe,"Wireframe · authored native tessellated/displaced geometry depth, independent of adaptive beauty. Ignores material alpha, fog and compositing. Camera pane only; never exported.");
+                        #[cfg(test)]ui.ctx().data_mut(|d|d.insert_temp(egui::Id::new("composition-wireframe-icon-test"),wire_control.rect));
+                        if wire_control.clicked(){self.set_viewport_wireframe(!self.viewport_wireframe);}
+                        }
+                        group_divider(ui,6.);self.region_toolbar(ui);
+                        group_divider(ui,6.);
+                        let bg=project_properties::background(self.session.document());
+                        view_navigation::backdrop_button(ui,&mut self.viewer_checker,bg);
+                        group_divider(ui,12.);
+                        if show_wire||self.authoring.views.enabled{
+                            let busy=self.gizmo_active()||self.authoring.views.transform_drag_active()||self.authoring.views.editor.drag.is_some();
+                            self.viewer_3d_controls_button(ui,busy);
+                        }
+                    }
+                    if icons::button(
+                        ui,
+                        icons::Icon::FourViews,
+                        self.authoring.views.enabled,
+                        "Toggle four-view 3D workspace",
+                    )
+                    .clicked()
+                    {
+                        self.authoring.views.enabled = !self.authoring.views.enabled;self.authoring.views.reset_tilde_layout();
+                    }
+
     }
 
     fn composition_viewer_controls(&mut self, ui: &mut egui::Ui) {
         let chrome = transport::viewer_chrome(ui);
-        let doc = self.session.snapshot().document;
+        let doc = self.session.shared_document();
         let rate = doc.composition().fps.seconds();
         let last = editor::timeline_frames(&doc).unwrap_or(1) - 1;
         let mut clock_cell = transport::chrome_cell(ui, "comp-clock", chrome.clock, false);
@@ -2661,14 +2849,15 @@ impl Studio {
         // The composition displays the last completed image while preparing
         // a new frame. Explain that on the existing clock's tooltip without
         // making routine asynchronous presentation part of the artwork.
-        if self.viewer_preview_texture_id(&doc).is_some()
-            && self.shown != Some((self.session.session_id(),self.session.revision(),self.frame))
-        {
-            clock.on_hover_text("Preview pending · last completed image is displayed");
+        if let Some(quality)=self.composition_render_activity_quality(){
+            clock.on_hover_text(quality.tooltip());
         }
-        transport::inline_viewer_tools(&mut left, |ui| {
-            view_navigation::backdrop_button(ui,&mut self.viewer_checker,project_properties::background(&doc));
-            self.composition_viewer_options(ui, None, None);
+        // Fit and Zoom stay outside the horizontal overflow lane, so
+        // scrolling guide/review icons never crops the editing field.
+        left.horizontal(|ui|{
+            ui.spacing_mut().item_spacing.x=1.5;
+            self.composition_zoom_controls(ui,None);
+            transport::inline_viewer_tools(ui,|ui|self.composition_viewer_options_after_zoom(ui,None,None));
         });
         let mut right = transport::chrome_cell(ui, "comp-playback", chrome.right, false);
         if let Some(action) = transport::viewer_playback_buttons(&mut right, self.playing,
@@ -2686,7 +2875,43 @@ impl Studio {
         ui.shrink_clip_rect(chrome.content);
     }
 
+    fn composition_render_activity_quality(&self) -> Option<transport::RenderActivityQuality> {
+        if self.pending_gizmo_proxy() && self.gpu_device_lost.is_none(){
+            return Some(transport::RenderActivityQuality::Proxy);
+        }
+        let request = self.requested?;
+        let activity = self.pending_render_activity?;
+        (request == activity.key
+            && request.0 == self.session.session_id() && request.1 == self.session.revision()
+            && activity.generation == self.preview_cache.generation
+            && self.render_epochs.is_work_current(activity.ticket)
+            && self.gpu_device_lost.is_none()
+            && (self.failed_preview.is_none() || self.current_preview_failure().is_none()))
+            .then_some(activity.quality)
+    }
+    fn composition_render_pending(&self) -> bool {
+        self.composition_render_activity_quality().is_some()
+    }
+
     fn composition_contents(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, d: &Document) {
+        self.composition_contents_inner(ui, ctx, d);
+        if let Some(quality) = self.composition_render_activity_quality() {
+            if !self.composition_tab_suspended() && !self.alpha.item_view && !self.authoring.views.enabled
+                && !self.region_viewer.active && !self.smart_viewer_is_node()
+            {
+                if let Some(viewport) = self.ux.viewer_rect {
+                    transport::viewer_render_activity_at_quality(ui.painter(), viewport, quality);
+                }
+            }
+        }
+    }
+
+    fn composition_contents_inner(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, d: &Document) {
+        if self.authoring.views.enabled||self.viewport_3d_controls||self.ux.prefs.show_layer_bounds{
+            aetherflow_headless::workflows::with_material_book_scope(d,|d|self.composition_contents_scoped(ui,ctx,d));
+        }else{self.composition_contents_scoped(ui,ctx,d);}
+    }
+    fn composition_contents_scoped(&mut self,ui:&mut egui::Ui,ctx:&egui::Context,d:&Document){
         if self.composition_tab_suspended() {
             self.ux.viewer_rect=None;
             self.ux.viewer_layer=None;
@@ -2745,14 +2970,6 @@ impl Studio {
                         studio.retry_failed_preview();
                         ctx.request_repaint();
                     }
-                } else if !studio.playing
-                    && studio.shown!=Some((studio.session.session_id(),studio.session.revision(),studio.frame))
-                    && studio.requested==Some((studio.session.session_id(),studio.session.revision(),studio.frame))
-                    && studio.edit_started.is_some_and(|start|start.elapsed()>=Duration::from_secs(1))
-                {
-                    // An unusually long outstanding edit gets a quiet chrome
-                    // indicator; never start a new timer or repaint loop.
-                    ui.small("Preview pending").on_hover_text("Last completed image is displayed");
                 }
             }
         });
@@ -2781,6 +2998,12 @@ impl Studio {
         let viewport = rulers::content(outer, studio.authoring.guides.rulers);
         let hand=view_navigation::space_hand_canvas(ui,viewport,"composition-canvas",view_navigation::HandTap::Timeline);
         studio.alpha.pan+=hand.delta;
+        if !hand.busy&&!ramp_on_timeline&&!studio.region_viewer.active&&!studio.dialog_open()&&!studio.gizmo_active()
+            &&ctx.pointer_hover_pos().is_some_and(|p|viewport.contains(p)&&ctx.layer_id_at(p)==Some(ui.layer_id()))
+            &&!ctx.egui_wants_keyboard_input()&&aetherflow_headless::scene_render_settings::hardware_scene(d)
+            &&ctx.input_mut(|i|i.consume_key(egui::Modifiers::NONE,egui::Key::F)){
+            studio.frame_selected_single_camera(d,viewport);
+        }
         let guide_scale = (viewport.width() / c.width as f32)
             .min(viewport.height() / c.height as f32)
             .min(1.5)
@@ -2818,8 +3041,10 @@ impl Studio {
             studio.paint_region_viewer(ui,ctx,d,origin,size,scale,hand.busy);
             return;
         }
+        let camera_navigating=!hand.busy&&!ramp_on_timeline&&studio.authored_camera_input(ui,canvas);
+        guide_busy|=camera_navigating;
         if let Some((source, point)) = project_drop {
-            if !hand.busy && !ramp_on_timeline
+            if !hand.busy && !camera_navigating && !ramp_on_timeline
                 && canvas.contains(point)
                 && ctx.layer_id_at(point) == Some(ui.layer_id())
                 && !studio.dialog_open()
@@ -2853,7 +3078,7 @@ impl Studio {
             let origin = ui.available_rect_before_wrap().center() - size * 0.5
                 + studio.alpha.pan
                 + hand_delta;
-            let exact = studio.shown == Some((studio.session.session_id(), studio.session.revision(), studio.frame));
+            let exact = studio.shown == Some((studio.session.session_id(), studio.session.revision(), studio.frame))&&studio.shown_editor==studio.editor_view();
             view_navigation::paint_backdrop(ui.painter(),Rect::from_min_size(origin,size),
                 view_navigation::backdrop(studio.viewer_checker,project_properties::background(d)));
             let response = ui.put(
@@ -2861,8 +3086,9 @@ impl Studio {
                 egui::Image::new((texture_id, size)).sense(if exact && !hand.busy {egui::Sense::click_and_drag()} else {egui::Sense::hover()}),
             );
             let rect = response.rect;
+            studio.paint_wireframe_overlay(ui,d,rect,ui.clip_rect());
             let toolbar_busy=studio.composition_gizmo_toolbar(ui,d,canvas,hand.busy||ramp_on_timeline);
-            if hand.busy {
+            if hand.busy||camera_navigating {
                 // No layer picking, mask/pen point changes, material drop,
                 // marquee, gizmo or live authoring during a captured hand.
                 studio.paint_layer_bounds(ui.painter(),d,rect.min,scale);
@@ -2874,6 +3100,17 @@ impl Studio {
             studio.paint_volume_domain(ui,d,canvas,|p|aetherflow_headless::scene3d::project_point(d,p,studio.time()).ok().flatten().map(|q|origin+egui::vec2(q[0] as f32,q[1] as f32)*scale));
             if !exact {
                 studio.suppress_detail_preview();
+                // Local repeat drag of this exact known selected object only:
+                // project current authored geometry; never pick or edit the
+                // stale pixels, unrelated layers, or a different owner.
+                if studio.viewport_3d_controls&&!ramp_on_timeline && studio.held_known_gizmo_current(ctx){
+                    if studio.gizmo_active()||(!guide_busy&&!toolbar_busy){
+                        studio.composition_gizmo(ui,ctx,d,origin,scale,canvas);
+                    }
+                    studio.comp_guides(ui,Rect::from_min_size(origin,size));
+                    studio.paint_user_guides(ui,origin,scale);
+                    return;
+                }
                 // Presentation fallback is paint-only. The old image remains
                 // noninteractive, but its viewport overlays do not vanish
                 // between asynchronous frame commits. Match animated cages to
@@ -3036,11 +3273,16 @@ impl Studio {
                                 continue;
                             }
                             studio.playing = false;
+                            if let Some(id)=studio.pick_live_volume_domain(ui,d,pos,false,&|q|{
+                                aetherflow_headless::scene3d::project_point(d,q,studio.time()).ok().flatten()
+                                    .map(|q|origin+egui::vec2(q[0] as f32,q[1] as f32)*scale)
+                            }){studio.select_with_modifiers(&id,ctx.input(|i|i.modifiers));continue;}
                             let picked_anchor = c
                                 .layers
                                 .iter()
                                 .filter(|l| studio.selected_ids().contains(&l.id) && !l.scene_3d
-                                    && evaluate::layer_enabled_in_scope(d,l,studio.time()))
+                                    && evaluate::layer_enabled_in_scope(d,l,studio.time())
+                                    && studio.live_volume_owner(&l.id).is_none())
                                 .find(|l| {
                                     let (p, _) = evaluate::layer_values(l, studio.time()).unwrap();
                                     let p = parenting::point(
@@ -3061,7 +3303,8 @@ impl Studio {
                                 .layers
                                 .iter()
                                 .filter(|l| studio.selected_ids().contains(&l.id) && !l.scene_3d
-                                    && evaluate::layer_enabled_in_scope(d,l,studio.time()))
+                                    && evaluate::layer_enabled_in_scope(d,l,studio.time())
+                                    && studio.live_volume_owner(&l.id).is_none())
                             {
                                 let (p, _) = evaluate::layer_values(layer, studio.time()).unwrap();
                                 let tr = evaluate::transform(layer, studio.time()).unwrap();
@@ -3126,7 +3369,7 @@ impl Studio {
                             }
                             studio.drag = studio
                                 .layer()
-                                .filter(|l| !l.scene_3d)
+                                .filter(|l| !l.scene_3d && studio.live_volume_owner(&l.id).is_none())
                                 .map(|l| evaluate::layer_values(&l, studio.time()).unwrap().0);
                             studio.drag_origin = Some(pos);
                             studio.drag_delta = Vec2::ZERO;
@@ -3233,7 +3476,7 @@ impl Studio {
                         ctx.request_repaint();
                     }
                 });
-            } else {
+            } else if !studio.composition_render_pending() {
                 ui.label("Preparing preview…");
             }
             let time=studio.time();
@@ -3345,6 +3588,7 @@ impl Studio {
     /// Only visible editor chrome is selectable. Exact light-stroke
     /// distance wins before ordinary artwork, with top layer order for ties.
     fn composition_light_hit_at(&self,doc:&Document,origin:egui::Pos2,scale:f32,time:Time,pos:egui::Pos2)->Option<String>{
+        if !self.viewport_3d_controls{return None;}
         let selected=self.selected_ids();let c=doc.composition();let mut best:Option<(f32,String)>=None;
         for l in c.layer_order.iter().rev().filter_map(|id|c.layers.iter().find(|l|&l.id==id))
             .filter(|l|l.light.is_some()&&evaluate::layer_enabled_in_scope(doc,l,time)
@@ -3386,7 +3630,7 @@ impl Studio {
     // projected through the composition camera. No mesh/render changes.
     fn paint_composition_lights_at(&self,painter:&egui::Painter,doc:&Document,origin:egui::Pos2,
         scale:f32,canvas:Rect,time:Time,selected_drawn_elsewhere:bool){
-        if !self.ux.prefs.show_layer_bounds{return;}
+        if !self.viewport_3d_controls||!self.ux.prefs.show_layer_bounds{return;}
         let selected=self.selected_ids();
         for l in doc.composition().layers.iter().filter(|l|l.light.is_some()
             && evaluate::layer_enabled_in_scope(doc,l,time)
@@ -3402,6 +3646,7 @@ impl Studio {
 
     fn paint_selected_3d_bounds_at(&self,painter:&egui::Painter,doc:&Document,origin:egui::Pos2,
         scale:f32,canvas:Rect,time:Time,skip_draft:bool,candidate_ctx:Option<&egui::Context>){
+        if !self.viewport_3d_controls{return;}
         let selected=self.selected_ids();
         for l in doc.composition()
             .layers
@@ -3463,7 +3708,7 @@ impl Studio {
             .layers
             .iter()
             .filter(|l| selected.contains(&l.id) && !l.scene_3d && !workspace::is_audio(doc, l)
-                && evaluate::layer_enabled_in_scope(doc,l,time))
+                && evaluate::layer_enabled_in_scope(doc,l,time) && self.live_volume_owner(&l.id).is_none())
         {
             let Ok((mut p,_))=evaluate::layer_values(l,time) else{continue};
             let delta = if interactive&&self.drag.is_some() {
@@ -3599,8 +3844,10 @@ impl Studio {
         if !self.ux.prefs.show_layer_bounds {
             return;
         }
+        aetherflow_headless::workflows::with_material_book_scope(doc,|doc|{
         let stroke = egui::Stroke::new(1., Color32::from_white_alpha(100));
         let comp = doc.composition();
+        let projection=if comp.layers.iter().any(|l|l.scene_3d){aetherflow_headless::scene3d::SelectionProjection::new(doc,time).ok()}else{None};
         let canvas = Rect::from_min_size(origin, egui::vec2(comp.width as f32, comp.height as f32) * scale);
         let selected = self.selected_ids();
         let to_screen = |p: [f64; 2]| origin + egui::vec2(p[0] as f32, p[1] as f32) * scale;
@@ -3616,10 +3863,7 @@ impl Studio {
                     let points: Vec<_> = vertices
                         .iter()
                         .map(|p| {
-                            aetherflow_headless::scene3d::project_point(doc, *p, time)
-                                .ok()
-                                .flatten()
-                                .map(to_screen)
+                            projection.as_ref().and_then(|camera|camera.project(*p)).map(to_screen)
                         })
                         .collect();
                     for [a, b] in edges {
@@ -3636,6 +3880,7 @@ impl Studio {
                 selection_overlay::paint_external_box(painter, &points, canvas, egui::Stroke::new(1., tint));
             }
         }
+        });
     }
 
     fn present_gpu_preview(
@@ -3944,7 +4189,9 @@ impl Studio {
         self.shown.is_some_and(|(sid, _, _)| {
             sid == self.session.session_id()
                 && self.preview_composition.as_ref() == Some(&doc.composition().id)
-                && (self.authoring.views.enabled || self.shown_editor.is_none())
+                && (self.authoring.views.enabled || self.shown_editor.is_none()
+                    ||self.shown_editor.as_ref().and_then(|v|v.pilot_camera.as_ref()).is_some_and(|id|
+                        doc.composition().layers.iter().find(|l|l.camera.is_some()&&evaluate::layer_active(l,self.time())).is_some_and(|l|&l.id==id)))
         })
     }
     fn ensure_selection(&mut self) {
@@ -4310,7 +4557,7 @@ impl Studio {
         }
         if self
             .layer()
-            .is_some_and(|l| workspace::is_audio(&self.session.snapshot().document, &l))
+            .is_some_and(|l| workspace::is_audio(self.session.document(), &l))
         {
             ui.add_space(8.);
             ui.strong("Audio");
@@ -4339,7 +4586,7 @@ impl Studio {
             }
         }
         if let Some(layer)=self.layer() {
-            let doc=self.session.snapshot().document;
+            let doc=self.session.shared_document();
             if aetherflow_headless::text_animation::eligible(&doc,&layer) || (layer.scene_3d && layer.extrusion.is_some() && layer.source.as_deref().is_some_and(|id|aetherflow_headless::text::source(&doc,id).is_some())){
                 egui::CollapsingHeader::new("Text")
                     .id_salt((&layer.id,"inspector-source-text")).default_open(true)
@@ -4844,6 +5091,7 @@ impl Studio {
                 let mut size = [f64::from(settings.width), f64::from(settings.height)];
                 edit_dialog_dimensions(ui, &mut size, &mut settings.lock_aspect, 4096.);
                 [settings.width, settings.height] = size.map(|dimension| dimension as u32);
+                if !settings.creating {ui.small("Same aspect ratio preserves 3D camera framing; 2D layer coordinates stay unchanged. Aspect changes retain normal reframing.");}
                 icons::property_row(ui, "Frame Rate", |ui| {
                     egui::ComboBox::from_id_salt("composition-fps")
                         .selected_text(format!("{:.3} fps", settings.fps.seconds()))
@@ -5382,6 +5630,7 @@ impl Studio {
                         self.alpha.item_layer = None;
                         self.path = path.display().to_string();
                         self.target = Some((self.path.clone(), t));
+                        self.remember_recent_project(&path);
                         self.frame = 0;
                         self.playing = false;
                         self.fields_for = None;
@@ -5403,6 +5652,63 @@ impl Studio {
                 Err(e) => self.status = e.to_string(),
             }
             }
+        }
+    }
+    fn file_menu(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        ui.menu_button("File", |ui| {
+            for (id, label) in [
+                ("new", "New"),
+                ("new_folder", "New Folder"),
+                ("new_item", "New Solid Source"),
+                ("import", "Import Assets…"),
+                ("open", "Open Project…"),
+                ("recover", "Recover Project…"),
+                ("crash_reports", "Crash Reports…"),
+                ("scripts", "Scripts…"),
+                ("captions", "Captions…"),
+                ("runtime_manager", "Runtime Manager…"),
+                ("open_render_project", "Open Project from Render…"),
+                ("preferences", "AetherFlow Preferences…"),
+                ("save", "Save"),
+                ("save_as", "Save As…"),
+                ("png", "Export current frame…"),
+                ("rhythms", "Color rhythms example"),
+            ] {
+                if ui.button(label).clicked() {
+                    ui.close();
+                    self.dispatch(id, ctx);
+                }
+                if id == "open" {
+                    self.open_recent_menu(ui, ctx);
+                }
+            }
+        });
+    }
+    fn open_recent_menu(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let entries = self.recent_projects().to_vec();
+        ui.menu_button("Open Recent", |ui| {
+            if entries.is_empty() {
+                ui.weak("No recent projects");
+                return;
+            }
+            for path in entries {
+                let name = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy();
+                let response = ui.button(name.as_ref()).on_hover_text(path.display().to_string());
+                if response.clicked() {
+                    ui.close();
+                    // Only the explicit click resolves the possibly offline path;
+                    // menu paint performs no filesystem probes on external drives.
+                    self.open_recent_project(path, ctx);
+                }
+            }
+        });
+    }
+    fn open_recent_project(&mut self, path: PathBuf, ctx: &egui::Context) {
+        if self.dialog_open() { return; }
+        if !path.is_file() {
+            self.status = format!("Recent project is unavailable: {}", path.display());
+        } else {
+            self.action(Action::Open(path), ctx);
         }
     }
     fn file_dialog(&self) -> rfd::FileDialog {
@@ -5466,6 +5772,7 @@ impl Studio {
             Ok(relocations) => {
                 self.adopt_saved_snapshot(&snap, &relocations);
                 self.creative_conversations_project_saved(false);
+                self.remember_recent_project(&PathBuf::from(&self.path));
                 true
             }
             Err(e) => {
@@ -5490,6 +5797,7 @@ impl Studio {
                 self.target = Some((self.path.clone(), target));
                 self.adopt_saved_snapshot(&snap, &relocations);
                 self.creative_conversations_project_saved(fork);
+                self.remember_recent_project(&path);
                 true
             }
             Err(e) => {
@@ -5548,6 +5856,8 @@ impl Studio {
         }
     }
     fn select_layer(&mut self, id: &str) {
+        if id!=self.selected{self.clear_known_gizmo_release();}
+        self.ux.selected_timeline_group=None;
         self.authoring.shape_key=None;
         self.authoring.reveal_shape_key=false;
         self.authoring.inline_effect_focus = false;
@@ -5591,6 +5901,9 @@ impl Studio {
             .cloned()
     }
     fn set_position(&mut self, p: [f64; 2]) {
+        if self.selected_ids().iter().any(|id|self.live_volume_owner(id).is_some()){
+            self.status="Move the live 3D volume using its 3D world gizmo or Density graph controls.".into();return;
+        }
         let Some(primary) = self.layer() else {
             return;
         };
@@ -5871,18 +6184,29 @@ impl Studio {
             && aetherflow_headless::scene_render_settings::layout_scene(doc)
     }
     fn set_viewport_layout(&mut self,layout:bool){
-        if self.viewport_layout==layout{return;}
-        self.viewport_layout=layout;
+        if self.viewport_layout==layout&&(!layout||!self.viewport_hardware){return;}
+        self.viewport_layout=layout;if layout{self.viewport_hardware=false;}
         self.clear_viewport_mode_cache();
-        self.status=if layout{"Layout viewport · neutral geometry, no optical passes"}else{"Shaded viewport"}.into();
+        self.status=if layout{"Layout viewport · neutral geometry, no optical passes"}else{"Final viewport · authored shaded Preview"}.into();
+    }
+    fn viewport_hardware_for_document(&self,doc:&Document)->bool{
+        self.viewport_hardware&&!self.alpha.item_view&&!self.smart_viewer_is_node()
+            &&aetherflow_headless::scene_render_settings::hardware_scene(doc)
+    }
+    fn set_viewport_hardware(&mut self,enabled:bool){
+        if self.viewport_hardware==enabled{return;}
+        self.viewport_hardware=enabled;if enabled{self.viewport_layout=false;}
+        self.clear_viewport_mode_cache();
+        self.status=if enabled{"Fast Preview · actual textures/basic lighting; optional depth-aware fog; partial-alpha pixels skipped"}else{"Final viewport · authored shaded Preview"}.into();
     }
     fn viewport_wireframe_for_document(&self,doc:&Document)->bool{
         self.viewport_wireframe&&!self.alpha.item_view&&!self.smart_viewer_is_node()&&aetherflow_headless::scene_render_settings::layout_scene(doc)
     }
     fn set_viewport_wireframe(&mut self,enabled:bool){
         if self.viewport_wireframe==enabled{return;}
-        self.viewport_wireframe=enabled;self.clear_viewport_mode_cache();
-        self.status=if enabled{"Wireframe overlay enabled (viewport only)"}else{"Wireframe overlay hidden"}.into();
+        self.viewport_wireframe=enabled;
+        if enabled{self.wireframe_overlay.refresh_sources();}else{self.wireframe_overlay.cancel();}
+        self.status=if enabled{"Independent geometry-depth Wireframe enabled (viewport only)"}else{"Wireframe overlay hidden"}.into();
     }
     fn set_resident_scene_stage_preview(&mut self,enabled:bool){
         if self.ux.prefs.resident_scene_stage_preview==enabled{return;}
@@ -5905,14 +6229,15 @@ impl Studio {
         self.playing=false;self.cache_intent=preview::CacheIntent::Idle;
         self.preview_cache.purge();self.preview_cache.warming=false;
         self.adaptive_viewport=Default::default();
+        let wire=self.wireframe_overlay.reset();self.release_native_preview(wire);
         self.suppress_detail_preview();self.scopes.cancel();
         let native=self.native_preview.take();self.release_native_preview(native);
         let draft=self.authoring.comp_gizmo.take_preview();self.release_native_preview(draft);
     }
     fn request_render(&mut self, ctx: &egui::Context) {
-        let snapshot = self.session.snapshot();
-        let identity = (snapshot.session_id, snapshot.revision);
-        self.request_render_with_snapshot(ctx, &snapshot.document, identity);
+        let identity=(self.session.session_id(),self.session.revision());
+        let doc=self.session.shared_document();
+        self.request_render_with_snapshot(ctx,&doc,identity);
     }
 
     fn camera_motion_scope(&self,editor:Option<&aetherflow_headless::editor_camera::Navigation>,
@@ -5949,7 +6274,9 @@ impl Studio {
         let camera_motion=self.camera_motion_scope(editor.as_ref(),
             self.adaptive_viewport.enabled(),stage,authored_divisor);
         let layout=self.viewport_layout_for_document(self.session.document());
-        let wireframe=self.viewport_wireframe_for_document(self.session.document());
+        let hardware=self.viewport_hardware_for_document(self.session.document()).then_some(self.viewport_hardware_fog);
+        let layout_fog=layout&&self.viewport_layout_fog;let layout_contact=if layout{self.viewport_layout_contact}else{[0,10]};
+        let wireframe=false;
         let divisor=stage.viewport_divisor(authored_divisor,layout);
         let scope = RenderScopeKey {
             guide_overlay:self.render_scope.as_ref().is_some_and(|scope|scope.guide_overlay),
@@ -5958,7 +6285,7 @@ impl Studio {
             divisor,
             stage,
             adaptive_reduced:self.adaptive_viewport.enabled() && divisor>1,
-            layout,wireframe,
+            layout,hardware,layout_fog,layout_contact,wireframe,
             display_extent: self.preview_display_extent,
             scrub_motion:self.scrub_motion_scope(self.adaptive_viewport.enabled(),stage,editor.as_ref()),
             view: editor,
@@ -6012,7 +6339,7 @@ impl Studio {
         !self.composition_tab_suspended()&&!self.alpha.item_view&&!self.smart_viewer_is_node()
             &&!self.automatic_node_item_hides_timeline()&&!self.region_viewer.active&&self.ramp_pick_viewer.is_none()
             &&!self.playing&&!self.timeline_scrub&&!self.gizmo_active()&&self.cache_intent==preview::CacheIntent::Idle
-            &&self.editor_view().is_none()&&!self.viewport_layout_for_document(doc)&&!self.viewport_wireframe_for_document(doc)
+            &&self.editor_view().is_none()&&!self.viewport_layout_for_document(doc)&&!self.viewport_hardware_for_document(doc)
             &&self.authoring.views.editor.drag.is_none()&&!self.authoring.comp_gizmo.is_dragging()&&self.gpu_device_lost.is_none()
     }
     fn request_render_with_snapshot(
@@ -6028,6 +6355,9 @@ impl Studio {
             return;
         }
         self.reconcile_inspector_object_drag(ctx,true);
+        self.reconcile_known_gizmo_release(ctx);
+        self.reconcile_volume_drag(ctx);
+        self.reconcile_wireframe_overlay();
         let timeline_render_suppressed = self.sync_preview_routes();
         if self.gpu_device_lost.is_some() {
             self.requested = None;
@@ -6037,13 +6367,10 @@ impl Studio {
         // UI widgets can commit edits after the frame's initial snapshot.
         // Reuse that document only while its identity is current; otherwise
         // refresh once so the render input and cache key stay paired.
-        let refreshed = ((self.session.session_id(), self.session.revision()) != ui_identity)
-            .then(|| self.session.snapshot());
-        let (doc, session_id, revision) = refreshed
-            .as_ref()
-            .map_or((ui_document, ui_identity.0, ui_identity.1), |snapshot| {
-                (&snapshot.document, snapshot.session_id, snapshot.revision)
-            });
+        let identity=(self.session.session_id(),self.session.revision());
+        let refreshed=(identity!=ui_identity).then(||self.session.shared_document());
+        let (doc,session_id,revision)=refreshed.as_deref().map_or((ui_document,ui_identity.0,ui_identity.1),
+            |current|(current,identity.0,identity.1));
         if self.suppress_full_preview_for_region(ctx,doc){return;}
         // A transform/camera edit must cancel obsolete cache-fill intent
         // before choosing effective quality. Computing admission first made
@@ -6068,29 +6395,37 @@ impl Studio {
             Some(playback_metrics::ViewerRoute::Timeline)
         };
         let composition_extent = [doc.composition().width, doc.composition().height];
-        let viewer_points = self.ux.viewer_rect.map_or(
+        let viewer_points = self.authoring.views.enabled.then(||self.authoring.views.camera_points()).flatten().unwrap_or_else(||self.ux.viewer_rect.map_or(
             [composition_extent[0] as f32, composition_extent[1] as f32],
             |rect| [rect.width(), rect.height()],
-        );
+        ));
         // Adaptive 3D is intrinsic to eligible interactive Timeline views,
         // not a preference. Legacy saved opt-out cannot disable it.
         let adaptive_enabled=trace_route==Some(playback_metrics::ViewerRoute::Timeline)
             && !timeline_render_suppressed
             && self.cache_intent==preview::CacheIntent::Idle
-            && (editor.is_some() || doc.composition().layers.iter().any(|l|l.scene_3d && l.visible));
+            && (editor.is_some() || self.viewport_hardware_for_document(doc) || doc.composition().layers.iter().any(|l|l.scene_3d && l.visible));
         let interaction=self.playing || self.timeline_scrub || self.authoring.views.editor.drag.is_some()
             || self.authoring.comp_gizmo.is_dragging();
-        let viewport_zoom=if self.authoring.views.enabled {self.authoring.views.navigation[self.authoring.views.focus].zoom}else{self.zoom};
-        self.adaptive_viewport.update(adaptive_enabled.then(||preview::AdaptiveDemand{
+        // Orthographic zoom/hover cannot change the camera render demand.
+        let viewport_zoom=if self.authoring.views.enabled {self.authoring.views.navigation[0].zoom}else{self.zoom};
+        let adaptive_demand=adaptive_enabled.then(||preview::AdaptiveDemand{
             session:session_id,revision,frame:self.frame,view:editor.clone(),zoom:viewport_zoom,
             viewport:viewer_points.map(|x|x.max(0.).round() as u32),cap:authored_divisor,
-        }),interaction,Instant::now());
+        });
+        if !interaction && (self.authoring.views.enabled||!self.viewport_layout_for_document(doc)&&!self.viewport_hardware_for_document(doc)) {
+            if let Some(demand)=adaptive_demand.as_ref() {
+                self.adaptive_viewport.preserve_display_only_resize(demand);
+            }
+        }
+        let direct_interactive=self.viewport_hardware_for_document(doc)||self.viewport_layout_for_document(doc);
+        self.adaptive_viewport.update_for_policy(adaptive_demand,interaction,Instant::now(),direct_interactive);
         // A matching exact authored route only. Explicit Viewer-authored
         // native projection retains the actual selected cap and pass samples;
         // ordinary preview or interactive proxy cannot impersonate it.
         let accepted_route=!timeline_render_suppressed&&trace_route==Some(playback_metrics::ViewerRoute::Timeline)
-            &&!interaction&&!self.gizmo_active()&&!self.viewport_layout_for_document(doc)
-            &&!self.viewport_wireframe_for_document(doc)&&editor.is_none()&&self.cache_intent==preview::CacheIntent::Idle;
+            &&!interaction&&!self.gizmo_active()&&!self.viewport_layout_for_document(doc)&&!self.viewport_hardware_for_document(doc)
+             &&editor.is_none()&&self.cache_intent==preview::CacheIntent::Idle;
         let accepted_source=self.capability_tools.host.take_accepted_preview().and_then(|p|{
             (accepted_route&&p.matches_owner(&self.session,self.frame,authored_divisor)).then(||Arc::new(p))
         });
@@ -6110,7 +6445,9 @@ impl Studio {
             return;
         }
         let layout=self.viewport_layout_for_document(doc)&&!timeline_render_suppressed;
-        let wireframe=self.viewport_wireframe_for_document(doc)&&!timeline_render_suppressed;
+        let hardware=(self.viewport_hardware_for_document(doc)&&!timeline_render_suppressed).then_some(self.viewport_hardware_fog);
+        let layout_fog=layout&&self.viewport_layout_fog;let layout_contact=if layout{self.viewport_layout_contact}else{[0,10]};
+        let wireframe=false;
         let divisor=stage.viewport_divisor(authored_divisor,layout);
         let adaptive_reduced=adaptive_enabled&&divisor>1;
         let camera_motion=self.camera_motion_scope(editor.as_ref(),adaptive_enabled,stage,authored_divisor);
@@ -6127,8 +6464,8 @@ impl Studio {
                 let old=self.native_preview.take();self.release_native_preview(old);self.texture=None;
             }
         }
-        let cache_allowed=!guide_overlay && !layout && !wireframe && editor.is_none() && stage==preview::AdaptiveStage::Authored && !adaptive_reduced;
-        let adaptive_cache_allowed=!guide_overlay && !layout && !wireframe && adaptive_enabled && editor.is_none()
+        let cache_allowed=!guide_overlay && !layout && hardware.is_none() && !wireframe && editor.is_none() && stage==preview::AdaptiveStage::Authored && !adaptive_reduced;
+        let adaptive_cache_allowed=!guide_overlay && !layout && hardware.is_none() && !wireframe && adaptive_enabled && editor.is_none()
             && matches!(stage,preview::AdaptiveStage::Proxy|preview::AdaptiveStage::Refine);
         // Explicit RAM transport has first claim on the existing authored
         // memory budget. Non-adaptive and editor views never reuse these proxies.
@@ -6140,9 +6477,50 @@ impl Studio {
         }
         let extent_for=|q:u32|preview::display_extent(
             composition_extent.map(|x|x.div_ceil(q.max(1))),
-            composition_extent,viewer_points,self.zoom,ctx.pixels_per_point(),q);
-        let display_extent=extent_for(divisor);
-        let authored_display_extent=extent_for(authored_divisor);
+            composition_extent,viewer_points,viewport_zoom,ctx.pixels_per_point(),q);
+        let mut display_extent=extent_for(divisor);
+        let mut authored_display_extent=extent_for(authored_divisor);
+        let mut scope = RenderScopeKey {
+            guide_overlay,session:session_id,revision,divisor,stage,adaptive_reduced,
+            layout,hardware,layout_fog,layout_contact,wireframe,display_extent,view:editor.clone(),camera_motion:camera_motion.clone(),scrub_motion,
+        };
+        let previous_extent=self.preview_display_extent;
+        let same_scene_display= display_extent!=previous_extent && !timeline_render_suppressed && !interaction && (self.authoring.views.enabled||!layout&&hardware.is_none()) && !wireframe
+            && self.cache_intent==preview::CacheIntent::Idle && self.preview_display_zoom==viewport_zoom
+            && self.preview_divisor==authored_divisor && !previous_extent.contains(&0)
+            && self.shown==Some((session_id,revision,self.frame)) && self.shown_editor==editor
+            && self.preview_composition.as_ref()==Some(&doc.composition().id)
+            && self.viewer_preview_texture_id(doc).is_some()
+            && self.render_scope.as_ref().is_some_and(|before|{
+                let mut display_only=scope.clone();display_only.display_extent=before.display_extent;
+                before.same_worker_scope(&display_only)
+            });
+        let exact_resident_source=same_scene_display && self.resident_preview_frame.as_ref().is_some_and(|resident|{
+            let k=&resident.key;
+            k.session==session_id && k.revision==revision && k.frame==self.frame && k.divisor==divisor
+                && k.stage==stage && k.adaptive_reduced==adaptive_reduced && k.layout==layout && k.hardware==hardware && k.layout_fog==layout_fog
+                && k.guide_overlay==guide_overlay && k.view==editor
+        });
+        let exact_display_only=if adaptive_enabled {
+            self.adaptive_viewport.presented
+        }else{
+            self.preview_cache.scope==Some((session_id,revision)) && self.preview_cache.contains(self.frame)
+        };
+        let same_exact_image=same_scene_display && (exact_resident_source || exact_display_only);
+        if same_exact_image && display_extent!=previous_extent {
+            let needs_more_pixels=display_extent[0]>previous_extent[0]||display_extent[1]>previous_extent[1];
+            // A shrink needs no work. If only a certified completed display
+            // is cached, retain it rather than re-render a scene solely for
+            // dock sizing. A higher-quality conversion can use the exact raw
+            // resident frame when one exists. A new scene/frame/stage goes
+            // through normal admission and never inherits this exception.
+            if !needs_more_pixels || !exact_resident_source {
+                display_extent=previous_extent;
+                if stage==preview::AdaptiveStage::Authored {authored_display_extent=display_extent;}
+                scope.display_extent=display_extent;
+            }
+        }
+        self.preview_display_zoom=viewport_zoom;
         let previous_cache_extent=self.preview_cache_display_extent;
         let commit_cache_extent=!adaptive_enabled || stage==preview::AdaptiveStage::Authored;
         if commit_cache_extent {self.preview_cache_display_extent=authored_display_extent;}
@@ -6155,7 +6533,10 @@ impl Studio {
         // selected quality change still invalidates incompatible cache entries.
         if commit_cache_extent && previous_cache_extent != [0,0] && previous_cache_extent!=authored_display_extent {
             self.preview_cache.clear_frames();
-            if !adaptive_enabled {self.shown=None;self.native_preview_key=None;}
+            let hold_same_projection=!guide_transition&&!layout&&!wireframe&&self.shown_editor==editor
+                &&self.shown.is_some_and(|(sid,_,_)|sid==session_id)
+                &&self.preview_composition.as_ref()==Some(&doc.composition().id);
+            if !adaptive_enabled && !same_exact_image && !hold_same_projection {self.shown=None;self.native_preview_key=None;}
         }
         if self.preview_divisor != authored_divisor {
             self.preview_divisor = authored_divisor;
@@ -6185,7 +6566,7 @@ impl Studio {
             divisor,
             stage,
             adaptive_reduced,
-            layout,
+            layout,hardware,layout_fog,layout_contact,
             view: editor.clone(),
         };
         if let Some(accepted)=self.resident_preview_frame.as_ref().and_then(|r|r.accepted.as_ref()){
@@ -6206,19 +6587,7 @@ impl Studio {
         if self.resident_preview_frame.as_ref().is_some_and(|resident| resident.key != resident_frame_key){
             self.resident_preview_frame = None;
         }
-        let scope = RenderScopeKey {
-            guide_overlay,
-            session: session_id,
-            revision,
-            divisor,
-            stage,
-            adaptive_reduced,
-            layout,wireframe,
-            display_extent,
-            view: editor.clone(),
-            camera_motion:camera_motion.clone(),
-            scrub_motion,
-        };
+
         if self.failed_preview.as_ref().is_some_and(|failure| {
             failure.scope != scope
                 || failure.frame != self.frame
@@ -6294,6 +6663,7 @@ impl Studio {
                 match r.priority {
                     RenderPriority::Foreground if self.requested == Some(request_key) => {
                         self.requested = None;
+                        self.pending_render_activity = None;
                     }
                     RenderPriority::Background
                         if self.background_requested == Some(request_key) =>
@@ -6381,7 +6751,7 @@ impl Studio {
                                 divisor: r.divisor,
                                 stage,
                                 adaptive_reduced,
-                                layout,
+                                layout,hardware,layout_fog,layout_contact,
                                 view: r.view.clone(),
                             },
                             frame: source_frame,
@@ -6471,7 +6841,7 @@ impl Studio {
                         divisor: r.divisor,
                         stage,
                         adaptive_reduced,
-                        layout,wireframe,
+                        layout,hardware,layout_fog,layout_contact,wireframe,
                         display_extent: self.preview_display_extent,
                         view: r.view.clone(),
                         camera_motion:camera_motion.clone(),
@@ -6707,37 +7077,6 @@ impl Studio {
             }
         }
         if let Some(frame) = target {
-            let mut view_doc = match self.preview_camera_document(doc) {
-                Ok(doc) => doc,
-                Err(e) => {
-                    self.status = e.to_string();
-                    return;
-                }
-            };
-            stage.apply(&mut view_doc);
-            if stage==preview::AdaptiveStage::Proxy&&interaction {
-                aetherflow_headless::scene_render_settings::request_closed_relief_motion(&mut view_doc);
-            }
-            if layout{
-                aetherflow_headless::scene_render_settings::request_layout_viewport(&mut view_doc);
-                if self.viewport_layout_lod&&stage==preview::AdaptiveStage::Proxy&&interaction{
-                    aetherflow_headless::scene_render_settings::request_layout_motion_lod(
-                        &mut view_doc,(viewport_zoom as f64*ctx.pixels_per_point() as f64).max(1.));
-                }
-            }
-            if wireframe {
-                // Scale the stroke with the selected preview raster divisor,
-                // not the authored scene or layer transforms.
-                let fit=(viewer_points[0]/composition_extent[0].max(1)as f32).min(viewer_points[1]/composition_extent[1].max(1)as f32)*viewport_zoom*ctx.pixels_per_point();
-                let width=0.8/(fit.max(0.1)*if render::adaptive_native_3d_supported(doc){divisor as f32}else{1.});
-                aetherflow_headless::scene_render_settings::request_wireframe_viewport(&mut view_doc,width);
-            }
-            // Parked at a selected Quarter/Half cap: restore authored
-            // AA/ray/shadow quality while keeping the native reduced raster.
-            // Explicit RAM, non-adaptive previews and Final remain separate.
-            if adaptive_enabled && stage==preview::AdaptiveStage::Authored && divisor>1 {
-                render::request_adaptive_native_viewport(&mut view_doc);
-            }
             let wanted = (key.0, key.1, frame);
             let priority = if frame == self.frame && !cached_current {
                 RenderPriority::Foreground
@@ -6748,7 +7087,21 @@ impl Studio {
                 RenderPriority::Foreground => self.requested == Some(wanted),
                 RenderPriority::Background => self.background_requested == Some(wanted),
             };
-            if !already_requested {
+            // Defer only speculative warming and a parked quality refinement
+            // when the same scene, revision, composition and frame already has
+            // a visible image. Never postpone an accepted exact resident frame,
+            // first image, active gesture/playback or explicit RAM transport.
+            let held_current_pose=self.shown==Some(key)&&self.preview_composition.as_ref()==Some(&doc.composition().id)
+                &&self.shown_editor==editor&&self.native_preview.is_some();
+            let deferrable_refinement=adaptive_enabled&&stage!=preview::AdaptiveStage::Proxy
+                &&held_current_pose&&!interaction&&!layout&&hardware.is_none()&&!wireframe&&editor.is_none()
+                &&accepted_source.is_none()&&self.cache_intent==preview::CacheIntent::Idle;
+            let deferrable_idle=trace_route==Some(playback_metrics::ViewerRoute::Timeline)
+                &&self.cache_intent==preview::CacheIntent::Idle&&!interaction
+                &&(priority==RenderPriority::Background||deferrable_refinement);
+            let defer=deferrable_idle&&aetherflow_headless::native_render_admission::assistant_preview_pending();
+            if defer{ctx.request_repaint_after(Duration::from_millis(100));}
+            if !already_requested&&!defer {
                 // An actual Composition worker receives this only after the
                 // normal adaptive sequence settles at full authored Preview.
                 // No animation/transport fill, camera editor, reduced raster,
@@ -6757,7 +7110,7 @@ impl Studio {
                     &&trace_route==Some(playback_metrics::ViewerRoute::Timeline)
                     &&adaptive_enabled&&stage==preview::AdaptiveStage::Authored&&divisor==1
                     &&priority==RenderPriority::Foreground&&frame==self.frame
-                    &&!interaction&&editor.is_none()&&!layout&&!wireframe
+                    &&!interaction&&editor.is_none()&&!layout&&hardware.is_none()&&!wireframe
                     &&self.cache_intent==preview::CacheIntent::Idle;
                 // For an adopted source, compare the exact draft/view
                 // Document rather than adding a resident-render-only flag.
@@ -6765,12 +7118,33 @@ impl Studio {
                     accepted_source.clone().or_else(||self.resident_preview_frame.as_ref()
                         .filter(|r|r.key==resident_frame_key).and_then(|r|r.accepted.clone()))
                 }else{None};
-                render::configure_resident_scene_stage_preview(&mut view_doc,resident_request&&accepted.is_none());
+                let recipe=PreviewWorkRecipe{stage,interaction,hardware,layout,layout_fog,layout_contact,
+                    layout_motion_lod:(layout&&self.viewport_layout_lod&&stage==preview::AdaptiveStage::Proxy&&interaction)
+                        .then(||(viewport_zoom as f64*ctx.pixels_per_point() as f64).max(1.)),
+                    adaptive_native_authored:adaptive_enabled&&stage==preview::AdaptiveStage::Authored&&divisor>1,
+                    resident_stage:resident_request&&accepted.is_none()};
+                // Only the actual Priority render worker supports deferred
+                // capture. Legacy/synthetic channels keep inspecting the
+                // exact eager prepared document as before. Source pointer
+                // equality is required: never substitute an unpaired doc.
+                let deferred_camera=matches!(&self.tx,RenderSenders::Priority(_))
+                    &&priority==RenderPriority::Foreground&&camera_motion.is_some()
+                    &&self.authoring.views.editor.drag.is_some()&&editor.is_some()
+                    &&!recipe.resident_stage&&accepted.is_none()
+                    &&(session_id,revision)==(self.session.session_id(),self.session.revision())
+                    &&std::ptr::eq(doc,self.session.document());
+                let view_doc=if deferred_camera{
+                    self.session.shared_document()
+                }else{
+                    let _prepare=aetherflow_headless::profile_capture::scope("Studio / admitted preview work-document preparation");
+                    match recipe.prepare(doc,editor.as_ref()){Ok(work)=>Arc::new(work),Err(e)=>{self.status=e.to_string();return;}}
+                };
+                let native_reduced_supported=render::adaptive_native_3d_supported(doc);
                 let adaptive_reason=if trace_route!=Some(playback_metrics::ViewerRoute::Timeline){"non_timeline_viewer"}
                     else if timeline_render_suppressed{"timeline_suppressed"}
                     else if self.cache_intent!=preview::CacheIntent::Idle{"cached_transport"}
                     else if !adaptive_enabled{"no_visible_3d"}
-                    else if divisor>1&&!render::adaptive_native_3d_supported(doc){"compatibility_full_raster"}
+                    else if divisor>1&&!native_reduced_supported{"compatibility_full_raster"}
                     else if stage==preview::AdaptiveStage::Authored&&divisor>1{"authored_reduced"}
                     else {"eligible"};
                 // Advance a generation only when submitting the next motion
@@ -6781,35 +7155,51 @@ impl Studio {
                     guide_overlay,
                     divisor,
                     preview_context:Some(PreviewRequestContext{
-                        mode:if layout{"layout"}else if adaptive_enabled{"auto"}else{"authored"},
+                        mode:if layout{"layout"}else if hardware.is_some(){"fast_preview"}else if adaptive_enabled{"auto"}else{"authored"},
                         route:match trace_route{Some(playback_metrics::ViewerRoute::Timeline)=>"timeline",Some(playback_metrics::ViewerRoute::NodeCanvas)=>"node_canvas",None=>"item"},
                         effective_stage:stage.viewport_label(divisor),
                         idle_divisor:authored_divisor,adaptive_admitted:adaptive_enabled,
-                        native_reduced_supported:render::adaptive_native_3d_supported(doc),
-                        interaction,reason:adaptive_reason,
+                        native_reduced_supported,
+                        interaction,reason:adaptive_reason,deferrable_refinement,
                     }),
                     display_extent,
-                    resident_frame: self
+                    resident_frame: (!deferred_camera).then(||self
                         .resident_preview_frame
                         .as_ref()
                         .filter(|resident| {
                             !wireframe && frame == self.frame && resident.key == resident_frame_key
                         })
-                        .map(|resident| resident.frame.clone()),
+                        .map(|resident| resident.frame.clone())).flatten(),
                     accepted,
                     view: editor.clone(),
                     priority,
                     ticket: self.render_epochs.ticket(),
                     generation: self.preview_cache.generation,
                     doc: view_doc,
+                    deferred_camera:deferred_camera.then_some(recipe),
                     revision,
                     frame,
                     session: session_id,
                     started: Instant::now(),
                 };
+                let request_activity = PendingRenderActivity {
+                    key: wanted, ticket: request.ticket, generation: request.generation,
+                    quality: if adaptive_enabled {
+                        match stage {
+                            preview::AdaptiveStage::Proxy => transport::RenderActivityQuality::Proxy,
+                            preview::AdaptiveStage::Refine => transport::RenderActivityQuality::Refine,
+                            preview::AdaptiveStage::Authored if hardware.is_some() => transport::RenderActivityQuality::FastSettled,
+                            preview::AdaptiveStage::Authored if layout => transport::RenderActivityQuality::LayoutSettled,
+                            preview::AdaptiveStage::Authored => transport::RenderActivityQuality::Authored,
+                        }
+                    } else { transport::RenderActivityQuality::Fixed },
+                };
                 if self.tx.try_send(request) {
                     match priority {
-                        RenderPriority::Foreground => self.requested = Some(wanted),
+                        RenderPriority::Foreground => {
+                            self.requested = Some(wanted);
+                            self.pending_render_activity = Some(request_activity);
+                        },
                         RenderPriority::Background => self.background_requested = Some(wanted),
                     }
                 }
@@ -6920,7 +7310,10 @@ impl eframe::App for Studio {
         if let Some(menus) = &self.menus {
             let events = menus.drain();
             for id in events {
-                self.dispatch(&id, &ctx);
+                if id.starts_with("recent_project:") {
+                    let path = self.menus.as_ref().and_then(|m|m.recent_project(&id));
+                    if let Some(path) = path { self.open_recent_project(path, &ctx); }
+                } else { self.dispatch(&id, &ctx); }
             }
         }
         self.finish_assistant_project_image_drop(&ctx);
@@ -7124,7 +7517,10 @@ impl eframe::App for Studio {
         self.effect_picker_ui(&ctx);
         self.node_palette_ui(&ctx);
         #[cfg(target_os = "macos")]
-        if let Some(menus) = &self.menus {
+        if self.menus.is_some() {
+            let recent = self.recent_projects().to_vec();
+            let menus = self.menus.as_ref().unwrap();
+            menus.update_recent_projects(&recent, self.dialog_open());
             menus.update(menus::State {
                 blocked: self.dialog_open(),
                 close_blocked:self.close_command_blocked(&ctx),
@@ -7196,35 +7592,11 @@ impl eframe::App for Studio {
                             }
                         });
                         if ui.button("New Null").clicked() {
-                            ui.close();
-                            self.dispatch("new_null", &ctx);
+                            ui.close();self.dispatch("new_null", &ctx);
                         }
+                        if ui.button("New 3D Null").clicked(){ui.close();self.dispatch("new_null_3d",&ctx);}
                     });
-                    ui.menu_button("File", |ui| {
-                        for (id, label) in [
-                            ("new", "New"),
-                            ("new_folder", "New Folder"),
-                            ("new_item", "New Solid Source"),
-                            ("import", "Import Assets…"),
-                            ("open", "Open Project…"),
-                            ("recover", "Recover Project…"),
-                            ("crash_reports", "Crash Reports…"),
-                            ("scripts", "Scripts…"),
-                            ("captions", "Captions…"),
-                            ("runtime_manager", "Runtime Manager…"),
-                            ("open_render_project", "Open Project from Render…"),
-                            ("preferences", "AetherFlow Preferences…"),
-                            ("save", "Save"),
-                            ("save_as", "Save As…"),
-                            ("png", "Export current frame…"),
-                            ("rhythms", "Color rhythms example"),
-                        ] {
-                            if ui.button(label).clicked() {
-                                ui.close();
-                                self.dispatch(id, &ctx);
-                            }
-                        }
-                    });
+                    self.file_menu(ui, &ctx);
                     ui.menu_button("Composition", |ui| {
                         for (id, label) in [
                             ("new_comp", "New Composition"),
@@ -7332,7 +7704,9 @@ impl eframe::App for Studio {
         });
         self.sync_fields();
         self.request_render_with_snapshot(&ctx, &d, ui_identity);
+        self.project_preview.begin_paint();
         self.docked_workspace(ui, &ctx, &d, frames);
+        self.project_preview.end_paint();
         self.item_editor_ui(&ctx);
         self.media_relink_dialog(&ctx);
         self.project_delete_ui(&ctx);
@@ -7771,6 +8145,29 @@ fn main() -> eframe::Result {
 }
 
 #[cfg(test)]
+fn animated_active_camera_safety_fixture()->(Document,String,String){
+    // Native project with a real authored active camera, an inactive second
+    // camera, and two position keys. No camera/scene mutations are inferred
+    // from synthetic preview frames; tests below assert actual document data.
+    let (doc,object)=aetherflow_headless::starter::default_cube().unwrap();
+    let camera=doc.composition().layers.iter().find(|l|l.camera.is_some()&&l.visible).unwrap().id.clone();
+    let (doc,second)=aetherflow_headless::editor_camera::create_from_view(&doc,&aetherflow_headless::editor_camera::Navigation::default()).unwrap();
+    let mut s=Session::new(doc).unwrap();s.apply(s.revision(),&[Command::ActivateCamera{layer:Some(camera.clone())}]).unwrap();
+    for frame in [0,9]{
+        let doc=s.document();let layer=doc.composition().layers.iter().find(|l|l.id==camera).unwrap();
+        let time=evaluate::frame_time(doc.composition(),frame).unwrap();
+        let x=layer.object_transform.as_ref().unwrap().position[0]+frame as f64*1.25;
+        let cmd=editor::property(layer,"objectPositionX",serde_json::json!(x),time,true);
+        s.apply(s.revision(),&[cmd]).unwrap();
+    }
+    let doc=s.snapshot().document;
+    assert_eq!(aetherflow_headless::scene_render_settings::active_camera(&doc,evaluate::frame_time(doc.composition(),0).unwrap()).unwrap().id,camera);
+    assert!(!doc.composition().layers.iter().find(|l|l.id==second).unwrap().visible);
+    assert!(doc.composition().layers.iter().find(|l|l.id==camera).unwrap().tracks.iter().any(|t|t.keys.len()==2));
+    (doc,object,camera)
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     #[test]
@@ -8063,7 +8460,8 @@ mod tests {
             priority,
             ticket,
             generation: 0,
-            doc: editor::demo(),
+            doc: Arc::new(editor::demo()),
+            deferred_camera:None,
             revision: 1,
             frame,
             session: 1,
@@ -10440,7 +10838,7 @@ mod tests {
         use aetherflow_headless::editor_camera::Navigation;
         let mut nav=Navigation::default();nav.pilot_camera=Some("pilot".into());
         let scope=RenderScopeKey{guide_overlay:false,session:1,revision:7,divisor:4,stage:preview::AdaptiveStage::Proxy,
-            adaptive_reduced:true,layout:false,wireframe:false,display_extent:[240,135],view:Some(nav.clone()),
+            adaptive_reduced:true,layout:false,hardware:None,layout_fog:false,layout_contact:[0,10],wireframe:false,display_extent:[240,135],view:Some(nav.clone()),
             camera_motion:Some(CameraMotionScope{frame:23,drag_generation:9,pilot_camera:nav.pilot_camera.clone(),authored_divisor:1}),scrub_motion:false};
         let mut moved=scope.clone();
         moved.view.as_mut().unwrap().orbit(20.,6.);
@@ -10467,6 +10865,222 @@ mod tests {
     }
 
     #[test]
+    fn actual_tilde_composition_dock_resize_retains_rendered_frame_and_invalidates_transform_edit() {
+        for (adaptive,cap) in [(false,1),(false,2),(true,1)] {
+            let (tx,requests)=mpsc::sync_channel(8);
+            let (results,rx)=mpsc::sync_channel(8);
+            let mut s=Studio::from_parts(tx,rx,std::env::temp_dir());
+            let (mut doc,id)=if adaptive {aetherflow_headless::primitives::add(&editor::blank(),"sphere").unwrap()}
+                else {let doc=editor::demo();let id=doc.composition().layers[0].id.clone();(doc,id)};
+            doc.composition_mut().width=1920;doc.composition_mut().height=1080;
+            s.session=Session::new(doc.clone()).unwrap();
+            s.show_splash=false;s.ux.prefs=ux::Preferences::default();
+            s.ux.prefs.smart_viewer_mode=ux::SmartViewerMode::Timeline;s.ux.prefs.preview_divisor=cap;
+            s.authoring.views.enabled=false;s.select_layer(&id);
+            let ctx=egui::Context::default();
+            let screen=Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1500.,860.));
+            let draw=|s:&mut Studio,events:Vec<egui::Event>|{
+                let mut out=ctx.run_ui(egui::RawInput{screen_rect:Some(screen),focused:true,events,..Default::default()},|ui|{
+                    s.app_shortcuts(&ctx);
+                    let doc=s.session.shared_document();let frames=editor::timeline_frames(&doc).unwrap();
+                    s.docked_workspace(ui,&ctx,&doc,frames);
+                });
+                out.textures_delta.clear();
+            };
+            let key_event=|pressed|egui::Event::Key{key:egui::Key::Backtick,physical_key:None,pressed,repeat:false,modifiers:Default::default()};
+            let complete=|r:&RenderRequest|results.send(RenderResult{divisor:r.divisor,view:r.view.clone(),generation:r.generation,
+                revision:r.revision,frame:r.frame,session:r.session,started:r.started,priority:r.priority,ticket:r.ticket,
+                result:RenderOutcome::Ready(egui::ColorImage::filled([4,4],Color32::WHITE),"held exact test".into())}).unwrap();
+            draw(&mut s,vec![]);
+            let docked_size=s.ux.viewer_rect.expect("native docked composition viewport").size();
+            s.request_render(&ctx);
+            let first=requests.try_recv().expect("initial actual request");complete(&first);s.request_render(&ctx);
+            if adaptive {
+                s.adaptive_viewport.age_for_test();s.request_render(&ctx);
+                let half=requests.try_recv().expect("real refinement");assert_eq!(half.divisor,2);complete(&half);s.request_render(&ctx);
+                s.adaptive_viewport.age_for_test();s.request_render(&ctx);
+                let full=requests.try_recv().expect("real authored pass");assert_eq!(full.divisor,1);complete(&full);s.request_render(&ctx);
+            }
+            // Ignore speculative non-current warm-cache submissions.
+            while requests.try_recv().is_ok(){}
+            let shown=s.shown;let texture=s.viewer_preview_texture_id(&doc).expect("completed image");
+            let revision=s.session.revision();
+            for expected in [Some("Composition"),None] {
+                s.ux.hover_panel="Composition".into();
+                draw(&mut s,vec![key_event(true)]);
+                assert_eq!(s.ux.maximized_panel.as_deref(),expected);
+                let size=s.ux.viewer_rect.unwrap().size();
+                if expected.is_some(){assert!(size.x>docked_size.x&&size.y>docked_size.y);}
+                s.request_render(&ctx);
+                assert_eq!(s.shown,shown);assert_eq!(s.viewer_preview_texture_id(&doc),Some(texture));
+                assert_eq!(s.adaptive_viewport.stage,preview::AdaptiveStage::Authored);
+                assert!(requests.try_iter().all(|r|r.priority==RenderPriority::Background),
+                    "dock-only sizing must not submit another scene render");
+                draw(&mut s,vec![key_event(false)]);
+            }
+            assert_eq!(s.session.revision(),revision);
+            // Real transform/position change is still a new document and work.
+            let mut edit=doc.clone();let layer=edit.composition_mut().layers.iter_mut().find(|l|l.id==id).unwrap();
+            if let Some(object)=layer.object_transform.as_mut(){object.position[0]+=12.;}
+            else{layer.position[0]+=12.;}
+            s.session.apply(revision,&[Command::ReplaceDocument{document:edit}]).unwrap();
+            s.request_render(&ctx);
+            let changed=requests.try_iter().find(|r|r.priority==RenderPriority::Foreground).expect("actual edit invalidates source");
+            assert_ne!(changed.revision,revision);assert!(changed.resident_frame.is_none());
+            if adaptive {assert_eq!(changed.divisor,4);}
+        }
+    }
+
+    #[test]
+    fn nested_tilde_four_view_actual_hover_four_levels_keep_camera_and_selection(){
+        let (tx,requests)=mpsc::sync_channel(8);let (results,rx)=mpsc::sync_channel(8);
+        let mut s=Studio::from_parts(tx,rx,std::env::temp_dir());let(doc,id,camera)=animated_active_camera_safety_fixture();
+        s.session=Session::new(doc.clone()).unwrap();s.show_splash=false;s.select_layer(&id);
+        s.ux.prefs=ux::Preferences::default();s.ux.prefs.smart_viewer_mode=ux::SmartViewerMode::Timeline;
+        s.ux.prefs.preview_divisor=1;s.authoring.views.enabled=true;
+        for i in 0..4{s.authoring.views.navigation[i].zoom=1.+i as f32*0.35;s.authoring.views.navigation[i].pan=egui::vec2(i as f32*13.,i as f32*-7.);}
+        let nav=std::array::from_fn::<_,4,_>(|i|(s.authoring.views.navigation[i].zoom,s.authoring.views.navigation[i].pan));
+        let ctx=egui::Context::default();let screen=Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1500.,860.));
+        let draw=|s:&mut Studio,events:Vec<egui::Event>|{
+            let mut out=ctx.run_ui(egui::RawInput{screen_rect:Some(screen),focused:true,events,..Default::default()},|ui|{
+                s.app_shortcuts(&ctx);let doc=s.session.shared_document();let frames=editor::timeline_frames(&doc).unwrap();s.docked_workspace(ui,&ctx,&doc,frames);
+            });out.textures_delta.clear();
+        };
+        let evt=|pressed|egui::Event::Key{key:egui::Key::Backtick,physical_key:None,pressed,repeat:false,modifiers:Default::default()};
+        let tilde=|s:&mut Studio,p:egui::Pos2|{draw(s,vec![egui::Event::PointerMoved(p)]);draw(s,vec![evt(true)]);draw(s,vec![evt(false)]);};
+        let point=|s:&Studio,i:usize|{let r=s.ux.viewer_rect.unwrap();r.min+egui::vec2((i%2)as f32*0.5+0.25,(i/2)as f32*0.5+0.25)*r.size()};
+        let complete=|r:&RenderRequest|results.send(RenderResult{divisor:r.divisor,view:r.view.clone(),generation:r.generation,revision:r.revision,frame:r.frame,
+            session:r.session,started:r.started,priority:r.priority,ticket:r.ticket,result:RenderOutcome::Ready(egui::ColorImage::filled([4,4],Color32::WHITE),"held native test".into())}).unwrap();
+        draw(&mut s,vec![]);s.request_render(&ctx);let first=requests.try_recv().unwrap();complete(&first);s.request_render(&ctx);
+        for _ in 0..2{s.adaptive_viewport.age_for_test();s.request_render(&ctx);let r=requests.try_recv().unwrap();complete(&r);s.request_render(&ctx);}
+        while requests.try_recv().is_ok(){}
+        let shown=s.shown;let texture=s.viewer_preview_texture_id(&doc).unwrap();let rev=s.session.revision();
+        for view in 0..4{
+            let p=point(&s,view);tilde(&mut s,p);assert_eq!(s.ux.maximized_panel.as_deref(),Some("Composition"));assert_eq!(s.authoring.views.full_view,None);
+            let p=point(&s,view);tilde(&mut s,p);assert_eq!(s.ux.maximized_panel.as_deref(),Some("Composition"));assert_eq!(s.authoring.views.full_view,Some(view));
+            let p=s.ux.viewer_rect.unwrap().center();tilde(&mut s,p);assert_eq!(s.ux.maximized_panel.as_deref(),Some("Composition"));assert_eq!(s.authoring.views.full_view,None);
+            // Even if the pointer is now over a different quadrant the next
+            // tilde exits whole-panel maximize, not another accidental solo.
+            let p=point(&s,(view+1)%4);tilde(&mut s,p);assert_eq!(s.ux.maximized_panel,None);assert_eq!(s.authoring.views.full_view,None);
+            assert_eq!(std::array::from_fn::<_,4,_>(|i|(s.authoring.views.navigation[i].zoom,s.authoring.views.navigation[i].pan)),nav);
+            assert_eq!(s.session.document(),&doc);assert_eq!(s.session.revision(),rev);assert!(s.selected_ids().contains(&id));
+            assert_eq!(aetherflow_headless::scene_render_settings::active_camera(s.session.document(),s.time()).unwrap().id,camera);
+            s.request_render(&ctx);assert_eq!(s.shown,shown);assert_eq!(s.viewer_preview_texture_id(&doc),Some(texture));
+            assert!(requests.try_iter().all(|r|r.priority==RenderPriority::Background));
+        }
+        let timeline=s.ux.panel_regions["Timeline"].0.center();tilde(&mut s,timeline);assert_eq!(s.ux.maximized_panel.as_deref(),Some("Timeline"));
+        let timeline=s.ux.panel_regions["Timeline"].0.center();tilde(&mut s,timeline);assert_eq!(s.ux.maximized_panel,None);
+    }
+
+    #[test]
+    fn maximized_composition_two_actual_known_gizmo_releases_before_beauty_rejects_late_result(){
+        let (tx,requests)=mpsc::sync_channel(8);let (results,rx)=mpsc::sync_channel(8);
+        let mut s=Studio::from_parts(tx,rx,std::env::temp_dir());
+        let(doc,id,camera)=animated_active_camera_safety_fixture();
+        s.session=Session::new(doc.clone()).unwrap();s.show_splash=false;
+        s.ux.prefs=ux::Preferences::default();s.ux.prefs.smart_viewer_mode=ux::SmartViewerMode::Timeline;
+        s.ux.prefs.preview_divisor=1;s.authoring.views.enabled=false;
+        s.ux.maximized_panel=Some("Composition".into());s.select_layer(&id);s.set_gizmo_mode(0);
+        let ctx=egui::Context::default();
+        let screen=Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1400.,850.));
+        let draw=|s:&mut Studio,events:Vec<egui::Event>|{
+            let mut out=ctx.run_ui(egui::RawInput{screen_rect:Some(screen),focused:true,events,..Default::default()},|ui|{
+                let doc=s.session.shared_document();let frames=editor::timeline_frames(&doc).unwrap();
+                s.docked_workspace(ui,&ctx,&doc,frames);
+            });out.textures_delta.clear();out
+        };
+        let complete=|r:&RenderRequest|results.send(RenderResult{divisor:r.divisor,view:r.view.clone(),generation:r.generation,
+            revision:r.revision,frame:r.frame,session:r.session,started:r.started,priority:r.priority,ticket:r.ticket,
+            result:RenderOutcome::Ready(egui::ColorImage::filled([8,8],Color32::WHITE),"synthetic completed native image".into())}).unwrap();
+        let event=|pos,pressed|egui::Event::PointerButton{pos,button:egui::PointerButton::Primary,pressed,modifiers:Default::default()};
+        draw(&mut s,vec![]);s.request_render(&ctx);
+        // Finish the real scheduler stages without touching GPU or live app.
+        for stage in [4,2,1]{
+            let request=requests.try_recv().unwrap();assert_eq!(request.divisor,stage);
+            complete(&request);s.request_render(&ctx);
+            if stage!=1{s.adaptive_viewport.age_for_test();s.request_render(&ctx);}
+        }
+        let base=s.session.snapshot();let held=s.shown;let texture=s.viewer_preview_texture_id(&doc).unwrap();
+        let handle=||ctx.data(|d|d.get_temp::<(egui::Pos2,egui::Pos2)>(egui::Id::new(("known-object-gizmo-handle",0u8,0usize,0usize)))).expect("actual projected X handle");
+        draw(&mut s,vec![]);let (p,q)=handle();
+        draw(&mut s,vec![egui::Event::PointerMoved(p),event(p,true)]);
+        assert!(s.gizmo_active());draw(&mut s,vec![egui::Event::PointerMoved(q)]);
+        assert_eq!(s.session.revision(),base.revision);
+        draw(&mut s,vec![event(q,false)]);
+        assert_eq!(s.session.revision(),base.revision+1);
+        let after_first=s.session.snapshot();
+        s.request_render(&ctx);let first=requests.try_recv().unwrap();assert_eq!(first.revision,after_first.revision);
+        assert_eq!(s.shown,held);
+        let held_out=draw(&mut s,vec![]);
+        assert!(ctx.tessellate(held_out.shapes,held_out.pixels_per_point).iter().any(|p|matches!(&p.primitive,egui::epaint::Primitive::Mesh(m) if m.texture_id==texture)));
+        let (p2,q2)=handle();assert!(p2.distance(p)>1.,"current authored guide advanced before beauty");
+        draw(&mut s,vec![egui::Event::PointerMoved(p2),event(p2,true)]);
+        assert!(s.gizmo_active(),"same known selected native X gizmo captures while beauty is pending");
+        draw(&mut s,vec![egui::Event::PointerMoved(q2)]);
+        assert_eq!(s.session.revision(),after_first.revision);
+        s.request_render(&ctx);assert!(!s.render_epochs.is_scope_current(first.ticket));
+        draw(&mut s,vec![event(q2,false)]);
+        assert_eq!(s.session.revision(),after_first.revision+1);
+        let after_second=s.session.snapshot();
+        s.request_render(&ctx);let second=requests.try_recv().unwrap();assert_eq!(second.revision,after_second.revision);
+        complete(&first);s.request_render(&ctx);
+        assert_eq!(s.shown,held,"older result cannot paint a newer owner revision");
+        assert_eq!(s.composition_render_activity_quality(),Some(transport::RenderActivityQuality::Proxy));
+        complete(&second);s.request_render(&ctx);
+        assert_eq!(s.shown,Some((after_second.session_id,after_second.revision,s.frame)));
+        assert_eq!(s.composition_render_activity_quality(),None);
+        let x=|d:&Document|d.composition().layers.iter().find(|l|l.id==id).unwrap().object_transform.as_ref().unwrap().position[0];
+        assert!(x(&after_first.document)>x(&base.document)&&x(&after_second.document)>x(&after_first.document));
+        for actual in [&after_first.document,&after_second.document]{
+            for layer in base.document.composition().layers.iter().filter(|l|l.id!=id){
+                assert_eq!(actual.composition().layers.iter().find(|l|l.id==layer.id).unwrap(),layer,"object drag changed unrelated layer {}",layer.id);
+            }
+            assert_eq!(aetherflow_headless::scene_render_settings::active_camera(actual,s.time()).unwrap().id,camera);
+        }
+        s.session.undo(s.session.revision()).unwrap();assert_eq!(s.session.document(),&after_first.document);
+        s.session.undo(s.session.revision()).unwrap();assert_eq!(s.session.document(),&base.document);
+        assert!(!s.held_known_gizmo_current(&ctx),"undo/new revision cannot reuse the known local release");
+    }
+
+    #[test]
+    fn native_priority_camera_motion_deferred_recipe_exact_and_cancelled(){
+        let epochs=RenderEpochs::default();let(tx,receiver)=render_queue(epochs.clone());
+        let(_results,rx)=mpsc::sync_channel(4);let mut s=Studio::from_parts(tx,rx,std::env::temp_dir());s.render_epochs=epochs.clone();
+        let(doc,id,_camera)=animated_active_camera_safety_fixture();s.session=Session::new(doc).unwrap();
+        s.ux.prefs=ux::Preferences::default();s.ux.prefs.smart_viewer_mode=ux::SmartViewerMode::Timeline;
+        s.ux.prefs.preview_divisor=1;s.authoring.views.enabled=true;s.select_layer(&id);
+        s.authoring.views.editor.enabled=true;s.authoring.views.editor.nav=aetherflow_headless::editor_camera::Navigation::frame(s.session.document(),s.time(),None);
+        s.set_viewport_layout(true);s.viewport_layout_lod=true;s.viewport_layout_fog=false;s.viewport_layout_contact=[0,10];
+        s.authoring.views.editor.drag=Some((egui::Pos2::ZERO,0,egui::PointerButton::Secondary));s.authoring.views.editor.drag_generation=1;
+        let current=s.session.shared_document();let ctx=egui::Context::default();s.request_render(&ctx);
+        let mut req=receiver.recv().expect("actual Priority camera work");
+        let recipe=req.deferred_camera.expect("no UI materialization for captured camera drag");
+        assert!(Arc::ptr_eq(&req.doc,&current));assert_eq!(req.revision,s.session.revision());
+        let expected=recipe.prepare(&current,req.view.as_ref()).unwrap();
+        assert_ne!(expected,*current);assert!(expected.extensions.contains_key("org.aetherflow.layout-motion-lod"));
+        req.materialize_deferred_camera(&||false).unwrap();
+        assert_eq!(req.doc.as_ref(),&expected);assert!(req.deferred_camera.is_none());
+        assert_eq!(s.session.document(),current.as_ref());
+        // Simulate A completing the actual native document preparation
+        // while a fresh B epoch becomes current. The second guard must
+        // refuse A BEFORE the worker can evaluate frame time or submit GPU
+        // work, not merely drop its completed texture.
+        req.doc=current.clone();req.deferred_camera=Some(recipe);
+        let ticket=req.ticket;let checks=std::cell::Cell::new(0u32);
+        assert!(req.materialize_deferred_camera(&||{
+            let n=checks.get()+1;checks.set(n);
+            if n==2{s.render_epochs.new_scope();}
+            !s.render_epochs.is_work_current(ticket)
+        }).is_err());assert_eq!(checks.get(),2,"retired after real preparation");
+        assert!(Arc::ptr_eq(&req.doc,&current));assert_eq!(s.session.document(),current.as_ref());
+        let mut next=req.view.clone().unwrap();next.yaw+=12.;
+        let expected_next=recipe.prepare(&current,Some(&next)).unwrap();
+        req.ticket=s.render_epochs.ticket();req.view=Some(next);req.deferred_camera=Some(recipe);
+        assert!(s.render_epochs.is_work_current(req.ticket));req.materialize_deferred_camera(&||false).unwrap();
+        assert_eq!(req.doc.as_ref(),&expected_next);assert_ne!(req.doc.as_ref(),&expected);
+    }
+
+    #[test]
     fn adaptive_3d_viewport_requests_proxy_refine_authored_and_rejects_stale_motion() {
         let (tx,requests)=mpsc::sync_channel(4);
         let (results,rx)=mpsc::sync_channel(8);
@@ -10490,6 +11104,8 @@ mod tests {
         s.request_render(&ctx);
         let first=requests.try_recv().unwrap();
         assert_eq!(first.divisor,4);assert_eq!(first.doc.composition().scene_samples,1);
+        use transport::RenderActivityQuality::{Proxy,Refine,Authored,Fixed};
+        assert_eq!(s.composition_render_activity_quality(),Some(Proxy));
         assert_eq!(first.doc.composition().render_engine.preview.reflection_samples,4);
         let initial_generation=s.preview_cache.generation;
         s.authoring.views.editor.nav.orbit(20.,5.);
@@ -10500,24 +11116,30 @@ mod tests {
         results.send(result(&first)).unwrap();s.request_render(&ctx);assert_ne!(s.shown_editor,first.view);
         results.send(result(&moving)).unwrap();s.request_render(&ctx);
         assert_eq!(s.shown_editor,moving.view);assert!(s.adaptive_viewport.presented);
+        assert_eq!(s.composition_render_activity_quality(),None,"no pending refinement during hold");
         let shown=s.shown;let shown_pose=s.shown_editor.clone();
         s.adaptive_viewport.age_for_test();s.request_render(&ctx);
         let half=requests.try_recv().unwrap();assert_eq!(half.divisor,2);
+        assert_eq!(s.composition_render_activity_quality(),Some(Refine));
         assert_eq!(half.doc.composition().render_engine.preview.reflection_samples,8);
         assert_eq!(s.shown,shown,"refinement must preserve proxy display");assert_eq!(s.shown_editor,shown_pose);
         s.authoring.views.editor.nav.orbit(12.,0.);
         s.request_render(&ctx);let next=requests.try_recv().unwrap();assert_eq!(next.divisor,4);
         assert!(!s.render_epochs.is_scope_current(half.ticket));
+        assert_eq!(s.composition_render_activity_quality(),Some(Proxy));
         results.send(result(&half)).unwrap();s.request_render(&ctx);assert_eq!(s.shown_editor,shown_pose);
+        assert_eq!(s.composition_render_activity_quality(),Some(Proxy),"stale half cannot recolor newer proxy");
         results.send(result(&next)).unwrap();s.request_render(&ctx);assert_eq!(s.shown_editor,next.view);
         s.adaptive_viewport.age_for_test();s.request_render(&ctx);let half=requests.try_recv().unwrap();
         results.send(result(&half)).unwrap();s.request_render(&ctx);
         s.adaptive_viewport.age_for_test();s.request_render(&ctx);let full=requests.try_recv().unwrap();
         assert_eq!(full.divisor,1);assert_eq!(full.doc.composition().scene_samples,16);
+        assert_eq!(s.composition_render_activity_quality(),Some(Authored));
         assert_eq!(full.doc.composition().render_engine.preview.reflection_samples,32);
         assert_eq!(full.doc.composition().render_engine.final_render,d.composition().render_engine.final_render);
         results.send(result(&full)).unwrap();s.request_render(&ctx);
         assert!(s.adaptive_viewport.presented);assert_eq!(s.preview_cache.generation,initial_generation);
+        assert_eq!(s.composition_render_activity_quality(),None);
         assert!(s.preview_cache.cached_frames().is_empty(),"editor-view proxies must never pollute authored composition cache");
         assert_eq!(s.session.document(),&d);
         s.playing=true;s.frame+=1;s.request_render(&ctx);let play=requests.try_recv().unwrap();
@@ -10529,6 +11151,7 @@ mod tests {
         s.request_render(&ctx);
         let authored=requests.try_recv().unwrap();assert_eq!(authored.divisor,1);
         assert_eq!(authored.preview_context.as_ref().unwrap().mode,"authored");
+        assert_eq!(s.composition_render_activity_quality(),Some(Fixed));
         assert!(!s.render_epochs.is_scope_current(play.ticket));
         assert_eq!(s.session.document(),&d);
     }
@@ -11013,7 +11636,7 @@ mod tests {
     #[test]
     fn identical_presented_editor_frame_needs_no_idle_redisplay() {
         let current=ResidentPreviewFrameKey{guide_overlay:false,session:1,revision:23,frame:0,divisor:1,
-            stage:preview::AdaptiveStage::Authored,adaptive_reduced:false,layout:false,view:Some(Default::default())};
+            stage:preview::AdaptiveStage::Authored,adaptive_reduced:false,layout:false,hardware:None,layout_fog:false,layout_contact:[0,10],view:Some(Default::default())};
         let key=Some((1,23,0));
         let displayed=|expected:&ResidentPreviewFrameKey,actual:Option<&ResidentPreviewFrameKey>,extent:[u32;2]|
             expected.displayed(actual,key,key,current.view.as_ref(),Some([960,540]),extent);
@@ -11147,7 +11770,7 @@ mod tests {
             let ram=requests.try_recv().unwrap();
             assert_eq!(ram.divisor,cap);
             assert!(!ram.preview_context.as_ref().unwrap().adaptive_admitted);
-            assert_eq!(ram.doc,d);
+            assert_eq!(ram.doc.as_ref(),&d);
             // Ordinary static 2D composition uses selected resolution
             // directly, not the camera's motion lane/refinement.
             let flat=editor::blank();
@@ -11156,7 +11779,7 @@ mod tests {
             s.request_render(&ctx);
             let flat_frame=requests.try_recv().unwrap();
             assert_eq!(flat_frame.divisor,cap);
-            assert_eq!(flat_frame.doc,flat);
+            assert_eq!(flat_frame.doc.as_ref(),&flat);
             assert!(!flat_frame.preview_context.as_ref().unwrap().adaptive_admitted);
             assert!(!s.adaptive_viewport.enabled());
         }
@@ -11227,7 +11850,7 @@ mod tests {
         let on=parked_resident_stage_request(&mut s,&ctx,&requests);
         assert_eq!(on.divisor,1);assert_eq!(on.doc.extensions[RESIDENT_STAGE_REQUEST].as_str(),Some(before.document.composition().id.as_str()));
         assert_eq!(s.session.document(),&before.document);assert_eq!(s.session.revision(),before.revision);
-        let mut unenrolled=on.doc.clone();assert!(!render::configure_resident_scene_stage_preview(&mut unenrolled,false));assert_eq!(unenrolled,before.document);
+        let mut unenrolled=on.doc.as_ref().clone();assert!(!render::configure_resident_scene_stage_preview(&mut unenrolled,false));assert_eq!(unenrolled,before.document);
         // Host controls don't leak into reduced, layout, wireframe, RAM
         // or ordinary 2D auth-quality worker requests.
         s.ux.prefs.preview_divisor=2;s.clear_viewport_mode_cache();
@@ -11235,7 +11858,9 @@ mod tests {
         s.ux.prefs.preview_divisor=1;s.set_viewport_layout(true);
         let layout=parked_resident_stage_request(&mut s,&ctx,&requests);assert!(!layout.doc.extensions.contains_key(RESIDENT_STAGE_REQUEST));
         s.set_viewport_layout(false);s.set_viewport_wireframe(true);
-        let wire=parked_resident_stage_request(&mut s,&ctx,&requests);assert!(!wire.doc.extensions.contains_key(RESIDENT_STAGE_REQUEST));
+        let wire=parked_resident_stage_request(&mut s,&ctx,&requests);
+        assert!(wire.doc.extensions.contains_key(RESIDENT_STAGE_REQUEST),"overlay must not disable resident beauty cache");
+        assert!(!aetherflow_headless::scene_render_settings::wireframe_requested(&wire.doc));
         s.set_viewport_wireframe(false);s.toggle_ram_preview(&before.document);
         s.request_render(&ctx);let ram=requests.try_recv().unwrap();assert!(!ram.doc.extensions.contains_key(RESIDENT_STAGE_REQUEST));
         s.cache_intent=preview::CacheIntent::Idle;s.playing=false;s.replace_project(editor::blank());
@@ -11256,7 +11881,7 @@ mod tests {
         let original=s.session.snapshot();let ctx=egui::Context::default();
         s.set_resident_scene_stage_preview(true);
         let draw=|r:&RenderRequest,disable:bool|{
-            let mut doc=r.doc.clone();if disable{render::configure_resident_scene_stage_preview(&mut doc,false);}
+            let mut doc=r.doc.as_ref().clone();if disable{render::configure_resident_scene_stage_preview(&mut doc,false);}
             let time=evaluate::frame_time(doc.composition(),r.frame).unwrap();
             let cap=aetherflow_headless::profile_capture::begin();
             let(_display,_report,frame)=render_preview_worker_frame_with_resident_source(&doc,time,r.divisor,r.display_extent,None,false,&||false).unwrap();
@@ -11319,7 +11944,7 @@ mod tests {
         let mut s=Studio::from_parts(tx,rx,std::env::temp_dir());s.ux.prefs=ux::Preferences::default();
         let(mesh,post)=resident_post_stage_fixture(&mut s);let before=s.session.snapshot();let ctx=egui::Context::default();s.set_resident_scene_stage_preview(true);
         let draw=|r:&RenderRequest,disable:bool|{
-            let mut doc=r.doc.clone();if disable{render::configure_resident_scene_stage_preview(&mut doc,false);}
+            let mut doc=r.doc.as_ref().clone();if disable{render::configure_resident_scene_stage_preview(&mut doc,false);}
             let time=evaluate::frame_time(doc.composition(),r.frame).unwrap();
             let cap=aetherflow_headless::profile_capture::begin();let start=Instant::now();
             let(_display,_report,frame)=render_preview_worker_frame_with_resident_source(&doc,time,r.divisor,r.display_extent,None,false,&||false).unwrap();
@@ -11357,6 +11982,66 @@ mod tests {
     }
 
     #[test]
+    fn fast_and_layout_parked_quality_single_request_then_motion_and_settle_without_refinement(){
+        use transport::RenderActivityQuality::{FastSettled,LayoutSettled,Proxy};
+        for layout in [false,true]{for cap in [1,2,4]{
+            let(tx,requests)=mpsc::sync_channel(8);let(results,rx)=mpsc::sync_channel(8);
+            let mut s=Studio::from_parts(tx,rx,std::env::temp_dir());
+            let(doc,id)=aetherflow_headless::primitives::add(&editor::blank(),"cube").unwrap();
+            s.replace_project(doc);s.ux.prefs=ux::Preferences::default();s.ux.prefs.smart_viewer_mode=ux::SmartViewerMode::Timeline;
+            s.ux.prefs.preview_divisor=cap;if layout{s.set_viewport_layout(true);}else{s.set_viewport_hardware(true);}
+            let ctx=egui::Context::default();let before=s.session.snapshot();
+            let ready=|r:&RenderRequest|RenderResult{divisor:r.divisor,view:r.view.clone(),generation:r.generation,revision:r.revision,frame:r.frame,
+                session:r.session,started:r.started,priority:r.priority,ticket:r.ticket,result:RenderOutcome::Ready(egui::ColorImage::filled([4,4],Color32::WHITE),"direct viewport test".into())};
+            s.request_render(&ctx);let first=requests.try_recv().expect("one parked request");
+            assert_eq!(first.divisor,cap);assert_eq!(s.adaptive_viewport.stage,preview::AdaptiveStage::Authored);
+            assert_eq!(s.composition_render_activity_quality(),Some(if layout{LayoutSettled}else{FastSettled}));
+            results.send(ready(&first)).unwrap();s.request_render(&ctx);
+            let shown=s.shown;let texture=s.viewer_preview_texture_id(&before.document).unwrap();
+            for _ in 0..3{s.adaptive_viewport.age_for_test();s.request_render(&ctx);assert!(requests.try_iter().all(|r|r.priority!=RenderPriority::Foreground),"no idle refinement");}
+            // Real timeline motion with a pending draft, then release without
+            // waiting for the draft to complete. New scope rejects that result.
+            s.timeline_scrub=true;s.frame=(s.frame+1).min(editor::timeline_frames(&before.document).unwrap()-1);
+            s.request_render(&ctx);let draft=requests.try_iter().find(|r|r.priority==RenderPriority::Foreground).unwrap();
+            assert_eq!(draft.divisor,if layout{2.max(cap)}else{4});assert_eq!(s.adaptive_viewport.stage,preview::AdaptiveStage::Proxy);
+            assert_eq!(s.composition_render_activity_quality(),Some(Proxy));assert_eq!(s.shown,shown);assert_eq!(s.viewer_preview_texture_id(&before.document),Some(texture));
+            s.timeline_scrub=false;s.request_render(&ctx);let settled=requests.try_iter().find(|r|r.priority==RenderPriority::Foreground).unwrap();
+            assert_eq!(settled.divisor,cap);assert_eq!(s.adaptive_viewport.stage,preview::AdaptiveStage::Authored);
+            assert!(!s.render_epochs.is_work_current(draft.ticket));results.send(ready(&draft)).unwrap();s.request_render(&ctx);assert_eq!(s.shown,shown);
+            results.send(ready(&settled)).unwrap();s.request_render(&ctx);
+            assert_eq!(s.shown,Some((settled.session,settled.revision,settled.frame)));
+            s.adaptive_viewport.age_for_test();s.request_render(&ctx);assert!(requests.try_iter().all(|r|r.priority!=RenderPriority::Foreground));
+            assert_eq!(s.session.revision(),before.revision);
+            // A genuine authored edit while parked is one new selected-quality request, never another ladder.
+            let mut changed=before.document.clone();changed.composition_mut().layers.iter_mut().find(|l|l.id==id).unwrap().object_transform.as_mut().unwrap().position[0]+=1.;
+            s.apply(vec![Command::ReplaceDocument{document:changed}]);s.request_render(&ctx);
+            let edit=requests.try_iter().find(|r|r.priority==RenderPriority::Foreground).unwrap();assert_eq!(edit.divisor,cap);assert_ne!(edit.revision,before.revision);
+            assert_eq!(s.adaptive_viewport.stage,preview::AdaptiveStage::Authored);
+        }}
+    }
+    #[test]
+    fn fast_preview_mode_switch_is_explicit_cancels_worker_and_preserves_authored_document(){
+        let (tx,requests)=mpsc::sync_channel(8);let (_results,rx)=mpsc::sync_channel(8);
+        let mut s=Studio::from_parts(tx,rx,std::env::temp_dir());
+        let (doc,_)=aetherflow_headless::primitives::add(&editor::blank(),"cube").unwrap();
+        s.replace_project(doc);let doc=s.session.snapshot().document;let revision=s.session.revision();
+        let ctx=egui::Context::default();
+        s.request_render(&ctx);let final_request=requests.try_recv().unwrap();
+        assert!(aetherflow_headless::scene_render_settings::hardware_requested(&final_request.doc).is_none());
+        s.set_viewport_hardware(true);s.request_render(&ctx);let fast=requests.try_recv().unwrap();
+        assert_eq!(aetherflow_headless::scene_render_settings::hardware_requested(&fast.doc),Some(false));
+        assert_eq!(fast.preview_context.as_ref().unwrap().mode,"fast_preview");
+        assert!(!s.render_epochs.is_scope_current(final_request.ticket));
+        assert!(!s.authored_viewer_policy_parked());
+        s.viewport_hardware_fog=true;s.clear_viewport_mode_cache();s.request_render(&ctx);let fog=requests.try_recv().unwrap();
+        assert_eq!(aetherflow_headless::scene_render_settings::hardware_requested(&fog.doc),Some(true));
+        assert!(!s.render_epochs.is_scope_current(fast.ticket));
+        s.set_viewport_hardware(false);s.request_render(&ctx);let restored=requests.try_recv().unwrap();
+        assert_eq!(aetherflow_headless::scene_render_settings::hardware_requested(&restored.doc),None);
+        assert!(!s.render_epochs.is_scope_current(fog.ticket));
+        assert_eq!(s.session.revision(),revision);assert_eq!(s.session.document(),&doc);
+    }
+    #[test]
     fn layout_mode_switch_cancels_worker_and_keeps_adaptive_preview_document_unchanged(){
         let (tx,requests)=mpsc::sync_channel(8);
         let (_results,rx)=mpsc::sync_channel(8);
@@ -11372,7 +12057,7 @@ mod tests {
         let revision=s.session.revision();let generation=s.preview_cache.generation;
         s.set_viewport_layout(true);s.request_render(&ctx);
         let layout=requests.try_recv().unwrap();
-        assert_eq!(layout.divisor,2);assert!(aetherflow_headless::scene_render_settings::layout_requested(&layout.doc));
+        assert_eq!(layout.divisor,preview::divisor(s.ux.prefs.preview_divisor));assert_eq!(s.adaptive_viewport.stage,preview::AdaptiveStage::Authored);assert!(aetherflow_headless::scene_render_settings::layout_requested(&layout.doc));
         assert!(!s.render_epochs.is_scope_current(shaded.ticket));
         assert!(s.preview_cache.generation!=generation);
         assert!(s.render_scope.as_ref().unwrap().layout);
@@ -11410,7 +12095,7 @@ mod tests {
         };
         assert!(!s.viewport_layout_lod); assert!(!s.viewport_layout);
         let out=draw(&mut s,vec![]);
-        let combo=label(&out,"Shaded").unwrap();
+        let combo=label(&out,"Final").unwrap();
         let out=click(&mut s,combo);
         assert!(label(&out,"Motion LOD (preview)").is_none(),"Shaded menu never advertises LOD");
         let choose=label(&out,"Layout").expect("Layout menu choice");
@@ -11518,7 +12203,7 @@ mod tests {
             divisor: preview::divisor(studio.ux.prefs.preview_divisor),
             stage:preview::AdaptiveStage::Authored,
             adaptive_reduced:false,
-            layout:false,wireframe:false,
+            layout:false,hardware:None,layout_fog:false,layout_contact:[0,10],wireframe:false,
             display_extent: studio.preview_display_extent,
             view: studio.editor_view(),
             camera_motion:None,
@@ -11676,16 +12361,38 @@ mod tests {
         s.frame+=1;
         s.edit_started=Some(Instant::now());
         s.requested=Some((key.0,key.1,s.frame));
+        s.pending_render_activity=Some(PendingRenderActivity {
+            key:s.requested.unwrap(),ticket:s.render_epochs.ticket(),generation:s.preview_cache.generation,
+            quality:transport::RenderActivityQuality::Proxy,
+        });
         let previous=draw(&mut s);
         assert!(image(&previous,texture_id));
         let text=strings(&previous);
         assert!(!text.contains("Updating preview")&&!text.contains("showing previous image")&&!text.contains("Preview pending"),"{text}");
         assert_eq!(s.shown,Some(key),"presentation does not mislabel the old texture");
         assert_eq!(s.requested,Some((key.0,key.1,s.frame)));
-        // A genuinely long edit retains a quiet status in the header.
+        // A long real request uses the same paint-only activity strip.
         s.edit_started=Some(Instant::now()-Duration::from_secs(2));
         let long=draw(&mut s);
-        assert!(strings(&long).contains("Preview pending"));
+        let strip = |out:&egui::FullOutput| out.shapes.iter().any(|s|
+            matches!(&s.shape, egui::Shape::Rect(r) if r.fill == Color32::from_rgb(43,49,56) && r.rect.height() == 3.));
+        assert!(!strip(&exact));
+        assert!(strip(&previous) && strip(&long));
+        let stripes=|out:&egui::FullOutput,quality:transport::RenderActivityQuality| out.shapes.iter().any(|s|
+            matches!(&s.shape,egui::Shape::LineSegment{stroke,..} if stroke.color==quality.stripe()));
+        assert!(stripes(&previous,transport::RenderActivityQuality::Proxy));
+        for quality in [transport::RenderActivityQuality::Refine,transport::RenderActivityQuality::Authored,transport::RenderActivityQuality::Fixed] {
+            s.pending_render_activity.as_mut().unwrap().quality=quality;
+            let output=draw(&mut s);
+            assert!(strip(&output)&&stripes(&output,quality));
+        }
+        assert!(!strings(&long).contains("Preview pending"));
+        s.requested=None;
+        let cancelled=draw(&mut s);
+        assert!(!strip(&cancelled));
+        s.requested=Some((key.0,key.1.saturating_add(1),s.frame));
+        assert!(!strip(&draw(&mut s)), "stale revision cannot display activity");
+        s.requested=Some((key.0,key.1,s.frame));
         assert!(!strings(&long).contains("Updating preview"));
         // Adaptive previews can keep the image after failure. The error and
         // retry must remain visible even on that previous-image route.
@@ -11694,13 +12401,14 @@ mod tests {
                 guide_overlay:false,
                 session:s.session.session_id(),revision:s.session.revision(),
                 divisor:preview::divisor(s.ux.prefs.preview_divisor),stage:preview::AdaptiveStage::Authored,
-                adaptive_reduced:false,layout:false,wireframe:false,display_extent:s.preview_display_extent,view:s.editor_view(),camera_motion:None,scrub_motion:false
+                adaptive_reduced:false,layout:false,hardware:None,layout_fog:false,layout_contact:[0,10],wireframe:false,display_extent:s.preview_display_extent,view:s.editor_view(),camera_motion:None,scrub_motion:false
             },frame:s.frame,generation:s.preview_cache.generation,message:"Synthetic preview error".into()
         });
         assert_eq!(s.current_preview_failure(),Some("Synthetic preview error"));
         let error=draw(&mut s);
         assert!(strings(&error).contains("Preview failed")&&strings(&error).contains("Retry preview"));
         assert!(image(&error,texture_id));
+        assert!(!strip(&error));
         assert!(!strings(&error).contains("Updating preview"));
         s.shown=None;s.texture=None;
         let no_image_error=draw(&mut s);
@@ -13257,6 +13965,31 @@ mod tests {
         s.commit_composition_dialog(&back).unwrap();assert_eq!(s.session.document().composition().render_engine,advanced.composition().render_engine);
     }
     #[test]
+    fn composition_settings_hd_to_uhd_preserves_native_camera_and_undo(){
+        let mut s=studio();
+        let mut d=s.session.snapshot().document;
+        d.composition_mut().width=1920;d.composition_mut().height=1080;
+        let (mut d,id)=aetherflow_headless::scene3d::create_camera(&d).unwrap();
+        d.composition_mut().layers.iter_mut().find(|l|l.id==id).unwrap().camera.as_mut().unwrap().projection_offset=[34.,-19.];
+        s.replace_project(d);
+        let before=s.session.snapshot().document;
+        s.open_settings();let mut draft=s.settings.take().unwrap();draft.width=3840;draft.height=2160;
+        s.commit_composition_dialog(&draft).unwrap();
+        let after=s.session.snapshot().document;
+        let old=before.composition().layers.iter().find(|l|l.id==id).unwrap();
+        let new=after.composition().layers.iter().find(|l|l.id==id).unwrap();
+        assert_eq!(old.object_transform,new.object_transform);
+        assert_eq!(new.camera.as_ref().unwrap().zoom,old.camera.as_ref().unwrap().zoom*2.);
+        assert_eq!(new.camera.as_ref().unwrap().projection_offset,[68.,-38.]);
+        let point=[1100.,440.,0.];let t=Time::new(0,1).unwrap();
+        let a=aetherflow_headless::scene3d::project_point(&before,point,t).unwrap().unwrap();
+        let b=aetherflow_headless::scene3d::project_point(&after,point,t).unwrap().unwrap();
+        assert!((a[0]*2.-b[0]).abs()<1e-8&&(a[1]*2.-b[1]).abs()<1e-8);
+        assert_eq!(aetherflow_headless::storage::parse_project(&after.serialize().unwrap()).unwrap(),after);
+        s.history(false);assert_eq!(s.session.snapshot().document,before);
+        s.history(true);assert_eq!(s.session.snapshot().document,after);
+    }
+    #[test]
     fn optics_pass_dialog_commit_history_and_reopen(){
         let mut s=studio();
         let original=s.session.snapshot().document;
@@ -13721,12 +14454,174 @@ mod gpu_device_loss_tests {
 
 #[cfg(test)]
 #[test]
+fn actual_file_open_recent_menu_success_order_reload_and_missing_path() {
+    let root=std::env::temp_dir().canonicalize().unwrap().join(format!("recent-project-test-{}",uuid::Uuid::new_v4()));
+    std::fs::create_dir(&root).unwrap();
+    let history=root.join("recent-projects.json");
+    let first=root.join("First Project.afp");
+    let second=root.join("Second Project.afp");
+    let (tx,_)=mpsc::sync_channel(8);let(_,rx)=mpsc::sync_channel(1);
+    let mut s=Studio::from_parts(tx,rx,root.clone());
+    s.ux.recent_projects_test_path=Some(history.clone());
+    let ctx=egui::Context::default();ctx.all_styles_mut(|style|style.animation_time=0.);
+    assert!(s.recent_projects().is_empty());
+    assert!(s.save_project_to_new_path(first.clone()));
+    assert!(s.save_project_to_new_path(second.clone()));
+    assert!(s.save_project_to_new_path(first.clone()));
+    assert_eq!(s.recent_projects(),&[first.clone(),second.clone()]);
+    let bad=root.join("Not a Project.afp");std::fs::write(&bad,b"invalid project").unwrap();
+    s.perform(Action::Open(bad),&ctx);
+    assert_eq!(s.recent_projects(),&[first.clone(),second.clone()]);
+    // Reload the local history in a wholly new Studio; the native File menu
+    // must display its recent rows, and clicking the second must actually open
+    // it through the usual dirty-session/SaveTarget action.
+    let(tx,_)=mpsc::sync_channel(8);let(_,rx)=mpsc::sync_channel(1);
+    let mut s=Studio::from_parts(tx,rx,root.clone());
+    s.ux.recent_projects_test_path=Some(history.clone());
+    s.session.saved(&s.session.snapshot());
+    assert_eq!(s.recent_projects(),&[first.clone(),second.clone()]);
+    let draw=|s:&mut Studio,events:Vec<egui::Event>|ctx.run_ui(
+        egui::RawInput{screen_rect:Some(egui::Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(960.,720.))),events,..Default::default()},
+        |ui|{egui::CentralPanel::default().show(ui,|ui|egui::MenuBar::new().ui(ui,|ui|s.file_menu(ui,&ctx)));});
+    fn find(shape:&egui::Shape,label:&str)->Option<egui::Pos2>{
+        match shape{
+            egui::Shape::Text(t) if t.galley.text()==label=>Some(t.pos+t.galley.size()*0.5),
+            egui::Shape::Vec(v)=>v.iter().find_map(|x|find(x,label)),
+            _=>None
+        }
+    }
+    let at=|out:&egui::FullOutput,label:&str|out.shapes.iter().find_map(|x|find(&x.shape,label)).unwrap_or_else(||panic!("missing native File menu row: {label}"));
+    let click=|s:&mut Studio,pos:egui::Pos2|{
+        for pressed in [true,false] { draw(s,vec![egui::Event::PointerMoved(pos),egui::Event::PointerButton{pos,button:egui::PointerButton::Primary,pressed,modifiers:Default::default()}]); }
+        draw(s,vec![])
+    };
+    let choose=|s:&mut Studio,label:&str|{
+        let out=draw(s,vec![]);
+        let out=click(s,at(&out,"File"));
+        let pos=at(&out,"Open Recent");
+        draw(s,vec![egui::Event::PointerMoved(pos)]);
+        let mut out=draw(s,vec![]);
+        if out.shapes.iter().all(|x|find(&x.shape,label).is_none()) {
+            out=click(s,pos);
+        }
+        click(s,at(&out,label))
+    };
+    choose(&mut s,"Second Project.afp");
+    assert_eq!(PathBuf::from(&s.path),second);
+    assert_eq!(s.recent_projects(),&[second.clone(),first.clone()]);
+    let before=s.session.snapshot();let saved=std::fs::read(&second).unwrap();
+    std::fs::remove_file(&first).unwrap();
+    choose(&mut s,"First Project.afp");
+    assert_eq!(s.session.snapshot().document,before.document);
+    assert_eq!(s.session.session_id(),before.session_id);
+    assert!(s.status.contains("Recent project is unavailable"));
+    assert_eq!(std::fs::read(&second).unwrap(),saved);
+    assert_eq!(s.recent_projects(),&[second.clone(),first]);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[cfg(test)]
+#[test]
+fn composition_zoom_percentage_is_readable_and_focusable_at_dock_widths(){
+    for width in [180.,430.,1600.]{let (tx,_)=mpsc::sync_channel(8);let(_,rx)=mpsc::sync_channel(8);
+        let mut s=Studio::from_parts(tx,rx,std::env::temp_dir());s.replace_project(editor::blank());s.show_splash=false;s.zoom=1.;let revision=s.session.revision();
+        let ctx=egui::Context::default();
+        let draw=|s:&mut Studio,events:Vec<egui::Event>|{
+            let out=ctx.run_ui(egui::RawInput{screen_rect:Some(Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(width,320.))),focused:true,events,..Default::default()},
+                |ui|s.composition_viewer_controls(ui));
+            out
+        };
+        let _=draw(&mut s,vec![]);let _=draw(&mut s,vec![]);
+        let (r,clip,_)=ctx.data(|d|d.get_temp::<(Rect,Rect,egui::Id)>(egui::Id::new("composition-zoom-field-test"))).unwrap();
+        assert!(r.width()>=72.&&clip.contains_rect(r),"Zoom field clipped at {width}: {r:?} in {clip:?}");
+        let point=r.center();
+        let event=|pressed|egui::Event::PointerButton{pos:point,button:egui::PointerButton::Primary,pressed,modifiers:Default::default()};
+        // Number opens its exact-edit TextEdit on one click, just like
+        // other native Properties fields. The focus handoff must complete
+        // before sending a text event (no second click into the selection).
+        let _=draw(&mut s,vec![egui::Event::PointerMoved(point),event(true)]);
+        let _=draw(&mut s,vec![event(false)]);
+        let _=draw(&mut s,vec![]);
+        assert!(ctx.egui_wants_keyboard_input(),"Zoom did not focus numeric edit at {width}");
+        let _=draw(&mut s,vec![egui::Event::Text("175".into())]);
+        let _=draw(&mut s,vec![egui::Event::Key{key:egui::Key::Enter,physical_key:None,pressed:true,repeat:false,modifiers:Default::default()}]);
+        assert!((s.zoom-1.75).abs()<0.0001,"Typed percentage did not update at {width}: {}",s.zoom);
+        assert_eq!(s.session.revision(),revision);
+    }
+}
+
+#[cfg(test)]
+#[test]
 fn composition_wireframe_toggle_is_independent_and_transient(){
-    let (doc,_)=aetherflow_headless::primitives::add(&editor::blank(),"cube").unwrap();let (tx,requests)=mpsc::sync_channel(4);let(_,rx)=mpsc::sync_channel(1);let mut s=Studio::from_parts(tx,rx,std::env::temp_dir());s.replace_project(doc);
-    let before=s.session.snapshot();let ctx=egui::Context::default();s.set_viewport_layout(true);s.set_viewport_wireframe(true);s.request_render(&ctx);
-    let work=requests.try_recv().unwrap();assert!(aetherflow_headless::scene_render_settings::wireframe_requested(&work.doc));assert!(aetherflow_headless::scene_render_settings::layout_requested(&work.doc));
-    s.set_viewport_wireframe(false);assert!(s.viewport_layout);s.request_render(&ctx);let work=requests.try_recv().unwrap();assert!(!aetherflow_headless::scene_render_settings::wireframe_requested(&work.doc));assert!(aetherflow_headless::scene_render_settings::layout_requested(&work.doc));
-    assert_eq!(s.session.revision(),before.revision);assert_eq!(s.session.snapshot().document,before.document);
+    for mode in [0,1,2]{
+        let (doc,cube)=aetherflow_headless::primitives::add(&editor::blank(),"cube").unwrap();
+        let (tx,requests)=mpsc::sync_channel(8);let(results,rx)=mpsc::sync_channel(8);
+        let mut s=Studio::from_parts(tx,rx,std::env::temp_dir());s.replace_project(doc);s.select_layer(&cube);
+        s.show_splash=false;s.ux.prefs=ux::Preferences::default();
+        s.ux.prefs.smart_viewer_mode=ux::SmartViewerMode::Timeline;s.ux.prefs.preview_divisor=1;
+        if mode==1{s.set_viewport_hardware(true);}else if mode==2{s.set_viewport_layout(true);}
+        let before=s.session.snapshot();let ctx=egui::Context::default();s.request_render(&ctx);
+        loop{
+            let work=requests.try_recv().unwrap();assert!(!aetherflow_headless::scene_render_settings::wireframe_requested(&work.doc));
+            results.send(RenderResult{divisor:work.divisor,view:work.view.clone(),generation:work.generation,
+                revision:work.revision,frame:work.frame,session:work.session,started:work.started,priority:work.priority,ticket:work.ticket,
+                result:RenderOutcome::Ready(egui::ColorImage::filled([4,4],Color32::GRAY),"existing beauty".into())}).unwrap();
+            s.request_render(&ctx);
+            if s.adaptive_viewport.stage==preview::AdaptiveStage::Authored{break;}
+            s.adaptive_viewport.age_for_test();s.request_render(&ctx);
+        }
+        assert_eq!(s.adaptive_viewport.stage,preview::AdaptiveStage::Authored);
+        let shown=s.shown;let texture=s.viewer_preview_texture_id(&before.document).unwrap();
+        let generation=s.preview_cache.generation;let scope=s.render_scope.clone();
+        let draw=|s:&mut Studio,events:Vec<egui::Event>|{
+            let mut out=ctx.run_ui(egui::RawInput{screen_rect:Some(Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1600.,500.))),focused:true,events,..Default::default()},
+                |ui|{ui.horizontal(|ui|s.composition_viewer_options(ui,None,None));});
+            out.textures_delta.clear();
+        };
+        draw(&mut s,vec![]);draw(&mut s,vec![]);
+        for enabled in [true,false]{
+            let p=ctx.data(|d|d.get_temp::<Rect>(egui::Id::new("composition-wireframe-icon-test"))).expect("actual wireframe control").center();
+            let event=|pressed|egui::Event::PointerButton{pos:p,button:egui::PointerButton::Primary,pressed,modifiers:Default::default()};
+            draw(&mut s,vec![egui::Event::PointerMoved(p),event(true)]);draw(&mut s,vec![event(false)]);
+            assert_eq!(s.viewport_wireframe,enabled);s.request_render(&ctx);
+            assert_eq!(s.shown,shown);assert_eq!(s.viewer_preview_texture_id(&before.document),Some(texture));
+            assert_eq!(s.adaptive_viewport.stage,preview::AdaptiveStage::Authored);
+            assert_eq!(s.preview_cache.generation,generation);assert_eq!(s.render_scope,scope);
+            assert!(requests.try_iter().all(|r|r.priority==RenderPriority::Background),"actual native icon must never submit a beauty rerender");
+        }
+        let four=ctx.data(|d|d.get_temp::<Rect>(egui::Id::new(("viewer-icon-rect",String::from("FourViews"))))).unwrap();
+        let thirds=ctx.data(|d|d.get_temp::<Rect>(egui::Id::new(("viewer-icon-rect",String::from("Thirds"))))).unwrap();
+        assert!(!four.intersects(thirds),"four-quadrant control must be distinct from thirds guide");
+        let icon=|name:&str|ctx.data(|d|d.get_temp::<Rect>(egui::Id::new(("viewer-icon-rect",name.to_string())))).unwrap();
+        let path=ctx.data(|d|d.get_temp::<Rect>(egui::Id::new("composition-path-toolbar-test"))).unwrap();
+        assert_eq!(path,icon("MotionPath"));assert!(path.width()<=24.,"Motion Path is a compact icon, not a text label");
+        let wire=icon("WireSphere");let region=icon("Region");let clear=icon("Transparency");let controls=icon("Controls3d");
+        assert!(thirds.center().x<path.center().x&&path.center().x<wire.center().x&&wire.center().x<region.center().x
+            &&region.center().x<clear.center().x&&clear.center().x<controls.center().x&&controls.center().x<four.center().x,"right-side review icon order");
+        let views=s.authoring.views.enabled;let guides=s.pen.thirds;
+        let click=|s:&mut Studio,p:egui::Pos2|{
+            let event=|pressed|egui::Event::PointerButton{pos:p,button:egui::PointerButton::Primary,pressed,modifiers:Default::default()};
+            draw(s,vec![egui::Event::PointerMoved(p),event(true)]);draw(s,vec![event(false)]);
+        };
+        let selection=s.selected_ids();assert!(selection.contains(&cube));let mut previous=s.viewport_3d_controls;
+        for hidden in [true,false]{
+            draw(&mut s,vec![]);
+            let (r,clip)=ctx.data(|d|d.get_temp::<(Rect,Rect)>(egui::Id::new("controls-3d-actual-hit-test"))).unwrap();
+            assert!(clip.contains_rect(r),"3D Controls clipped {r:?} in {clip:?}");
+            click(&mut s,r.center());assert_eq!(s.viewport_3d_controls,!hidden);assert_ne!(s.viewport_3d_controls,previous);previous=s.viewport_3d_controls;
+            let _=ctx.run_ui(egui::RawInput{screen_rect:Some(Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1600.,500.))),focused:true,..Default::default()},|ui|{
+                let maybe=s.composition_gizmo_toolbar(ui,&before.document,Rect::from_min_size(egui::pos2(0.,100.),egui::vec2(400.,300.)),false);
+                if hidden{assert!(!maybe);assert!(!s.composition_gizmo(ui,&ctx,&before.document,egui::pos2(0.,100.),1.,Rect::from_min_size(egui::pos2(0.,100.),egui::vec2(400.,300.))));}
+            });
+            assert_eq!(s.selected_ids(),selection);s.request_render(&ctx);
+            assert_eq!(s.shown,shown);assert_eq!(s.preview_cache.generation,generation);assert_eq!(s.render_scope,scope);
+            assert!(requests.try_iter().all(|r|r.priority==RenderPriority::Background));
+        }
+        draw(&mut s,vec![]);let path_before=s.authoring.spatial_path.enabled;click(&mut s,path.center());assert_eq!(s.authoring.spatial_path.enabled,!path_before);
+        click(&mut s,thirds.center());assert_eq!(s.pen.thirds,!guides);assert_eq!(s.authoring.views.enabled,views);
+        click(&mut s,four.center());assert_eq!(s.authoring.views.enabled,!views);assert_eq!(s.pen.thirds,!guides);
+        assert_eq!(s.session.revision(),before.revision);assert_eq!(s.session.snapshot().document,before.document);
+    }
 }
 
 #[cfg(test)]
@@ -13836,7 +14731,7 @@ fn native_studio_accepted_half_fixture(projected:bool,rev50:bool,grade:bool){
     if projected{assert_eq!(render::adaptive_native_3d_supported(&request.doc),!grade,"actual staged Exposure must use ordinary fallback; ordinary geometry remains projected");}
     let time=evaluate::frame_time(request.doc.composition(),0).unwrap();
     let expected_extent=request.display_extent;
-    let expected_doc=request.doc.clone();
+    let expected_doc=request.doc.as_ref().clone();
     let studio_ticket=request.ticket;
     let (senders,results,epochs)=worker(ctx.clone());request.ticket=epochs.ticket();
     let submit=Instant::now();assert!(senders.try_send(request));
@@ -13904,4 +14799,101 @@ fn native_studio_accepted_half_fixture(projected:bool,rev50:bool,grade:bool){
         assert!(adopted.invalidated(),"display lease retirement cancels monitor despite retained worker/test Arcs");
     }
     drop(server);drop(adopted);drop(witness);drop(senders);std::fs::remove_dir_all(root).unwrap();
+}
+#[cfg(test)]
+mod dense_startup_paint_maintenance_test {
+    use super::*;
+    #[test]
+    #[ignore="bounded offscreen native Studio dock paint, exact saved project, no GPU renderer worker"]
+    fn actual_rev16_default_docked_workspace_paints_and_accepts_input(){
+        let project=std::env::var_os("AF_DENSE_STARTUP_FIXTURE").unwrap();
+        let bytes=std::fs::read(&project).unwrap();
+        let mut doc=aetherflow_headless::storage::open(std::path::Path::new(&project)).unwrap();
+        doc.active_composition=Some("comp-001".into());
+        let selected=doc.composition().layers.iter().find(|l|l.id=="junction-west-mapped-0").expect("actual native city object").id.clone();
+        let (tx,_requests)=mpsc::sync_channel(1);let (_results,rx)=mpsc::sync_channel(1);
+        let mut s=Studio::from_document_parts(tx,rx,std::env::temp_dir(),doc,selected.clone(),"CPU dock paint benchmark".into());
+        s.ux.prefs=ux::Preferences::default();let show_bounds=std::env::var_os("AF_DENSE_BOUNDS_OFF").is_none();s.ux.prefs.show_layer_bounds=show_bounds;
+        let ctx=egui::Context::default();let ax=std::env::var_os("AF_DENSE_ACCESSKIT").is_some();if ax{ctx.enable_accesskit();}let unvirtualized=std::env::var_os("AF_DENSE_NO_VIRTUALIZATION").is_some();if unvirtualized{ctx.data_mut(|d|d.insert_temp(egui::Id::new("dense-timeline-disable-virtualization"),true));}let screen=Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1600.,900.));
+        let mut measured=Vec::new();let mut last_shapes=0;let mut input_point=None;let mut ax_max=0;
+        for k in 0..5 {
+            let d=s.session.shared_document();let frames=editor::timeline_frames(&d).unwrap();let t=Instant::now();
+            let output=ctx.run_ui(egui::RawInput{screen_rect:Some(screen),focused:true,..Default::default()},|ui|{
+                s.docked_workspace(ui,&ctx,&d,frames);
+            });
+            let ui_ms=t.elapsed().as_secs_f64()*1000.;
+            if ax{let update=output.platform_output.accesskit_update.as_ref().expect("actual AccessKit tree");let t=Instant::now();let mut nodes=0;let mut edges=0;let mut label_bytes=0;for (_id,node) in &update.nodes{std::hint::black_box(node.role());nodes+=1;edges+=node.children().len();label_bytes+=node.label().map_or(0,|v|v.len());}std::hint::black_box((edges,label_bytes));ax_max=ax_max.max(nodes);eprintln!("accesskit_nodes={nodes} child_edges={edges} label_bytes={label_bytes} traversal_ms={:.3}",t.elapsed().as_secs_f64()*1000.);}
+            if k==4{let ruler=s.ux.timeline_ruler.expect("actual default dock timeline");let colors:Vec<_>=d.composition().layers.iter().map(|l|workspace::layer_color(&d,&l.id).gamma_multiply(if l.visible{0.65}else{0.25})).collect();input_point=output.shapes.iter().filter_map(|paint|{
+                let egui::Shape::Rect(rect)=&paint.shape else{return None};let center=rect.rect.center();
+                ((rect.rect.height()-(timeline_columns::ROW_HEIGHT-6.)).abs()<0.01&&rect.rect.width()>20.&&colors.contains(&rect.fill)&&center.x>=ruler.left()&&center.x<=ruler.right()&&center.y>ruler.bottom()&&paint.clip_rect.contains(center)).then_some(center)
+            }).min_by(|a,b|a.y.total_cmp(&b.y));}
+            last_shapes=output.shapes.len();let t=Instant::now();let primitives=ctx.tessellate(output.shapes,output.pixels_per_point);let tess_ms=t.elapsed().as_secs_f64()*1000.;
+            eprintln!("dock_frame={k} ui_ms={ui_ms:.3} tess_ms={tess_ms:.3} shapes={last_shapes} primitives={}",primitives.len());
+            measured.push(ui_ms+tess_ms);
+        }
+        assert!(last_shapes>0 && s.ux.prefs.show_layer_bounds==show_bounds);
+        let skipped=ctx.data(|d|d.get_temp::<usize>(egui::Id::new("dense-timeline-skipped"))).expect("actual timeline virtualization telemetry");eprintln!("offscreen collapsed spacers={skipped}");if !unvirtualized{assert!(skipped>300);}
+        assert_eq!(s.session.revision(),0);assert_eq!(s.selected,selected);
+        let p=input_point.expect("native visible dock timeline duration bar");
+        for pressed in [true,false]{
+            let d=s.session.shared_document();let frames=editor::timeline_frames(&d).unwrap();let t=Instant::now();
+            let _=ctx.run_ui(egui::RawInput{screen_rect:Some(screen),focused:true,events:vec![egui::Event::PointerMoved(p),egui::Event::PointerButton{pos:p,button:egui::PointerButton::Primary,pressed,modifiers:egui::Modifiers::NONE}],..Default::default()},|ui|s.docked_workspace(ui,&ctx,&d,frames));
+            eprintln!("actual pointer pressed={pressed} ui_ms={:.3}",t.elapsed().as_secs_f64()*1000.);
+        }
+        assert_ne!(s.selected,selected,"actual visible timeline pointer selects another layer");assert_eq!(s.session.revision(),0);
+        type Witness=(f32,f32,Vec<(String,Rect,bool)>);
+        let witness=||ctx.data(|d|d.get_temp::<Witness>(egui::Id::new("dense-timeline-layout-witness"))).unwrap();
+        let old=witness();
+        let scroll_point=p;
+        let d=s.session.shared_document();let frames=editor::timeline_frames(&d).unwrap();
+        let _=ctx.run_ui(egui::RawInput{screen_rect:Some(screen),focused:true,events:vec![egui::Event::PointerMoved(scroll_point),egui::Event::MouseWheel{unit:egui::MouseWheelUnit::Point,phase:egui::TouchPhase::Move,delta:egui::vec2(0.,-620.),modifiers:egui::Modifiers::NONE}],..Default::default()},|ui|s.docked_workspace(ui,&ctx,&d,frames));
+        for _ in 0..4 {let d=s.session.shared_document();let frames=editor::timeline_frames(&d).unwrap();let _=ctx.run_ui(egui::RawInput{screen_rect:Some(screen),focused:true,..Default::default()},|ui|s.docked_workspace(ui,&ctx,&d,frames));}
+        let new=witness();assert!(new.1>old.1+1.,"actual mouse wheel advances the timeline scroll");
+        assert_eq!(new.2.len(),old.2.len(),"whole authored header sequence preserved");
+        assert!((new.0-old.0).abs()<0.75,"scroll content extent remains fixed: {} vs {}",old.0,new.0);
+        eprintln!("scroll_content_px={:.3} offset_before={:.3} after={:.3}",new.0,old.1,new.1);
+        // Toggle the actual unvirtualized reference on the exact same owner
+        // and same scroll state, preserving all selected/expanded controls.
+        let scroll_id=ctx.data(|d|d.get_temp::<egui::Id>(egui::Id::new("dense-timeline-scroll-id"))).unwrap();
+        let freeze_offset=|offset:f32|{let mut state=egui::scroll_area::State::default();state.offset.y=offset;state.store(&ctx,scroll_id);};
+        if !unvirtualized{
+            freeze_offset(new.1);
+            ctx.data_mut(|d|d.insert_temp(egui::Id::new("dense-timeline-disable-virtualization"),true));
+            let d=s.session.shared_document();let frames=editor::timeline_frames(&d).unwrap();
+            let _=ctx.run_ui(egui::RawInput{screen_rect:Some(screen),focused:true,..Default::default()},|ui|s.docked_workspace(ui,&ctx,&d,frames));
+            let oracle=witness();
+            assert!((oracle.0-new.0).abs()<0.75,"exact full timeline scroll extent differs: {} vs {}",new.0,oracle.0);
+            // ScrollArea may continue its wheel animation across frames;
+            // compare absolute content coordinates, not two different
+            // instantaneous viewport offsets. Native hit positions in each
+            // viewport equal content position minus that frame's offset.
+            eprintln!("oracle_offset={:.3} virtual_offset={:.3}",oracle.1,new.1);
+            assert!(oracle.1.is_finite()&&oracle.1>=0.&&oracle.1<=oracle.0);
+            // State.offset is updated *after* the ScrollArea's paint closure;
+            // the first actual authored header is the content-origin witness
+            // in each returned paint. This avoids comparing prepaint geometry
+            // against a postpaint animated offset, while demanding the real
+            // row order and exact relative positions.
+            let virtual_origin=new.2[0].1.top();let oracle_origin=oracle.2[0].1.top();
+            for ((id,r,real),(oid,o,_)) in new.2.iter().zip(&oracle.2){
+               assert_eq!(id,oid);if *real && r.is_positive(){let delta=(r.top()-virtual_origin)-(o.top()-oracle_origin);assert!(delta.abs()<0.75,"native visible row {id} changed content-relative y by {delta}: {:?} vs {:?}",r,o);}
+            }
+            // Expand the actually selected row; preserve complete dynamic
+            // controls while other offscreen collapsed rows stay virtualized.
+            let expanded=s.selected.clone();s.expand_layer_selection(&expanded,true);
+            ctx.data_mut(|d|d.insert_temp(egui::Id::new("dense-timeline-disable-virtualization"),false));
+            freeze_offset(new.1);
+            let d=s.session.shared_document();let frames=editor::timeline_frames(&d).unwrap();
+            let _=ctx.run_ui(egui::RawInput{screen_rect:Some(screen),focused:true,..Default::default()},|ui|s.docked_workspace(ui,&ctx,&d,frames));
+            let expanded_virtual=witness();let skipped=ctx.data(|d|d.get_temp::<usize>(egui::Id::new("dense-timeline-skipped"))).unwrap();
+            assert!(expanded_virtual.0>new.0&&skipped>300,"expanded native controls coexist with collapsed spacers");
+            ctx.data_mut(|d|d.insert_temp(egui::Id::new("dense-timeline-disable-virtualization"),true));freeze_offset(expanded_virtual.1);
+            let d=s.session.shared_document();let frames=editor::timeline_frames(&d).unwrap();
+            let _=ctx.run_ui(egui::RawInput{screen_rect:Some(screen),focused:true,..Default::default()},|ui|s.docked_workspace(ui,&ctx,&d,frames));
+            let expanded_oracle=witness();assert!((expanded_virtual.0-expanded_oracle.0).abs()<0.75,"expanded exact scroll extent");
+        }
+        if ax{assert!(ax_max>0);eprintln!("max_accesskit_nodes={ax_max}");}
+        assert_eq!(std::fs::read(&project).unwrap(),bytes);
+        measured.sort_by(|a,b|a.total_cmp(b));eprintln!("actual dense default dock paint median={:.3} ms",measured[2]);
+    }
 }

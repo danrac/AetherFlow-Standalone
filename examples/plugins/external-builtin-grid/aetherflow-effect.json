@@ -1,10 +1,10 @@
 {
   "apiVersion": 1,
   "id": "com.aetherflow.builtin.grid",
-  "version": "1.0.0",
+  "version": "1.2.0",
   "name": "Grid",
   "category": "Generate",
-  "description": "Generate grid lines with independent cell sizes, feather, and inversion.",
+  "description": "Generate legacy grid lines, seamless seeded horizontal/vertical masks, or opaque random grayscale values per cell.",
   "inputs": [
     {
       "id": "image",
@@ -185,6 +185,186 @@
       "maximum": 5,
       "units": "enum",
       "description": "Blending Mode."
+    },
+    {
+      "id": "vertical_lines",
+      "name": "Vertical Lines",
+      "valueType": "integer",
+      "default": 1,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "boolean",
+      "description": "Enable vertical lines."
+    },
+    {
+      "id": "horizontal_lines",
+      "name": "Horizontal Lines",
+      "valueType": "integer",
+      "default": 1,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "boolean",
+      "description": "Enable horizontal lines."
+    },
+    {
+      "id": "vertical_width",
+      "name": "Vertical Thickness",
+      "valueType": "number",
+      "default": -1,
+      "minimum": -1,
+      "maximum": 2000,
+      "units": "pixels",
+      "description": "-1 uses legacy Border; 0 disables visible stroke."
+    },
+    {
+      "id": "horizontal_width",
+      "name": "Horizontal Thickness",
+      "valueType": "number",
+      "default": -1,
+      "minimum": -1,
+      "maximum": 2000,
+      "units": "pixels",
+      "description": "-1 uses legacy Border; 0 disables visible stroke."
+    },
+    {
+      "id": "vertical_softness",
+      "name": "Vertical Softness",
+      "valueType": "number",
+      "default": -1,
+      "minimum": -1,
+      "maximum": 1000,
+      "units": "pixels",
+      "description": "-1 uses legacy Feather Width."
+    },
+    {
+      "id": "horizontal_softness",
+      "name": "Horizontal Softness",
+      "valueType": "number",
+      "default": -1,
+      "minimum": -1,
+      "maximum": 1000,
+      "units": "pixels",
+      "description": "-1 uses legacy Feather Height."
+    },
+    {
+      "id": "columns",
+      "name": "Seamless Columns",
+      "valueType": "integer",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1024,
+      "units": "count",
+      "description": "0 uses legacy pixel spacing; positive fits exactly this many vertical line periods into the image extent."
+    },
+    {
+      "id": "rows",
+      "name": "Seamless Rows",
+      "valueType": "integer",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1024,
+      "units": "count",
+      "description": "0 uses legacy pixel spacing; positive fits exactly this many horizontal line periods into the image extent."
+    },
+    {
+      "id": "alpha_randomness",
+      "name": "Line Opacity Randomness",
+      "valueType": "number",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "scalar",
+      "description": "Seeded per-line opacity variation; zero is uniform."
+    },
+    {
+      "id": "width_randomness",
+      "name": "Line Thickness Randomness",
+      "valueType": "number",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "scalar",
+      "description": "Seeded per-line stroke thickness variation; zero is uniform."
+    },
+    {
+      "id": "edge_distortion",
+      "name": "Fractal Edge Distortion",
+      "valueType": "number",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1000,
+      "units": "pixels",
+      "description": "Displaces lines with periodic fractal noise; limited to 45% of the local grid spacing."
+    },
+    {
+      "id": "noise_cells",
+      "name": "Edge Noise Cells",
+      "valueType": "integer",
+      "default": 8,
+      "minimum": 1,
+      "maximum": 64,
+      "units": "count",
+      "description": "Periodic noise lattice cells across the full extent."
+    },
+    {
+      "id": "noise_octaves",
+      "name": "Edge Noise Octaves",
+      "valueType": "integer",
+      "default": 3,
+      "minimum": 1,
+      "maximum": 6,
+      "units": "count",
+      "description": "Fractal detail layers, bounded to six."
+    },
+    {
+      "id": "seed",
+      "name": "Random Seed",
+      "valueType": "integer",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 65535,
+      "units": "scalar",
+      "description": "Deterministic per-line and fractal edge seed."
+    },
+    {
+      "id": "mask_output",
+      "name": "Opaque Grayscale Mask",
+      "valueType": "integer",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "boolean",
+      "description": "Output mask coverage in linear RGB with alpha 1, regardless of input image, color or blend mode. Use for live numeric material maps."
+    },
+    {
+      "id": "cell_value_output",
+      "name": "Random Cell Values",
+      "valueType": "integer",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "boolean",
+      "description": "When enabled, output one deterministic opaque linear grayscale value per cell instead of the line mask. Line opacity/thickness/color and opacity do not affect this output. Uses grid spacing, seamless periods, anchor, edge warp and Random Seed."
+    },
+    {
+      "id": "cell_min",
+      "name": "Cell Value Minimum",
+      "valueType": "number",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "scalar",
+      "description": "First endpoint of the 0\u20131 cell-value range. Crossed endpoints are sorted. Invert reverses the random value within this range."
+    },
+    {
+      "id": "cell_max",
+      "name": "Cell Value Maximum",
+      "valueType": "number",
+      "default": 1,
+      "minimum": 0,
+      "maximum": 1,
+      "units": "scalar",
+      "description": "Second endpoint of the 0\u20131 cell-value range. Crossed endpoints are sorted. Invert reverses the random value within this range."
     }
   ],
   "preconditions": [

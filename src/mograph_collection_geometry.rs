@@ -79,6 +79,20 @@ fn private_cache_available(doc:&Document,b:&Book,id:&str)->bool{
         &&!doc.assets.iter().filter(|a|a.id!=id).filter_map(geometry::recipe).any(|g|serde_json::to_value(g).is_ok_and(|v|json_ref(&v,id)))
         &&!doc.extensions.iter().filter(|(key,_)|key.as_str()!=EXT).any(|(_,v)|json_ref(v,id))
 }
+/// A scoped edit may refresh only the existing native private cache owned by
+/// this exact graph and composition, never another independently owned mesh.
+pub(crate) fn scoped_private_assets(doc:&Document,b:&Book,workflow:&str,composition:&str)->Result<BTreeSet<String>>{
+    let mut assets=BTreeSet::new();
+    let owned=bindings(doc)?;
+    if !owned.iter().any(|v|v.workflow==workflow&&v.composition==composition){return Ok(assets);}
+    validate(doc,b)?;
+    for row in owned.iter().filter(|v|v.workflow==workflow&&v.composition==composition){
+        if let Some(cache)=row.cache.as_ref().filter(|id|private_cache_available(doc,b,id)){
+            assets.insert(cache.clone());
+        }
+    }
+    Ok(assets)
+}
 pub(crate) fn sync(doc:&mut Document,b:&Book)->Result<()>{
     let old=bindings(doc)?;let desired=wanted(doc,b)?;let mut next=vec![];
     for(mut binding,g)in desired{

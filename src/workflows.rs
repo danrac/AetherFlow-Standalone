@@ -147,6 +147,10 @@ pub struct Workflow {
     pub name: String,
     pub width: u32,
     pub height: u32,
+    /// Optional bounded texture canvas for image branches in a native mixed
+    /// geometry workflow. The native composition output keeps width/height.
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub texture_resolution: Option<[u32;2]>,
     pub fps: u32,
     pub frames: u32,
     pub nodes: Vec<Node>,
@@ -158,6 +162,19 @@ pub struct Book {
     pub workflows: Vec<Workflow>,
 }
 
+pub const MATERIAL_TEXTURE_EXTENT_FEATURE:&str="workflow-material-texture-extent.v1";
+pub fn material_image_extent(w:&Workflow)->[u32;2]{w.texture_resolution.unwrap_or([w.width,w.height])}
+fn image_branch_canvas(w:&Workflow,node:&str)->Workflow{
+    let mut b=w.clone();
+    if let Some([width,height])=w.texture_resolution{
+        // Preserve native 3D-to-image preview output and composition timing;
+        // the independent extent is only the ordinary image/texture branch.
+        let upstream=workflow_upstream_nodes(w,node);
+        let spatial=crate::render_3d_image::has_branch(w,node)||w.nodes.iter().any(|n|upstream.contains(&n.id)&&(n.object_geometry||n.object_instances||n.modeling.is_some()));
+        if !spatial{b.width=width;b.height=height;b.texture_resolution=None;}
+    }
+    b
+}
 pub const MANUAL_MUTE_FEATURE: &str = "workflow-node-mute.v1";
 fn is_unmuted(v: &bool) -> bool { !*v }
 
@@ -168,6 +185,7 @@ fn is_unmuted(v: &bool) -> bool { !*v }
 pub enum ManualAvailability { Active, Bypass, Unavailable }
 pub fn manual_availability(node: &Node) -> ManualAvailability {
     if !node.muted { return ManualAvailability::Active; }
+    if node.kind=="uv_placement"&&node.inputs.len()==1&&node.inputs[0].is_some()&&node.timeline_inputs.is_empty(){return ManualAvailability::Bypass;}
     if node.kind=="texture_displace"&&node.inputs.len()==2&&node.inputs[0].is_some()&&node.timeline_inputs.is_empty(){return ManualAvailability::Bypass;}
     if node.kind=="set_material"&&(2..=3).contains(&node.inputs.len())&&node.inputs[0].is_some()&&node.timeline_inputs.is_empty(){return ManualAvailability::Bypass;}
     if crate::modeling_nodes::optional_face_override(node)&&node.inputs[0].is_some()&&node.timeline_inputs.is_empty(){return ManualAvailability::Bypass;}
@@ -293,6 +311,7 @@ pub fn new_workflow(id: &str, name: &str) -> Workflow {
         name: name.into(),
         width: crate::editor::DEFAULT_CANVAS_EXTENT[0],
         height: crate::editor::DEFAULT_CANVAS_EXTENT[1],
+        texture_resolution: None,
         fps: 24,
         frames: 96,
         nodes: vec![],
@@ -304,6 +323,78 @@ pub fn new_workflow(id: &str, name: &str) -> Workflow {
  thread_local! {
     static MATERIAL_WORKFLOW_BOOK: std::cell::RefCell<Option<(serde_json::Value,std::sync::Arc<Book>)>> = const { std::cell::RefCell::new(None) };
  }
+// A paint pass may ask hundreds of immutable layers about their graph
+// dependencies. Within a synchronous borrow of the exact Document, compare
+// and decode the book once, not independently for every cage/vertex. The
+// address is only an identity inside the bounded borrow and never survives
+// the callback; an owned/modified document or next frame must revalidate.
+thread_local! {
+    static SCOPED_MATERIAL_BOOK: std::cell::RefCell<Option<(*const Document,std::sync::Arc<Book>)>> = const {std::cell::RefCell::new(None)};
+}
+struct ScopedMaterialBookRestore(Option<(*const Document,std::sync::Arc<Book>)>);
+impl Drop for ScopedMaterialBookRestore{
+    fn drop(&mut self){SCOPED_MATERIAL_BOOK.with(|c|*c.borrow_mut()=self.0.take());}
+}
+pub fn with_material_book_scope<R>(doc:&Document,paint:impl FnOnce(&Document)->R)->R{
+    let _restore=begin_material_preparation_scope(doc);
+    paint(doc)
+}
+// Only an immutable borrowed document, within this render call, can use
+// address identity. Nested cloned source documents receive their own scope.
+// A dropped scope restores the previous context on both error and unwind.
+#[derive(Clone,PartialEq)]
+struct BranchRequest{workflow:String,node:String,port:String,role:String,time:Time,with_mips:bool,registry:u64,equivalent_still:bool}
+#[derive(Clone)]
+struct BranchWitness{request:BranchRequest,key:Vec<u8>,files:Vec<(std::path::PathBuf,String)>}
+type ScopedContext=(*const Document,Vec<(Vec<String>,[u8;32])>,Vec<BranchWitness>);
+thread_local!{
+    static SCOPED_CONTEXT:std::cell::RefCell<Option<ScopedContext>>=const{std::cell::RefCell::new(None)};
+}
+pub(crate) struct MaterialPreparationScope<'a>{
+    _book:ScopedMaterialBookRestore,prior:Option<ScopedContext>,_doc:std::marker::PhantomData<&'a Document>,
+}
+impl Drop for MaterialPreparationScope<'_>{fn drop(&mut self){SCOPED_CONTEXT.with(|c|*c.borrow_mut()=self.prior.take());}}
+pub(crate) fn begin_material_preparation_scope(doc:&Document)->MaterialPreparationScope<'_>{
+    let book=read_material_book(doc).ok();
+    let prior_book=SCOPED_MATERIAL_BOOK.with(|c|c.replace(book.map(|book|(doc as *const _,book))));
+    let prior=SCOPED_CONTEXT.with(|c|c.replace(Some((doc as *const _,Vec::new(),Vec::new()))));
+    MaterialPreparationScope{_book:ScopedMaterialBookRestore(prior_book),prior,_doc:std::marker::PhantomData}
+}
+// Only workflows borrowed directly from the scope-owned parsed Book
+// can use its immutable identity. Effective per-instance clones, synthetic
+// canonical graphs and caller-built workflows stay on the normal path.
+fn scoped_branch_request(doc:&Document,w:&Workflow,node:&str,port:&str,role:&str,time:Time,with_mips:bool,registry:u64,equivalent_still:bool)->Option<BranchRequest>{
+    SCOPED_MATERIAL_BOOK.with(|c|c.borrow().as_ref().filter(|(owner,book)|std::ptr::eq(*owner,doc)&&book.workflows.iter().any(|original|std::ptr::eq(original,w))).map(|_|BranchRequest{workflow:w.id.clone(),node:node.into(),port:port.into(),role:role.into(),time,with_mips,registry,equivalent_still}))
+}
+fn scoped_branch_get(doc:&Document,request:&BranchRequest)->Option<Vec<u8>>{
+    let witness=SCOPED_CONTEXT.with(|c|c.borrow().as_ref().filter(|(owner,_,_)|std::ptr::eq(*owner,doc))
+        .and_then(|(_,_,entries)|entries.iter().find(|e|&e.request==request).cloned()))?;
+    // Do not reuse a mutable external still/video identity even within one
+    // render; verify the exact existing native path/mtime/ctime/inode witness.
+    if witness.files.iter().any(|(path,key)|crate::media::gpu_source_cache_key(path).ok().as_ref()!=Some(key)){return None;}
+    crate::profile_capture::count("3D scoped image branch witness hit",1);
+    Some(witness.key)
+}
+fn scoped_branch_put(doc:&Document,request:BranchRequest,key:&[u8],files:Vec<(std::path::PathBuf,String)>){
+    if files.len()>64||files.iter().any(|(path,k)|path.as_os_str().len()>2048||k.len()>4096)||key.len()>256{return;}
+    SCOPED_CONTEXT.with(|c|{let mut c=c.borrow_mut();if let Some((_,_,entries))=c.as_mut().filter(|(owner,_,_)|std::ptr::eq(*owner,doc)){
+        entries.retain(|e|e.request!=request);if entries.len()>=64{entries.remove(0);}entries.push(BranchWitness{request,key:key.to_vec(),files});
+    }});
+}
+fn scoped_material_context(doc:&Document,comps:&BTreeSet<String>)->Option<[u8;32]>{
+    SCOPED_CONTEXT.with(|c|c.borrow().as_ref().filter(|(owner,_,_)|std::ptr::eq(*owner,doc))
+        .and_then(|(_,entries,_)|entries.iter().find(|(ids,_)|ids.len()==comps.len()&&ids.iter().zip(comps).all(|(a,b)|a==b))).map(|(_,digest)|*digest))
+}
+fn note_scoped_material_context(doc:&Document,comps:&BTreeSet<String>,digest:[u8;32]){
+    // No external media content is cached here: each graph fingerprint
+    // separately rechecks file identity and role/time. Limit context names.
+    if comps.len()>128||comps.iter().any(|id|id.len()>256){return;}
+    SCOPED_CONTEXT.with(|c|{
+        let mut c=c.borrow_mut();if let Some((owner,entries,_))=c.as_mut().filter(|(owner,_,_)|std::ptr::eq(*owner,doc)){
+            let _=owner;if entries.len()>=16{entries.remove(0);}entries.push((comps.iter().cloned().collect(),digest));
+        }
+    });
+}
 // This comparison also preserves signed floating-point zero and number
 // representation; a cache hit cannot normalize a newly authored scalar.
 fn exact_workflow_json(a:&serde_json::Value,b:&serde_json::Value)->bool{
@@ -316,6 +407,10 @@ fn exact_workflow_json(a:&serde_json::Value,b:&serde_json::Value)->bool{
     }
 }
  pub(crate) fn read_material_book(doc:&Document)->WResult<std::sync::Arc<Book>> {
+    if let Some(book)=SCOPED_MATERIAL_BOOK.with(|c|c.borrow().as_ref().filter(|(owner,_)|std::ptr::eq(*owner,doc)).map(|(_,book)|book.clone())){
+        crate::profile_capture::count("3D scoped immutable workflow book hit",1);
+        return Ok(book);
+    }
     let Some(value)=doc.extensions.get(EXT) else {return decode_workflow_book(doc).map(std::sync::Arc::new);};
     if let Some(book)=MATERIAL_WORKFLOW_BOOK.with(|c|c.borrow().as_ref()
         .filter(|(key,_)|exact_workflow_json(key,value)).map(|(_,book)|book.clone())) {
@@ -329,6 +424,8 @@ fn exact_workflow_json(a:&serde_json::Value,b:&serde_json::Value)->bool{
     crate::profile_capture::count("3D material parsed workflow book miss",1);
     Ok(book)
  }
+/// Read-only parsed graph view; editors must clone before modifying it.
+pub fn shared_book(doc:&Document)->WResult<std::sync::Arc<Book>>{read_material_book(doc)}
 pub fn read(doc: &Document) -> WResult<Book> {
     read_material_book(doc).map(|book|book.as_ref().clone())
 }
@@ -378,7 +475,7 @@ pub struct ShaderNumericChange{
 pub const FRACTAL_MATERIAL_FEATURE:&str="fractal-material-noise.v1";
 fn extended_fractal(n:&Node)->bool{n.effect.as_ref().is_some_and(|e|e.kind==crate::effects::FRACTAL_NOISE_ID&&(e.params.get("fractal_type").is_some_and(|v|*v>=9.)||e.params.get("tile_cells").is_some_and(|v|*v!=0.)||e.params.get("output_low").is_some_and(|v|*v!=0.)||e.params.get("output_high").is_some_and(|v|*v!=1.)||e.params.get("evolution_rate").is_some_and(|v|*v!=0.)||e.animation.keys().chain(e.expressions.keys()).any(|k|matches!(k.as_str(),"tile_cells"|"output_low"|"output_high"|"evolution_rate"))||e.animation.get("fractal_type").is_some_and(|a|a.keys.iter().any(|k|k.value.as_f64().is_some_and(|v|v>=9.)))))}
 pub fn stock_shader_numeric_effect(e:&Effect)->bool{
-    matches!(e.kind.as_str(),"turbulence_noise"|"voronoi"|"gradient"|"com.aetherflow.builtin.turbulence-noise"|"com.aetherflow.builtin.voronoi-noise"|"com.aetherflow.builtin.fractal-noise"|"com.aetherflow.builtin.gradient"|"levels"|"studio.aetherflow.levels"|"invert"|"exposure"|"brightness_contrast"|"studio.aetherflow.invert"|"studio.aetherflow.exposure"|"com.aetherflow.builtin.brightness-contrast")
+    (crate::effects::grid_opaque_mask(e)||matches!(e.kind.as_str(),"turbulence_noise"|"voronoi"|"gradient"|"com.aetherflow.builtin.turbulence-noise"|"com.aetherflow.builtin.voronoi-noise"|"com.aetherflow.builtin.fractal-noise"|"com.aetherflow.builtin.gradient"|"levels"|"studio.aetherflow.levels"|"invert"|"exposure"|"brightness_contrast"|"studio.aetherflow.invert"|"studio.aetherflow.exposure"|"com.aetherflow.builtin.brightness-contrast"))
         &&e.expressions.is_empty()&&e.simulation_bake.is_none()&&e.sprite_source.is_none()&&e.emitter_source.is_none()&&e.curve_emitter.is_none()&&e.particle_appearance.is_none()&&e.particle_over_life.is_none()&&e.rain_inputs.is_empty()
 }
 /// Infer a change only when the entire authored book differs in exactly one
@@ -429,6 +526,7 @@ pub(crate) fn shader_numeric_candidate(doc:&Document,edit:&ShaderNumericChange)-
     let params=raw.entry("params").or_insert_with(||serde_json::json!({})).as_object_mut().ok_or_else(||fail("Invalid authored parameter record"))?;
     params.insert(edit.parameter.clone(),serde_json::json!(edit.value));
     if changed.kind==crate::effects::FRACTAL_NOISE_ID{editor::feature(&mut next,FRACTAL_MATERIAL_FEATURE);}
+    if crate::effects::grid_uses_new_controls(&changed){editor::feature(&mut next,crate::effects::GRID_MATERIAL_FEATURE);}
     Ok(Some(next))
 }
 
@@ -643,6 +741,7 @@ fn store_raw(doc: &mut Document, book: &Book) -> WResult<()> {
     check_with_canvas_feature(book, document_has_gpu_large_canvas(doc))?;
     if book.workflows.len()>32||book.workflows.iter().any(|w|w.nodes.len()>64){editor::feature(doc,crate::node_graph::EXPANDED_GRAPH_FEATURE);}
     if book.workflows.iter().flat_map(|w|&w.nodes).any(|n|n.light_graph.is_some()){editor::feature(doc,crate::light_graph::FEATURE);}
+    if book.workflows.iter().flat_map(|w|&w.nodes).any(uses_emission_mask_socket){editor::feature(doc,crate::lighting::EMISSION_MASK_FEATURE);}
     if book.workflows.iter().flat_map(|w|&w.nodes).any(uses_sss_image_sockets){editor::feature(doc,crate::lighting::SUBSURFACE_IMAGE_MAPS_FEATURE);}
     if uses_curve_profile_links(book){editor::feature(doc,crate::curve3d::PROFILE_FEATURE);}
     if book.workflows.iter().flat_map(|w|&w.nodes).any(|n|n.kind=="profile_collection"){editor::feature(doc,crate::profile_collection::FEATURE);}
@@ -653,6 +752,7 @@ fn store_raw(doc: &mut Document, book: &Book) -> WResult<()> {
     if book.workflows.iter().flat_map(|w|&w.nodes).any(|n|n.muted){editor::feature(doc,MANUAL_MUTE_FEATURE);}
     if book.workflows.iter().flat_map(|w|&w.nodes).any(crate::mograph_workflow::is_bridge){editor::feature(doc,crate::mograph_workflow::FEATURE);}
     if book.workflows.iter().flat_map(|w|&w.nodes).any(|n|n.effect.as_ref().is_some_and(|e|e.kind==crate::effects::FRACTAL_NOISE_ID)){editor::feature(doc,FRACTAL_MATERIAL_FEATURE);}
+    if book.workflows.iter().flat_map(|w|&w.nodes).any(|n|n.effect.as_ref().is_some_and(crate::effects::grid_uses_new_controls)){editor::feature(doc,crate::effects::GRID_MATERIAL_FEATURE);}
     if book.workflows.iter().flat_map(|w|&w.nodes).any(|n|crate::volume_graph::is_node(n)||n.effect.as_ref().is_some_and(crate::volume::uses_new_controls)){editor::feature(doc,crate::volume_graph::FEATURE);}
     if book.workflows.iter().flat_map(|w|&w.nodes).any(|n|n.kind==crate::render_3d_image::KIND){editor::feature(doc,crate::render_3d_image::FEATURE);}
     crate::modeling_nodes::sync_source_graphs(doc,book)?;
@@ -665,6 +765,7 @@ fn store_raw(doc: &mut Document, book: &Book) -> WResult<()> {
     }
     if book.workflows.iter().flat_map(|w|&w.nodes).any(|n|n.light_link.is_some()){editor::feature(doc,crate::light_linking::FEATURE);}
     crate::light_linking::validate_book(doc,book).map_err(|e|e.to_string())?;
+    if book.workflows.iter().flat_map(|w|&w.nodes).any(|n|n.kind==crate::volume_to_mesh::KIND){editor::feature(doc,crate::volume_to_mesh::FEATURE);}
     if book.workflows.iter().flat_map(|w|&w.nodes).any(|n|n.kind=="water_surface"){editor::feature(doc,crate::water_surface::FEATURE);}
     if book.workflows.iter().flat_map(|w|&w.nodes).any(|n|n.modeling.is_some()){editor::feature(doc,crate::geometry::FEATURE);}
     if book.workflows.iter().flat_map(|w|&w.nodes).any(|n|n.kind=="boolean_geometry"){editor::feature(doc,crate::boolean_geometry::FEATURE);}
@@ -678,6 +779,7 @@ fn store_raw(doc: &mut Document, book: &Book) -> WResult<()> {
     if book.workflows.iter().flat_map(|w|&w.nodes).any(|n|matches!(n.modeling.as_ref(),Some(crate::modeling_nodes::Settings::Remesh{..}))){editor::feature(doc,crate::remesh_geometry::FEATURE);}
     if book.workflows.iter().flat_map(|w|&w.nodes).any(|n|matches!(n.modeling.as_ref(),Some(crate::modeling_nodes::Settings::Deform{..}))){editor::feature(doc,crate::deformation::FEATURE);}
     if book.workflows.iter().flat_map(|w|&w.nodes).any(|n|n.kind=="fractal_deform"){editor::feature(doc,crate::fractal_deform::FEATURE);}
+    if book.workflows.iter().flat_map(|w|&w.nodes).any(|n|n.kind=="uv_placement"){editor::feature(doc,crate::geometry_uv::FEATURE);}
     if book.workflows.iter().flat_map(|w|&w.nodes).any(|n|n.kind=="texture_displace"){editor::feature(doc,crate::texture_displace::FEATURE);}
     if book.workflows.iter().flat_map(|w|&w.nodes).any(|n|matches!(n.modeling.as_ref(),Some(crate::modeling_nodes::Settings::FractalDeform{settings})if settings.high_detail)){editor::feature(doc,crate::fractal_deform::HIGH_DETAIL_FEATURE);}
     if book.workflows.iter().flat_map(|w|&w.nodes).any(|n|n.kind=="rounded_edge_cap_bevel_profile"){editor::feature(doc,crate::profile_solid::EDGE_RELIEF_FEATURE);}
@@ -699,7 +801,7 @@ fn store_raw(doc: &mut Document, book: &Book) -> WResult<()> {
     }
     for s in book.workflows.iter().flat_map(|w| &w.nodes).filter_map(|n|n.material.as_ref()){crate::lighting::enroll_transport(doc,s);}
     for w in &book.workflows {for n in w.nodes.iter().filter(|n|matches!(n.kind.as_str(),"material"|"mesh_material")){
-        if let Ok(surface)=material_surface(doc,w,n){if surface.mapping.triplanar(){editor::feature(doc,"triplanar-graph.v1");crate::lighting::enroll_transport(doc,&surface);}else if crate::lighting::mapped_subsurface(&surface)||crate::lighting::subsurface_image_maps(&surface){crate::lighting::enroll_transport(doc,&surface);}}
+        if let Ok(surface)=material_surface(doc,w,n){if surface.mapping.triplanar(){editor::feature(doc,"triplanar-graph.v1");crate::lighting::enroll_transport(doc,&surface);}else if crate::lighting::mapped_subsurface(&surface)||crate::lighting::subsurface_image_maps(&surface)||crate::lighting::emission_mask(&surface){crate::lighting::enroll_transport(doc,&surface);}}
     }}
     if book.workflows.iter().flat_map(|w| &w.nodes).filter_map(|n|n.material.as_ref()).any(|m|m.transmission>0.) {
         crate::lighting::enroll_transmission_features(doc);
@@ -765,6 +867,7 @@ fn store_raw(doc: &mut Document, book: &Book) -> WResult<()> {
         serde_json::to_value(&persisted).map_err(|e| e.to_string())?,
     );
     editor::feature(doc, "workflows.v1");
+    if book.workflows.iter().any(|w|w.texture_resolution.is_some()){editor::feature(doc,MATERIAL_TEXTURE_EXTENT_FEATURE);}
     crate::geometry_material::sync(doc,book)?;
     crate::lighting::enroll_stone_cap_height(doc);
     if book.workflows.iter().flat_map(|w|&w.nodes).any(|n|crate::mograph_collections::collection(n)||n.collection_seeds.is_some()){editor::feature(doc,crate::mograph_collections::FEATURE);}
@@ -1449,16 +1552,19 @@ fn has_effect_formulas(book: &Book) -> bool {
         .any(|effect| !effect.expressions.is_empty())
 }
 
-fn uses_sss_image_sockets(n:&Node)->bool{n.kind=="material"&&n.inputs.iter().skip(6).any(Option::is_some)}
-fn expand_material_optional_inputs(n:&mut Node){if n.kind=="material"&&(n.inputs.is_empty()||n.inputs.len()==6){n.inputs.resize(8,None);}}
-fn trim_material_optional_inputs(n:&mut Node){if n.kind=="material"&&n.inputs.len()==8&&!uses_sss_image_sockets(n){n.inputs.truncate(6);}}
+fn uses_sss_image_sockets(n:&Node)->bool{n.kind=="material"&&n.inputs.iter().skip(6).take(2).any(Option::is_some)}
+fn uses_emission_mask_socket(n:&Node)->bool{n.kind=="material"&&n.inputs.get(8).is_some_and(Option::is_some)}
+fn expand_material_optional_inputs(n:&mut Node){if n.kind=="material"&&(n.inputs.is_empty()||matches!(n.inputs.len(),6|8)){n.inputs.resize(9,None);}}
+fn trim_material_optional_inputs(n:&mut Node){if n.kind=="material"&&n.inputs.len()==9&&!uses_emission_mask_socket(n){n.inputs.truncate(8);}if n.kind=="material"&&n.inputs.len()==8&&!uses_sss_image_sockets(n){n.inputs.truncate(6);}}
 pub fn validate(doc: &Document) -> crate::Result<()> {
     let validation_book=read_material_book(doc).map_err(|e|crate::error("INVALID_WORKFLOW",EXT,&e))?;
     if (validation_book.workflows.len()>32||validation_book.workflows.iter().any(|w|w.nodes.len()>64))&&!doc.required_features.iter().any(|f|f==crate::node_graph::EXPANDED_GRAPH_FEATURE){return Err(crate::error("MISSING_FEATURE",EXT,"Expanded workflow requires expanded-node-graph-capacity.v1"));}
+    if !doc.required_features.iter().any(|f|f==crate::lighting::EMISSION_MASK_FEATURE)&&validation_book.workflows.iter().flat_map(|w|&w.nodes).any(uses_emission_mask_socket){return Err(crate::error("MISSING_FEATURE",EXT,"Emission Mask socket requires material-emission-mask.v1"));}
     if !doc.required_features.iter().any(|f|f==crate::lighting::SUBSURFACE_IMAGE_MAPS_FEATURE)&&validation_book.workflows.iter().flat_map(|w|&w.nodes).any(uses_sss_image_sockets){return Err(crate::error("MISSING_FEATURE",EXT,"Subsurface image sockets require subsurface-image-maps.v1"));}
     if doc.extensions.contains_key(EXT)&&!doc.required_features.iter().any(|f|f==crate::volume_graph::FEATURE)&&validation_book.workflows.iter().flat_map(|w|&w.nodes).any(|n|crate::volume_graph::is_node(n)||n.effect.as_ref().is_some_and(crate::volume::uses_new_controls)){return Err(crate::error("MISSING_FEATURE",EXT,"Volume Field graph requires workflow-volume-field.v1"));}
     crate::render_3d_image::validate(doc,validation_book.as_ref()).map_err(|e|crate::error("INVALID_WORKFLOW",EXT,&e))?;
     if doc.extensions.contains_key(EXT)&&!doc.required_features.iter().any(|f|f==crate::render_3d_image::FEATURE)&&validation_book.as_ref().workflows.iter().flat_map(|w|&w.nodes).any(|n|n.kind==crate::render_3d_image::KIND){return Err(crate::error("MISSING_FEATURE",EXT,"Render 3D to Image requires workflow-render-3d-image.v1"));}
+    if doc.extensions.contains_key(EXT)&&!doc.required_features.iter().any(|f|f==crate::volume_to_mesh::FEATURE)&&validation_book.as_ref().workflows.iter().flat_map(|w|&w.nodes).any(|n|n.kind==crate::volume_to_mesh::KIND){return Err(crate::error("MISSING_FEATURE",EXT,"Volume to Mesh requires native-volume-to-mesh.v1"));}
     if doc.extensions.contains_key(EXT)&&!doc.required_features.iter().any(|f|f==crate::water_surface::FEATURE)&&validation_book.as_ref().workflows.iter().flat_map(|w|&w.nodes).any(|n|n.kind=="water_surface"){return Err(crate::error("MISSING_FEATURE",EXT,"Water Surface requires native-water-surface.v1"));}
     if doc.extensions.contains_key(EXT)&&!doc.required_features.iter().any(|f|f==crate::remesh_geometry::FEATURE)&&validation_book.as_ref().workflows.iter().flat_map(|w|&w.nodes).any(|n|n.kind=="remesh"){return Err(crate::error("MISSING_FEATURE",EXT,"Remesh requires geometry-remesh.v1"));}
     if doc.extensions.contains_key(EXT){let b=validation_book.as_ref();crate::primitive_workflow::validate(doc,b).map_err(|e|crate::error("INVALID_WORKFLOW",EXT,&e))?;crate::curve_profile_workflow::validate(doc,b).map_err(|e|crate::error("INVALID_WORKFLOW",EXT,&e))?;}
@@ -1467,6 +1573,7 @@ pub fn validate(doc: &Document) -> crate::Result<()> {
     if doc.extensions.contains_key(EXT)&&!doc.required_features.iter().any(|f|f==crate::stone_modifiers::MULTI_SHOULDER_FEATURE)&&validation_book.as_ref().workflows.iter().any(|w|w.nodes.iter().filter(|n|n.kind=="fracture_shoulder").count()>1){return Err(crate::error("MISSING_FEATURE",EXT,"Multiple Fracture Shoulders require stone-multi-fracture-shoulder.v1"));}
     if doc.extensions.contains_key(EXT)&&!doc.required_features.iter().any(|f|f==crate::stone_modifiers::FACET_FEATURE)&&validation_book.as_ref().workflows.iter().flat_map(|w|&w.nodes).any(|n|n.kind=="directional_facet"){return Err(crate::error("MISSING_FEATURE",EXT,"Directional Facet requires stone-directional-facet.v1"));}
     if doc.extensions.contains_key(EXT)&&!doc.required_features.iter().any(|f|f==crate::fractal_deform::FEATURE)&&validation_book.as_ref().workflows.iter().flat_map(|w|&w.nodes).any(|n|n.kind=="fractal_deform"){return Err(crate::error("MISSING_FEATURE",EXT,"Fractal Deform requires native-fractal-deform.v1"));}
+    if doc.extensions.contains_key(EXT)&&!doc.required_features.iter().any(|f|f==crate::geometry_uv::FEATURE)&&validation_book.as_ref().workflows.iter().flat_map(|w|&w.nodes).any(|n|n.kind=="uv_placement"){return Err(crate::error("MISSING_FEATURE",EXT,"UV Placement requires geometry-uv-placement-node.v1"));}
     if doc.extensions.contains_key(EXT)&&!doc.required_features.iter().any(|f|f==crate::texture_displace::FEATURE)&&validation_book.as_ref().workflows.iter().flat_map(|w|&w.nodes).any(|n|n.kind=="texture_displace"){return Err(crate::error("MISSING_FEATURE",EXT,"Texture Displace requires native-still-texture-displace.v1"));}
     if doc.extensions.contains_key(EXT)&&!doc.required_features.iter().any(|f|f==crate::fractal_deform::HIGH_DETAIL_FEATURE)&&validation_book.as_ref().workflows.iter().flat_map(|w|&w.nodes).any(|n|matches!(n.modeling.as_ref(),Some(crate::modeling_nodes::Settings::FractalDeform{settings})if settings.high_detail)){return Err(crate::error("MISSING_FEATURE",EXT,"High Detail Fractal Deform requires native-fractal-deform-high-detail.v1"));}
     if doc.extensions.contains_key(EXT)&&!doc.required_features.iter().any(|f|f==crate::stone_modifiers::PLANAR_FISSURE_FEATURE)&&validation_book.as_ref().workflows.iter().flat_map(|w|&w.nodes).any(|n|matches!(n.modeling.as_ref(),Some(crate::modeling_nodes::Settings::StoneModifier{step}) if step.planar_fissure())){return Err(crate::error("MISSING_FEATURE",EXT,"Planar Fissure requires stone-planar-fissure.v1"));}
@@ -1602,6 +1709,7 @@ pub fn validate(doc: &Document) -> crate::Result<()> {
         }
         if validation_book.as_ref().workflows.iter().flat_map(|w|&w.nodes).any(|n|n.maps.as_ref().is_some_and(|m|m.relief.is_some())) && !doc.required_features.iter().any(|f|f==crate::texture_maps::RELIEF_FEATURE){return Err(crate::error("MISSING_FEATURE",EXT,"texture-maps-multiscale-relief.v1 required"));}
         if validation_book.as_ref().workflows.iter().flat_map(|w|&w.nodes).any(extended_fractal)&&!doc.required_features.iter().any(|f|f==FRACTAL_MATERIAL_FEATURE){return Err(crate::error("MISSING_FEATURE",EXT,"fractal-material-noise.v1 required"));}
+        if validation_book.as_ref().workflows.iter().flat_map(|w|&w.nodes).any(|n|n.effect.as_ref().is_some_and(crate::effects::grid_uses_new_controls))&&!doc.required_features.iter().any(|f|f==crate::effects::GRID_MATERIAL_FEATURE){return Err(crate::error("MISSING_FEATURE",EXT,"grid-material-mask.v1 required"));}
         let book = validation_book.as_ref();
         if book.workflows.iter().flat_map(|w|&w.nodes).any(|n|n.kind=="boolean_geometry")&&!doc.required_features.iter().any(|f|f==crate::boolean_geometry::FEATURE){return Err(crate::error("MISSING_FEATURE",EXT,"Boolean requires native-convex-boolean.v1"));}
         if book.workflows.iter().flat_map(|w|&w.nodes).any(|n|matches!(&n.modeling,Some(crate::modeling_nodes::Settings::Boolean{settings}) if settings.rectilinear))&&!doc.required_features.iter().any(|f|f==crate::boolean_geometry::RECTILINEAR_FEATURE){return Err(crate::error("MISSING_FEATURE",EXT,"Rectilinear Boolean requires native-rectilinear-boolean.v1"));}
@@ -1638,6 +1746,9 @@ pub fn validate(doc: &Document) -> crate::Result<()> {
         }
         if book.workflows.iter().flat_map(|w|&w.nodes).any(|n|n.light_graph.is_some())&&!doc.required_features.iter().any(|f|f==crate::light_graph::FEATURE){
             return Err(crate::error("MISSING_FEATURE",EXT,"Native Light workflows require workflow-light-collection.v1"));
+        }
+        if book.workflows.iter().any(|w|w.texture_resolution.is_some())&&!doc.required_features.iter().any(|f|f==MATERIAL_TEXTURE_EXTENT_FEATURE){
+            return Err(crate::error("MISSING_FEATURE",EXT,"Independent Material texture extent requires its feature marker"));
         }
         crate::light_linking::validate_book(doc,&book)?;
         crate::modeling_nodes::validate_object_layer_geometry(doc,&book).map_err(|e|crate::error("INVALID_WORKFLOW",EXT,&e))?;
@@ -1744,6 +1855,7 @@ pub fn inputs(node: &Node) -> Vec<&'static str> {
             ["Geometry A","Geometry B","Geometry C","Geometry D","Geometry E","Geometry F","Geometry G","Geometry H"][..(2+settings.extra_transforms.len()).min(8)].to_vec()
         }else{vec!["Geometry A","Geometry B"]},
         "texture_displace"=>vec!["Geometry","Image"],
+        "uv_placement"=>vec!["Geometry"],
         "sweep_profile"=>vec!["Profile","Curve3D"],
         "fill_profile"|"revolve_profile"|"bevel_profile"|"rounded_bevel_profile"|"rounded_cap_bevel_profile"|"rounded_edge_cap_bevel_profile"|"profile_extrude"=>vec!["Profile"],
         "edge_bevel" if crate::modeling_nodes::custom_bevel_socket(node)=>vec!["Geometry","Bevel Profile"],
@@ -1760,7 +1872,7 @@ pub fn inputs(node: &Node) -> Vec<&'static str> {
             "Material",
             "Height",
         ],
-        "material" => vec!["Image","Normal","Roughness","Metallic","Occlusion","Height",crate::lighting::SSS_STRENGTH_ROLE,crate::lighting::SSS_TINT_ROLE],
+        "material" => vec!["Image","Normal","Roughness","Metallic","Occlusion","Height",crate::lighting::SSS_STRENGTH_ROLE,crate::lighting::SSS_TINT_ROLE,crate::lighting::EMISSION_MASK_ROLE],
         "object" | "text_input" | "captions" | "image_generate" | "hdri_generate" => {
             vec![]
         }
@@ -1832,6 +1944,7 @@ pub fn outputs(node: &Node) -> Vec<&'static str> {
         "material_collection"=>vec!["Material Collection"],
         "boolean_geometry"=>vec!["Geometry"],
         "texture_displace"=>vec!["Geometry"],
+        "uv_placement"=>vec!["Geometry"],
         "sweep_profile"|"fill_profile"|"revolve_profile"|"bevel_profile"|"rounded_bevel_profile"|"rounded_cap_bevel_profile"|"rounded_edge_cap_bevel_profile"|"profile_extrude"|"inset_face"|"extrude_face"|"remesh"|"smooth_subdivision"|"twist_geometry"|"bend_geometry"|"fracture_chip"|"edge_bevel"|"surface_deform"|"fractal_deform"|"fissure_groove"|"directional_facet"|"fracture_shoulder"=>vec!["Geometry"],
         "face_selection"=>vec!["Face Selection"],
         "material" => vec!["Material"],
@@ -1923,14 +2036,14 @@ pub fn resolve_image_reference<'a>(book:&'a Book,reference:&str)->WResult<(&'a W
 }
 pub fn shader_image_source_port(node:&Node,role:&str)->Option<&'static str>{
     if role=="Material"{return (node.kind=="material").then_some("Material");}
-    if !matches!(role,"Image"|"Normal"|"Roughness"|"Metallic"|"Occlusion"|"Height"|crate::lighting::SSS_STRENGTH_ROLE|crate::lighting::SSS_TINT_ROLE){return None;}
+    if !matches!(role,"Image"|"Normal"|"Roughness"|"Metallic"|"Occlusion"|"Height"|crate::lighting::SSS_STRENGTH_ROLE|crate::lighting::SSS_TINT_ROLE|crate::lighting::EMISSION_MASK_ROLE){return None;}
     if let Some(port)=crate::texture_maps::PORTS.iter().copied().find(|p|*p==role&&source_has_port(node,p)){return Some(port);}
     if !source_has_port(node,"Image"){return None;}
     if node.kind=="object"&&matches!(node.item_kind.as_str(),"mesh"|"audio"){return None;}
     Some("Image")
 }
 pub fn image_source_role_compatible(source:&str,destination:&str)->bool{
-    (source=="Image"||source==destination)&&(destination=="Image"||crate::texture_maps::PORTS.contains(&destination)||matches!(destination,crate::lighting::SSS_STRENGTH_ROLE|crate::lighting::SSS_TINT_ROLE))
+    (source=="Image"||source==destination)&&(destination=="Image"||crate::texture_maps::PORTS.contains(&destination)||matches!(destination,crate::lighting::SSS_STRENGTH_ROLE|crate::lighting::SSS_TINT_ROLE|crate::lighting::EMISSION_MASK_ROLE))
 }
 
 /// Change workflow atomically; occupied incompatible slots are never discarded.
@@ -2011,6 +2124,7 @@ pub fn new_node(w: &Workflow, kind: &str) -> Node {
                     "light_collection_transform"=>"Light Collection Transform",
                     "curve_guide"=>"Curve3D Guide",
                     "water_surface"=>"Water Surface",
+                    crate::volume_to_mesh::KIND=>"Volume to Mesh",
                     "curve_profile_2d"=>"2D Curve Profile",
                     "profile_collection"=>"Profile Collection",
                     "geometry_collection_transform"|"object_collection_transform"=>"Transform Collection",
@@ -2036,6 +2150,7 @@ pub fn new_node(w: &Workflow, kind: &str) -> Node {
                     "surface_deform"=>"Surface Deform",
                     "fractal_deform"=>"Fractal Deform",
                     "texture_displace"=>"Texture Displace",
+                    "uv_placement"=>"UV Placement",
                     "directional_facet"=>"Directional Facet / Ledge",
                     "fracture_shoulder"=>"Fracture Shoulder",
                     "fissure_groove"=>"Fissure / Groove",
@@ -3116,6 +3231,7 @@ pub fn connect_timeline_input(
         name: workflow.name.clone(),
         width: settings.0,
         height: settings.1,
+        texture_resolution: None,
         fps: ((settings.2.num as f64 / settings.2.den as f64).round() as u32).clamp(1, 240),
         frames: ((settings.3.num as f64 / settings.3.den as f64)
             * ((settings.2.num as f64 / settings.2.den as f64).round()))
@@ -4028,6 +4144,10 @@ thread_local! {
     static MATERIAL_CONTEXT: std::cell::RefCell<Option<MaterialContextSnapshot>>=const {std::cell::RefCell::new(None)};
 }
 fn material_branch_context_key(doc:&Document,comps:&BTreeSet<String>)->Option<[u8;32]> {
+    if let Some(digest)=scoped_material_context(doc,comps){
+        crate::profile_capture::count("3D scoped immutable source context hit",1);return Some(digest);
+    }
+    let _profile=crate::profile_capture::scope("3D / source context witness");
     use std::borrow::Cow;
     let source_layers: BTreeSet<&str>=doc.compositions.iter().filter(|c|comps.contains(&c.id))
         .flat_map(|c|c.layers.iter().map(|l|l.id.as_str())).collect();
@@ -4061,6 +4181,7 @@ fn material_branch_context_key(doc:&Document,comps:&BTreeSet<String>)->Option<[u
         &&es.len()==extensions.len()&&extensions.iter().all(|(k,v)|es.get(*k)==Some(v.as_ref())))
         .map(|(_,_,digest)|*digest)){
         crate::profile_capture::count("3D exact material source context digest hit",1);
+        note_scoped_material_context(doc,comps,digest);
         return Some(digest);
     }
     let bytes=serde_json::to_vec(&(&features,&extensions)).ok()?;
@@ -4070,6 +4191,7 @@ fn material_branch_context_key(doc:&Document,comps:&BTreeSet<String>)->Option<[u
             extensions.into_iter().map(|(k,v)|(k.to_owned(),v.into_owned())).collect(),digest)));
     }
     crate::profile_capture::count("3D exact material source context digest miss",1);
+    note_scoped_material_context(doc,comps,digest);
     Some(digest)
 }
 /// Exact duplicate still source / native Texture Maps branch witness. The
@@ -4083,6 +4205,8 @@ fn material_branch_context_key(doc:&Document,comps:&BTreeSet<String>)->Option<[u
 pub(crate) fn equivalent_still_map_branch_key(
     doc:&Document,w:&Workflow,node:&str,port:&str,role:&str,time:Time,with_mips:bool,registry:u64
 )->Option<Vec<u8>>{
+    let request=scoped_branch_request(doc,w,node,port,role,time,with_mips,registry,true);
+    if let Some(hit)=request.as_ref().and_then(|r|scoped_branch_get(doc,r)){return Some(hit);}
     if crate::project_color::active(doc){return None;}
     let last=w.nodes.iter().find(|n|n.id==node)?;
     let (source,map)=if last.kind=="texture_maps"{
@@ -4114,8 +4238,11 @@ pub(crate) fn equivalent_still_map_branch_key(
         canonical.id="maps".into();canonical.name="maps".into();canonical.position=[0.;2];
         branch.nodes.push(canonical);"maps"
     }else{"still"};
+    let witness=request.as_ref().and_then(|_|{let path=std::path::PathBuf::from(asset.path.as_deref()?);let before=crate::media::gpu_source_cache_key(&path).ok()?;Some((path,before))});
     let key=image_branch_cache_key(doc,&branch,output,port,role,time,with_mips,registry)?;
-    let mut out=b"exact-native-still-map-branch-v1:".to_vec();out.extend(key);Some(out)
+    let mut out=b"exact-native-still-map-branch-v1:".to_vec();out.extend(key);
+    if let (Some(r),Some((path,before)))=(request,witness){if crate::media::gpu_source_cache_key(&path).ok().as_ref()==Some(&before){scoped_branch_put(doc,r,&out,vec![(path,before)]);}}
+    Some(out)
 }
 
 #[cfg(any(test,afs_atlas_qualification))]
@@ -4171,14 +4298,17 @@ pub fn wayobikal_four_independent_graph_labels_have_exact_shared_provider_conten
 }
 
 pub(crate) fn image_branch_cache_key(doc:&Document,w:&Workflow,node:&str,port:&str,role:&str,time:Time,with_mips:bool,registry:u64)->Option<Vec<u8>>{
+    let request=scoped_branch_request(doc,w,node,port,role,time,with_mips,registry,false);
+    if let Some(hit)=request.as_ref().and_then(|r|scoped_branch_get(doc,r)){return Some(hit);}
+    let _profile=crate::profile_capture::scope("3D / image branch witness");
     fn effect_ok(e:&Effect)->bool{
         e.expressions.is_empty()&&e.simulation_bake.is_none()&&e.sprite_source.is_none()&&e.emitter_source.is_none()&&e.curve_emitter.is_none()
-            &&matches!(e.kind.as_str(),"gradient"|"voronoi"|"turbulence_noise"|"invert"|"exposure"|"brightness_contrast"|"levels"|"curves"|"studio.aetherflow.levels"
-             |"com.aetherflow.builtin.gradient"|"com.aetherflow.builtin.voronoi-noise"|"com.aetherflow.builtin.turbulence-noise"|"com.aetherflow.builtin.fractal-noise")
+            &&(crate::effects::grid_opaque_mask(e)||matches!(e.kind.as_str(),"gradient"|"voronoi"|"turbulence_noise"|"invert"|"exposure"|"brightness_contrast"|"levels"|"curves"|"studio.aetherflow.levels"
+             |"com.aetherflow.builtin.gradient"|"com.aetherflow.builtin.voronoi-noise"|"com.aetherflow.builtin.turbulence-noise"|"com.aetherflow.builtin.fractal-noise"))
     }
     fn source(doc:&Document,id:&str,assets:&mut BTreeSet<String>,comps:&mut BTreeSet<String>,path:&mut BTreeSet<String>)->Option<()>{
         if let Some(asset)=doc.assets.iter().find(|a|a.id==id){
-            if !matches!(asset.kind.as_str(),"image"|"video"|"solid"){return None;}
+            if !matches!(asset.kind.as_str(),"image"|"video"|"solid")&&crate::text_animation::material_source_identity(doc,asset).is_none(){return None;}
             assets.insert(id.into());return Some(());
         }
         if comps.contains(id){return Some(());}
@@ -4188,7 +4318,7 @@ pub(crate) fn image_branch_cache_key(doc:&Document,w:&Workflow,node:&str,port:&s
             if l.scene_3d||l.extrusion.is_some()||l.material.is_some()||l.shape.is_some()||l.path_style.is_some()||
                !l.expressions.is_empty()||!l.animation_nodes.is_empty()||!l.modifiers.is_empty()||l.render_time.is_some()||
                l.effects.iter().any(|e|!effect_ok(e)){return None;}
-            if let Some(id)=l.source.as_deref(){source(doc,id,assets,comps,path)?;}
+            if let Some(id)=l.source.as_deref(){if doc.assets.iter().any(|a|a.id==id&&a.kind=="text")&&!crate::text_animation::eligible(doc,l){return None;}source(doc,id,assets,comps,path)?;}
             else if l.kind!="solid"{return None;}
         }
         path.remove(id);comps.insert(id.into());Some(())
@@ -4207,6 +4337,9 @@ pub(crate) fn image_branch_cache_key(doc:&Document,w:&Workflow,node:&str,port:&s
         let a=doc.assets.iter().find(|a|a.id==id)?;
         let key=if matches!(a.kind.as_str(),"image"|"video"){
             Some(crate::media::gpu_source_cache_key(std::path::Path::new(a.path.as_deref()?)).ok()?)
+        }else if a.kind=="text"{
+            let (svg,font)=crate::text_animation::material_source_identity(doc,a)?;
+            Some(serde_json::to_string(&(svg,font)).ok()?)
         }else{None};
         media.push((a,key));
     }
@@ -4220,11 +4353,20 @@ pub(crate) fn image_branch_cache_key(doc:&Document,w:&Workflow,node:&str,port:&s
     let comps=doc.compositions.iter().filter(|c|comps.contains(&c.id)).collect::<Vec<_>>();
     let bytes=serde_json::to_vec(&(
         "shader-rendered-map-cache-v3",(&doc.document_id,context),
-        (&w.id,w.width,w.height,w.fps,w.frames), (node,port,role,time,with_mips,registry),
-        nodes,media,comps)).ok()?;
+        (&w.id,material_image_extent(w)[0],material_image_extent(w)[1],w.fps,w.frames), (node,port,role,time,with_mips,registry),
+        nodes,&media,comps)).ok()?;
     // Keep a compact exact source witness rather than a revision guess or
     // target camera pose. Global extensions intentionally overinvalidate.
-    Some(crate::particle_bake::sha256(&bytes).to_vec())
+    let key=crate::particle_bake::sha256(&bytes).to_vec();
+    if let Some(r)=request{
+        // Text source identity includes external font/SVG assets; leave that
+        // path uncached here until their complete live witnesses are exposed.
+        if !media.iter().any(|(a,_)|a.kind=="text"){
+            let files=media.iter().filter_map(|(a,k)|a.path.as_ref().zip(k.as_ref()).map(|(p,k)|(std::path::PathBuf::from(p),k.clone()))).collect();
+            scoped_branch_put(doc,r,&key,files);
+        }
+    }
+    Some(key)
 }
 
 /// A deliberately small time-invariance certificate for pure procedural
@@ -4261,6 +4403,7 @@ fn procedural_material_time_invariant(w:&Workflow,node:&str,time:Time,stock:&mut
                 },
                 "com.aetherflow.builtin.fractal-noise"=>{if e.params.get("evolution_rate").is_none_or(|v|v.to_bits()!=0){return false;}},
                 "com.aetherflow.builtin.gradient"|"studio.aetherflow.levels"=>{},
+                "com.aetherflow.builtin.grid" if crate::effects::grid_opaque_mask(e)=>{},
                 _=>return false,
             }
             if !stock(package){return false;}
@@ -4308,7 +4451,7 @@ pub(crate) fn static_scene_branch_witness(doc:&Document,w:&Workflow,node:&str,po
 
 fn standalone_pattern(node: &Node) -> bool {
     node.effect.as_ref().is_some_and(|effect| {
-        matches!(
+        crate::effects::grid_opaque_mask(effect)||matches!(
             effect.kind.as_str(),
             "density3d"
                 | "voronoi"
@@ -4355,6 +4498,7 @@ fn visit(
                 {
                     return Err("Socket types do not match".into());
                 }
+                if ((n.modeling.is_some()&&n.kind!="uv_placement")||matches!(n.kind.as_str(),"geometry_collection"|"instance_source"))&&workflow_upstream_nodes(w,&link.node).iter().any(|id|w.nodes.iter().any(|x|&x.id==id&&x.kind=="uv_placement")){return Err("UV Placement is a terminal geometry edit before Set Material/3D Output; downstream modeling and instance providers are not yet supported".into());}
                 if n.kind=="texture_displace"&&index==1&&(from.kind!="object"||from.item_kind!="image"){return Err("Texture Displace requires a native still Image item, not another image effect or composition".into());}
                 if matches!(n.kind.as_str(),"inset_face"|"extrude_face")&&index==1&&matches!(&from.modeling,Some(crate::modeling_nodes::Settings::ProfileRegions{..})){return Err("Extrude/Inset Faces require Select Faces on native Cube root regions, not Profile Regions".into());}
                 crate::mograph_workflow::checked_edge(n,from,&link.port)?;
@@ -4439,6 +4583,9 @@ pub(crate) fn check_with_canvas_feature(book: &Book, gpu_large_canvas: bool) -> 
         {
             return Err("Workflow names, nodes or output settings exceed limits".into());
         }
+        if w.texture_resolution.is_some_and(|extent|extent.iter().any(|v|!(16..=1024).contains(v))){
+            return Err("Material texture resolution must be 16–1024 per axis".into());
+        }
         crate::geometry_material::check_workflow(w)?;
         crate::render_3d_image::check(w)?;
         crate::volume_graph::check(w)?;
@@ -4463,12 +4610,13 @@ pub(crate) fn check_with_canvas_feature(book: &Book, gpu_large_canvas: bool) -> 
                     "texture_maps",
                     "mesh_material","set_material",
                     "curve_profile_2d","curve_guide","water_surface","profile_collection","object_collection","geometry_collection","material_collection","geometry_collection_transform","object_collection_transform","boolean_geometry","fill_profile","sweep_profile","revolve_profile","bevel_profile","rounded_bevel_profile","rounded_cap_bevel_profile","rounded_edge_cap_bevel_profile",
-                    "profile_extrude","face_selection","inset_face","extrude_face","remesh","smooth_subdivision","twist_geometry","bend_geometry","fracture_chip","edge_bevel","surface_deform","fractal_deform","texture_displace","fissure_groove","directional_facet","fracture_shoulder",
+                    "profile_extrude","face_selection","inset_face","extrude_face","remesh","smooth_subdivision","twist_geometry","bend_geometry","fracture_chip","edge_bevel","surface_deform","fractal_deform","texture_displace","uv_placement","fissure_groove","directional_facet","fracture_shoulder",
                     "material",
                     "scene",
                     "render_3d_image",
                     crate::volume_graph::FIELD,
                     crate::volume_graph::RENDER,
+                    crate::volume_to_mesh::KIND,
                     "image_generate",
                     "hdri_generate",
                     "video_generate",
@@ -4507,7 +4655,7 @@ pub(crate) fn check_with_canvas_feature(book: &Book, gpu_large_canvas: bool) -> 
                 || (n.density_target.is_some()&&!n.object_mesh_instances)
                 || (n.target_geometry_stage.is_some()&&!crate::mograph_instance_source::is_node(n))
                 || (n.object_mesh_instances&&(!n.object_instances||n.motion_target_3d!=Some(true)))
-                || n.inputs.len() > if n.object_mesh_instances{12}else if n.motion_target_3d==Some(true)||n.kind==crate::mograph_collection_transform::THREE{10}else{8}
+                || n.inputs.len() > if n.object_mesh_instances{12}else if n.motion_target_3d==Some(true)||n.kind==crate::mograph_collection_transform::THREE{10}else if n.kind=="material"{9}else{8}
                 || (n.motion_target_3d.is_some()&&(n.kind!="object"||n.object_layer.is_none()))
                 || (n.object_geometry&&(n.kind!="object"||n.item_kind!="composition"||n.object_layer.is_none()||n.motion_target_3d!=Some(true)))
                 || n.inputs.len() != inputs(n).len()
@@ -4991,8 +5139,25 @@ fn dormant_unconnected_material_controls(surface:&mut crate::lighting::Surface){
         surface.mapping.projection=crate::mesh_texture::Projection::Uv;
     }
 }
+/// Validate the Grid-specific branch contract without widening any other
+/// stock effect or normal-map admission. Grid is source-free or input-
+/// independent when it explicitly writes opaque scalar RGB.
+pub(crate) fn contains_grid_branch(w:&Workflow,node:&str)->bool {
+    workflow_upstream_nodes(w,node).iter().any(|id|w.nodes.iter().find(|n|&n.id==id).and_then(|n|n.effect.as_ref()).is_some_and(|e|e.kind==crate::effects::GRID_ID))
+}
+pub(crate) fn certified_grid_branch(w:&Workflow,node:&str)->WResult<()> {
+    for id in workflow_upstream_nodes(w,node){
+        if let Some(e)=w.nodes.iter().find(|n|n.id==id).and_then(|n|n.effect.as_ref()){
+            if e.kind==crate::effects::GRID_ID&&!crate::effects::grid_opaque_mask(e){
+                return Err("Grid material inputs require Opaque Grayscale Mask or Random Cell Values, with static parameters; artistic alpha Grid belongs in the Image Viewer".into());
+            }
+        }
+    }
+    Ok(())
+}
 pub(crate) fn material_surface(doc: &Document, w: &Workflow, n: &Node) -> WResult<crate::lighting::Surface> {
     fn image(doc: &Document, w: &Workflow, link: &Link) -> WResult<String> {
+        certified_grid_branch(w,&link.node)?;
         let node = w
             .nodes
             .iter()
@@ -5063,6 +5228,7 @@ pub(crate) fn material_surface(doc: &Document, w: &Workflow, n: &Node) -> WResul
             .iter()
             .find(|v| v.id == link.node)
             .ok_or("Missing material input")?;
+        if *role=="Normal"&&source.kind!="texture_maps"&&contains_grid_branch(w,&link.node){return Err("Grid scalar mask requires Texture Maps Normal, not direct RGB Normal".into());}
         let id = if source.kind == "texture_maps" {
             if role == &"Image" || &link.port != role {
                 return Err("Connect the matching Texture Maps output".into());
@@ -5103,15 +5269,16 @@ pub(crate) fn material_surface(doc: &Document, w: &Workflow, n: &Node) -> WResul
         }
     }
     if !is_mesh{
-        for(index,role)in [(6,crate::lighting::SSS_STRENGTH_ROLE),(7,crate::lighting::SSS_TINT_ROLE)]{
+        for(index,role)in [(6,crate::lighting::SSS_STRENGTH_ROLE),(7,crate::lighting::SSS_TINT_ROLE),(8,crate::lighting::EMISSION_MASK_ROLE)]{
             surface.maps.workflow.remove(role);
             if let Some(link)=n.inputs.get(index).and_then(Option::as_ref){
-                let source=w.nodes.iter().find(|v|v.id==link.node).ok_or("Missing SSS map source")?;
-                if !matches!(link.port.as_str(),"Image"|"Layer")||shader_image_source_port(source,role).is_none(){return Err("SSS Strength and Tint require an actual Image output, not a numeric Texture Maps role".into())}
+                let source=w.nodes.iter().find(|v|v.id==link.node).ok_or("Missing material image map source")?;
+                if !matches!(link.port.as_str(),"Image"|"Layer")||shader_image_source_port(source,role).is_none(){return Err("SSS Strength, SSS Tint and Emission Mask require an actual Image output, not a numeric Texture Maps role".into())}
                 surface.maps.workflow.insert(role.into(),image_reference(&w.id,&source.id,"Image"));
             }
         }
     }
+    if crate::lighting::emission_mask(&surface)&&!crate::lighting::emission_mask_compatible(&surface){return Err("Emission Mask requires opaque PBR base and no Height/Bump/displacement, SSS, transmission or object field".into());}
     surface.maps.cavity_strength=if surface.maps.has_occlusion_source(){cavity_strength}else{None};
     dormant_unconnected_material_controls(&mut surface);
     if surface.mapping.triplanar()&&surface.texture.is_none()&&!surface.maps.workflow.contains_key("Image")&&!crate::lighting::scalar_triplanar_height(&surface){
@@ -5984,7 +6151,7 @@ pub fn evaluate_image_branch_cancelable(
     if cancelled() {
         return Err("Workflow input render cancelled".into());
     }
-    let mut branch = w.clone();
+    let mut branch = image_branch_canvas(w,node_id);
     // A full book may contain unrelated editable branches. Compile only the
     // reachable branch when a temporary image sink would exceed the authored limit.
     if branch.nodes.len()>=MAX_WORKFLOW_NODES {
@@ -6022,7 +6189,7 @@ pub fn evaluate_image_branch_gpu_cancelable(
     if cancelled() {
         return Err("Workflow input render cancelled".into());
     }
-    let mut branch = w.clone();
+    let mut branch = image_branch_canvas(w,node_id);
     // A full book may contain unrelated editable branches. Compile only the
     // reachable branch when a temporary image sink would exceed the authored limit.
     if branch.nodes.len()>=MAX_WORKFLOW_NODES {
@@ -6069,7 +6236,7 @@ fn detached_static_material_branch(doc:&Document,w:&Workflow,node:&str,port:&str
     // authoring/direct-call/temporary-clone paths. If uncertain, keep ordinary
     // evaluation, including its original diagnostics and source checks.
     if !crate::render::material_source_validated_here(doc)&&doc.validate().is_err(){return None;}
-    let mut branch=w.clone();
+    let mut branch=image_branch_canvas(w,node);
     let mut output=new_node(&branch,"image_output");
     output.inputs=vec![Some(Link{node:node.into(),port:port.into()})];
     let output_id=output.id.clone();
@@ -6088,6 +6255,12 @@ pub(crate) fn evaluate_material_image_branch_gpu_cancelable(
     doc:&Document,w:&Workflow,node:&str,port:&str,time:Time,cancelled:&dyn Fn()->bool
 )->WResult<crate::gpu_frame::GpuFrame>{
     if cancelled(){return Err("Workflow input render cancelled".into());}
+    certified_grid_branch(w,node)?;
+    if contains_grid_branch(w,node){
+        let Some((plugin,true))=crate::plugin_api::external_effect_plugin(crate::effects::GRID_ID) else{return Err("Exact shipped Grid mask is not enabled".into());};
+        let shader=crate::plugin_api::load_gpu_effect_shader(&plugin).map_err(|e|e.to_string())?;
+        if !crate::plugin_api::matches_shipped_gpu_effect(&plugin,&shader){return Err("Only byte-verified shipped Grid mask is admitted for native material maps".into());}
+    }
     if let Some((detached,branch,output))=detached_static_material_branch(doc,w,node,port,time){
         if cancelled(){return Err("Workflow input render cancelled".into());}
         if let Ok((mut built,composition))=build_preview(&detached,&branch,&output){
@@ -6369,4 +6542,33 @@ mod composition_dependency_limit_tests {
         .unwrap_err();
         assert!(error.contains("nesting exceeds eight"));
     }
+}
+
+#[cfg(any(test,afs_material_prep_qualification))]
+#[cfg_attr(test,test)]
+pub fn scoped_material_witness_is_cpu_only_revision_time_role_media_and_clone_safe(){
+    let mut doc=editor::blank();let dir=std::env::temp_dir().join(format!("af-prep-witness-{}",std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();let file=dir.join("source.png");
+    image::RgbaImage::from_pixel(8,8,image::Rgba([10,30,40,255])).save(&file).unwrap();
+    let item=crate::document::ProjectItem{path_geometry:None,primitive:None,shape:None,path:Some(file.to_string_lossy().into_owned()),duration:None,id:"witness-source".into(),name:"Still".into(),kind:"image".into(),size:[8.,8.],color_linear:[1.;4]};
+    doc.assets.push(item);editor::feature(&mut doc,"project-items.v1");editor::feature(&mut doc,"media-sources.v1");
+    let mut w=new_workflow("prep-witness","Prep Witness");let mut source=new_node(&w,"project_source");bind(&doc,&mut source,"witness-source").unwrap();let id=source.id.clone();w.nodes.push(source);
+    store(&mut doc,&Book{version:1,workflows:vec![w]}).unwrap();
+    let t=Time::new(0,1).unwrap();let t1=Time::new(1,24).unwrap();let f=|d:&Document,w:&Workflow,t,role,mips|image_branch_cache_key(d,w,&id,"Image",role,t,mips,1).unwrap();
+    let cold=f(&doc,&read(&doc).unwrap().workflows[0],t,"Image",false);
+    let mut changed=doc.clone();changed.extensions.insert("org.test.witness".into(),serde_json::json!({"value":3}));
+    {
+      let _scope=begin_material_preparation_scope(&doc);let book=read_material_book(&doc).unwrap();let w=&book.workflows[0];
+      assert_eq!(cold,f(&doc,w,t,"Image",false));
+      let req=scoped_branch_request(&doc,w,&id,"Image","Image",t,false,1,false).unwrap();assert_eq!(scoped_branch_get(&doc,&req),Some(cold.clone()));
+      assert_ne!(cold,f(&doc,w,t1,"Image",false));assert_ne!(cold,f(&doc,w,t,"Roughness",false));assert_ne!(cold,f(&doc,w,t,"Image",true));
+      let detached=w.clone();assert!(scoped_branch_request(&doc,&detached,&id,"Image","Image",t,false,1,false).is_none());
+      {
+       let _nested=begin_material_preparation_scope(&changed);let b=read_material_book(&changed).unwrap();assert_ne!(cold,f(&changed,&b.workflows[0],t,"Image",false));assert!(scoped_branch_get(&doc,&req).is_none());
+      }
+      assert_eq!(scoped_branch_get(&doc,&req),Some(cold.clone()));
+      image::RgbaImage::from_pixel(12,8,image::Rgba([200,40,0,255])).save(&file).unwrap();
+      assert!(scoped_branch_get(&doc,&req).is_none());let next=f(&doc,w,t,"Image",false);assert_ne!(cold,next);assert_eq!(scoped_branch_get(&doc,&req),Some(next));
+    }
+    assert!(SCOPED_CONTEXT.with(|c|c.borrow().is_none()));std::fs::remove_dir_all(&dir).unwrap();
 }

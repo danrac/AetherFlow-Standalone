@@ -22,6 +22,8 @@ pub struct State {
     deform_binding: Option<DeformBinding>,
     deform_drag: Option<DeformDrag>,
     field_drag: Option<FieldDrag>,
+    volume_drag: Option<VolumeDrag>,
+    known_release: Option<KnownGizmoRelease>,
     serial: u64,
     preview_generation: Arc<AtomicU64>,
     // Only a successfully presented texture owns preview_key. Submission
@@ -35,7 +37,7 @@ pub struct State {
     pending: Option<PendingGizmoPreview>,
 }
 impl State {
-    pub(super) fn is_dragging(&self)->bool {self.drag.is_some()||self.inspector.is_some()||self.deform_drag.is_some()||self.field_drag.is_some()||self.instance_array.is_some()}
+    pub(super) fn is_dragging(&self)->bool {self.drag.is_some()||self.inspector.is_some()||self.deform_drag.is_some()||self.field_drag.is_some()||self.volume_drag.is_some()||self.instance_array.is_some()}
     fn invalidate_preview(&mut self) {
         self.preview_generation.fetch_add(1, AtomicOrdering::AcqRel);
         self.pending_key = None;
@@ -108,6 +110,69 @@ fn apply_field_values(layer:&mut Layer,binding:&FieldBinding,base:FieldValues,ne
     }
     true
 }
+use aetherflow_headless::volume_graph::{Owner as VolumeOwner,WorldTransform as VolumeWorld};
+#[derive(Clone)]
+enum VolumeHandle {
+    Move{axis:usize,direction:Vec2,ppu:f32},
+    Scale{axis:usize,direction:Vec2},
+    Rotate{axis:usize,ring:Vec<egui::Pos2>,previous:f64,accumulated:f64},
+}
+struct VolumeDrag {
+    owner:VolumeOwner, session:u64, revision:u64, frame:i64, time:Time, view:u8,
+    start:egui::Pos2, base:VolumeWorld, draft:VolumeWorld, handle:VolumeHandle, precision:f64,
+}
+fn volume_rotate(mut p:[f64;3],rotation:[f64;3],first:usize)->[f64;3]{
+    for k in first..3 {let(a,b)=[(1,2),(2,0),(0,1)][k];let(sn,cs)=rotation[k].to_radians().sin_cos();
+        (p[a],p[b])=(cs*p[a]-sn*p[b],sn*p[a]+cs*p[b]);}
+    p
+}
+impl VolumeDrag {
+    fn update(&mut self,pointer:egui::Pos2,dims:[f64;2]) {
+        let mut next=self.base;
+        let delta=pointer-self.start;
+        match &mut self.handle{
+            VolumeHandle::Move{axis,direction,ppu}=>{
+                next.center[*axis]+=(delta.dot(*direction)/ *ppu) as f64*self.precision;
+                let (lo,hi)=match *axis{0=>(-dims[0],2.*dims[0]),1=>(-dims[1],2.*dims[1]),_=>(-5000.,5000.)};
+                next.center[*axis]=next.center[*axis].clamp(lo,hi);
+            }
+            VolumeHandle::Scale{axis,direction}=>{
+                let factor=(delta.dot(*direction) as f64*self.precision/60.).clamp(-8.,8.).exp();
+                let [x,y,z]=next.extent;
+                let hmin=dims[1]*0.05;let hmax=dims[1]*4.;
+                match *axis{
+                    0=>next.extent[0]=(x*factor).clamp(0.25*y,3.*y),
+                    2=>next.extent[2]=(z*factor).clamp(0.25*y,3.*y),
+                    1=>{let lo=hmin.max(x/3.).max(z/3.);let hi=hmax.min(x/0.25).min(z/0.25);
+                        if lo<=hi{next.extent[1]=(y*factor).clamp(lo,hi);}},
+                    _=>{let factor=factor.clamp(hmin/y,hmax/y);next.extent=next.extent.map(|v|v*factor);}
+                }
+            }
+            VolumeHandle::Rotate{axis,ring,previous,accumulated}=>{
+                let angle=ring_angle_near(ring,pointer,Some(*previous));
+                *accumulated+=(angle-*previous+std::f64::consts::PI).rem_euclid(std::f64::consts::TAU)-std::f64::consts::PI;
+                *previous=angle;let value=next.rotation[*axis]+accumulated.to_degrees()*self.precision;
+                next.rotation[*axis]=if (-360. ..=360.).contains(&value){value}else{(value+180.).rem_euclid(360.)-180.};
+            }
+        }
+        if next.center.iter().chain(&next.extent).chain(&next.rotation).all(|n|n.is_finite())&&next.extent.iter().all(|n|*n>0.){self.draft=next;}
+    }
+}
+fn paint_volume_cage(painter:&egui::Painter,points:[Option<egui::Pos2>;8],color:Color32){
+    for i in 0..8{if let Some(p)=points[i]{for axis in [1,2,4]{
+        if i&axis==0{if let Some(q)=points[i|axis]{painter.line_segment([p,q],egui::Stroke::new(2.5,Color32::from_black_alpha(105)));
+            painter.line_segment([p,q],egui::Stroke::new(1.,color));}}}
+        painter.circle_filled(p,2.,color);
+    }}
+}
+fn volume_domain_enabled(ui:&egui::Ui)->bool{
+    ui.data_mut(|d|d.get_persisted::<bool>(egui::Id::new("volume-domain-visible"))).unwrap_or(true)
+}
+fn active_volume_effect<'a>(doc:&'a Document,owner:&VolumeOwner,time:Time)->Option<&'a aetherflow_headless::document::Effect>{
+    if owner.composition!=doc.composition().id{return None;}
+    let layer=doc.composition().layers.iter().find(|l|l.id==owner.layer&&evaluate::layer_enabled_in_scope(doc,l,time)&&evaluate::layer_active(l,time))?;
+    layer.effects.first().filter(|e|e.enabled&&e.kind=="density3d")
+}
 #[derive(Clone,Debug,PartialEq,Eq)]
 struct DeformBinding{layer:String,asset:String,step:String}
 #[derive(Clone)]
@@ -166,6 +231,25 @@ struct ReleaseBridge {
     editor:Option<aetherflow_headless::editor_camera::Navigation>,
     view:u8,
 }
+/// An ordinary local drag's successful commit. Unlike a stale pixel or
+/// generic held-frame pick, this certifies exactly which existing authored
+/// object and revision the artist was manipulating in the same Viewer.
+struct KnownGizmoRelease{
+    session:u64,revision:u64,frame:i64,time:Time,composition:String,layer:String,
+}
+fn eligible_known_release(doc:&Document,layer:&Layer,time:Time)->bool{
+    layer.scene_3d&&layer.camera.is_none()&&layer.light.is_none()&&layer.object_transform.is_some()
+        &&layer.modifiers.is_empty()&&layer.animation_nodes.is_empty()
+        &&!layer.expressions.iter().any(|(p,e)|p.starts_with("object")&&e.enabled)
+        &&evaluate::layer_enabled_in_scope(doc,layer,time)&&evaluate::layer_active(layer,time)
+        &&!aetherflow_headless::rigging::owns(doc,&layer.id)&&!aetherflow_headless::rigging::references(doc,&layer.id)
+        &&aetherflow_headless::parenting3d::link(doc,&layer.id).is_none()
+        &&!doc.composition().layers.iter().any(|l|aetherflow_headless::parenting3d::link(doc,&l.id)
+            .is_some_and(|link|link.parent.as_deref()==Some(layer.id.as_str())))
+        &&aetherflow_headless::curve3d::get(doc,layer).is_none()
+        &&layer.source.as_ref().is_some_and(|id|doc.assets.iter().any(|a|&a.id==id&&a.kind=="mesh"&&a.path.is_none())
+            &&aetherflow_headless::live_geometry_output::asset_owner(doc,id).is_none())
+}
 struct Drag {
     layer: Layer,
     view: u8,
@@ -212,7 +296,9 @@ fn render_drag_preview_gpu(
     ];
     // Use the actual preview render domain so adaptive ray budgets (and
     // ordinary authored Preview settings) apply to live draft transforms.
-    let reduced=render::at_time_gpu_preview_cancelable(doc,time,divisor,cancelled).map_err(|e|e.to_string())?;
+    let reduced=if aetherflow_headless::scene_render_settings::hardware_requested(doc).is_some(){
+        render::at_time_gpu_hardware_preview_cancelable(doc,time,divisor,cancelled).map(|(frame,_)|frame)
+    }else{render::at_time_gpu_preview_cancelable(doc,time,divisor,cancelled)}.map_err(|e|e.to_string())?;
     let reduced=aetherflow_headless::guide_layer::overlay(doc,time,divisor,&reduced,cancelled).map_err(|e|e.to_string())?;
     let tone=aetherflow_headless::color_finishing::display_tone(doc);
     let display=aetherflow_headless::gpu_display::prepare_viewer_sized_with_tone(&reduced,size[0],size[1],aetherflow_headless::color_finishing::proof(doc,&doc.composition().id),tone,cancelled);
@@ -706,8 +792,157 @@ impl Studio {
         Ok(id)
     }
 
+    fn volume_drag_scope_current(&self,d:&VolumeDrag)->bool{
+        d.session==self.session.session_id()&&d.revision==self.session.revision()&&d.frame==self.frame&&d.time==self.time()
+            &&self.selected==d.owner.layer&&self.session.document().composition().id==d.owner.composition
+            &&self.live_volume_owner(&d.owner.layer).as_ref()==Some(&d.owner)
+    }
+    pub(super) fn reconcile_volume_drag(&mut self,ctx:&egui::Context){
+        if self.authoring.comp_gizmo.volume_drag.as_ref().is_some_and(|d|!self.volume_drag_scope_current(d)
+            ||self.alpha.item_view||self.smart_viewer_is_node()||self.dialog_open()
+            ||self.ux.maximized_panel.as_ref().is_some_and(|n|n!="Composition")
+            ||ctx.input(|i|!i.focused||i.key_pressed(egui::Key::Escape)||i.modifiers.alt||i.key_down(egui::Key::Space)))
+        {self.authoring.comp_gizmo.volume_drag=None;self.authoring.comp_gizmo.invalidate_preview();}
+    }
+    pub(super) fn commit_volume_world(&mut self,owner:&VolumeOwner,time:Time,revision:u64,next:VolumeWorld){
+        if self.session.revision()!=revision||self.selected!=owner.layer||self.time()!=time{return;}
+        match aetherflow_headless::volume_graph::set_world_transform(self.session.document(),owner,time,next){
+            Ok(doc) if &doc!=self.session.document()=>{
+                match self.session.apply_grouped_editor(revision,&[Command::ReplaceDocument{document:doc}],
+                    if self.history_user_phase{self.history_gesture}else{None},false){
+                    Ok(_)=>{self.playing=false;self.fields_for=None;self.edit_started=Some(Instant::now());self.status="Volume world transform applied · Cmd+Z to undo".into();}
+                    Err(e)=>self.status=e.to_string(),
+                }
+            }
+            Ok(_)=>{}
+            Err(e)=>self.status=e,
+        }
+    }
+    pub(super) fn pick_live_volume_domain(&self,ui:&egui::Ui,doc:&Document,point:egui::Pos2,include_unselected:bool,project:&dyn Fn([f64;3])->Option<egui::Pos2>)->Option<String>{
+        if !self.viewport_3d_controls{return None;}
+        if !volume_domain_enabled(ui){return None;}
+        let mut best:Option<(f32,String)>=None;
+        for owner in aetherflow_headless::volume_graph::owners_in_composition(doc,&doc.composition().id){
+            if !include_unselected&&owner.layer!=self.selected{continue;}
+            let Some(e)=active_volume_effect(doc,&owner,self.time())else{continue;};
+            let points=aetherflow_headless::volume::domain_corners(doc,&aetherflow_headless::effects::animated(e,self.time())).map(project);
+            for i in 0..8{for axis in [1,2,4]{if i&axis!=0{continue;}if let(Some(a),Some(b))=(points[i],points[i|axis]){
+                let distance=segment_distance(point,a,b);
+                if distance<6.&&best.as_ref().is_none_or(|(d,_)|distance<*d){best=Some((distance,owner.layer.clone()));}
+            }}}
+        }
+        best.map(|(_,layer)|layer)
+    }
+    pub(super) fn paint_unselected_live_volume_domains(&self,ui:&egui::Ui,doc:&Document,clip:Rect,project:&dyn Fn([f64;3])->Option<egui::Pos2>){
+        if !self.viewport_3d_controls{return;}
+        if !volume_domain_enabled(ui){return;}
+        let painter=ui.painter().with_clip_rect(clip);
+        for owner in aetherflow_headless::volume_graph::owners_in_composition(doc,&doc.composition().id){
+            if owner.layer==self.selected{continue;}
+            let Some(e)=active_volume_effect(doc,&owner,self.time())else{continue;};
+            let points=aetherflow_headless::volume::domain_corners(doc,&aetherflow_headless::effects::animated(e,self.time())).map(project);
+            #[cfg(test)]if let(Some(a),Some(b))=(points[0],points[1]){ui.ctx().data_mut(|d|d.insert_temp(egui::Id::new(("volume-world-unselected-edge",&owner.layer)),a.lerp(b,0.5)));}
+            paint_volume_cage(&painter,points,Color32::from_rgb(57,116,137));
+        }
+    }
+    fn volume_world_view(&mut self,ui:&egui::Ui,ctx:&egui::Context,doc:&Document,clip:Rect,view:u8,
+        project:&dyn Fn([f64;3])->Option<egui::Pos2>,time:Time,interactive:bool)->Option<bool>{
+        let owner=aetherflow_headless::volume_graph::owner_for_layer(doc,&doc.composition().id,&self.selected)?;
+        if self.selected_ids().len()>1{return Some(false);}
+        let Some(effect)=active_volume_effect(doc,&owner,time)else{return Some(false);};
+        if !volume_domain_enabled(ui){self.authoring.comp_gizmo.volume_drag=None;return Some(false);}
+        let sampled=aetherflow_headless::effects::animated(effect,time);
+        let world=VolumeWorld::from_effect(doc,&sampled);
+        let dims=[doc.composition().width as f64,doc.composition().height as f64];
+        if interactive{
+            self.reconcile_volume_drag(ctx);
+            if let Some(d)=self.authoring.comp_gizmo.volume_drag.as_mut().filter(|d|d.view==view){
+                if let Some(pointer)=ctx.input(|i|i.pointer.interact_pos()){d.update(pointer,dims);}
+            }
+        }
+        let draft=self.authoring.comp_gizmo.volume_drag.as_ref().filter(|d|d.owner==owner).map(|d|d.draft);
+        let shown=draft.unwrap_or(world);
+        let Some(center)=project(shown.center)else{return Some(self.authoring.comp_gizmo.volume_drag.is_some());};
+        let painter=ui.painter().with_clip_rect(clip);
+        if draft.is_some(){paint_volume_cage(&painter,shown.corners(doc,&sampled).map(project),Color32::from_rgb(90,213,238));}
+        let combined=self.authoring.comp_gizmo.combined;
+        let active_kind=if self.authoring.comp_gizmo.scale{2}else if self.authoring.comp_gizmo.rotate{1}else{0};
+        let pointer=if interactive&&!self.dialog_open(){ctx.pointer_hover_pos().filter(|p|clip.contains(*p))}else{None};
+        let mut busy=self.authoring.comp_gizmo.volume_drag.is_some();
+        let mut handle:Option<VolumeHandle>=None;
+        // If two projected controls overlap, prefer the nearest precise
+        // handle instead of an arbitrary axis or a degenerate rotation ring.
+        let mut best=6.5_f32;
+        let colors=[Color32::from_rgb(235,62,62),Color32::from_rgb(66,205,105),Color32::from_rgb(76,145,255)];
+        for axis in 0..3{
+            for kind in 0..3{
+                if !combined&&kind!=active_kind{continue;}
+                let color=colors[axis];let mut unit=[0.;3];unit[axis]=1.;
+                if kind==1{
+                    let mut u=[0.;3];u[(axis+1)%3]=1.;let mut v=[0.;3];v[(axis+2)%3]=1.;
+                    u=volume_rotate(u,shown.rotation,axis+1);v=volume_rotate(v,shown.rotation,axis+1);
+                    let probe=|q:[f64;3]|project(std::array::from_fn(|i|shown.center[i]+q[i]*16.)).map(|p|(p-center)/16.);
+                    let(Some(a),Some(b))=(probe(u),probe(v))else{continue;};
+                    let unit=a.length().max(b.length());
+                    if unit<0.00001||(a.x*b.y-a.y*b.x).abs()/(unit*unit)<0.08{continue;}
+                    let radius=52./unit as f64;
+                    let ring:Vec<_>=(0..128).filter_map(|i|{
+                        let(sn,cs)=(i as f64*std::f64::consts::TAU/128.).sin_cos();
+                        project(std::array::from_fn(|j|shown.center[j]+radius*(u[j]*cs+v[j]*sn)))
+                    }).collect();
+                    if ring.len()!=128{continue;}
+                    let mut path=ring.clone();path.push(ring[0]);
+                    let distance=pointer.map_or(f32::INFINITY,|p|path.windows(2).map(|pair|segment_distance(p,pair[0],pair[1])).fold(f32::INFINITY,f32::min));
+                    painter.add(egui::Shape::line(path,egui::Stroke::new(if distance<6.5{3.}else{2.},color)));
+                    #[cfg(test)]ctx.data_mut(|d|d.insert_temp(egui::Id::new(("volume-world-handle",view,kind as usize,axis)),(ring[16],ring[32])));
+                    if distance<best{best=distance;handle=Some(VolumeHandle::Rotate{axis,previous:ring_angle(&ring,pointer.unwrap()),ring,accumulated:0.});}
+                }else{
+                    if kind==2{unit=volume_rotate(unit,shown.rotation,0);}
+                    let Some(delta)=project(std::array::from_fn(|i|shown.center[i]+unit[i]*16.)).map(|p|(p-center)/16.)else{continue;};
+                    let ppu=delta.length();if ppu<0.01{continue;}let direction=delta/ppu;
+                    let end=center+direction*if combined{if kind==2{38.}else{78.}}else{64.};
+                    let start=center+direction*if combined&&kind==0{60.}else{14.};
+                    let distance=pointer.map_or(f32::INFINITY,|p|segment_distance(p,start,end));
+                    if kind==2{painter.line_segment([center+direction*10.,end-direction*7.],egui::Stroke::new(if distance<6.5{3.}else{2.},color));
+                        painter.rect_filled(Rect::from_center_size(end,Vec2::splat(10.)),1.,color);}
+                    else{draw_axis_arrow(&painter,center,direction,end,color,if distance<6.5{3.}else{2.});}
+                    #[cfg(test)]ctx.data_mut(|d|d.insert_temp(egui::Id::new(("volume-world-handle",view,kind as usize,axis)),(end,end+direction*26.)));
+                    if distance<best{best=distance;handle=Some(if kind==2{VolumeHandle::Scale{axis,direction}}else{VolumeHandle::Move{axis,direction,ppu}});}
+                }
+            }
+        }
+        if combined||active_kind==2{
+            painter.rect_stroke(Rect::from_center_size(center,Vec2::splat(13.)),1.,egui::Stroke::new(2.,Color32::WHITE),egui::StrokeKind::Inside);
+            if pointer.is_some_and(|p|p.distance(center)<8.){handle=Some(VolumeHandle::Scale{axis:3,direction:egui::vec2(0.707,-0.707)});}
+        }
+        if let Some(handle)=handle{
+            busy=true;ctx.set_cursor_icon(egui::CursorIcon::Grab);
+            if interactive&&!self.authoring.comp_gizmo.is_dragging()&&ctx.input(|i|i.pointer.primary_pressed()){
+                // Exact active graph ownership is validated once before capture,
+                // not repeatedly parsing the graph at pointer/repaint speed.
+                match aetherflow_headless::volume_graph::world_transform(self.session.document(),&owner,time){
+                    Ok(base)=>{self.authoring.comp_gizmo.invalidate_preview();self.playing=false;
+                        self.authoring.comp_gizmo.volume_drag=Some(VolumeDrag{owner:owner.clone(),session:self.session.session_id(),revision:self.session.revision(),
+                            frame:self.frame,time,view,start:pointer.unwrap(),base,draft:base,handle,precision:if ctx.input(|i|i.modifiers.shift){0.1}else{1.}});}
+                    Err(e)=>self.status=e,
+                }
+            }
+        }
+        if interactive&&self.authoring.comp_gizmo.volume_drag.as_ref().is_some_and(|d|d.view==view)&&ctx.input(|i|i.pointer.primary_released()){
+            if let Some(d)=self.authoring.comp_gizmo.volume_drag.take(){
+                if self.volume_drag_scope_current(&d){self.commit_volume_world(&d.owner,d.time,d.revision,d.draft);}
+                self.authoring.comp_gizmo.invalidate_preview();
+            }
+            busy=true;
+        }
+        if self.authoring.comp_gizmo.volume_drag.is_some(){ctx.request_repaint();}
+        Some(busy)
+    }
+
     pub(super) fn paint_volume_domain(&self,ui:&egui::Ui,doc:&Document,clip:Rect,project:impl Fn([f64;3])->Option<egui::Pos2>){
-        if !ui.data_mut(|d|d.get_persisted::<bool>(egui::Id::new("volume-domain-visible"))).unwrap_or(true){return}
+        if !self.viewport_3d_controls{return;}
+        if !volume_domain_enabled(ui){return}
+        if self.authoring.comp_gizmo.volume_drag.as_ref().is_some_and(|d|d.owner.layer==self.selected&&self.volume_drag_scope_current(d)){return;}
         let time=self.time();
         let painter=ui.painter().with_clip_rect(clip);
         let Some(layer)=doc.composition().layers.iter().find(|l|l.id==self.selected && evaluate::layer_enabled_in_scope(doc,l,time) && evaluate::layer_active(l,time)) else{return};
@@ -751,7 +986,7 @@ impl Studio {
     /// gesture. Restore the object selection tool rather than leaving a hidden
     /// manipulator behind a pen, vertex, shape or navigation tool.
     pub(super) fn select_tool_for_3d_object(&mut self) {
-        if self.authoring.views.enabled && self.layer().is_some_and(|layer| layer.scene_3d) {
+        if self.authoring.views.enabled && (self.layer().is_some_and(|layer| layer.scene_3d)||self.live_volume_owner(&self.selected).is_some()) {
             self.alpha.tool = alpha::Tool::Select;
         }
     }
@@ -782,6 +1017,7 @@ impl Studio {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn paint_held_native_field(&mut self,ui:&mut egui::Ui,ctx:&egui::Context,doc:&Document,
         origin:egui::Pos2,scale:f32,clip:Rect,view:u8,time:Time){
+        if !self.viewport_3d_controls{return;}
         if self.alpha.tool!=alpha::Tool::Select||self.gizmo_active()||self.dialog_open(){return;}
         self.spherical_field_view(ui,ctx,doc,origin,scale,clip,view,&|p|{
             aetherflow_headless::scene3d::project_point(doc,p,time).ok().flatten()
@@ -833,8 +1069,10 @@ impl Studio {
     /// still paint-only for scene manipulation; mode selection itself edits
     /// no transform and must not disappear when a next frame is requested.
     pub(super) fn composition_gizmo_toolbar(&mut self,ui:&mut egui::Ui,doc:&Document,clip:Rect,blocked:bool)->bool{
+        if !self.viewport_3d_controls{return false;}
         let Some(layer)=doc.composition().layers.iter().find(|layer|layer.id==self.selected
-            && layer.scene_3d && layer.camera.is_none() && layer.object_transform.is_some()) else{return false;};
+            && ((layer.scene_3d && layer.camera.is_none() && layer.object_transform.is_some())
+                || aetherflow_headless::volume_graph::owner_for_layer(doc,&doc.composition().id,&layer.id).is_some())) else{return false;};
         if !clip.is_positive()||self.alpha.tool!=alpha::Tool::Select||
             self.has_selected_native_field(doc)||self.authoring.comp_gizmo.deform_binding.is_some()||
             aetherflow_headless::curve3d::get(doc,layer).is_some(){return false;}
@@ -865,12 +1103,54 @@ impl Studio {
         }
         result
     }
+    pub(super) fn clear_known_gizmo_release(&mut self){
+        let state=&mut self.authoring.comp_gizmo;
+        if let Some(known)=state.known_release.take(){
+            if state.drag.as_ref().is_some_and(|d|d.session==known.session&&d.revision==known.revision&&d.layer.id==known.layer){
+                state.drag=None;state.invalidate_preview();
+            }
+        }
+    }
+    fn known_gizmo_scope_current(&self,known:&KnownGizmoRelease)->bool{
+        known.session==self.session.session_id()&&known.revision==self.session.revision()&&known.frame==self.frame&&known.time==self.time()
+            &&known.composition==self.session.document().composition().id&&known.layer==self.selected
+            &&self.ux.selected.len()<=1&&(self.ux.selected.is_empty()||self.ux.selected.contains(&known.layer))
+            &&self.ux.maximized_panel.as_deref()==Some("Composition")&&!self.authoring.views.enabled
+            &&!self.alpha.item_view&&!self.region_viewer.active&&self.ramp_pick_viewer.is_none()
+            &&self.alpha.tool==alpha::Tool::Select&&!self.dialog_open()&&self.authoring.live_layer.is_none()
+            &&self.authoring.comp_gizmo.inspector.is_none()&&self.authoring.comp_gizmo.instance_array.is_none()
+            &&self.authoring.comp_gizmo.deform_binding.is_none()&&self.authoring.comp_gizmo.field_drag.is_none()
+            &&self.authoring.comp_gizmo.volume_drag.is_none()&&!self.authoring.comp_gizmo.curve_points.active()
+            &&self.shown_editor.is_none()&&self.preview_composition.as_ref()==Some(&known.composition)
+            &&self.shown.is_some_and(|(sid,_,frame)|sid==known.session&&frame==known.frame)
+    }
+    pub(super) fn reconcile_known_gizmo_release(&mut self,ctx:&egui::Context){
+        // Once the current normal beauty frame arrives, ordinary exact
+        // interaction is available and no held-frame witness is needed.
+        if !self.gizmo_active()&&self.authoring.comp_gizmo.known_release.as_ref().is_some_and(|k|self.shown==Some((k.session,k.revision,k.frame))){
+            self.authoring.comp_gizmo.known_release=None;
+        }
+        if self.authoring.comp_gizmo.known_release.as_ref().is_some_and(|known|
+            !self.known_gizmo_scope_current(known)||self.smart_viewer_is_node()
+            ||ctx.input(|i|!i.focused||i.key_pressed(egui::Key::Escape)||i.modifiers.alt||i.key_down(egui::Key::Space))){
+            self.clear_known_gizmo_release();
+        }
+    }
+    pub(super) fn held_known_gizmo_current(&mut self,ctx:&egui::Context)->bool{
+        self.reconcile_known_gizmo_release(ctx);
+        self.authoring.comp_gizmo.known_release.is_some()
+    }
+    pub(super) fn pending_gizmo_proxy(&self)->bool{
+        let s=&self.authoring.comp_gizmo;
+        s.is_dragging()&&s.pending.is_some()&&s.pending_key.is_some()&&self.gpu_render_state.is_some()
+    }
+
     pub(super) fn gizmo_active(&self) -> bool {
         self.authoring.comp_gizmo.is_dragging()||self.authoring.comp_gizmo.curve_points.active()
     }
     fn drive_object_draft_preview(&mut self,ctx:&egui::Context,doc:&Document,shown:&Layer,
         base:&aetherflow_headless::document::ObjectTransform,view:u8,dragging:bool){
-        let snapshot=self.session.snapshot();
+        let session_id=self.session.session_id();let revision=self.session.revision();
         let frame=self.frame;
         if view <= 1 {
             let current_key = dragging.then(|| {
@@ -882,8 +1162,8 @@ impl Studio {
                     return serde_json::to_string(&(d.session,d.revision,d.frame,view,&d.binding.owner,&d.binding.field,d.draft.center,d.draft.extent,d.draft.rotation)).unwrap_or_default();
                 }
                 preview_key(
-                    snapshot.session_id,
-                    snapshot.revision,
+                    session_id,
+                    revision,
                     frame,
                     view,
                     shown.object_transform.as_ref().unwrap_or(base),
@@ -931,11 +1211,12 @@ impl Studio {
                 }
             } else {
                 let key = current_key.unwrap_or_default();
-                if self.gpu_device_lost.is_none()
+                if self.gpu_device_lost.is_none() && self.gpu_render_state.is_some()
                     && self.authoring.comp_gizmo.pending.is_none()
                     && self.authoring.comp_gizmo.attempted_key != key
                 {
                     self.authoring.comp_gizmo.attempted_key = key.clone();
+                    let _prepare=aetherflow_headless::profile_capture::scope("Studio / admitted object draft preparation");
                     let mut draft = doc.clone();
                     if let Some(d)=self.authoring.comp_gizmo.deform_drag.as_ref(){
                         if !write_locator_step(&mut draft,&d.binding,&d.draft){return;}
@@ -963,30 +1244,33 @@ impl Studio {
                     let stage=preview::AdaptiveStage::Proxy;
                     let idle_divisor=preview::divisor(self.ux.prefs.preview_divisor);
                     let layout=self.viewport_layout_for_document(&draft);
+                    let hardware=self.viewport_hardware_for_document(&draft);
                     let divisor=stage.viewport_divisor(idle_divisor,layout);
                     let native_reduced_supported=render::adaptive_native_3d_supported(&draft);
                     let profile_context=PreviewRequestContext{
-                        mode:if layout{"layout"}else{"auto"},route:if self.authoring.comp_gizmo.field_drag.is_some(){"mograph_field_draft"}else if self.authoring.comp_gizmo.deform_drag.is_some(){"deformer_locator_draft"}else if self.authoring.comp_gizmo.instance_array.is_some(){"instance_array_draft"}else if self.authoring.comp_gizmo.inspector.is_some(){"inspector_object_draft"}else{"gizmo_draft"},effective_stage:stage.viewport_label(divisor),idle_divisor,
-                        adaptive_admitted:true,native_reduced_supported,interaction:true,
+                        mode:if layout{"layout"}else if hardware{"fast_preview"}else{"auto"},route:if self.authoring.comp_gizmo.field_drag.is_some(){"mograph_field_draft"}else if self.authoring.comp_gizmo.deform_drag.is_some(){"deformer_locator_draft"}else if self.authoring.comp_gizmo.instance_array.is_some(){"instance_array_draft"}else if self.authoring.comp_gizmo.inspector.is_some(){"inspector_object_draft"}else{"gizmo_draft"},effective_stage:stage.viewport_label(divisor),idle_divisor,
+                        adaptive_admitted:true,native_reduced_supported,interaction:true,deferrable_refinement:false,
                         reason:if native_reduced_supported{"eligible"}else{"compatibility_full_raster"},
                     };
                     stage.apply(&mut draft);
                     aetherflow_headless::scene_render_settings::request_closed_relief_motion(&mut draft);
+                    if hardware{aetherflow_headless::scene_render_settings::request_hardware_viewport(&mut draft,self.viewport_hardware_fog);}
                     if layout{
                         aetherflow_headless::scene_render_settings::request_layout_viewport(&mut draft);
+                        aetherflow_headless::scene_render_settings::request_layout_fog_preview(&mut draft,self.viewport_layout_fog);
+                        aetherflow_headless::scene_render_settings::request_layout_contact(&mut draft,self.viewport_layout_contact[0],self.viewport_layout_contact[1]);
                         if self.viewport_layout_lod{
                             let zoom=if self.authoring.views.enabled{
-                                self.authoring.views.navigation[self.authoring.views.focus].zoom
+                                self.authoring.views.navigation[0].zoom
                             }else{self.zoom};
                             aetherflow_headless::scene_render_settings::request_layout_motion_lod(
                                 &mut draft,(zoom as f64*ctx.pixels_per_point() as f64).max(1.));
                         }
                     }
-                    if self.viewport_wireframe_for_document(&draft){aetherflow_headless::scene_render_settings::request_wireframe_viewport(&mut draft,0.8/divisor as f32);}
+                    // Independent wireframe overlay is hidden during drag and refreshed on release; never bake edges into the moving beauty frame.
                     let preview_generation = self.authoring.comp_gizmo.preview_generation.clone();
                     let repaint = ctx.clone();
                     let capture=self.profiler.capture.clone();
-                    let revision=snapshot.revision;
                     let started=Instant::now();
                     std::thread::spawn(move || {
                         let cancelled =
@@ -1042,7 +1326,7 @@ impl Studio {
         }
         let Some(binding)=self.authoring.comp_gizmo.deform_binding.clone()else{return toolbar_busy.then_some(true)};
         let base=match locator_source_step(doc,&binding){Some(s)=>s.clone(),None=>return None};
-        let object=evaluate::object_transform(layer,self.time()).ok().flatten()?;
+        let object=aetherflow_headless::rigging::evaluated_transform(doc,layer,self.time()).ok().flatten()?;
         if object.scale.iter().any(|v|v.abs()<1e-6){return Some(toolbar_busy);}
         if let Some(d)=self.authoring.comp_gizmo.deform_drag.as_mut(){
             if d.view==view{if let Some(p)=ctx.input(|i|i.pointer.interact_pos()){d.update(p);}}
@@ -1144,17 +1428,18 @@ impl Studio {
     fn projected_gizmo_at(&mut self,ui:&mut egui::Ui,ctx:&egui::Context,doc:&Document,
         origin:egui::Pos2,scale:f32,clip:Rect,view:u8,project:&dyn Fn([f64;3])->Option<egui::Pos2>,
         time:Time,interactive:bool)->bool{
+        if !self.viewport_3d_controls{return false;}
         if interactive{self.reconcile_inspector_object_drag(ctx,false);self.authoring.comp_gizmo.curve_points.scope_layer(&self.selected);
             if self.alpha.tool!=alpha::Tool::Select||self.dialog_open()||ctx.input(|i|i.key_down(egui::Key::Space)||i.modifiers.alt||!i.focused){self.authoring.comp_gizmo.curve_points.cancel();}}
         else if self.gizmo_active()||self.alpha.tool!=alpha::Tool::Select||self.dialog_open()
             ||self.authoring.comp_gizmo.deform_binding.is_some()
             ||ctx.input(|i| i.key_down(egui::Key::Space)||i.modifiers.alt){return false;}
         let frame = self.frame;
-        let snapshot = self.session.snapshot();
+        let (session,revision)=(self.session.session_id(),self.session.revision());
         if interactive{
         if self.authoring.comp_gizmo.drag.as_ref().is_some_and(|d| {
-            d.session != snapshot.session_id
-                || d.revision != snapshot.revision
+            d.session != session
+                || d.revision != revision
                 || d.frame != frame
                 || d.time != time
         }) || ctx.input(|i| i.key_pressed(egui::Key::Escape) || !i.focused)
@@ -1163,7 +1448,7 @@ impl Studio {
             self.authoring.comp_gizmo.invalidate_preview();
         }
         if self.authoring.comp_gizmo.deform_drag.as_ref().is_some_and(|d|
-            d.session!=snapshot.session_id||d.revision!=snapshot.revision||d.frame!=frame||d.time!=time||d.binding.layer!=self.selected)
+            d.session!=session||d.revision!=revision||d.frame!=frame||d.time!=time||d.binding.layer!=self.selected)
             ||ctx.input(|i|i.key_pressed(egui::Key::Escape)||!i.focused){
             if self.authoring.comp_gizmo.deform_drag.take().is_some(){self.authoring.comp_gizmo.invalidate_preview();}
             if ctx.input(|i|i.key_pressed(egui::Key::Escape)){self.authoring.comp_gizmo.deform_binding=None;}
@@ -1180,10 +1465,12 @@ impl Studio {
             self.authoring.comp_gizmo.drag = None;
             self.authoring.comp_gizmo.deform_drag=None;
             self.authoring.comp_gizmo.field_drag=None;
+            self.authoring.comp_gizmo.volume_drag=None;
             self.authoring.comp_gizmo.invalidate_preview();
             return false;
         }
         if !inspector_drag&&self.authoring.comp_gizmo.drag.is_none()&&self.authoring.comp_gizmo.deform_drag.is_none(){
+            if let Some(busy)=self.volume_world_view(ui,ctx,doc,clip,view,project,time,interactive){return busy;}
             if let Some(busy)=self.spherical_field_view(ui,ctx,doc,origin,scale,clip,view,project,time,interactive){return busy;}
         }
         let Some(layer) = self.layer().filter(|l| l.scene_3d && l.camera.is_none() && evaluate::layer_enabled_in_scope(doc,l,time)) else {
@@ -1195,6 +1482,7 @@ impl Studio {
             }
             return false;
         };
+        if aetherflow_headless::rigging::owns(doc,&layer.id){if interactive{self.authoring.comp_gizmo.drag=None;}return false;}
         // Group member markers are world-space, but ordinary manipulator
         // writes local axes. Until the inverse group drag route is qualified,
         // individual authored local transforms remain editable in Inspector.
@@ -1415,6 +1703,7 @@ impl Studio {
                             end,
                         ) < 6.
                     });
+                    #[cfg(test)]ctx.data_mut(|d|d.insert_temp(egui::Id::new(("known-object-gizmo-handle",view,kind as usize,axis)),(end,end+direction*24.)));
                     if scaling {
                         painter.line_segment(
                             [center + direction * 10., end - direction * 7.],
@@ -1470,8 +1759,8 @@ impl Studio {
                             direction,
                             pixels_per_unit: ppu,
                             value: base.clone(),
-                            session: snapshot.session_id,
-                            revision: snapshot.revision,
+                            session: session,
+                            revision: revision,
                             frame,
                             time,
                         });
@@ -1559,8 +1848,8 @@ impl Studio {
                             direction: screen[a] / pixels_per_unit,
                             pixels_per_unit,
                             value: base.clone(),
-                            session: snapshot.session_id,
-                            revision: snapshot.revision,
+                            session: session,
+                            revision: revision,
                             frame,
                             time,
                         });
@@ -1620,8 +1909,8 @@ impl Studio {
                         direction: screen[a].normalized(),
                         pixels_per_unit: screen[a].length(),
                         value: base.clone(),
-                        session: snapshot.session_id,
-                        revision: snapshot.revision,
+                        session: session,
+                        revision: revision,
                         frame,
                         time,
                     });
@@ -1665,8 +1954,8 @@ impl Studio {
                         direction: egui::vec2(0.707, -0.707),
                         pixels_per_unit: 1.,
                         value: base.clone(),
-                        session: snapshot.session_id,
-                        revision: snapshot.revision,
+                        session: session,
+                        revision: revision,
                         frame,
                         time,
                     });
@@ -1721,7 +2010,15 @@ impl Studio {
                     })
                     .collect();
                 if !commands.is_empty() {
+                    let known_eligible=d.view==0&&!self.authoring.views.enabled&&self.ux.maximized_panel.as_deref()==Some("Composition")
+                        &&self.selected==d.layer.id&&self.selected_ids().len()==1&&eligible_known_release(doc,&d.layer,d.time);
                     self.apply(commands);
+                    if known_eligible&&self.session.session_id()==d.session&&self.session.revision()==d.revision+1 {
+                        self.authoring.comp_gizmo.known_release=Some(KnownGizmoRelease{
+                            session:d.session,revision:self.session.revision(),frame:d.frame,time:d.time,
+                            composition:doc.composition().id.clone(),layer:d.layer.id.clone(),
+                        });
+                    }
                 }
                 self.bridge_gizmo_commit(d.session,d.revision,d.frame,doc.composition().id.clone());
             }
@@ -1736,6 +2033,79 @@ impl Studio {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_volume_top_side_world_gizmo_pointer_edits_graph_only_and_single_undo(){
+        use aetherflow_headless::{volume_graph as vg,workflows as wf};
+        let mut doc=editor::blank();let c=doc.composition_mut();c.width=640;c.height=480;
+        let mut w=wf::new_workflow("volume-gizmo-probe","Volume gizmo probe");
+        let mut field=wf::new_node(&w,vg::FIELD);let field_id=field.id.clone();
+        let effect=field.effect.as_mut().unwrap();
+        for (k,v) in [("center_z",400.),("span",65.),("aspect_x",1.2),("aspect_z",1.4),("yaw",12.)]{
+            effect.params.insert(k.into(),v);
+        }
+        w.nodes.push(field);
+        let mut renderer=wf::new_node(&w,vg::RENDER);let out=renderer.id.clone();
+        renderer.inputs=vec![Some(wf::Link{node:field_id.clone(),port:"Volume".into()})];w.nodes.push(renderer);
+        wf::store(&mut doc,&wf::Book{version:1,workflows:vec![w]}).unwrap();
+        let(doc,owner)=vg::create(&doc,"volume-gizmo-probe",&out).unwrap();
+        let (tx,_)=mpsc::sync_channel(1);let (_,rx)=mpsc::sync_channel(1);
+        let mut s=Studio::from_parts(tx,rx,std::env::temp_dir());s.session=Session::new(doc.clone()).unwrap();
+        s.show_splash=false;s.ux.prefs.smart_viewer_mode=ux::SmartViewerMode::Timeline;s.authoring.views.enabled=true;
+        s.alpha.tool=alpha::Tool::Select;
+        let ctx=egui::Context::default();
+        let screen=Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1000.,800.));
+        let draw=|s:&mut Studio,view:usize,events:Vec<egui::Event>|{
+            s.authoring.views.full_view=Some(view);
+            let mut out=ctx.run_ui(egui::RawInput{screen_rect:Some(screen),focused:true,events,..Default::default()},|ui|{
+                let doc=s.session.shared_document();s.four_views(ui,&ctx,&doc);
+            });out.textures_delta.clear();
+        };
+        let event=|pos,pressed|egui::Event::PointerButton{pos,button:egui::PointerButton::Primary,pressed,modifiers:Default::default()};
+        // Pick the actual drawn world-space cage edge, not carrier rectangle.
+        s.deselect_layers();draw(&mut s,3,vec![]);
+        let edge=ctx.data(|d|d.get_temp::<egui::Pos2>(egui::Id::new(("volume-world-unselected-edge",&owner.layer)))).expect("actual unselected Top cage");
+        draw(&mut s,3,vec![egui::Event::PointerMoved(edge),event(edge,true)]);
+        draw(&mut s,3,vec![event(edge,false)]);
+        assert_eq!(s.selected,owner.layer);
+        let base=vg::world_transform(&doc,&owner,s.time()).unwrap();
+        for (view,kind,axis) in [(3usize,0usize,0usize),(3,0,2),(2,0,1),(3,2,0),(2,2,1),(3,1,1)]{
+            s.set_gizmo_mode(kind as u8);draw(&mut s,view,vec![]);
+            let (p,q)=ctx.data(|d|d.get_temp::<(egui::Pos2,egui::Pos2)>(egui::Id::new(("volume-world-handle",(view+1)as u8,kind,axis)))).expect("actual projected native volume handle");
+            let revision=s.session.revision();
+            draw(&mut s,view,vec![egui::Event::PointerMoved(p),event(p,true)]);
+            assert!(s.authoring.comp_gizmo.volume_drag.is_some(),"Top/Side native capture {view} {kind} {axis}");
+            draw(&mut s,view,vec![egui::Event::PointerMoved(q)]);
+            assert_eq!(s.session.revision(),revision,"draft cage itself never writes the document");
+            let draft=s.authoring.comp_gizmo.volume_drag.as_ref().unwrap().draft;
+            assert_ne!(draft,base);
+            draw(&mut s,view,vec![event(q,false)]);
+            assert_eq!(s.session.revision(),revision+1);
+            let edited=s.session.document();let value=vg::world_transform(edited,&owner,s.time()).unwrap();
+            let changed=match kind{0=>(value.center[axis]-base.center[axis]).abs(),2=>(value.extent[axis]-base.extent[axis]).abs(),_=>(value.rotation[axis]-base.rotation[axis]).abs()};
+            assert!(changed>0.01,"native graph world value changed");
+            let before=doc.composition().layers.iter().find(|l|l.id==owner.layer).unwrap();
+            let after=edited.composition().layers.iter().find(|l|l.id==owner.layer).unwrap();
+            let mut unchanged=after.clone();unchanged.effects=before.effects.clone();assert_eq!(&unchanged,before);
+            let effect_after=after.effects[0].clone();
+            let expected=draft.corners(edited,&effect_after);
+            let actual=aetherflow_headless::volume::domain_corners(edited,&effect_after);
+            for i in 0..8{for j in 0..3{assert!((expected[i][j]-actual[i][j]).abs()<1e-6,"painted candidate cage matches authored native volume");}}
+            assert_eq!(storage::parse_project(&edited.serialize().unwrap()).unwrap(),*edited);
+            s.session.undo(s.session.revision()).unwrap();assert_eq!(s.session.document(),&doc);
+        }
+        // Escape retires a live pointer draft without authoring.
+        s.set_gizmo_mode(0);draw(&mut s,3,vec![]);
+        let(p,q)=ctx.data(|d|d.get_temp::<(egui::Pos2,egui::Pos2)>(egui::Id::new(("volume-world-handle",4u8,0usize,0usize)))).unwrap();
+        let rev=s.session.revision();draw(&mut s,3,vec![egui::Event::PointerMoved(p),event(p,true)]);draw(&mut s,3,vec![egui::Event::PointerMoved(q)]);
+        draw(&mut s,3,vec![egui::Event::Key{key:egui::Key::Escape,physical_key:None,pressed:true,repeat:false,modifiers:Default::default()}]);
+        draw(&mut s,3,vec![event(q,false)]);assert_eq!(s.session.revision(),rev);
+        let mut invalid=base;invalid.extent[0]=0.;assert!(vg::set_world_transform(&doc,&owner,s.time(),invalid).is_err());
+        let mut foreign=owner.clone();foreign.layer="other".into();assert!(vg::set_world_transform(&doc,&foreign,s.time(),base).is_err());
+        let mut shared=doc.clone();let mut book=wf::read(&shared).unwrap();let w=&mut book.workflows[0];
+        let mut sibling=wf::new_node(w,vg::RENDER);sibling.inputs=vec![Some(wf::Link{node:field_id.clone(),port:"Volume".into()})];w.nodes.push(sibling);
+        wf::store(&mut shared,&book).unwrap();assert!(vg::set_world_transform(&shared,&owner,s.time(),base).is_err());
+    }
 
     #[test]
     fn native_locator_projected_pointer_translate_rotate_limit_and_single_undo(){

@@ -274,6 +274,7 @@ fn workflow_input_prefix(
         name: workflow.name.clone(),
         width: workflow.width,
         height: workflow.height,
+        texture_resolution: workflow.texture_resolution,
         fps: workflow.fps,
         frames: workflow.frames,
         nodes: workflow

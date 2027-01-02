@@ -12,6 +12,8 @@ pub struct State {
     pub(super) pilot: Option<Pilot>,
     /// Explicit modifier-free primary-button navigation while piloting.
     pub(super) pilot_orbit: bool,
+    /// Normal authored-camera view: only explicit navigation gesture creates a draft.
+    pub(super) automatic:bool,
 }
 pub(super) struct Pilot {
     id: String,
@@ -40,149 +42,119 @@ fn apply_camera_drag(state:&mut State,pos:egui::Pos2,focal:f64) {
 }
 impl Studio {
     pub(super) fn editor_view(&self) -> Option<Navigation> {
-        (self.authoring.views.enabled
-            && (self.authoring.views.editor.enabled || self.authoring.views.editor.pilot.is_some()))
-        .then(|| self.authoring.views.editor.nav.clone())
+        let state=&self.authoring.views.editor;
+        ((self.authoring.views.enabled&&state.enabled)
+            ||state.pilot.is_some()&&(self.authoring.views.enabled||state.automatic))
+            .then(||state.nav.clone())
     }
-    pub(super) fn editor_camera_tools(&mut self, ui: &mut egui::Ui) {
-        let snap = self.session.snapshot();
-        let scope = (snap.session_id, snap.document.composition().id.clone());
-        if self.authoring.views.editor.scope.as_ref() != Some(&scope) {
-            self.authoring.views.editor = State {
-                scope: Some(scope),
-                ..Default::default()
-            };
+    /// Unified dropdown. Viewing the existing render route never writes
+    /// visibility; only explicit Set Active Camera/New actions author.
+    pub(super) fn editor_camera_tools(&mut self,ui:&mut egui::Ui){
+        let _cpu=aetherflow_headless::profile_capture::scope("Studio / camera menu");
+        let doc=self.session.shared_document();let scope=(self.session.session_id(),doc.composition().id.clone());
+        if self.authoring.views.editor.scope.as_ref()!=Some(&scope){
+            self.authoring.views.editor=State{scope:Some(scope),..Default::default()};
         }
-        self.refresh_camera_pilot();
-        if self.authoring.views.editor.pilot.is_some() {
-            if ui.selectable_label(true,"Pilot camera").on_hover_text("Camera edits are ON · while playing, static camera gestures commit once; animated cameras navigate as a temporary preview only. Click to lock the camera").clicked() {
-                self.commit_camera_pilot();
-                self.authoring.views.editor.pilot = None;
-                self.authoring.views.editor.pilot_orbit = false;
-                self.authoring.views.editor.drag = None;
-                return;
-            }
-            let orbit=self.authoring.views.editor.pilot_orbit;
-            if ui.selectable_label(orbit,"Orbit").on_hover_text("Drag the viewport with the primary button to orbit the render camera. Escape returns to Select.").clicked() {
-                self.authoring.views.editor.pilot_orbit=true;
-                self.authoring.views.focus=0;
-                if self.authoring.views.full_view.is_some_and(|view|view!=0) {self.authoring.views.full_view=Some(0);}
-            }
-            if ui.selectable_label(!orbit,"Select").on_hover_text("Select and manipulate objects. Right-drag or Option/Alt + primary drag still orbits.").clicked() {
-                self.authoring.views.editor.pilot_orbit=false;
-            }
-            return;
-        }
-        let was = self.authoring.views.editor.enabled;
-        egui::ComboBox::from_id_salt("view-camera-mode")
-            .selected_text(if was {
-                "Editor Perspective"
-            } else {
-                "Active Camera"
-            })
-            .show_ui(ui, |ui| {
-                ui.selectable_value(
-                    &mut self.authoring.views.editor.enabled,
-                    false,
-                    "Active Camera",
-                );
-                ui.selectable_value(
-                    &mut self.authoring.views.editor.enabled,
-                    true,
-                    "Editor Perspective",
-                );
-            }).response.on_hover_text("Editor Perspective: right-drag orbit · middle-drag camera pan · Space-drag canvas hand · wheel dolly · F selected · Shift+F all");
-        if !self.authoring.views.editor.enabled {
-            let cameras: Vec<_> = snap
-                .document
-                .composition()
-                .layers
-                .iter()
-                .filter(|l| l.camera.is_some())
-                .collect();
-            let visible: Vec<_> = cameras.iter().filter(|l| l.visible).collect();
-            // None means legacy/animated multiple-camera selection, not the default camera.
-            let current = if visible.len() > 1 {
-                None
-            } else {
-                Some(visible.first().map(|l| l.id.clone()))
-            };
-            let mut selected = current.clone();
-            let label = if visible.len() > 1 {
-                "Multiple enabled · automatic"
-            } else {
-                visible
-                    .first()
-                    .map_or("Default camera", |l| l.name.as_str())
-            };
-            egui::ComboBox::from_id_salt("render-camera-selection")
-                .selected_text(label)
-                .show_ui(ui,|ui| {
-                    ui.selectable_value(&mut selected,Some(None),"Default camera");
-                    for layer in &cameras {
-                        ui.selectable_value(&mut selected,Some(Some(layer.id.clone())),&layer.name);
+        let cameras:Vec<_>=doc.composition().layers.iter().filter(|l|l.camera.is_some()).collect();
+        let enabled:Vec<_>=cameras.iter().filter(|l|l.visible).collect();
+        let active=cameras.iter().find(|l|evaluate::layer_active(l,self.time()));
+        let current_label=active.map_or("Default Camera",|l|l.name.as_str());
+        let editing=self.authoring.views.enabled&&self.authoring.views.editor.enabled;
+        let label=if editing{"Editor Perspective"}else{current_label};
+        enum Action{Render,Editor,Activate(Option<String>),Add}
+        let mut action=None;
+        let control=ui.add_enabled_ui(self.authoring.views.editor.drag.is_none()&&!self.gizmo_active(),|ui|{
+            egui::ComboBox::from_id_salt("viewer-camera-selector").width(126.).selected_text(label)
+                .show_ui(ui,|ui|{
+                    ui.small("View through · inspection");
+                    if ui.selectable_label(!editing,format!("Render Camera · {current_label}")).clicked(){action=Some(Action::Render);ui.close();}
+                    if ui.selectable_label(editing,"Editor Perspective").clicked(){action=Some(Action::Editor);ui.close();}
+                    ui.separator();ui.small("Set active camera · changes render");
+                    if ui.selectable_label(enabled.is_empty(),"Default Camera").clicked(){action=Some(Action::Activate(None));ui.close();}
+                    for layer in &cameras{
+                        let exclusive=enabled.len()==1&&enabled[0].id==layer.id;
+                        let option=ui.selectable_label(exclusive,&layer.name);
+                        if option.clicked(){action=Some(Action::Activate(Some(layer.id.clone())));ui.close();}
+                        #[cfg(test)]ui.data_mut(|d|d.insert_temp(egui::Id::new(("camera-selector-option",layer.id.clone())),option.rect));
                     }
-                }).response.on_hover_text("Select the rendered camera. Changes visibility of camera layers; animation and trims are preserved.");
-            if selected != current {
-                if let Some(layer) = selected {
-                    self.apply(vec![Command::ActivateCamera { layer }]);
+                    if enabled.len()>1{ui.small("Multiple enabled · automatic selection by frame");}
+                    if active.is_none()&&!enabled.is_empty(){ui.small("Outside enabled camera range · default view");}
+                    ui.separator();
+                    if ui.button(if editing{"Add Camera from View"}else{"Add Camera"}).clicked(){action=Some(Action::Add);ui.close();}
+                }).response.on_hover_text(if editing{"Editor perspective is inspection only"}
+                    else{"Authored camera: right/Alt-primary orbit, middle pan, Alt-right dolly. Plain object selection and viewer zoom stay separate."})
+        }).inner;
+        #[cfg(test)]ui.data_mut(|d|d.insert_temp(egui::Id::new("camera-selector-test"),control.rect));
+        let _=control;
+        if let Some(action)=action{
+            // A completed gesture commits through its existing native owner
+            // before selection changes; an uncommitted one cannot switch.
+            if self.authoring.views.editor.drag.is_some(){return;}
+            if self.authoring.views.editor.pilot.as_ref().is_some_and(|p|p.dirty){self.commit_camera_pilot();}
+            self.authoring.views.editor.pilot=None;self.authoring.views.editor.automatic=false;
+            self.authoring.views.editor.pilot_orbit=false;
+            match action{
+                Action::Render=>self.authoring.views.editor.enabled=false,
+                Action::Editor=>{
+                    if !editing{self.authoring.views.enabled=true;self.authoring.views.focus=0;
+                        self.authoring.views.editor.enabled=true;self.cache_intent=preview::CacheIntent::Idle;
+                        if self.ux.prefs.smart_viewer_mode==ux::SmartViewerMode::Auto{self.ux.viewer_focus="Timeline".into();}
+                        self.authoring.views.editor.nav=Navigation::frame(&doc,self.time(),None);}
+                }
+                Action::Activate(layer)=>{
+                    self.authoring.views.editor.enabled=false;
+                    let unchanged=match layer.as_ref(){None=>enabled.is_empty(),Some(id)=>enabled.len()==1&&enabled[0].id==*id};
+                    if !unchanged{self.apply(vec![Command::ActivateCamera{layer}]);}
+                }
+                Action::Add=>{
+                    if editing{self.create_render_camera_from_view();}else{
+                        let c=doc.composition();
+                        self.apply(vec![Command::CameraFromView{view:Navigation{target:[c.width as f64*0.5,c.height as f64*0.5,0.],
+                            distance:c.width.max(c.height) as f64*1.5,..Default::default()}}]);
+                        if let Some(l)=self.session.document().composition().layers.iter().find(|l|l.camera.is_some()&&!c.layers.iter().any(|old|old.id==l.id)).cloned(){self.select_layer(&l.id);}
+                    }
+                    self.authoring.views.editor.enabled=false;
                 }
             }
-            if !visible.is_empty()
-                && !visible
-                    .iter()
-                    .any(|l| evaluate::layer_active(l, self.time()))
-            {
-                ui.small("Outside camera range · default view");
-            }
         }
-
-        if !self.authoring.views.editor.enabled
-            && ui
-                .small_button("Pilot camera")
-                .on_hover_text("Navigate and edit the active render camera")
-                .clicked()
-        {
-            if let Some(layer) = snap
-                .document
-                .composition()
-                .layers
-                .iter()
-                .find(|l| l.camera.is_some() && evaluate::layer_active(l, self.time()))
-            {
-                self.start_camera_pilot(&layer.id);
-            } else {
-                self.status = "Create or activate a camera to pilot it".into();
-            }
+    }
+    /// Normal authored-camera navigation is always available without a user
+    /// mode. Lazily capture an exact active camera only for a dedicated
+    /// gesture, preserving the current quad arrangement and selected object.
+    pub(super) fn authored_camera_input(&mut self,ui:&egui::Ui,viewport:Rect)->bool{
+        let _cpu=aetherflow_headless::profile_capture::scope("Studio / authored camera input");
+        let ctx=ui.ctx();
+        if self.authoring.views.editor.enabled{return self.editor_camera_input(ui,viewport);}
+        if self.gizmo_active()||self.dialog_open(){return false;}
+        let active=self.session.document().composition().layers.iter().find(|l|l.camera.is_some()&&evaluate::layer_active(l,self.time())).map(|l|l.id.clone());
+        if self.authoring.views.editor.automatic&&self.authoring.views.editor.pilot.as_ref().is_some_and(|p|Some(&p.id)!=active.as_ref()){
+            self.authoring.views.editor.pilot=None;self.authoring.views.editor.drag=None;self.authoring.views.editor.automatic=false;
         }
-        if self.authoring.views.editor.enabled {
-            if !was {
-                self.cache_intent=preview::CacheIntent::Idle;
-                if self.ux.prefs.smart_viewer_mode==ux::SmartViewerMode::Auto{
-                    self.ux.viewer_focus="Timeline".into();
-                }
-                self.authoring.views.editor.nav =
-                    Navigation::frame(&snap.document, self.time(), None);
-                self.authoring.views.navigation[0] = Default::default();
-            }
-            if ui.small_button("Create camera from view").on_hover_text("Create and activate a new camera. Existing cameras and keyframes are preserved. Undoable.").clicked() {
-                self.create_render_camera_from_view();
-            }
-            if ui
-                .small_button("Frame selected")
-                .on_hover_text("F in the editor viewport")
-                .clicked()
-            {
-                self.frame_editor_camera(true);
-            }
-            if ui
-                .small_button("Frame all")
-                .on_hover_text("Shift+F in the editor viewport")
-                .clicked()
-            {
-                self.frame_editor_camera(false);
-            }
+        if self.authoring.views.editor.pilot.is_none(){
+            let starts=ctx.input(|i|i.events.iter().any(|e|match e{
+                egui::Event::PointerButton{pos,button,pressed:true,modifiers}=>{
+                    viewport.contains(*pos)&&(*button==egui::PointerButton::Secondary||*button==egui::PointerButton::Middle||*button==egui::PointerButton::Primary&&modifiers.alt)
+                },_=>false}));
+            let owns=ctx.pointer_hover_pos().is_some_and(|p|ctx.layer_id_at(p)==Some(ui.layer_id()));
+            if !starts||!owns||ctx.egui_wants_keyboard_input()||ctx.input(|i|i.key_down(egui::Key::Space)){return false;}
+            let Some(id)=active else{return false;};
+            let doc=self.session.shared_document();
+            let Some(layer)=doc.composition().layers.iter().find(|l|l.id==id)else{return false;};
+            let Ok(nav)=Navigation::from_camera(&doc,layer,self.time())else{return false;};
+            let session=self.session.session_id();let revision=self.session.revision();
+            self.authoring.views.editor=State{nav,scope:Some((session,doc.composition().id.clone())),
+                automatic:true,pilot:Some(Pilot{id,session,revision,frame:self.frame,dirty:false,playback_gesture:false,last_motion:Instant::now()}),..Default::default()};
+            self.cache_intent=preview::CacheIntent::Idle;
         }
+        let automatic=self.authoring.views.editor.automatic;
+        // Explicit legacy/test pilot mode retains its API, but the ordinary
+        // user path never routes modifier-free primary to camera.
+        let busy=self.editor_camera_input(ui,viewport);
+        if automatic&&self.authoring.views.editor.drag.is_none()&&self.authoring.views.editor.pilot.as_ref().is_none_or(|p|!p.dirty){
+            self.authoring.views.editor.pilot=None;self.authoring.views.editor.automatic=false;
+            ctx.request_repaint();
+        }
+        busy
     }
     pub(super) fn create_render_camera_from_view(&mut self) {
         let before = self.session.snapshot().document;
@@ -195,9 +167,8 @@ impl Studio {
         }) {
             self.select_layer(&layer.id);
             self.authoring.views.editor.enabled = false;
-            if self.authoring.views.enabled {
-                self.start_camera_pilot(&layer.id);
-            }
+            self.authoring.views.editor.pilot=None;self.authoring.views.editor.pilot_orbit=false;
+            self.authoring.views.editor.automatic=false;
         }
     }
     pub(super) fn frame_editor_camera(&mut self, selected: bool) {
@@ -216,6 +187,7 @@ impl Studio {
         }
     }
     pub(super) fn editor_camera_input(&mut self, ui: &egui::Ui, viewport: Rect) -> bool {
+        let _cpu=aetherflow_headless::profile_capture::scope("Studio / editor camera input");
         self.refresh_camera_pilot();
         let before_nav = self.authoring.views.editor.nav.clone();
         let ctx = ui.ctx();
@@ -237,7 +209,7 @@ impl Studio {
         if !was && hovered && ctx.input(|i|i.key_down(egui::Key::Space)) && !ctx.egui_wants_keyboard_input(){
             return true;
         }
-        if hovered && !ctx.egui_wants_keyboard_input() {
+        if hovered && !ctx.egui_wants_keyboard_input()&&!self.authoring.views.editor.automatic {
             if ctx.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::F)) {
                 self.frame_editor_camera(false);
             } else if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F)) {
@@ -250,7 +222,7 @@ impl Studio {
             });
             self.authoring.views.editor.nav.dolly(scroll as f64);
         }
-        let c = self.session.snapshot().document;
+        let c = self.session.shared_document();
         let comp = c.composition();
         let display_scale =
             (viewport.width() / comp.width as f32).min(viewport.height() / comp.height as f32);
@@ -436,12 +408,13 @@ impl Studio {
             // user command to enter Pilot mode. Keep the transport running.
             let playing=self.playing;
             let orbit=self.authoring.views.editor.pilot_orbit;
+            let automatic=self.authoring.views.editor.automatic;
             let full=self.authoring.views.full_view;
             let focus=self.authoring.views.focus;
             let navigation=std::mem::take(&mut self.authoring.views.navigation);
             self.start_camera_pilot(&id);
             self.playing=playing;
-            self.authoring.views.editor.pilot_orbit=orbit;
+            self.authoring.views.editor.pilot_orbit=orbit;self.authoring.views.editor.automatic=automatic;
             self.authoring.views.full_view=full;
             self.authoring.views.focus=focus;
             self.authoring.views.navigation=navigation;
@@ -548,7 +521,7 @@ mod tests {
         s.request_render(&ctx);
         let first = requests.try_recv().unwrap();
         assert_eq!(s.session.snapshot().document, before.document);
-        assert_ne!(first.doc, before.document);
+        assert_ne!(first.doc.as_ref(), &before.document);
         s.authoring.views.editor.nav.orbit(20., 5.);
         s.request_render(&ctx);
         let second = requests.try_recv().unwrap();
@@ -586,7 +559,7 @@ mod tests {
         s.authoring.views.enabled = false;
         s.request_render(&ctx);
         let active = requests.try_recv().unwrap();
-        assert_eq!(active.doc, before.document);
+        assert_eq!(active.doc.as_ref(), &before.document);
     }
     #[test]
     fn create_camera_action_updates_live_editor_and_returns_to_active_view() {
@@ -648,12 +621,75 @@ mod pilot_tests {
     fn physical(pos:egui::Pos2,b:egui::PointerButton,pressed:bool,modifiers:egui::Modifiers)->egui::Event{
         egui::Event::PointerButton{pos,button:b,pressed,modifiers}
     }
+    fn new_camera_and_explicit_pilot(s:&mut Studio){
+        s.new_camera();let id=s.session.document().composition().layers.iter().find(|l|l.camera.is_some()&&evaluate::layer_active(l,s.time())).unwrap().id.clone();
+        s.start_camera_pilot(&id);
+    }
+    #[test]
+    fn single_camera_selector_explicit_native_activation_is_undoable(){
+        let(tx,_)=mpsc::sync_channel(8);let(_,rx)=mpsc::sync_channel(8);let mut s=Studio::from_parts(tx,rx,std::env::temp_dir());
+        s.session=Session::new(editor::blank()).unwrap();s.new_camera();s.new_camera();
+        let other=s.session.document().composition().layers.iter().find(|l|l.camera.is_some()&&!l.visible).unwrap().id.clone();
+        let before=s.session.snapshot();let ctx=egui::Context::default();
+        let draw=|s:&mut Studio,events:Vec<egui::Event>|{let _=ctx.run_ui(egui::RawInput{screen_rect:Some(Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(900.,600.))),events,focused:true,..Default::default()},|ui|{ui.horizontal(|ui|s.editor_camera_tools(ui));});};
+        let click=|s:&mut Studio,p:egui::Pos2|{draw(s,vec![egui::Event::PointerMoved(p),physical(p,egui::PointerButton::Primary,true,Default::default())]);draw(s,vec![physical(p,egui::PointerButton::Primary,false,Default::default())]);};
+        draw(&mut s,vec![]);draw(&mut s,vec![]);
+        let selector=ctx.data(|d|d.get_temp::<Rect>(egui::Id::new("camera-selector-test"))).unwrap();click(&mut s,selector.center());
+        draw(&mut s,vec![]);
+        let option=ctx.data(|d|d.get_temp::<Rect>(egui::Id::new(("camera-selector-option",other.clone())))).unwrap();click(&mut s,option.center());
+        assert_eq!(s.session.revision(),before.revision+1);
+        assert!(s.session.document().composition().layers.iter().any(|l|l.id==other&&l.visible));
+        assert!(s.authoring.views.editor.pilot.is_none()&&!s.authoring.views.editor.enabled);
+        let revision=s.session.revision();s.session.undo(revision).unwrap();assert_eq!(s.session.document(),&before.document);
+    }
+    #[test]
+    fn automatic_authored_camera_navigation_keeps_plain_selection_and_authors_one_undo(){
+        for four in [false,true]{
+            let(tx,_)=mpsc::sync_channel(8);let(_,rx)=mpsc::sync_channel(8);
+            let mut s=Studio::from_parts(tx,rx,std::env::temp_dir());
+            let(doc,object,camera)=animated_active_camera_safety_fixture();
+            s.session=Session::new(doc).unwrap();s.authoring.views.enabled=four;
+            assert!(s.authoring.views.editor.pilot.is_none());assert_eq!(s.authoring.views.full_view,None);
+            s.select_layer(&object);let before=s.session.snapshot();let ctx=egui::Context::default();
+            let p=egui::pos2(150.,150.);let q=p+egui::vec2(35.,15.);
+            let draw=|s:&mut Studio,events:Vec<egui::Event>|{
+                let mut busy=false;
+                let _=ctx.run_ui(egui::RawInput{screen_rect:Some(Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(640.,420.))),events,focused:true,..Default::default()},|ui|{
+                    let rect=ui.available_rect_before_wrap();ui.allocate_rect(rect,egui::Sense::hover());
+                    busy=s.authored_camera_input(ui,rect);
+                });busy
+            };
+            draw(&mut s,vec![]);draw(&mut s,vec![egui::Event::PointerMoved(p)]);
+            assert!(!draw(&mut s,vec![physical(p,egui::PointerButton::Primary,true,Default::default())]));
+            assert!(!draw(&mut s,vec![physical(p,egui::PointerButton::Primary,false,Default::default())]));
+            assert!(s.authoring.views.editor.pilot.is_none());assert_eq!(s.session.revision(),before.revision);
+            assert!(draw(&mut s,vec![physical(p,egui::PointerButton::Secondary,true,Default::default())]));
+            assert!(s.authoring.views.editor.automatic&&!s.authoring.views.editor.pilot_orbit);
+            assert!(draw(&mut s,vec![egui::Event::PointerMoved(q)]));
+            draw(&mut s,vec![physical(q,egui::PointerButton::Secondary,false,Default::default())]);
+            assert_eq!(s.session.revision(),before.revision+1);assert_eq!(s.authoring.views.full_view,None);
+            assert!(s.selected_ids().contains(&object));assert!(s.authoring.views.editor.pilot.is_none());
+            let after=s.session.document();
+            for old in before.document.composition().layers.iter().filter(|l|l.id!=camera){
+                assert_eq!(after.composition().layers.iter().find(|l|l.id==old.id).unwrap(),old,"camera gesture changed unrelated layer {}",old.id);
+            }
+            let old=before.document.composition().layers.iter().find(|l|l.id==camera).unwrap();
+            let moved=after.composition().layers.iter().find(|l|l.id==camera).unwrap();
+            assert_ne!(moved,old);assert_eq!(aetherflow_headless::scene_render_settings::active_camera(after,s.time()).unwrap().id,camera);
+            let future=evaluate::frame_time(after.composition(),9).unwrap();
+            for track in &old.tracks {
+                let new=moved.tracks.iter().find(|t|t.property==track.property).unwrap();
+                assert_eq!(track.keys.iter().find(|k|k.time==future),new.keys.iter().find(|k|k.time==future),"current-frame gesture changed future key");
+            }
+            let revision=s.session.revision();s.session.undo(revision).unwrap();assert_eq!(s.session.document(),&before.document);
+        }
+    }
     fn pilot_scene()->(Studio,String) {
         let (tx,_)=mpsc::sync_channel(1);let (_,rx)=mpsc::sync_channel(1);
         let mut s=Studio::from_parts(tx,rx,std::env::temp_dir());
         let (doc,id)=aetherflow_headless::primitives::add(&editor::blank(),"cube").unwrap();
         s.session=aetherflow_headless::session::Session::new(doc).unwrap();
-        s.authoring.views.enabled=true;s.new_camera();
+        s.authoring.views.enabled=true;new_camera_and_explicit_pilot(&mut s);
         (s,id)
     }
     #[test]
@@ -771,7 +807,7 @@ let b=a+egui::vec2(44.,32.);let z=b+egui::vec2(12.,7.);
         let (tx,requests)=mpsc::sync_channel(8);let (_,rx)=mpsc::sync_channel(8);
         let mut s=Studio::from_parts(tx,rx,std::env::temp_dir());let ctx=egui::Context::default();
         let (doc,_)=aetherflow_headless::primitives::add(&editor::blank(),"cube").unwrap();
-        s.session=Session::new(doc).unwrap();s.authoring.views.enabled=true;s.ux.prefs.smart_viewer_mode=ux::SmartViewerMode::Timeline;s.new_camera();
+        s.session=Session::new(doc).unwrap();s.authoring.views.enabled=true;s.ux.prefs.smart_viewer_mode=ux::SmartViewerMode::Timeline;new_camera_and_explicit_pilot(&mut s);
         let id=s.authoring.views.editor.pilot.as_ref().unwrap().id.clone();
         for frame in [0,9] {
             let l=s.session.document().composition().layers.iter().find(|l|l.id==id).unwrap().clone();
@@ -790,7 +826,7 @@ let b=a+egui::vec2(44.,32.);let z=b+egui::vec2(12.,7.);
         let (tx,requests)=mpsc::sync_channel(8);let (results,rx)=mpsc::sync_channel(8);
         let mut s=Studio::from_parts(tx,rx,std::env::temp_dir());let ctx=egui::Context::default();
         let (doc,_)=aetherflow_headless::primitives::add(&editor::blank(),"cube").unwrap();
-        s.session=Session::new(doc).unwrap();s.authoring.views.enabled=true;s.ux.prefs.smart_viewer_mode=ux::SmartViewerMode::Timeline;s.new_camera();
+        s.session=Session::new(doc).unwrap();s.authoring.views.enabled=true;s.ux.prefs.smart_viewer_mode=ux::SmartViewerMode::Timeline;new_camera_and_explicit_pilot(&mut s);
         let _=real_view(&mut s,&ctx,vec![]);s.toggle_cache_then_play();
         let a=egui::pos2(290.,220.);let b=a+egui::vec2(18.,10.);let c=b+egui::vec2(13.,7.);
         let _=real_view(&mut s,&ctx,vec![egui::Event::PointerMoved(a),physical(a,egui::PointerButton::Primary,true,egui::Modifiers::NONE),egui::Event::PointerMoved(b)]);
@@ -947,7 +983,7 @@ let b=a+egui::vec2(44.,32.);let z=b+egui::vec2(12.,7.);
         s.session=aetherflow_headless::session::Session::new(doc).unwrap();
         s.ux.prefs.preview_divisor=1;
         s.ux.prefs.smart_viewer_mode=ux::SmartViewerMode::Timeline;
-        s.authoring.views.enabled=true;s.new_camera();
+        s.authoring.views.enabled=true;new_camera_and_explicit_pilot(&mut s);
         let ctx=egui::Context::default();
         let ready=|r:&RenderRequest|RenderResult{divisor:r.divisor,view:r.view.clone(),generation:r.generation,
             revision:r.revision,frame:r.frame,session:r.session,started:r.started,priority:r.priority,ticket:r.ticket,
@@ -996,7 +1032,7 @@ let b=a+egui::vec2(44.,32.);let z=b+egui::vec2(12.,7.);
         s.session=aetherflow_headless::session::Session::new(doc).unwrap();
         s.ux.prefs.preview_divisor=1;
         s.ux.prefs.smart_viewer_mode=ux::SmartViewerMode::Timeline;
-        s.authoring.views.enabled=true;s.new_camera();
+        s.authoring.views.enabled=true;new_camera_and_explicit_pilot(&mut s);
         s.set_viewport_layout(true);s.viewport_layout_lod=true;
         let ctx=egui::Context::default();
         let ready=|r:&RenderRequest|RenderResult{divisor:r.divisor,view:r.view.clone(),generation:r.generation,
@@ -1023,13 +1059,10 @@ let b=a+egui::vec2(44.,32.);let z=b+egui::vec2(12.,7.);
         let _=real_view(&mut s,&ctx,vec![physical(c,egui::PointerButton::Primary,false,egui::Modifiers::NONE)]);
         assert!(s.playing);s.toggle_cache_then_play();assert!(!s.playing);
         s.request_render(&ctx);
-        let committed=requests.try_recv().unwrap();assert_eq!(committed.divisor,2);assert!(!committed.doc.extensions.contains_key("org.aetherflow.layout-motion-lod"));
-        assert_ne!(current.revision,committed.revision);
-        results.send(ready(&committed)).unwrap();s.request_render(&ctx);
-        s.adaptive_viewport.age_for_test();s.request_render(&ctx);let half=requests.try_recv().unwrap();assert_eq!(half.divisor,2);assert!(!half.doc.extensions.contains_key("org.aetherflow.layout-motion-lod"));
-        results.send(ready(&half)).unwrap();s.request_render(&ctx);
-        s.adaptive_viewport.age_for_test();s.request_render(&ctx);let full=requests.try_recv().unwrap();assert_eq!(full.divisor,1);assert!(!full.doc.extensions.contains_key("org.aetherflow.layout-motion-lod"));
-        // Resume motion before full result completes: the old pose/quality cannot publish.
+        let full=requests.try_recv().unwrap();assert_eq!(full.divisor,1);assert!(!full.doc.extensions.contains_key("org.aetherflow.layout-motion-lod"));
+        assert_ne!(current.revision,full.revision);assert_eq!(s.adaptive_viewport.stage,preview::AdaptiveStage::Authored);
+        // The selected resolution is requested immediately. Resume motion
+        // before it completes; that older exact pose/quality cannot publish.
         let _=real_view(&mut s,&ctx,vec![egui::Event::PointerMoved(a),physical(a,egui::PointerButton::Primary,true,egui::Modifiers::NONE)]);
         let _=real_view(&mut s,&ctx,vec![egui::Event::PointerMoved(b)]);
         s.request_render(&ctx);let next=requests.try_recv().unwrap();assert_eq!(next.divisor,2);assert!(next.doc.extensions.contains_key("org.aetherflow.layout-motion-lod"));
@@ -1051,7 +1084,7 @@ let b=a+egui::vec2(44.,32.);let z=b+egui::vec2(12.,7.);
             s.session=Session::new(doc).unwrap();
             s.ux.prefs.preview_divisor=1;
             s.ux.prefs.smart_viewer_mode=ux::SmartViewerMode::Timeline;
-            s.authoring.views.enabled=true;s.new_camera();
+            s.authoring.views.enabled=true;new_camera_and_explicit_pilot(&mut s);
             let ctx=egui::Context::default();
             let _=real_view(&mut s,&ctx,vec![]);
             let before=s.session.snapshot();
@@ -1207,7 +1240,7 @@ let b=a+egui::vec2(44.,32.);let z=b+egui::vec2(12.,7.);
         let lod=std::env::var_os("AF_LAYOUT_UI_LOD").is_some();
         if lod{assert!(s.viewport_layout);s.viewport_layout_lod=true;}
         let existing_camera=s.session.document().composition().layers.iter().find(|l|l.camera.is_some()).map(|l|l.id.clone());
-        if let Some(id)=existing_camera{s.start_camera_pilot(&id);}else{s.new_camera();}
+        if let Some(id)=existing_camera{s.start_camera_pilot(&id);}else{new_camera_and_explicit_pilot(&mut s);}
         let _=real_view(&mut s,&ctx,vec![]);
         let mut receipts=Vec::new();
         let simultaneous=std::env::var_os("AF_CAMERA_MOTION_PLAYBACK").is_some();
@@ -1220,6 +1253,7 @@ let b=a+egui::vec2(44.,32.);let z=b+egui::vec2(12.,7.);
             let _=real_view(&mut s,&ctx,vec![egui::Event::PointerMoved(point),
                 physical(point,egui::PointerButton::Primary,true,egui::Modifiers::NONE)]);
             assert!(s.authoring.views.editor.drag.is_some());
+            let ui_capture=aetherflow_headless::profile_capture::begin();
             let start=Instant::now();let interval=Duration::from_secs_f64(1./pointer_hz as f64);
             let gesture_duration=Duration::from_millis(if fixture.is_some(){2200}else{1400});
             let mut input_count=0u64;
@@ -1238,6 +1272,11 @@ let b=a+egui::vec2(44.,32.);let z=b+egui::vec2(12.,7.);
                 }
             }
             let actual_elapsed=start.elapsed().as_secs_f64()*1000.;
+            let ui_stages=ui_capture.finish_report();
+            assert!(!ui_stages.stages.iter().any(|stage|stage.label=="Studio / camera guide document prepare"),
+                "never clone/validate another scene for camera guide paint during an admitted camera drag");
+            assert!(ui_stages.counters.iter().any(|counter|counter.label=="Studio / camera hold guide evaluations skipped"&&counter.sum>0),
+                "actual camera motion must exercise held native image paint without stale guides");
             if closed_fixture.is_some(){
                 let n=s.profiler.capture.closed_motion_faces_for_test();
                 assert!(n>0,"actual pilot camera drag did not render closed-relief proxy geometry");
@@ -1269,7 +1308,7 @@ let b=a+egui::vec2(44.,32.);let z=b+egui::vec2(12.,7.);
                 "actual_input_hz":input_count as f64*1000./actual_elapsed,"drag_wall_ms":actual_elapsed,
                 "actual_gpu_texture_commits":samples.len(),"intermediate_pose_commits":samples.iter().filter(|sample|!sample.exact_latest_pose).count(),
                 "request_to_texture_commit_ms":{"p50":p50,"p95":p95,"sorted_samples":request_ms},
-                "commit_interval_ms":gaps,"motion_generations":samples}));
+                "commit_interval_ms":gaps,"motion_generations":samples,"studio_cpu_stages":ui_stages}));
             // Release is authored once. Wait on the actual renderer until
             // exact newest authored pose reaches Full, then ensure no motion
             // results were admitted after release's scope boundary.
@@ -1321,7 +1360,7 @@ let b=a+egui::vec2(44.,32.);let z=b+egui::vec2(12.,7.);
             let (_, rx) = mpsc::sync_channel(1);
             let mut s = Studio::from_parts(tx, rx, std::env::temp_dir());
             s.authoring.views.enabled = true;
-            s.new_camera();
+            new_camera_and_explicit_pilot(&mut s);
             assert_eq!(s.authoring.views.full_view, Some(0));
             assert!(s.authoring.views.editor.pilot.is_some());
             let before = s.session.snapshot();
@@ -1352,7 +1391,7 @@ let b=a+egui::vec2(44.,32.);let z=b+egui::vec2(12.,7.);
         let (_,rx)=mpsc::sync_channel(1);
         let mut s=Studio::from_parts(tx,rx,std::env::temp_dir());
         s.authoring.views.enabled=true;
-        s.new_camera();
+        new_camera_and_explicit_pilot(&mut s);
         let before=s.session.snapshot();
         s.toggle_cache_then_play();
         for frame in [1,2,19,6]{
@@ -1374,7 +1413,7 @@ let b=a+egui::vec2(44.,32.);let z=b+egui::vec2(12.,7.);
         let ctx=egui::Context::default();
         s.ux.prefs.preview_divisor=1;
         s.ux.prefs.smart_viewer_mode=ux::SmartViewerMode::Timeline;
-        s.authoring.views.enabled=true;s.new_camera();
+        s.authoring.views.enabled=true;new_camera_and_explicit_pilot(&mut s);
         let before=s.session.snapshot();
         let ready=|r:&RenderRequest|RenderResult{divisor:r.divisor,view:r.view.clone(),generation:r.generation,
             revision:r.revision,frame:r.frame,session:r.session,started:r.started,priority:r.priority,ticket:r.ticket,
@@ -1403,7 +1442,7 @@ let b=a+egui::vec2(44.,32.);let z=b+egui::vec2(12.,7.);
         let (_, rx) = mpsc::sync_channel(1);
         let mut s = Studio::from_parts(tx, rx, std::env::temp_dir());
         s.authoring.views.enabled = true;
-        s.new_camera();
+        new_camera_and_explicit_pilot(&mut s);
         let before = s.session.snapshot();
         let ctx = egui::Context::default();
         let a = egui::pos2(120., 120.);

@@ -1164,7 +1164,7 @@ thread_local! {
     static VALIDATED_MATERIAL_SOURCE: std::cell::Cell<Option<*const Document>> =
         const {std::cell::Cell::new(None)};
 }
-fn with_validated_material_source<T>(doc:&Document,work:impl FnOnce()->T)->T{
+pub(crate) fn with_validated_material_source<T>(doc:&Document,work:impl FnOnce()->T)->T{
     struct Restore(Option<*const Document>);
     impl Drop for Restore{fn drop(&mut self){VALIDATED_MATERIAL_SOURCE.with(|s|s.set(self.0));}}
     let _restore=Restore(VALIDATED_MATERIAL_SOURCE.with(|s|s.replace(Some(doc as *const Document))));
@@ -1186,6 +1186,16 @@ pub fn at_time_gpu_cancelable(
 ) -> Result<crate::gpu_frame::GpuFrame> {
     crate::missing_effects::require_available(doc)?;
     crate::gpu_scene::with_native_atlas_pressure_retry(doc,time,crate::gpu_scene::AtlasDemandRequest::Final,cancelled,||at_time_gpu_depth_cancelable(doc,time,0,cancelled))
+}
+
+/// Native Studio auxiliary view (Item, project thumbnail, shader sample or
+/// workflow preview). Retain the original full authored pass, output extent,
+/// material graph and exact pixels: only join the existing preview admission.
+/// Actual Export/Final callers continue to use the unmodified entry point.
+pub fn at_time_gpu_auxiliary_preview_cancelable(
+    doc:&Document, time:Time, cancelled:&dyn Fn()->bool,
+)->Result<crate::gpu_frame::GpuFrame>{
+    crate::native_render_admission::with_auxiliary_preview(doc,cancelled,||at_time_gpu_cancelable(doc,time,cancelled))
 }
 
 /// Region Render is an editor-only native full-resolution Preview request.
@@ -1213,6 +1223,53 @@ pub fn at_time_gpu_region_cancelable(
     let production=crate::guide_layer::production(doc);let doc=production.as_ref().unwrap_or(doc);
     crate::gpu_scene::with_native_atlas_pressure_retry(doc,time,crate::gpu_scene::AtlasDemandRequest::FinalRegion(region.pixels()),cancelled,||with_validated_material_source(doc,||native_region_inner(doc,time,region,cancelled)))
 }
+/// Stock native Levels is strictly pointwise: its shipped WGSL reads only the
+/// addressed pixel, uses dimensions for bounds, and has no spatial source,
+/// neighbor, global statistics or origin dependence. Require actual enabled
+/// manifest + immutable shader snapshot, not merely the effect ID.
+fn region_levels_adjustment_generation(doc:&Document,layer:&crate::document::Layer)->Option<u64>{
+    if layer.kind!="adjustment"||layer.scene_3d||layer.blend!="normal"||layer.camera.is_some()||layer.light.is_some()
+        ||layer.source.is_some()||layer.matte.is_some()||layer.shape.is_some()||layer.path_style.is_some()
+        ||!layer.masks.is_empty()||layer.edge_feather!=0.||layer.material.is_some()||layer.extrusion.is_some()
+        ||!layer.modifiers.is_empty()||!layer.animation_nodes.is_empty()||!layer.expressions.is_empty()
+        ||crate::roto::attached(doc,layer){return None;}
+    let mut active=layer.effects.iter().filter(|e|e.enabled).peekable();active.peek()?;
+    if active.any(|e|e.kind!=crate::plugin_api::BUILTIN_LEVELS_ID||!e.animation.is_empty()||!e.expressions.is_empty()
+        ||e.simulation_bake.is_some()||e.sprite_source.is_some()||e.emitter_source.is_some()||e.curve_emitter.is_some()
+        ||e.particle_appearance.is_some()||e.particle_over_life.is_some()||!e.rain_inputs.is_empty()){return None;}
+    let generation=crate::plugin_api::external_effect_generation()?;
+    let (plugin,true)=crate::plugin_api::external_effect_plugin(crate::plugin_api::BUILTIN_LEVELS_ID)? else{return None;};
+    let shader=crate::plugin_api::load_gpu_effect_shader(&plugin).ok()?;
+    if !crate::gpu_frame_cse::is_exact_shipped_pure_compute(&plugin,&shader)
+        ||crate::plugin_api::external_effect_generation()!=Some(generation){return None;}
+    Some(generation)
+}
+// A standalone generated Density effect replaces its own source with
+// transparent/in-scattered radiance. Its GPU stage never reads that source;
+// only authored scene, time, precision and raster origin participate.
+// Reject chains, masks, placement and non-full-frame layer transforms.
+fn region_density_layer(doc:&Document,l:&crate::document::Layer)->bool{
+    let c=doc.composition();
+    let mut enabled=l.effects.iter().filter(|e|e.enabled);
+    let Some(fx)=enabled.next()else{return false};
+    l.kind=="solid"&&!l.scene_3d&&l.blend=="normal"&&l.camera.is_none()&&l.light.is_none()
+        &&l.matte.is_none()&&l.shape.is_none()&&l.path_style.is_none()&&l.masks.is_empty()
+        &&l.modifiers.is_empty()&&l.edge_feather==0.&&l.expressions.is_empty()&&l.animation_nodes.is_empty()
+        &&l.tracks.is_empty()&&!crate::roto::attached(doc,l)
+        &&l.size==[c.width as f64,c.height as f64]
+        &&l.source.as_ref().is_none_or(|id|doc.assets.iter().any(|a|&a.id==id&&a.kind=="solid"&&a.path_geometry.is_none()))
+        &&fx.kind==crate::volume::KIND&&enabled.next().is_none()
+        &&crate::parenting::link(doc,&l.id).is_none_or(|p|p.parent.is_none()&&p.offset==crate::parenting::IDENTITY)
+}
+// Native sky is an independent source. For exact ROI retain its separately
+// rendered authored full-domain gradient; never render a full 3D scene to crop.
+fn region_gradient_layer(doc:&Document,l:&crate::document::Layer)->bool{
+    if l.scene_3d||l.kind!="solid"||l.blend!="normal"||l.matte.is_some()||!l.masks.is_empty()
+        ||!l.modifiers.is_empty()||l.shape.is_some()||l.edge_feather!=0.||crate::roto::attached(doc,l)
+        ||l.source.as_ref().is_some_and(|id|!doc.assets.iter().any(|a|&a.id==id&&a.kind=="solid"&&a.path_geometry.is_none())){return false;}
+    let mut active=l.effects.iter().filter(|e|e.enabled);
+    active.next().is_some_and(|f|crate::effects::is_gradient(&f.kind))&&active.next().is_none()
+}
 fn native_region_inner(
     doc:&Document,time:Time,region:crate::region_render::RegionRect,cancelled:&dyn Fn()->bool
 )->Result<crate::gpu_frame::GpuFrame>{
@@ -1239,7 +1296,7 @@ fn native_region_inner(
     // cameras and global scene lights/nulls never split a group; every
     // ordinary layer does, even if inactive. Preflight *all* visible stages
     // before any GPU work, so unknown operators do not publish partial ROIs.
-    enum Stage<'a>{Scene(Vec<&'a crate::document::Layer>),Overlay(&'a crate::document::Layer)}
+    enum Stage<'a>{Scene(Vec<&'a crate::document::Layer>),Overlay(&'a crate::document::Layer),LevelsAdjustment(&'a crate::document::Layer,u64),Density(&'a crate::document::Layer),Gradient(&'a crate::document::Layer)}
     let mut stages=Vec::new();
     let mut group=Vec::new();
     for id in &c.layer_order{
@@ -1255,8 +1312,15 @@ fn native_region_inner(
         if !active||layer.light.is_some()||layer.kind=="null"{continue;}
         // Match the canonical adjustment no-op: no enabled effects means
         // no pixel operation, but its layer still separates 3D groups.
-        if layer.kind=="adjustment"&&layer.effects.iter().all(|e|!e.enabled){continue;}
-        if !tail_overlay(doc,layer){return Err(unsupported("Region supports independent ordinary 2D image, text and flat solid stages only; enabled adjustment effects, nested, masks and nonnative 3D stages are not qualified"));}
+        if layer.kind=="adjustment"{
+            if layer.effects.iter().all(|e|!e.enabled){continue;}
+            let generation=region_levels_adjustment_generation(doc,layer).ok_or_else(||unsupported(
+                "Region supports only exact shipped native Levels on an unmasked ordinary adjustment; other active adjustment effects are not qualified"))?;
+            stages.push(Stage::LevelsAdjustment(layer,generation));continue;
+        }
+        if region_density_layer(doc,layer){stages.push(Stage::Density(layer));continue;}
+        if region_gradient_layer(doc,layer){stages.push(Stage::Gradient(layer));continue;}
+        if !tail_overlay(doc,layer){return Err(unsupported("Region supports independent ordinary 2D image, text and flat solid stages, and exact unmasked native Levels adjustments only; nested, masks and nonnative 3D stages are not qualified"));}
         stages.push(Stage::Overlay(layer));
     }
     if !group.is_empty(){stages.push(Stage::Scene(group));}
@@ -1303,6 +1367,40 @@ fn native_region_inner(
                 current=next;contributed=true;
                 crate::profile_capture::count("Region native ordered 3D stages",1);
             }
+            Stage::LevelsAdjustment(layer,generation)=>{
+                // Keep original authored target/time for effect sampling; the
+                // resident backdrop is only the current original-coordinate
+                // ROI (+ existing halo). Reuse the exact native adjustment
+                // chain, HDR/precision boundaries and native opacity blend.
+                // Registry shader snapshots are immutable within a generation;
+                // if reconfigured, fail closed instead of publishing pixels.
+                if region_levels_adjustment_generation(doc,layer)!=Some(generation){return Err(unsupported("Native Levels package changed during Region preparation"));}
+                apply_adjustment(doc,&mut canvas,layer,time,RenderTarget::full(c),cancelled)?;
+                if crate::plugin_api::external_effect_generation()!=Some(generation){return Err(unsupported("Native Levels package changed during Region evaluation"));}
+                contributed=true;
+                crate::profile_capture::count("Region native pointwise Levels adjustment stages",1);
+                let [w,h]=current.extent();
+                crate::profile_capture::count("Region native pointwise Levels adjustment pixels",u64::from(w)*u64::from(h));
+            }
+            Stage::Density(layer)=>{
+                let effect_time=layer.render_time.unwrap_or(time);
+                let fx=layer.effects.iter().find(|e|e.enabled).ok_or_else(||unsupported("Missing Density stage"))?;
+                let fx=crate::node_graph::scale_effect_to_target(fx.clone(),RenderTarget::full(c),effect_time);
+                let fx=crate::effects::animated(&fx,effect_time);
+                let [w,h]=current.extent();
+                let blank=crate::gpu_compositor::GpuCanvas::new(w,h,effect_time,depth,hdr)?.finish()?;
+                let frame=crate::volume::render_region(doc,&fx,&blank,current,cancelled)?;
+                canvas.blend_frame(&frame,&layer.blend,cancelled)?;
+                contributed=true;
+            }
+            Stage::Gradient(layer)=>{
+                let full=gpu_layer_frame_depth(doc,layer,time,0,RenderTarget::full(c),cancelled)?
+                    .ok_or_else(||unsupported("Native independent Gradient source unavailable"))?;
+                let roi=crate::region_render::text_crop(&full,current,cancelled)?;
+                canvas.blend_frame(&roi,&layer.blend,cancelled)?;
+                crate::profile_capture::count("Region independent Gradient source pixels",u64::from(c.width)*u64::from(c.height));
+                contributed=true;
+            }
             Stage::Overlay(layer)=>{
                 if !blend_simple_affine_layer_at(doc,layer,time,&mut canvas,Some(current),cancelled)?{
                     // Existing native text rendering has domain-local antialiasing
@@ -1338,6 +1436,115 @@ pub fn at_time_gpu_preview_cancelable(
     crate::gpu_scene::with_native_atlas_pressure_retry(doc,time,crate::gpu_scene::AtlasDemandRequest::Preview(divisor),cancelled,||with_validated_material_source(doc,||crate::scene_render_settings::preview(|| at_time_gpu_preview_depth_inner_cancelable(doc,time,0,divisor,cancelled))))
 }
 
+/// Viewer-only reporting for Layout's ordinary native preview route. The
+/// same scope records successful depth clipping and explicit omissions.
+pub fn at_time_gpu_preview_with_fog_report(doc:&Document,time:Time,divisor:u32,cancelled:&dyn Fn()->bool)
+    ->Result<(crate::gpu_frame::GpuFrame,FogReviewStats)>{
+    let (result,stats)=crate::gpu_preview_depth::measure(||at_time_gpu_preview_cancelable(doc,time,divisor,cancelled));
+    result.map(|frame|(frame,stats))
+}
+
+/// Explicit moving Layout preview only. Reuse independent native review
+/// raster (unchanged authored camera/world/volume/material domain) instead
+/// of rendering the full authored scene and then box-resampling it.
+/// Ordinary parked Layout, exact Preview, Final, accepted evidence and
+/// export never enter this route.
+pub fn at_time_gpu_layout_motion_preview_cancelable(doc:&Document,time:Time,divisor:u32,cancelled:&dyn Fn()->bool)
+    ->Result<(crate::gpu_frame::GpuFrame,FastReviewRasterWork)>{
+    if !crate::scene_render_settings::layout_motion_raster_requested(doc)||!matches!(divisor,2|4){
+        return Err(error("INVALID_ARGUMENTS","layoutMotion","Request explicit moving Layout with Half or Quarter resolution"));
+    }
+    check_cancelled(cancelled)?;
+    {
+        let _timing=crate::profile_capture::scope("Layout motion / exact document validation");
+        doc.validate()?;
+    }
+    {
+        let _timing=crate::profile_capture::scope("Layout motion / missing effects inventory");
+        crate::missing_effects::require_available(doc)?;
+    }
+    // Match ordinary preview's guide and solo transforms before admission.
+    // A different work-copy gets its own validation; identical immutable
+    // author input keeps the already-established validation witness.
+    let _scope_timing=crate::profile_capture::scope("Layout motion / total native envelope");
+    let production=crate::guide_layer::production(doc);
+    let production_doc=production.as_ref().unwrap_or(doc);
+    let solo=evaluate::solo_render_scope(production_doc);
+    let selected=solo.as_ref().unwrap_or(production_doc);
+    let time=time.validated()?;
+    if time.num<0||!time.compare(selected.composition().duration).is_lt(){
+        return Err(error("TIME_OUT_OF_RANGE","time","composition range is [0,duration)"));
+    }
+    let target=RenderTarget::for_composition(selected.composition(),divisor)?;
+    let admitted={
+        let _timing=crate::profile_capture::scope("Layout motion / scoped native eligibility");
+        crate::scene_render_settings::preview(||layout_motion_native_admitted(selected,time,target))
+    };
+    if admitted {
+        if !std::ptr::eq(doc,selected){
+            let _timing=crate::profile_capture::scope("Layout motion / transformed document validation");
+            selected.validate()?;
+        }
+        struct Restore(Option<FastReviewRasterWork>);
+        impl Drop for Restore{fn drop(&mut self){FAST_REVIEW_WORK.with(|s|s.set(self.0));}}
+        let _restore=Restore(FAST_REVIEW_WORK.with(|s|s.replace(Some(FastReviewRasterWork::default()))));
+        let (frame,fog)=crate::scene_stage_cache::with_shared_bvh(true,||
+            crate::gpu_scene::with_native_atlas_pressure_retry(doc,time,crate::gpu_scene::AtlasDemandRequest::FastReview(divisor),cancelled,||{
+                // Count only successful attempt, not any failed pressure retry.
+                FAST_REVIEW_WORK.with(|s|s.set(Some(FastReviewRasterWork::default())));
+                let (result,fog)=crate::gpu_preview_depth::measure(||
+                    with_validated_material_source(selected,||crate::scene_render_settings::preview(||fast_review_ordered_scene(selected,time,0,target,cancelled))));
+                result.map(|frame|(frame,fog))
+            }))?;
+        let mut work=FAST_REVIEW_WORK.with(|s|s.get()).unwrap_or_default();work.fog=fog;
+        if [frame.width(),frame.height()]!=target.extent||work.native_scene_groups==0{
+            return Err(error("RENDER_FAILED","layoutMotion","Expected actual reduced native scene raster"));
+        }
+        crate::profile_capture::count("Layout motion native reduced raster groups",work.native_scene_groups);
+        crate::profile_capture::count("Layout motion native raster pixels",work.native_scene_pixels);
+        crate::profile_capture::count("Layout motion full-raster fallback count",work.full_raster_fallbacks);
+        return Ok((frame,work));
+    }
+    // Explicit ordinary fallback, already fully validated with identical
+    // source pointer. No alternate lighting/effect semantics or revalidation.
+    let (result,fog)=crate::gpu_preview_depth::measure(||
+        crate::gpu_scene::with_native_atlas_pressure_retry(doc,time,crate::gpu_scene::AtlasDemandRequest::Preview(divisor),cancelled,||
+            with_validated_material_source(doc,||crate::scene_render_settings::preview(||at_time_gpu_preview_depth_inner_cancelable(doc,time,0,divisor,cancelled)))));
+    let frame=result?;
+    crate::profile_capture::count("Layout motion ordinary-route fallback count",1);
+    Ok((frame,FastReviewRasterWork{full_raster_fallbacks:1,fog,..Default::default()}))
+}
+fn layout_motion_native_admitted(doc:&Document,time:Time,target:RenderTarget)->bool{
+    if !crate::scene_render_settings::layout_motion_raster_requested(doc)
+        ||crate::scene_render_settings::wireframe_requested(doc)
+        // Contact AO radius is pixel-domain; until target-domain semantics
+        // are explicitly qualified, retain exact ordinary contact AO.
+        ||crate::scene_render_settings::layout_contact_active(doc).is_some()
+        ||!fast_review_scene_admitted(doc,time,target){return false;}
+    doc.composition().layers.iter().all(|l|{
+        if l.scene_3d||l.camera.is_some()||l.light.is_some()||l.kind=="null"||!evaluate::layer_active(l,time){return true;}
+        // The existing real native mixed city path: independent Gradient
+        // and Density3D carrier (Fog off or existing approximate depth Fog).
+        // Other authored 2D stages stay on explicit full-raster fallback.
+        region_gradient_layer(doc,l)||region_density_layer(doc,l)
+    })
+}
+
+/// Explicit Hardware Shader viewport/inspection. Native reduced groups use
+/// existing fast-review raster route; the returned work records refusals to
+/// reduce. A Full request uses the native full raster with hardware passes.
+/// This accepts only an explicit disposable Hardware request; all ordinary
+/// shaded/Final/export functions retain their own established behavior.
+pub fn at_time_gpu_hardware_preview_cancelable(doc:&Document,time:Time,divisor:u32,cancelled:&dyn Fn()->bool)->Result<(crate::gpu_frame::GpuFrame,FastReviewRasterWork)>{
+    if crate::scene_render_settings::hardware_requested(doc).is_none(){return Err(error("INVALID_ARGUMENTS","hardwareShader","Request Hardware Shader on a disposable viewer document"))}
+    let (result,fog)=crate::gpu_preview_depth::measure(||match divisor {
+        1=>at_time_gpu_preview_cancelable(doc,time,1,cancelled).map(|f|(f,FastReviewRasterWork::default())),
+        2|4=>at_time_gpu_fast_review_cancelable(doc,time,divisor,cancelled),
+        _=>Err(error("INVALID_ARGUMENTS","hardwareShader","Use Full/Half/Quarter")),
+    });
+    result.map(|(frame,mut work)|{work.fog=fog;(frame,work)})
+}
+
 /// Explicit artist/assistant interactive preview. No silent full-raster/box
 /// fallback and no change to ordinary authored Preview or Final. Use exactly
 /// the existing native Auto projected raster with the authored Preview pass
@@ -1361,6 +1568,110 @@ pub fn at_time_gpu_interactive_preview_cancelable(doc:&Document,time:Time,diviso
     Ok(frame)
 }
 
+/// Explicit non-evidence review target. Scoped synchronously to an assistant
+/// look-development request and its recursive child/shutter sample renders.
+/// Ordinary Preview, Viewer-authored evidence, Final and export never opt in.
+pub use crate::gpu_preview_depth::FogReviewStats;
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all="camelCase")]
+pub struct FastReviewRasterWork {
+    pub native_scene_groups: u64,
+    pub native_scene_pixels: u64,
+    pub full_raster_fallbacks: u64,
+    pub fog:FogReviewStats,
+}
+thread_local! {
+    static FAST_REVIEW_WORK: std::cell::Cell<Option<FastReviewRasterWork>> = const { std::cell::Cell::new(None) };
+}
+fn fast_review_active() -> bool { FAST_REVIEW_WORK.with(|v|v.get().is_some()) }
+fn fast_review_note(f:impl FnOnce(&mut FastReviewRasterWork)) {
+    FAST_REVIEW_WORK.with(|v|if let Some(mut stats)=v.get(){f(&mut stats);v.set(Some(stats));});
+}
+pub fn at_time_gpu_fast_review_cancelable(doc:&Document,time:Time,divisor:u32,cancelled:&dyn Fn()->bool)
+    -> Result<(crate::gpu_frame::GpuFrame,FastReviewRasterWork)> {
+    if !matches!(divisor,2|4){return Err(error("INVALID_ARGUMENTS","fastReview","Native fast review requires Half or Quarter"));}
+    check_cancelled(cancelled)?;
+    struct Restore(Option<FastReviewRasterWork>);
+    impl Drop for Restore {fn drop(&mut self){FAST_REVIEW_WORK.with(|v|v.set(self.0));}}
+    let _restore=Restore(FAST_REVIEW_WORK.with(|v|v.replace(Some(FastReviewRasterWork::default()))));
+    doc.validate()?;crate::missing_effects::require_available(doc)?;
+    let frame=crate::scene_stage_cache::with_shared_bvh(true,||
+        crate::gpu_scene::with_native_atlas_pressure_retry(doc,time,crate::gpu_scene::AtlasDemandRequest::FastReview(divisor),cancelled,||
+            with_validated_material_source(doc,||crate::scene_render_settings::preview(||at_time_gpu_preview_depth_inner_cancelable(doc,time,0,divisor,cancelled)))))?;
+    let stats=FAST_REVIEW_WORK.with(|v|v.get()).unwrap_or_default();
+    if [frame.width(),frame.height()]!=RenderTarget::for_composition(doc.composition(),divisor)?.extent{return Err(error("RENDER_FAILED","fastReview","Unexpected output extent"));}
+    Ok((frame,stats))
+}
+fn fast_review_scene_admitted(doc:&Document,time:Time,target:RenderTarget)->bool{
+    // Native scene projector is isotropic. For odd canvases use ordinary
+    // exact reduction rather than changing the last row/column coverage.
+    target.divisor>1&&target.authored.iter().all(|v|v%target.divisor==0)
+        &&!crate::project_color::active(doc)&&!crate::caustic_scope::effective(doc)
+        &&!crate::caustic_scope::active()&&!crate::render_3d_image::has_binding(doc)
+        &&viewport_projection(doc).is_none()
+        &&crate::scene_render_settings::effective_lens(doc,time).is_ok_and(|l|l.radius==0.)
+        &&!crate::node_graph::active(doc)&&!crate::motion_blur::active(doc)
+        &&!crate::modifiers::active(doc)
+        &&doc.composition().layers.iter().any(|l|l.scene_3d&&l.visible&&l.camera.is_none()&&l.light.is_none()&&(l.kind!="null"||crate::mograph3d::generator(l)))
+        &&doc.composition().layers.iter().all(|l|{
+            if !l.scene_3d||l.camera.is_some()||l.light.is_some()||(l.kind=="null"&&!crate::mograph3d::generator(l)) {return true}
+            if !(evaluate::layer_active(l,time)||(crate::mograph3d::generator(l)&&evaluate::layer_enabled(l,time))){return true}
+            // Preserve complete contiguous groups. Unqualified isolated 3D
+            // source/matte/effect paths take the original ordinary route.
+            l.blend=="normal"&&l.matte.is_none()&&l.effects.iter().all(|e|!e.enabled)
+                &&l.masks.is_empty()&&l.edge_feather==0.
+                &&crate::gpu_scene::eligible_with_background(doc,&[l])
+        })
+}
+fn fast_review_ordered_scene(doc:&Document,time:Time,nesting:usize,target:RenderTarget,cancelled:&dyn Fn()->bool)->Result<crate::gpu_frame::GpuFrame>{
+    let composition=doc.composition();
+    let mut canvas=crate::gpu_compositor::GpuCanvas::new(target.extent[0],target.extent[1],time,crate::precision::depth(doc) as u8,crate::precision::hdr(doc))?;
+    let mut group=Vec::new();
+    let mut fog_order=crate::gpu_preview_depth::Ordered::default();
+    let flush=|group:&mut Vec<&crate::document::Layer>,canvas:&mut crate::gpu_compositor::GpuCanvas,fog_order:&mut crate::gpu_preview_depth::Ordered,next_fog:bool|->Result<()> {
+        if group.is_empty(){return Ok(())}
+        check_cancelled(cancelled)?;
+        let background={let _timing=crate::profile_capture::scope("Fast target / resident backdrop snapshot");canvas.snapshot_for_scene()?};
+        // Match the same ordered native group and preserve every light,
+        // material provider, offscreen blocker, and reflection participant.
+        // The group raster extent is passed independently from the authored
+        // document. All material providers, Volume workflow validation,
+        // camera/parent transforms and nested sources retain their full
+        // authored dimensions. No projected project clone can go invalid.
+        let frame=fog_order.group(doc,time,target.extent,next_fog,||crate::scene3d::render_fast_review_scene_group(doc,group,time,nesting,&background,target,cancelled))?;
+        {let _timing=crate::profile_capture::scope("Fast target / native scene composite");canvas.blend_frame(&frame,"normal",cancelled)?;}
+        fast_review_note(|s|{s.native_scene_groups+=1;s.native_scene_pixels+=u64::from(target.extent[0])*u64::from(target.extent[1]);});
+        crate::profile_capture::count("Fast review native projected scene group",1);
+        crate::profile_capture::count("Fast review native scene raster pixels",u64::from(target.extent[0])*u64::from(target.extent[1]));
+        group.clear();
+        Ok(())
+    };
+    for id in &composition.layer_order{
+        check_cancelled(cancelled)?;
+        let layer=composition.layers.iter().find(|l|&l.id==id).ok_or_else(||error("INVALID_DOCUMENT",id,"layer order references no layer"))?;
+        if layer.camera.is_some()||layer.scene_3d&&(layer.light.is_some()||(layer.kind=="null"&&!crate::mograph3d::generator(layer))){continue;}
+        let active=evaluate::layer_active(layer,time)||(crate::mograph3d::generator(layer)&&evaluate::layer_enabled(layer,time));
+        if layer.scene_3d {
+            if !active{continue;}
+            group.push(layer);
+            continue;
+        }
+        flush(&mut group,&mut canvas,&mut fog_order,active&&crate::gpu_preview_depth::fog_layer(layer))?;
+        if !active||layer.light.is_some()||layer.kind=="null"{continue;}
+        let _fog_scope=fog_order.layer(doc,layer,time,target.extent);
+        if layer.kind=="adjustment"{apply_adjustment(doc,&mut canvas,layer,time,target,cancelled)?;continue;}
+        let _timing=crate::profile_capture::scope(if crate::gpu_preview_depth::fog_layer(layer){"Fast target / Density layer"}else{"Fast target / other 2D layer"});
+        let (frame,consumed)=gpu_layer_frame_with_matte_target_depth_terminal(doc,layer,time,nesting,target,&mut canvas,cancelled)?;
+        if !consumed{
+            let frame=frame.ok_or_else(||error("GPU_UNSUPPORTED",&layer.id,"Fast review layer has no resident target stage"))?;
+            canvas.blend_frame(&frame,&layer.blend,cancelled)?;
+        }
+    }
+    flush(&mut group,&mut canvas,&mut fog_order,false)?;
+    check_cancelled(cancelled)?;
+    canvas.finish()
+}
+
 /// Render a nested composition into the same preview domain as its parent.
 /// The caller supplies the already-admitted nesting depth so child source
 /// traversal keeps the normal recursion bound while avoiding a full-size
@@ -1377,13 +1688,18 @@ fn at_time_gpu_preview_depth_inner_cancelable(
     if crate::project_color::active(doc){
         if crate::caustic_scope::effective(doc){return Err(error("CAUSTIC_PROTOTYPE_REFUSED","composition","Water Caustics not qualified with alternate project color pipeline"));}
         let target=RenderTarget::for_composition(doc.composition(),divisor)?;
+        fast_review_note(|s|if divisor>1{s.full_raster_fallbacks+=1});
         let frame=crate::project_color::render_gpu(doc,time,nesting_depth,cancelled)?;
         return crate::gpu_resample::resize_box(&frame,target.extent[0],target.extent[1],cancelled);
     }
     check_cancelled(cancelled)?;
     let live=||at_time_gpu_preview_depth_inner_cancelable_live(doc,time,nesting_depth,divisor,cancelled);
+    // Keep ordinary exact Preview cache identities distinct from explicitly
+    // reduced look development. Preserve caustic scope admission below.
+    if fast_review_active()&&!crate::caustic_scope::active()&&!crate::caustic_scope::effective(doc)&&divisor>1{return live();}
     if crate::caustic_scope::active(){return live();}
     if crate::caustic_scope::effective(doc){return crate::caustic_scope::with_authored(doc,time,nesting_depth,live);}
+    if crate::scene_render_settings::volume_preview_mode(doc)==Some(true){return live()}
     if crate::render_3d_image::has_binding(doc)||crate::gpu_local_raster::explicit_diagnostic()||crate::gpu_local_raster::forced_refusal()||nesting_depth>=8||!matches!(divisor,2|4|8){return live()}
     crate::atmos_cache::cached_frame(doc,time,divisor,live)
 }
@@ -1412,6 +1728,19 @@ fn at_time_gpu_preview_depth_inner_cancelable_live(
     let target = RenderTarget::for_composition(doc.composition(), divisor)?;
     if target.divisor == 1 {
         return at_time_gpu_depth_inner_cancelable(doc, time, nesting_depth, cancelled);
+    }
+    if fast_review_active()&&!crate::motion_blur::active(doc)&&!crate::node_graph::active(doc)
+        &&doc.composition().layers.iter().any(|l|l.scene_3d&&l.visible&&l.camera.is_none()&&l.light.is_none()&&l.kind!="null") {
+        // Expand scalar transforms in the authored document BEFORE any raster
+        // projection. Volume packets, source effect pixels and time retain
+        // the original world scale/focal geometry.
+        let expanded=if crate::modifiers::active(doc){Some(crate::modifiers::expand(doc,time)?)}else{None};
+        let authored=expanded.as_ref().unwrap_or(doc);
+        check_cancelled(cancelled)?;
+        if fast_review_scene_admitted(authored,time,target){
+            authored.validate()?;
+            return with_validated_material_source(authored,||fast_review_ordered_scene(authored,time,nesting_depth,target,cancelled));
+        }
     }
     // Only a disposable Auto viewport work-copy asks for the true reduced
     // native projection. Manual preview and authored/final behavior retain
@@ -1492,6 +1821,7 @@ fn at_time_gpu_preview_depth_inner_cancelable_live(
         // 3D scenes and unsupported effect families still require their
         // authored-resolution path until those geometry/worker stages accept
         // an explicit target domain.
+        fast_review_note(|s|s.full_raster_fallbacks+=1);
         let full = at_time_gpu_depth_inner_cancelable(doc, time, nesting_depth, cancelled)?;
         crate::gpu_resample::resize_box(&full, target.extent[0], target.extent[1], cancelled)
     }
@@ -1613,6 +1943,7 @@ fn at_time_gpu_depth_inner_cancelable(
     if crate::caustic_scope::active(){return live();}
     if crate::caustic_scope::effective(doc){return crate::caustic_scope::with_authored(doc,time,nesting_depth,live);}
     if nesting_depth>=8{return live()}
+    if crate::scene_render_settings::volume_preview_mode(doc)==Some(true){return live()}
     if crate::render_3d_image::has_binding(doc){return live()}
     crate::atmos_cache::cached_frame(doc,time,1,live)
 }
@@ -1674,6 +2005,8 @@ fn at_time_gpu_depth_inner_cancelable_live(
         hdr,
     )?;
     let mut scene_group = Vec::new();
+    let mut fog_order=crate::gpu_preview_depth::Ordered::default();
+    let extent=[composition.width,composition.height];
     for id in &composition.layer_order {
         check_cancelled(cancelled)?;
         let layer = composition
@@ -1702,20 +2035,16 @@ fn at_time_gpu_depth_inner_cancelable_live(
         }
         if !scene_group.is_empty() {
             let background = canvas.snapshot_for_scene()?;
-            let frame = crate::scene3d::render_gpu_frame_with_background_cancelable(
-                doc,
-                &scene_group,
-                time,
-                nesting_depth,
-                &background,
-                cancelled,
-            )?;
+            let frame = fog_order.group(doc,time,extent,layer_active&&crate::gpu_preview_depth::fog_layer(layer),||crate::scene3d::render_gpu_frame_with_background_cancelable(
+                doc,&scene_group,time,nesting_depth,&background,cancelled,
+            ))?;
             canvas.blend_frame(&frame, "normal", cancelled)?;
             scene_group.clear();
         }
         if !layer_active || layer.light.is_some() || layer.kind == "null" {
             continue;
         }
+        let _fog_scope=fog_order.layer(doc,layer,time,extent);
         if layer.kind == "adjustment" {
             apply_adjustment(
                 doc,
@@ -1990,7 +2319,7 @@ pub(crate) fn at_time_gpu_layer_subset_cancelable(
 /// Inner selected-layer renderer for the already validated authored snapshot
 /// and its bounded modifier-expanded views. The outer API performs full public
 /// document validation once; revalidating an expanded view would incorrectly
-/// apply the 256 authored-layer cap to generated instances.
+/// apply an authored-layer cap to generated instances.
 pub(crate) fn at_time_gpu_layer_subset_prevalidated_cancelable(
     doc: &Document,
     layer_ids: &[String],
@@ -2003,11 +2332,11 @@ pub(crate) fn at_time_gpu_layer_subset_prevalidated_cancelable(
     if nesting_depth >= 8 {
         return Err(error("LIMIT_EXCEEDED", "composition", "nesting limit"));
     }
-    if layer_ids.is_empty() || layer_ids.len() > crate::modifiers::MAX_GPU_LAYER_SUBSET_INSTANCES {
+    if layer_ids.is_empty() || layer_ids.len() > crate::document::MAX_LAYERS + 256 {
         return Err(error(
             "INVALID_REFERENCE",
             "layers",
-            "GPU layer subset exceeds the 4096-instance internal bound",
+            "GPU layer subset exceeds authored layer plus bounded non-mesh expansion capacity",
         ));
     }
     let unique = layer_ids.iter().collect::<std::collections::BTreeSet<_>>();
@@ -5912,7 +6241,7 @@ fn at_time_unquantized_cancelable(
             continue;
         }
         let roto = crate::roto::layer_matte(doc, l, t, false)?;
-        let object = evaluate::object_transform(l, t)?;
+        let object = crate::rigging::evaluated_transform(doc,l,t)?;
         let raster = source
             .filter(|s| !matches!(s.kind.as_str(), "solid" | "shape"))
             .map(|s| if s.kind=="video"&&crate::video_input_color::explicit(doc,&s.id){Err(error("GPU_REQUIRED",&s.id,"Explicit raw video interpretation requires native GPU source conversion"))}else if crate::footage_time::frame_mix(doc,l) {
@@ -11405,3 +11734,32 @@ mod native_project_artwork_route_tests {
 pub fn scene_stage_diagnostic_cpu(){crate::scene_stage_cache::diagnostic_cpu();}
 #[cfg(afs_scene_stage_diagnostic)]
 pub fn scene_stage_diagnostic_gpu(){crate::scene_stage_cache::diagnostic_gpu();}
+
+
+#[cfg(test)]
+mod region_generated_source_guard_tests {
+    #[test]
+    fn valid_audio_and_nested_sources_do_not_enter_exact_density_or_gradient_roi(){
+        let mut doc=crate::editor::blank();
+        let c=doc.composition_mut();c.width=128;c.height=96;
+        let mut layer=crate::creative::solid("roi-source-guard".into(),"ROI source guard".into(),[128.,96.],[0.,0.],[0.;4],None);
+        layer.effects=vec![crate::effects::new_effect("density3d")];
+        c.layer_order.push(layer.id.clone());c.layers.push(layer);
+        for f in ["image-effects.v1","color-effects.v1",crate::volume_graph::FEATURE,"project-items.v1","media-sources.v1","transform-2d.v1"]{crate::editor::feature(&mut doc,f);}
+        let mut nested=doc.composition().clone();nested.id="roi-nested-source".into();nested.layers.clear();nested.layer_order.clear();
+        doc.compositions.push(nested);crate::editor::feature(&mut doc,"composition-instances.v1");
+        doc.assets.push(crate::document::ProjectItem{id:"roi-audio-source".into(),name:"Audio".into(),kind:"audio".into(),color_linear:[0.;4],path:Some("/tmp/cpu-only-nonexistent.wav".into()),duration:Some(1.),size:[1.,1.],shape:None,primitive:None,path_geometry:None});
+        for source in ["roi-audio-source","roi-nested-source"]{
+            let l=doc.composition_mut().layers.iter_mut().find(|l|l.id=="roi-source-guard").unwrap();
+            l.source=Some(source.into());l.effects=vec![crate::effects::new_effect("density3d")];
+            doc.validate().unwrap();
+            let l=doc.composition().layers.iter().find(|l|l.id=="roi-source-guard").unwrap();
+            assert!(!super::region_density_layer(&doc,l));
+            let l=doc.composition_mut().layers.iter_mut().find(|l|l.id=="roi-source-guard").unwrap();
+            l.effects=vec![crate::effects::new_effect("gradient")];
+            doc.validate().unwrap();
+            let l=doc.composition().layers.iter().find(|l|l.id=="roi-source-guard").unwrap();
+            assert!(!super::region_gradient_layer(&doc,l));
+        }
+    }
+}

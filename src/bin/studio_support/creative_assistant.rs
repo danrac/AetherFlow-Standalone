@@ -2385,7 +2385,8 @@ impl Studio {
         let comp = self.session.document().composition().id.clone();
         let (grant,font_ids) = self.creative_assistant_grant_with_fonts()?;
         self.creative_assistant.allow_new_compositions_next_edit=false;
-        let selected = self.selected_ids().into_iter().collect();
+        let selected:Vec<_> = self.selected_ids().into_iter().collect();
+        let selection_context=aetherflow_headless::capabilities::external_prompts::SelectionContext::capture(&self.session,self.frame,&selected);
         self.capability_tools.host.set_view(
             &self.session,
             self.frame,
@@ -2413,6 +2414,7 @@ impl Studio {
         )?;
         self.creative_assistant.artist_active = true;
         if let Some(run) = self.capability_tools.agent.as_mut() {
+            if let Some(selection)=selection_context{run.bind_prompt_selection(selection)?;}
             run.enable_private_latency_probe(aetherflow_headless::agents::PrivateLatencyPhase::DirectEdit);
             if super::assistant_debug_command::gemma_general_workbench_build() {
                 run.bind_host_edit_fonts(font_ids)?;
@@ -2887,6 +2889,10 @@ impl Studio {
     }
     fn send_external_assistant_prompt(&mut self,i:usize){
         if !self.flush_fields(){self.creative_assistant.controller.message="Finish the current edit before sending your message.".into();return;}
+        // Capture actual owner selection at Send, after field flush, not the
+        // previous event loop's mutable context or a later Viewer selection.
+        let selected=self.selected_ids().into_iter().collect();
+        self.capability_tools.host.set_view(&self.session,self.frame,selected,Some(self.project_selection.clone()));
         let draft=self.creative_assistant.threads[i].draft.clone();
         let images:Vec<_>=self.creative_assistant.attachment_drafts.get(&i).into_iter().flatten().map(|d|d.attachment.clone()).collect();
         let vision_claim=if images.is_empty(){None}else{
@@ -4158,9 +4164,14 @@ mod tests {
         let c=s.capability_tools.client.as_ref().unwrap().clone();let sid=s.session.session_id();let adapter=uuid::Uuid::new_v4().to_string();
         let req=c.external_prompt(sid,adapter.clone(),ClientAction::Register).unwrap();s.capability_tools.host.poll_mut(&mut s.session);assert!(req.try_recv().unwrap().is_ok());assert_eq!(s.external_prompt_status(),Status::Unavailable);
         let req=c.external_prompt(sid,adapter.clone(),ClientAction::Poll).unwrap();s.capability_tools.host.poll_mut(&mut s.session);assert!(req.try_recv().unwrap().is_ok());assert_eq!(s.external_prompt_status(),Status::Ready);
+        let selected_at_send=s.selected_ids().into_iter().collect::<Vec<_>>();assert_eq!(selected_at_send.len(),1);
         click(&mut s);assert_eq!(s.external_prompt_status(),Status::Pending);assert!(s.creative_assistant.threads[0].draft.is_empty());assert_eq!(s.creative_assistant.external_prompt_thread,Some(0));assert!(s.capability_tools.agent.is_none());
+        // Change the actual artist selection BEFORE the external poll. The
+        // accepted message still names exactly the original Send target.
+        s.selected.clear();s.ux.selected.clear();s.capability_tools.host.set_view(&s.session,s.frame,vec![],None);
         let req=c.external_prompt(sid,adapter.clone(),ClientAction::Poll).unwrap();s.capability_tools.host.poll_mut(&mut s.session);
         let Response::Inspected(value)=req.try_recv().unwrap().unwrap()else{panic!("prompt response")};assert_eq!(value["text"],"Only brighten the doorway.");
+        assert_eq!(value["selectionContext"]["selectedLayerIds"],serde_json::json!(selected_at_send));assert_eq!(value["selectionChangedSinceSubmission"],true);
         let req=c.external_prompt(sid,adapter,ClientAction::Reply{prompt_id:value["promptId"].as_str().unwrap().into(),text:"I can inspect that first.".into()}).unwrap();
         s.capability_tools.host.poll_mut(&mut s.session);assert!(req.try_recv().unwrap().is_ok());s.poll_external_assistant_prompt();
         let thread=&s.creative_assistant.threads[0];assert_eq!(thread.messages.last().unwrap(),"I can inspect that first.");assert_eq!(thread.role(thread.messages.len()-1),Some(MessageRole::Assistant));assert_eq!(thread.role(thread.messages.len()-2),Some(MessageRole::User));assert!(s.creative_assistant.external_prompt_thread.is_none());assert_eq!(s.session.document(),&original);

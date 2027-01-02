@@ -1,0 +1,14 @@
+use aetherflow_headless::plugin_api as api;
+use std::{fs,path::{Path,PathBuf}};
+struct Scratch(PathBuf);impl Scratch{fn new()->Self{let p=std::env::temp_dir().canonicalize().unwrap().join(format!("afs-immutable-stock-{}",uuid::Uuid::new_v4()));fs::create_dir(&p).unwrap();Self(p)}}impl Drop for Scratch{fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
+const ID:&str="com.aetherflow.builtin.fractal-noise";
+fn stock(root:&Path)->(PathBuf,Vec<u8>,Vec<u8>){let bundle=root.join("AetherFlow Review.app/Contents/Resources/Effects");let p=bundle.join("external-builtin-fractal-noise");fs::create_dir_all(&p).unwrap();let source=PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/plugins/external-builtin-fractal-noise");let manifest=fs::read(source.join("aetherflow-effect.json")).unwrap();let shader=fs::read(source.join("fractal_noise.wgsl")).unwrap();fs::write(p.join("aetherflow-effect.json"),&manifest).unwrap();fs::write(p.join("fractal_noise.wgsl"),&shader).unwrap();(bundle,manifest,shader)}
+#[test]fn immutable_bundle_sync_restore_and_alias_fail_before_any_write(){
+ let q=Scratch::new();let (bundle,manifest,shader)=stock(&q.0);let missing=bundle.join("new/subdirectory");let ancestor=bundle.parent().unwrap();
+ let other=q.0.join("Other.app/Contents/Resources/Effects");let targets:[&Path;5]=[&bundle,&missing,ancestor,&other,&q.0];
+ for target in targets{assert!(api::effect_destination_is_protected(target,Some(&bundle)).unwrap());assert!(api::synchronize_bundled_effect_packages(&bundle,target).is_err());}
+ assert!(!missing.exists());assert!(!q.0.join("Other.app").exists());assert!(api::restore_bundled_effect_package(&bundle,&bundle,ID).is_err());
+ #[cfg(unix)]{let alias=q.0.join("alias");std::os::unix::fs::symlink(&bundle,&alias).unwrap();assert!(api::effect_destination_is_protected(&alias,Some(&bundle)).unwrap());assert!(api::synchronize_bundled_effect_packages(&bundle,&alias).is_err());assert!(api::synchronize_bundled_effect_packages(&bundle,alias.join("never-created")).is_err());assert!(!bundle.join("never-created").exists());}
+ assert_eq!(fs::read_dir(&bundle).unwrap().count(),1);assert!(!bundle.join(".aetherflow-bundled-effects-v1.json").exists());let p=bundle.join("external-builtin-fractal-noise");assert_eq!(fs::read(p.join("aetherflow-effect.json")).unwrap(),manifest);assert_eq!(fs::read(p.join("fractal_noise.wgsl")).unwrap(),shader);
+ let custom=q.0.join("my-external-effects");assert!(!api::effect_destination_is_protected(&custom,Some(&bundle)).unwrap());let installed=api::synchronize_bundled_effect_packages(&bundle,&custom).unwrap();assert_eq!(installed.installed,[ID]);assert!(custom.join(".aetherflow-bundled-effects-v1.json").is_file());assert!(api::bundled_effect_package_ids_exact_match(&bundle,&custom).unwrap().contains(ID));assert!(api::restore_bundled_effect_package(&bundle,&custom,ID).is_ok());assert_eq!(fs::read_dir(&bundle).unwrap().count(),1);
+}

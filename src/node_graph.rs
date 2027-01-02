@@ -861,6 +861,7 @@ pub fn store(doc: &mut Document, graph: &Graph) {
 /// document's active composition.
 pub fn store_for_composition(doc: &mut Document, composition: &str, graph: &Graph) {
     if graph.nodes.len()>32 {crate::editor::feature(doc,EXPANDED_GRAPH_FEATURE);}
+    if graph.nodes.iter().any(|n|n.effect.as_ref().is_some_and(crate::effects::grid_uses_new_controls)){crate::editor::feature(doc,crate::effects::GRID_MATERIAL_FEATURE);}
     if graph.nodes.iter().any(|n|n.kind=="composite" && crate::document::expanded_blend_mode(&n.mode)) {
         crate::editor::feature(doc, crate::document::EXPANDED_BLEND_FEATURE);
     }
@@ -1403,6 +1404,7 @@ pub fn validate(doc: &Document) -> Result<()> {
                 return Err(error("INVALID_EFFECT", &n.id, "effect missing or invalid"));
             }
             if let Some(effect) = n.effect.as_ref() {
+                if crate::effects::grid_uses_new_controls(effect)&&!doc.required_features.iter().any(|f|f==crate::effects::GRID_MATERIAL_FEATURE){return Err(error("MISSING_FEATURE",&n.id,"grid-material-mask.v1 required"));}
                 if !effect.expressions.is_empty()
                     && !doc
                         .required_features
@@ -3737,6 +3739,18 @@ fn resize_to_target(
 pub(crate) const VORONOI_PREVIEW_SCALES: [&str;3] = [
     "__afs_voronoi_preview_scale", "__afs_voronoi_preview_scale_x", "__afs_voronoi_preview_scale_y",
 ];
+/// Only these three shipped GPU distort packages share the certified scalar
+/// pixel-control contract (amount and scale) and a shader-side positive scale
+/// bound. Keep the authored schema values distinct from transient sampling.
+pub(crate) const DISTORT_PREVIEW_SCALES: [&str;3] = [
+    "__afs_distort_preview_scale", "__afs_distort_preview_scale_x", "__afs_distort_preview_scale_y",
+];
+pub(crate) fn is_stock_distort_preview_package(id: &str) -> bool {
+    matches!(id,
+        "com.aetherflow.builtin.turbulence-distort" |
+        "com.aetherflow.builtin.fractal-distort" |
+        "com.aetherflow.builtin.wave-distort")
+}
 
 pub(crate) fn scale_effect_to_target(
     effect: crate::document::Effect,
@@ -3784,6 +3798,20 @@ pub(crate) fn scale_effect_to_target(
         // Do not validate or clamp downsampled pixel values against authored
         // minima. The GPU validates the unchanged authored schema first.
         for (key,value) in VORONOI_PREVIEW_SCALES.into_iter().zip([scale,axis_scale[0],axis_scale[1]]) {
+            effect.params.insert(key.into(),value);
+        }
+        return effect;
+    }
+    if is_stock_distort_preview_package(manifest_id)
+        && crate::plugin_api::external_effect_plugin(manifest_id).is_some_and(|(plugin, enabled)| {
+            enabled && crate::plugin_api::shipped_gpu_effect_manifest(manifest_id) == Some(&plugin.manifest)
+        })
+    {
+        // Do not feed reduced pixel values back through the authored minimum.
+        // The GPU worker will validate the original sampled schema and exact
+        // shipped shader, then derive transient runtime uniforms. Full-size
+        // dispatch and noncertified external plugins take the unchanged path.
+        for (key,value) in DISTORT_PREVIEW_SCALES.into_iter().zip([scale,axis_scale[0],axis_scale[1]]) {
             effect.params.insert(key.into(),value);
         }
         return effect;

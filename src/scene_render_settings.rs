@@ -74,7 +74,7 @@ pub fn active_camera(doc:&Document,time:crate::document::Time)->Option<&crate::d
 }
 pub fn effective_lens(doc:&Document,time:crate::document::Time)->crate::Result<EvaluatedLens>{
     let legacy=effective(doc).lens;
-    if layout_active(doc){return Ok(Lens::default().into());}
+    if layout_active(doc)||hardware_active(doc){return Ok(Lens::default().into());}
     let settings=doc.composition().render_engine;
     let Some(layer)=active_camera(doc,time)else{return Ok(legacy.into())};
     let Some(authored)=layer.camera.as_ref().and_then(|c|c.depth_of_field)else{return Ok(legacy.into())};
@@ -246,10 +246,61 @@ pub(crate) fn preview<T>(f: impl FnOnce() -> T) -> T {
     let _guard = Guard(PREVIEW.with(|p| p.replace(true)));
     f()
 }
+const HARDWARE_VIEWPORT:&str="org.aetherflow.hardware-viewport";
+/// Disposable editor/inspection demand, intentionally not an authored engine.
+/// It follows the nested composition traversal; Final never enters preview.
+pub fn request_hardware_viewport(doc:&mut Document,approximate_fog:bool){
+    doc.extensions.remove(LAYOUT_VIEWPORT);
+    doc.extensions.remove(LAYOUT_FOG_VIEWPORT);
+    doc.extensions.insert(HARDWARE_VIEWPORT.into(),serde_json::Value::Bool(approximate_fog));
+}
+pub fn hardware_requested(doc:&Document)->Option<bool>{doc.extensions.get(HARDWARE_VIEWPORT).and_then(|v|v.as_bool())}
+pub(crate) fn hardware_active(doc:&Document)->bool{PREVIEW.with(|p|p.get())&&hardware_requested(doc).is_some()}
+pub(crate) fn effective_engine(doc:&Document)->Engine{if hardware_active(doc){Engine::FastRaster}else{doc.composition().render_engine.engine}}
+/// The selector is useful in the actual scene comp and in its visible parent
+/// composites. Only visible layer-source composition links are followed.
+pub fn hardware_scene(doc:&Document)->bool{
+    let mut stack=vec![doc.composition()];let mut seen=std::collections::BTreeSet::new();
+    while let Some(c)=stack.pop(){
+        if !seen.insert(c.id.as_str()){continue}
+        for l in c.layers.iter().filter(|l|l.visible){
+            if l.scene_3d&&l.camera.is_none()&&l.light.is_none()&&l.kind!="null"{return true}
+            if let Some(source)=l.source.as_deref(){if let Some(child)=doc.compositions.iter().find(|x|x.id==source){stack.push(child);}}
+        }
+    }
+    false
+}
 const LAYOUT_VIEWPORT:&str="org.aetherflow.layout-viewport";
+const LAYOUT_CONTACT_VIEWPORT:&str="org.aetherflow.layout-contact-preview";
+/// Strength 0 (off) to 100, radius 1..24 actual raster pixels. Disposable
+/// native viewport copy only; no lighting or saved/export changes.
+pub fn request_layout_contact(doc:&mut Document,strength:u8,radius:u8){
+    doc.extensions.remove(LAYOUT_CONTACT_VIEWPORT);
+    if strength>0&&strength<=100&&(1..=24).contains(&radius){
+        let id=doc.composition().id.clone();
+        doc.extensions.insert(LAYOUT_CONTACT_VIEWPORT.into(),serde_json::json!([id,strength,radius]));
+    }
+}
+pub(crate) fn layout_contact_active(doc:&Document)->Option<crate::gpu_layout_contact::Params>{
+    if !layout_active(doc){return None;}
+    let a=doc.extensions.get(LAYOUT_CONTACT_VIEWPORT)?.as_array()?;
+    if a.first()?.as_str()!=Some(doc.composition().id.as_str()){return None;}
+    let p=crate::gpu_layout_contact::Params{strength:u8::try_from(a.get(1)?.as_u64()?).ok()?,radius:u8::try_from(a.get(2)?.as_u64()?).ok()?};
+    p.valid().then_some(p)
+}
+const LAYOUT_FOG_VIEWPORT:&str="org.aetherflow.layout-volume-preview";
+pub fn request_layout_fog_preview(doc:&mut Document,enabled:bool){
+    doc.extensions.insert(LAYOUT_FOG_VIEWPORT.into(),serde_json::Value::Bool(enabled));
+}
+pub(crate) fn volume_preview_mode(doc:&Document)->Option<bool>{
+    if !PREVIEW.with(|p|p.get()){return None}
+    hardware_requested(doc).or_else(||doc.extensions.get(LAYOUT_FOG_VIEWPORT).and_then(|v|v.as_bool()))
+}
 /// Only Studio's disposable timeline preview worker copy may request this.
 /// The final renderer has no preview scope and ignores the marker.
 pub fn request_layout_viewport(doc:&mut Document){
+    doc.extensions.remove(HARDWARE_VIEWPORT);
+    request_layout_fog_preview(doc,false);
     let composition=doc.composition().id.clone();
     doc.extensions.insert(LAYOUT_VIEWPORT.into(),serde_json::Value::String(composition));
 }
@@ -265,6 +316,15 @@ pub fn request_wireframe_viewport(doc:&mut Document,width:f32){
 pub fn wireframe_requested(doc:&Document)->bool{wireframe_width(doc).is_some()}
 fn wireframe_width(doc:&Document)->Option<f32>{let a=doc.extensions.get(WIREFRAME_VIEWPORT)?.as_array()?;if a.first()?.as_str()!=Some(doc.composition().id.as_str()){return None;}a.get(1)?.as_f64().filter(|w|w.is_finite()&&(0.15..=4.).contains(w)).map(|w|w as f32)}
 pub(crate) fn wireframe_active(doc:&Document)->Option<f32>{PREVIEW.with(|p|p.get()).then(||wireframe_width(doc)).flatten()}
+const LAYOUT_MOTION_RASTER:&str="org.aetherflow.layout-motion-raster";
+/// Ephemeral explicit native reduced projection for a moving Layout worker.
+/// No authored composition size, final projection or parked mode changes.
+pub fn request_layout_motion_raster(doc:&mut Document){
+    if layout_requested(doc){doc.extensions.insert(LAYOUT_MOTION_RASTER.into(),serde_json::Value::String(doc.composition().id.clone()));}
+}
+pub fn layout_motion_raster_requested(doc:&Document)->bool{
+    layout_requested(doc)&&doc.extensions.get(LAYOUT_MOTION_RASTER).and_then(|v|v.as_str())==Some(doc.composition().id.as_str())
+}
 const LAYOUT_MOTION_LOD:&str="org.aetherflow.layout-motion-lod";
 /// Ephemeral editor request only. No saved project or final-render option.
 pub fn request_layout_motion_lod(doc:&mut Document,display_scale:f64){
@@ -318,10 +378,9 @@ pub fn layout_scene(doc:&Document)->bool{
             if crate::mograph3d::mesh(doc,c,id).is_some_and(|source|layout_geometry(doc,source)))))
 }
 pub(crate) fn layout_light()->crate::lighting::Light{
-    // Preserve the same neutral material and inexpensive single world key,
-    // but reduce the flat ambient floor so adjacent moving faces read.
-    // A .17 floor still keeps the unlit side visible on a dark viewer.
-    crate::lighting::Light{ambient:0.17,intensity:0.90,direction:[0.35,-0.55,0.76],color:[1.;3],..Default::default()}
+    // Darker neutral clay and inexpensive single world key. A .13 floor
+    // increases genuine directional face contrast; this is not claimed AO.
+    crate::lighting::Light{ambient:0.13,intensity:0.98,direction:[0.35,-0.55,0.76],color:[1.;3],..Default::default()}
 }
 pub fn effective(doc: &Document) -> Passes {
     if layout_active(doc){
@@ -330,15 +389,61 @@ pub fn effective(doc: &Document) -> Passes {
             scene_reflections:false,reflection_denoise:false,scene_refraction:false,..Default::default()};
     }
     let s = doc.composition().render_engine;
-    s.engine.effective(if PREVIEW.with(|p| p.get()) { s.preview } else { s.final_render })
+    let mut p=effective_engine(doc).effective(if PREVIEW.with(|p| p.get()) { s.preview } else { s.final_render });
+    if hardware_active(doc){
+        // Keep actual direct light and authored environment diffuse, but no
+        // environment specular/reflection or expensive secondary passes.
+        p.environment_reflections=false;
+        p.lens=Lens::default();
+    }
+    p
 }
+/// Preserve camera framing for same-aspect authored resolution changes only.
+pub const CAMERA_RESIZE_FEATURE:&str="camera-resolution-framing.v1";
+/// The implicit camera's position is authored world space. Its focal is
+/// always computed from the actual source projection dimensions, not this pose.
+pub(crate) fn implicit_camera_position(c:&crate::document::Composition,source_width:f64,source_height:f64)->[f64;3]{
+    let [w,h]=c.default_camera_reference.map(|v|v.map(f64::from)).unwrap_or([source_width,source_height]);
+    [w*0.5,h*0.5,w.max(h)*1.5]
+}
+/// Shared UI/MCP transaction. Lens zoom and principal offset are pixel
+/// quantities; world transforms, optical aperture/focus and tracks are not.
+pub(crate) fn resize_projection(c:&mut crate::document::Composition,width:u32,height:u32)->crate::Result<bool>{
+    let [old_w,old_h]=[c.width,c.height];
+    if [old_w,old_h]==[width,height]{return Ok(false);}
+    if old_w==0||old_h==0||width==0||height==0{return Err(crate::error("INVALID_VALUE","dimensions","Composition dimensions must be positive"));}
+    let same=u64::from(old_w)*u64::from(height)==u64::from(old_h)*u64::from(width);
+    let spatial=c.default_camera_reference.is_some()||c.layers.iter().any(|l|l.scene_3d||l.camera.is_some()||l.effects.iter().any(|e|matches!(e.kind.as_str(),"density3d"|"density_instance"|"particles3d")));
+    if same&&spatial{
+        let factor=f64::from(width)/f64::from(old_w);
+        for camera in c.layers.iter().filter_map(|l|l.camera.as_ref()){
+            let zoom=camera.zoom*factor;
+            if !(1.0..=100000.).contains(&zoom)||camera.projection_offset.iter().any(|v|!(*v*factor).is_finite()||(*v*factor).abs()>32768.){
+                return Err(crate::error("LIMIT_EXCEEDED","camera","Preserving framing exceeds bounded camera zoom or principal offset; choose a smaller resolution change"));
+            }
+        }
+        for camera in c.layers.iter_mut().filter_map(|l|l.camera.as_mut()){
+            camera.zoom*=factor;
+            camera.projection_offset=camera.projection_offset.map(|v|v*factor);
+        }
+        c.default_camera_reference.get_or_insert([old_w,old_h]);
+        // A resize back to the exact implicit reference no longer needs a pose override.
+        if c.default_camera_reference==Some([width,height]){c.default_camera_reference=None;}
+    }else if !same{
+        // Intentional aspect-ratio change keeps legacy reframing behavior.
+        c.default_camera_reference=None;
+    }
+    c.width=width;c.height=height;
+    Ok(c.default_camera_reference.is_some())
+}
+
 pub(crate) fn preview_detail_active()->bool{PREVIEW.with(|p|p.get())}
 pub(crate) fn preview_cache_domain(doc: &Document) -> bool {
-    PREVIEW.with(|p| p.get()) && (layout_requested(doc) || wireframe_requested(doc) || crate::lighting::inspection_light_requested(doc) || doc.assets.iter().any(|a|matches!(crate::geometry::recipe(a),Some(crate::geometry::Geometry::Solid(s)) if s.edge_relief&&s.linear_levels.is_some_and(|l|l[0]!=l[1]))) || doc.compositions.iter().any(|c| c.render_engine.preview != c.render_engine.final_render))
+    PREVIEW.with(|p| p.get()) && (layout_requested(doc) || hardware_requested(doc).is_some() || wireframe_requested(doc) || crate::lighting::inspection_light_requested(doc) || doc.assets.iter().any(|a|matches!(crate::geometry::recipe(a),Some(crate::geometry::Geometry::Solid(s)) if s.edge_relief&&s.linear_levels.is_some_and(|l|l[0]!=l[1]))) || doc.compositions.iter().any(|c| c.render_engine.preview != c.render_engine.final_render))
 }
 pub(crate) fn surface(doc: &Document, layer: &str) -> Option<crate::lighting::Surface> {
     crate::lighting::surface(doc, layer).map(|mut s| {
-        doc.composition().render_engine.engine.project_surface(&mut s);
+        effective_engine(doc).project_surface(&mut s);
         s.maps.suppress_inactive_closed_height();
         if s.transmission_roughness>0. && !effective(doc).scene_refraction {s.transmission=0.;s.transmission_roughness=0.;}
         if !effective(doc).background_transmission && !(effective(doc).scene_refraction && doc.composition().layers.iter().find(|l|l.id==layer).is_some_and(|l|closed_dielectric(doc,l,&s))) { s.transmission = 0.; }
@@ -371,10 +476,10 @@ mod layout_tests{
         let away=toward.map(|v|-v);
         let read=|light:&crate::lighting::Light,n:&[f64;3]|crate::lighting::shade(&s,light,*n,*n);
         let dark=read(&key,&away);let bright=read(&key,&toward);
-        assert!((dark[0]-0.0731).abs()<1e-12 && (bright[0]-0.4601).abs()<1e-12);
-        assert!(bright[0]/dark[0]>6. && read(&old,&toward)[0]/read(&old,&away)[0]<2.6);
+        assert!((dark[0]-0.0442).abs()<1e-12 && (bright[0]-0.3774).abs()<1e-12);
+        assert!(bright[0]/dark[0]>8. && read(&old,&toward)[0]/read(&old,&away)[0]<2.6);
         assert!(dark.iter().all(|c|*c==dark[0])&&bright.iter().all(|c|*c==bright[0]));
-        assert!(bright[0]<0.5 && dark[0]>0.06);
+        assert!(bright[0]<0.4 && dark[0]>0.04);
         let face=[0.,0.,1.];let side=[1.,0.,0.];let light_face=read(&key,&face)[0];let light_side=read(&key,&side)[0];
         assert!(light_face-light_side>read(&old,&face)[0]-read(&old,&side)[0]);
         assert!(key.fill.is_none() && key.environment.is_none());
@@ -400,7 +505,7 @@ mod layout_tests{
         assert_ne!(shaded.pixels,layout.pixels);
         let opaque:Vec<_>=layout.pixels.iter().filter(|v|v[3]>0.99).collect();
         assert!(opaque.len()>20 && layout.pixels.iter().any(|v|v[3]==0.));
-        assert!(opaque.iter().all(|v|(v[0]-v[1]).abs()<1e-5&&(v[0]-v[2]).abs()<1e-5&&v[0]>0.06&&v[0]<0.5));
+        assert!(opaque.iter().all(|v|(v[0]-v[1]).abs()<1e-5&&(v[0]-v[2]).abs()<1e-5&&v[0]>0.04&&v[0]<0.4));
         let lo=opaque.iter().map(|v|v[0]).fold(f32::INFINITY,f32::min);
         let hi=opaque.iter().map(|v|v[0]).fold(0.,f32::max);
         assert!(hi-lo>0.08,"native rotating cube has distinguishable planes: {lo}..{hi}");
@@ -422,7 +527,7 @@ mod layout_tests{
             let pass=effective(&work);
             assert!(!pass.direct_lights&&!pass.direct_shadows&&!pass.geometry_ao&&!pass.scene_reflections&&!pass.scene_refraction&&!pass.background_transmission&&!pass.environment_reflections&&!pass.environment_diffuse);
             let s=crate::lighting::surface(&work,&id).unwrap();
-            assert_eq!(s.color,[0.43;3]);assert_eq!(s.transmission,0.);assert!(s.texture.is_none()&&s.maps.is_empty());
+            assert_eq!(s.color,[0.34;3]);assert_eq!(s.transmission,0.);assert!(s.texture.is_none()&&s.maps.is_empty());
             assert!(preview_cache_domain(&work));
             assert_eq!(backdrop.as_deref().and_then(|id|crate::lighting::surface(&work,id)),backdrop_surface);
         });
@@ -547,5 +652,33 @@ mod camera_dof_tests {
         preview(||assert_eq!(effective_lens(&d,t).unwrap(),EvaluatedLens{radius:14.5,focus_distance:300.,samples:2,method:DepthOfFieldMethod::PhysicalAperture}));
         let mut layout=d.clone();request_layout_viewport(&mut layout);
         preview(||assert_eq!(effective_lens(&layout,t).unwrap().radius,0.));
+    }
+}
+
+#[cfg(test)]
+mod hardware_preview_policy_tests{
+    use super::*;
+    #[test]
+    fn hardware_scoped_only_preserves_material_identity_and_strips_physical_passes(){
+        let(d,id)=crate::primitives::add(&crate::editor::blank(),"cube").unwrap();
+        let mut d=d; crate::editor::feature(&mut d,"render-engine-properties.v1");
+        let mut surface=crate::lighting::surface(&d,&id).unwrap();surface.color=[0.22,0.57,0.11];surface.transmission=0.5;surface.subsurface=0.;
+        crate::lighting::set(&mut d,&id,surface.clone(),Default::default()).unwrap();
+        for p in [&mut d.composition_mut().render_engine.preview]{
+            p.direct_lights=true;p.direct_shadows=true;p.environment_diffuse=true;p.environment_reflections=true;p.geometry_ao=true;p.scene_reflections=true;p.scene_refraction=true;p.background_transmission=true;p.diffuse_bounce=true;
+        }
+        let before=d.clone();let mut work=d.clone();request_hardware_viewport(&mut work,true);
+        assert_eq!(effective(&work),effective(&before));assert_eq!(effective_engine(&work),effective_engine(&before));assert_eq!(d,before);
+        preview(||{
+            let p=effective(&work);
+            assert!(p.direct_lights&&p.environment_diffuse);
+            assert!(!p.direct_shadows&&!p.environment_reflections&&!p.geometry_ao&&!p.scene_reflections&&!p.scene_refraction&&!p.background_transmission&&!p.diffuse_bounce);
+            let actual=super::surface(&work,&id).unwrap();assert_eq!(actual.color,surface.color);assert_eq!(actual.texture,surface.texture);assert_eq!(actual.mapping,surface.mapping);assert_eq!(actual.transmission,0.);assert_eq!(actual.subsurface,0.);
+            assert_eq!(volume_preview_mode(&work),Some(true));
+            assert!(preview_cache_domain(&work));
+        });
+        assert_eq!(volume_preview_mode(&work),None);assert_eq!(d,before);
+        request_layout_viewport(&mut work);assert!(hardware_requested(&work).is_none());preview(||assert_eq!(volume_preview_mode(&work),Some(false)));
+        request_layout_fog_preview(&mut work,true);preview(||assert_eq!(volume_preview_mode(&work),Some(true)));
     }
 }

@@ -110,18 +110,41 @@ pub(crate) fn sample_triplanar(n:V,geo:V,points:[V;3],corners:[[f32;4];3],weight
     let basis=std::array::from_fn(|i|std::array::from_fn(|j|points[i+1][j]-points[0][j]));
     perturb(n,geo,basis,dh,settings)
 }
-/// First admitted procedural path: actual source-free opaque stock Fractal
-/// Image, not a potentially transparent branch or recomputed RGB normal.
+/// Animated Fractal Noise is still the exact certified stock generator.
+/// Keyed opacity must remain fully opaque throughout the authored domain.
+fn opaque_fractal(e:&crate::document::Effect)->bool{
+    e.kind==crate::effects::FRACTAL_NOISE_ID&&e.enabled&&e.expressions.is_empty()
+        &&crate::effects::valid(e)&&crate::effects::parameter(e,"opacity")==100.
+        &&e.animation.get("opacity").is_none_or(|track|track.keys.iter().all(|key|key.value.as_f64()==Some(100.)))
+}
+/// Bounded live-composition route: one full-canvas opaque native solid with
+/// precisely one certified Fractal Noise effect. No arbitrary alpha sources,
+/// transforms, masks, parenting, external graph or shortened source domain.
+fn opaque_fractal_composition(doc:&crate::document::Document,w:&crate::workflows::Workflow,node:&crate::workflows::Node)->bool{
+    let Some(id)=node.item.as_deref()else{return false;};
+    let Some(c)=doc.compositions.iter().find(|c|c.id==id)else{return false;};
+    let [width,height]=crate::workflows::material_image_extent(w);
+    if [c.width,c.height]!=[width,height]||c.working_space!="linear-srgb"||c.motion_blur.enabled||c.layers.len()!=1
+        ||crate::node_graph::get_for_composition(doc,id).is_some()
+        ||i128::from(c.duration.num)*i128::from(w.fps)<i128::from(c.duration.den)*i128::from(w.frames){return false;}
+    let l=&c.layers[0];
+    if l.effects.len()!=1||!opaque_fractal(&l.effects[0])||l.color_linear[3]!=1.
+        ||c.layer_order.len()!=1||c.layer_order[0]!=l.id||crate::parenting::link(doc,&l.id).is_some(){return false;}
+    let expected=crate::creative::solid(l.id.clone(),l.name.clone(),[width as f64,height as f64],[0.,0.],l.color_linear,None);
+    let mut actual=l.clone();actual.effects.clear();actual==expected
+}
+/// The scalar height is the original resident image, not a baked RGB normal.
 fn source(doc:&crate::document::Document,s:&crate::lighting::Surface)->crate::Result<()>{
-    let fail=||crate::error("UNSUPPORTED_BUMP","Height","Shader Bump first tier requires a direct source-free stock Fractal Noise Image, opaque output and no animated/expressive controls");
+    let fail=||crate::error("UNSUPPORTED_BUMP","Height","Shader Bump needs a source-free opaque stock Fractal Noise Image or one full-frame opaque live Fractal composition; animated numeric controls are allowed, opacity must remain 100 and expressions are not admitted");
     let reference=s.maps.workflow.get("Height").ok_or_else(fail)?;
     if s.maps.height.is_some()||s.maps.recipes.contains_key("Height"){return Err(fail());}
     let book=crate::workflows::read_material_book(doc).map_err(|_|fail())?;
     let (w,node,port)=crate::workflows::resolve_image_reference(&book,reference).map_err(|_|fail())?;
-    let e=node.effect.as_ref().filter(|e|e.kind==crate::effects::FRACTAL_NOISE_ID&&e.enabled&&e.animation.is_empty()&&e.expressions.is_empty()).ok_or_else(fail)?;
-    if port!="Image"||node.muted||node.inputs.iter().any(Option::is_some)||!node.timeline_inputs.is_empty()||node.item.is_some()||node.motion.is_some()||node.instance!=crate::workflows::Instance::default()
-        ||w.width<2||w.height<2||crate::effects::parameter(e,"opacity")!=100. {return Err(fail());}
-    Ok(())
+    if port!="Image"||node.muted||node.inputs.iter().any(Option::is_some)||node.timeline_inputs.iter().any(Option::is_some)||(node.kind!="composition"&&!node.timeline_inputs.is_empty())||node.motion.is_some()||node.instance!=crate::workflows::Instance::default()
+        ||crate::workflows::material_image_extent(w).iter().any(|v|*v<2){return Err(fail());}
+    let certified=if node.kind=="effect"&&node.item.is_none(){node.effect.as_ref().is_some_and(opaque_fractal)}
+        else if node.kind=="composition"&&node.effect.is_none(){opaque_fractal_composition(doc,w,node)}else{false};
+    if !certified{return Err(fail());}Ok(())
 }
 pub(crate) fn validate_model(doc:&crate::document::Document,s:&crate::lighting::Surface)->crate::Result<()>{
     let Some(b)=s.maps.bump else{return Ok(())};

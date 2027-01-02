@@ -25,11 +25,15 @@ struct Entry{
 #[derive(Default)]
 struct State{next:u64,closed:bool,entries:VecDeque<Entry>}
 #[derive(Default)]
-pub(super) struct ActivityLog{state:Mutex<State>}
+pub(super) struct ActivityLog{state:Mutex<State>,journal:Option<super::diagnostics::Journal>}
 #[derive(Clone)]
 pub(crate) struct ActivityToken{log:Arc<ActivityLog>,id:u64}
 pub(super) struct ActivityGuard{token:ActivityToken,finished:bool}
 impl ActivityLog{
+    pub(super) fn with_journal(journal:Option<super::diagnostics::Journal>)->Self{Self{state:Mutex::new(State::default()),journal}}
+    pub(super) fn record_failure(&self,request:&Request,error:&crate::Error){
+        if let Some(journal)=&self.journal{journal.record(request,label(request),error);}
+    }
     pub(super) fn begin(self:&Arc<Self>,request:&Request)->Option<ActivityGuard>{
         // Adapter registration/poll/unregister are connection housekeeping, not an artist task.
         if matches!(request,Request::ExternalPrompt{operation:crate::capabilities::external_prompts::ClientAction::Register|crate::capabilities::external_prompts::ClientAction::RegisterWithHistory|crate::capabilities::external_prompts::ClientAction::RegisterWithVision|crate::capabilities::external_prompts::ClientAction::RegisterWithHistoryAndVision|crate::capabilities::external_prompts::ClientAction::Poll|crate::capabilities::external_prompts::ClientAction::Unregister,..}){return None;}
@@ -95,14 +99,16 @@ fn label(request:&Request)->&'static str{
         Request::ExternalPrompt{..}=>"Replying to message",
         Request::Discover=>"Checking available tools",
         Request::Context=>"Reading project context",
-        Request::Render{..}|Request::RenderArtifact{..}|Request::RenderInteractiveArtifact{..}|Request::RenderInteractive{..}|Request::RenderViewerAuthored{..}|Request::RenderViewerAuthoredArtifact{..}|Request::RenderInspection{..}=>"Rendering preview",
+        Request::Render{..}|Request::RenderArtifact{..}|Request::RenderInteractiveArtifact{..}|Request::RenderInteractive{..}|Request::RenderViewerAuthored{..}|Request::RenderViewerAuthoredArtifact{..}|Request::RenderInspection{..}|Request::RenderFastReview{..}=>"Rendering preview",
         Request::ContactSheet{..}=>"Rendering preview frames",
         Request::Export{..}=>"Rendering export",
         Request::SetFrame{..}=>"Moving playhead",
         Request::Validate{..}=>"Checking proposed changes",
-        Request::Commit{..}|Request::CommitQuick{..}=>"Applying changes",
+        Request::Commit{..}|Request::CommitQuick{..}|Request::CommitScoped{..}=>"Applying changes",
         Request::ImportAuthorized{..}|Request::ImportGenerated{..}=>"Importing images",
         Request::RegisterGenerated{..}=>"Preparing generated image",
+        Request::StartHdri{..}=>"Generating local HDRI",
+        Request::HdriJob{..}=>"Checking HDRI generation",
         Request::Save{..}=>"Saving project",
         Request::Undo{redo:true,..}=>"Redoing change",
         Request::Undo{redo:false,..}=>"Undoing change",
@@ -110,6 +116,7 @@ fn label(request:&Request)->&'static str{
         Request::Discard=>"Discarding proposed changes",
         Request::Invoke{invocation,..}=>match invocation.capability.as_str(){
             "creative.edit"=>match invocation.arguments.get("operation").and_then(|v|v.get("kind")).and_then(|v|v.as_str()){
+                Some("cubeUvPlacement")=>"Editing face texture placement",
                 Some("workflowEdit")=>"Updating node graph",
                 Some("graphMaterial"|"mappedTextMaterial"|"material"|"surfaceSettings"|"assignExistingMaterial"|"materialInstanceVariation"|"proceduralHeight")=>"Updating materials and textures",
                 Some("object3d"|"primitive"|"modelCube"|"profileSolid"|"extrudeShape"|"editStoneModifiers"|"attachStoneGraph"|"editRoundedEdgeRelief"|"editDeformation")=>"Updating 3D geometry",
@@ -126,6 +133,10 @@ fn label(request:&Request)->&'static str{
                 Some("modifiers")=>"Updating modifiers",
                 Some("masks"|"trackMatte")=>"Updating masks and mattes",
                 Some("batch")=>"Preparing multiple changes",
+                Some("nullLayer")=>"Creating Null",
+                Some("rigging")=>"Editing 3D rig constraints",
+                Some("twoBoneIk"|"removeTwoBoneIk")=>"Editing two-bone rig",
+                Some("anchor3d")=>"Moving 3D anchor point",
                 Some("transform3d"|"property"|"align"|"distribute"|"parent"|"order"|"blend"|"visibility"|"solo"|"scaleLink"|"reassign")=>"Updating layers",
                 _=>"Working on request",
             },
